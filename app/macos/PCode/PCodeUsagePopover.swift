@@ -501,11 +501,22 @@ private struct PCodeUsageIconButton: View {
     }
 }
 
-/// Both entry points change the same global policy, independent of the focused pane.
+/// Both entry points change the same optional global subscription-routing overlay,
+/// independent of the focused pane. Off by default; never opts in automatically.
 private struct PCodeUsageRoutingControl: View {
     let inTitleBar: Bool
+    var onOpenAgentSettings: (() -> Void)? = nil
     @ObservedObject private var routing = PCodeImplementationRouting.shared
+    @ObservedObject private var agentSettings = PCodeAgentSettingsStore.shared
     @State private var configuring = false
+
+    private func openAgentSettings() {
+        if let onOpenAgentSettings {
+            onOpenAgentSettings()
+        } else {
+            PCodeSettingsController.shared.show(tab: PCodeAgentsSettingsPane.tab)
+        }
+    }
 
     var body: some View {
         Group {
@@ -532,7 +543,7 @@ private struct PCodeUsageRoutingControl: View {
             set: { mode in
                 if mode == "off" || routing.canEnable { routing.mode = mode }
             })
-        return Picker("Implementation Routing", selection: selection) {
+        return Picker("Subscription Routing", selection: selection) {
             Text("Off").tag("off")
             Text("Manual").tag("manual").disabled(!routing.canEnable)
             Text("Auto").tag("auto").disabled(!routing.canEnable)
@@ -544,10 +555,14 @@ private struct PCodeUsageRoutingControl: View {
     private var quickMenu: some View {
         let active = routing.mode != "off"
         return Menu {
-            Text("Implementation Routing · All Sessions")
+            Text("Subscription Routing · All Sessions")
             modePicker.pickerStyle(.inline)
+            if active && agentSettings.settings.blocksQuotaRouting {
+                Text("Worker model pinned to \(agentSettings.settings.model.displayLabel)")
+            }
             Divider()
-            Button("Configure…") { configuring = true }
+            Button("Configure Routing…") { configuring = true }
+            Button("Agent Settings…") { openAgentSettings() }
         } label: {
             HStack(spacing: 2) {
                 Image(systemName: "arrow.triangle.branch")
@@ -562,25 +577,37 @@ private struct PCodeUsageRoutingControl: View {
         .menuIndicator(.hidden)
         // AppKit sizes the menu to the native label. Reserve both glyphs even when off.
         .frame(width: 38, height: 20)
-        .help("Implementation Routing: \(routing.mode.capitalized) · All sessions\n\(routing.summary)")
-        .accessibilityLabel("Implementation Routing for all sessions")
+        .help("Subscription Routing: \(routing.mode.capitalized) · All sessions\n\(routing.summary)")
+        .accessibilityLabel("Subscription Routing for all sessions")
         .accessibilityValue(routing.mode.capitalized)
     }
 
     private var panelSection: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 4) {
-                Text("Implementation Routing").fontWeight(.semibold)
+                Text("Subscription Routing").fontWeight(.semibold)
                 Spacer(minLength: 0)
                 Button("Configure…") { configuring = true }
                     .buttonStyle(.link)
+                Text("·").foregroundStyle(.tertiary)
+                Button("Agents…") { openAgentSettings() }
+                    .buttonStyle(.link)
             }
-            Text("Applies to all existing and new sessions.")
-                .foregroundStyle(.secondary)
+            Text(
+                routing.mode == "off"
+                    ? "Off by default. Opt in to route workers across subscriptions."
+                    : "Applies to sessions using Automatic worker model."
+            )
+            .foregroundStyle(.secondary)
             modePicker.pickerStyle(.segmented).controlSize(.small)
             Text(routing.saveError ?? routing.summary)
                 .foregroundStyle(routing.saveError == nil ? Color.secondary : Color.red)
                 .fixedSize(horizontal: false, vertical: true)
+            if routing.mode != "off" && agentSettings.settings.blocksQuotaRouting {
+                Text("Global worker model is pinned to \(agentSettings.settings.model.displayLabel) in Settings → Agents.")
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .font(.system(size: 10.5))
     }
@@ -637,7 +664,10 @@ struct PCodeUsagePopoverView: View {
                 .frame(height: 1)
 
             let list = VStack(alignment: .leading, spacing: 8) {
-                PCodeUsageRoutingControl(inTitleBar: false)
+                PCodeUsageRoutingControl(inTitleBar: false) {
+                    dismiss()
+                    PCodeSettingsController.shared.show(tab: PCodeAgentsSettingsPane.tab)
+                }
                 Divider()
                 ForEach(providers, id: \.self) { provider in
                     providerSection(provider)

@@ -32,9 +32,10 @@ final class PCodeSettingsController: NSWindowController, NSWindowDelegate {
 
     func show(tab: String? = nil) {
         if let tab {
-            UserDefaults.standard.set(tab, forKey: "PCodeSettingsTab")
+            UserDefaults.standard.set(PCodeAgentSettings.normalizedSettingsTab(tab), forKey: "PCodeSettingsTab")
         }
         PCodeProfileStore.shared.reload()
+        PCodeAgentSettingsStore.shared.reload()
         guard let window else { return }
         if !window.isVisible {
             window.center()
@@ -78,83 +79,161 @@ final class PCodeSettingsController: NSWindowController, NSWindowDelegate {
     }
 }
 
-struct PCodeImplementationRoutingSettings: View {
+/// Shared Subscription Quota Routing controls (`implementation-routing.json`),
+/// used both inside Settings → Agents → Advanced and the Usage popover sheet.
+struct PCodeSubscriptionRoutingControls: View {
     @ObservedObject private var routing = PCodeImplementationRouting.shared
+    var choices: [String] = []
     @State private var candidate = ""
-    @State private var choices: [String] = []
 
     private var model: String { candidate.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canAdd: Bool { PCodeImplementationRouting.validModel(model) && !routing.models.contains(model) }
 
     var body: some View {
-        Form {
-            Section("Implementation routing") {
-                Picker("Mode", selection: $routing.mode) {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Picker("Routing mode", selection: $routing.mode) {
                     Text("Off").tag("off")
                     Text("Manual").tag("manual")
                     Text("Auto").tag("auto")
                 }
                 .pickerStyle(.segmented)
                 .disabled(!routing.canEnable)
-                Text(routing.canEnable ? routing.summary : "Add a worker model below to enable routing.")
+
+                Text(routing.canEnable ? routing.summary : "Add a worker model below to enable quota routing.")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                if let error = routing.saveError { Text(error).foregroundStyle(.red) }
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let error = routing.saveError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 if routing.mode == "manual" {
                     Toggle("Turn off automatically", isOn: Binding(
                         get: { routing.expiry != nil },
                         set: { routing.expiry = $0 ? Date().addingTimeInterval(3600) : nil }
                     ))
+                    .controlSize(.small)
+
                     if let expiry = routing.expiry {
                         DatePicker("Until", selection: Binding(
                             get: { routing.expiry ?? expiry }, set: { routing.expiry = $0 }
                         ), in: Date()...)
+                        .controlSize(.small)
                     }
                 }
+
                 Stepper("Auto reserve: \(routing.reserve)%", value: $routing.reserve, in: 0...100)
-                Text("Auto delegates when the lead is over pace or reaches its reserve.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                PCodeSectionFootnote("Auto delegates when the lead provider is over pace or reaches its reserve.")
             }
-            Section("Worker models") {
-                Text("Manual uses the first model. Auto picks the model with the most quota to spare; list order only breaks ties and ranks models without usage data.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Menu("Set worker pair") {
-                    Button("Neon 4 and Opus 5.5 (Default)") {
-                        routing.models = PCodeImplementationRouting.preferredWorkers
-                    }
-                    Button("Hydrogen and Sonnet 5") {
-                        routing.models = PCodeImplementationRouting.alternateWorkers
-                    }
-                }
-                .help("Replace the worker list with this pair")
-                ForEach(routing.models, id: \.self) { item in
-                    if let index = routing.models.firstIndex(of: item) {
-                        HStack {
-                            Text(item).lineLimit(1).truncationMode(.middle).help(item)
-                            Spacer()
-                            Button { routing.models.swapAt(index, index - 1) } label: {
-                                Image(systemName: "arrow.up")
-                            }.disabled(index == 0).help("Move up")
-                            Button { routing.models.swapAt(index, index + 1) } label: {
-                                Image(systemName: "arrow.down")
-                            }.disabled(index + 1 == routing.models.count).help("Move down")
-                            Button { routing.models.remove(at: index) } label: {
-                                Image(systemName: "minus.circle")
-                            }.help("Remove worker")
-                        }.buttonStyle(.borderless)
-                    }
-                }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    TextField("provider:model", text: $candidate).labelsHidden().onSubmit { addModel() }
+                    Text("Worker pool")
+                        .font(.callout.weight(.medium))
+                    Spacer()
+                    Menu("Set worker pair") {
+                        Button("Neon 4 and Opus 5.5 (Default)") {
+                            routing.models = PCodeImplementationRouting.preferredWorkers
+                        }
+                        Button("Hydrogen and Sonnet 5") {
+                            routing.models = PCodeImplementationRouting.alternateWorkers
+                        }
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help("Replace the worker pool with this pair")
+                }
+
+                PCodeSectionFootnote(
+                    "Manual uses the first model. Auto picks the model with the most quota to spare; list order only breaks ties and ranks models without usage data."
+                )
+
+                if !routing.models.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Array(routing.models.enumerated()), id: \.element) { index, item in
+                            if index > 0 { Divider() }
+                            HStack(spacing: 6) {
+                                Text(item)
+                                    .font(.callout.monospaced())
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .help(item)
+                                Spacer(minLength: 4)
+                                Button { routing.models.swapAt(index, index - 1) } label: {
+                                    Image(systemName: "arrow.up")
+                                }
+                                .disabled(index == 0)
+                                .help("Move up")
+
+                                Button { routing.models.swapAt(index, index + 1) } label: {
+                                    Image(systemName: "arrow.down")
+                                }
+                                .disabled(index + 1 == routing.models.count)
+                                .help("Move down")
+
+                                Button { routing.models.remove(at: index) } label: {
+                                    Image(systemName: "minus.circle")
+                                }
+                                .help("Remove worker")
+                            }
+                            .buttonStyle(.borderless)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                        }
+                    }
+                    .background(PCodeSettingsListBackground())
+                }
+
+                HStack(spacing: 6) {
+                    TextField("provider:model", text: $candidate)
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .onSubmit { addModel() }
                     if !choices.isEmpty {
                         Menu("Choose") {
                             ForEach(choices, id: \.self) { choice in
                                 Button(choice) { candidate = choice; addModel() }
                                     .disabled(routing.models.contains(choice))
                             }
-                        }.fixedSize()
+                        }
+                        .controlSize(.small)
+                        .fixedSize()
                     }
-                    Button("Add") { addModel() }.disabled(!canAdd)
+                    Button("Add") { addModel() }
+                        .controlSize(.small)
+                        .disabled(!canAdd)
                 }
+            }
+        }
+    }
+
+    private func addModel() {
+        guard canAdd else { return }
+        routing.models.append(model)
+        candidate = ""
+    }
+}
+
+/// Standalone sheet wrapper for Subscription Quota Routing, presented from the Usage popover.
+struct PCodeImplementationRoutingSettings: View {
+    @ObservedObject private var routing = PCodeImplementationRouting.shared
+    @State private var choices: [String] = []
+
+    var body: some View {
+        Form {
+            Section("Subscription quota routing") {
+                PCodeSectionFootnote(
+                    "Optional cross-provider routing across your signed-in subscriptions. Off by default; turning it on routes across providers in the pool below."
+                )
+                PCodeSubscriptionRoutingControls(choices: choices)
             }
         }
         .formStyle(.grouped)
@@ -164,11 +243,652 @@ struct PCodeImplementationRoutingSettings: View {
                 .filter(PCodeImplementationRouting.validModel)
         }
     }
+}
 
-    private func addModel() {
-        guard canAdd else { return }
-        routing.models.append(model)
-        candidate = ""
+/// Settings → Agents: global sub-agent defaults (`<config_dir>/agents.json`),
+/// with optional Subscription Quota Routing and legacy Model Teams under Advanced.
+struct PCodeAgentsSettingsPane: View {
+    nonisolated static let tab = PCodeAgentSettings.settingsTab
+
+    @ObservedObject private var store = PCodeAgentSettingsStore.shared
+    @ObservedObject private var routing = PCodeImplementationRouting.shared
+    @ObservedObject private var profileStore = PCodeProfileStore.shared
+
+    @State private var selectedModelKind: PCodeAgentWorkerModel.Kind = .same
+    @State private var fixedModelDraft = ""
+    @State private var tokenBudgetDraft = ""
+    @State private var tokenBudgetError: String?
+    @State private var allowedCandidate = ""
+    @State private var modelChoices: [String] = []
+    @State private var showSubscriptionRouting = false
+    @State private var showLegacyTeams = false
+    @State private var selectedTeamProfileID: UUID = PCodeProfile.defaultID
+
+    private enum Field { case fixedModel, tokenBudget, allowedModel }
+    @FocusState private var focusedField: Field?
+
+    private static let tokenBudgetPresets: [(label: String, tokens: Int)] = [
+        ("Unlimited", 0),
+        ("100k tokens", 100_000),
+        ("250k tokens", 250_000),
+        ("500k tokens", 500_000),
+        ("1M tokens", 1_000_000),
+        ("2M tokens", 2_000_000),
+    ]
+
+    private var knownProviders: Set<String> {
+        var providers = PCodeProfileStore.knownProviderNames
+        for catalog in profileStore.fallbackCatalogByProfile.values {
+            providers.formUnion(catalog.providers.keys)
+        }
+        return providers
+    }
+
+    private var routingEligibleChoices: [String] {
+        modelChoices.filter(PCodeImplementationRouting.validModel)
+    }
+
+    private var trimmedFixedDraft: String {
+        fixedModelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isFixedDraftValid: Bool {
+        PCodeAgentSettings.isValidWorkerModelSpec(trimmedFixedDraft, knownProviders: knownProviders)
+    }
+
+    private var fixedDraftNotice: (text: String, isError: Bool)? {
+        guard !trimmedFixedDraft.isEmpty else { return nil }
+        if trimmedFixedDraft.hasPrefix("team:") {
+            return ("Model teams can't be used here. Pick a provider:model or chain:NAME.", true)
+        }
+        if !isFixedDraftValid {
+            return (
+                "Use provider:model (for example claude:claude-sonnet-5 or antigravity:gemini-4-neon) or chain:NAME without spaces.",
+                true
+            )
+        }
+        return nil
+    }
+
+    private var trimmedAllowedCandidate: String {
+        allowedCandidate.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canAddAllowedModel: Bool {
+        PCodeAgentSettings.isValidWorkerModelSpec(trimmedAllowedCandidate, knownProviders: knownProviders)
+            && !store.settings.allowedModels.contains(trimmedAllowedCandidate)
+    }
+
+    private var allowedCandidateNotice: (text: String, isError: Bool)? {
+        guard !trimmedAllowedCandidate.isEmpty else { return nil }
+        if store.settings.allowedModels.contains(trimmedAllowedCandidate) {
+            return ("Already in the allowed models list.", false)
+        }
+        if trimmedAllowedCandidate.hasPrefix("team:") {
+            return ("Model teams can't be added here. Use an exact provider:model or chain:NAME spec.", true)
+        }
+        if trimmedAllowedCandidate.contains(":"),
+           !PCodeAgentSettings.isValidWorkerModelSpec(trimmedAllowedCandidate, knownProviders: knownProviders)
+        {
+            return (
+                "Use an exact provider:model (for example claude:claude-sonnet-5) or chain:NAME without spaces.",
+                true
+            )
+        }
+        return nil
+    }
+
+    private var selectedTeamProfile: PCodeProfile {
+        profileStore.profile(id: selectedTeamProfileID)
+            ?? profileStore.profiles.first
+            ?? .defaultProfile
+    }
+
+    private var legacyTeamCount: Int {
+        profileStore.fallbackCatalogByProfile[selectedTeamProfile.id]?.teams.count ?? 0
+    }
+
+    private var usageBinding: Binding<PCodeAgentUsageMode> {
+        Binding(
+            get: { store.settings.usage },
+            set: { store.setUsage($0) }
+        )
+    }
+
+    private var workerModelKindBinding: Binding<PCodeAgentWorkerModel.Kind> {
+        Binding(
+            get: { selectedModelKind },
+            set: { next in
+                selectedModelKind = next
+                switch next {
+                case .same:
+                    store.setModel(.same)
+                case .auto:
+                    // Never turns on Subscription Quota Routing implicitly;
+                    // falls back to the session's model when routing is off.
+                    store.setModel(.auto)
+                case .fixed:
+                    // Wait for an explicit model choice before saving so switching
+                    // to Fixed never opts into another provider accidentally.
+                    if case .fixed(let existing) = store.settings.model {
+                        fixedModelDraft = existing
+                    } else if isFixedDraftValid {
+                        store.setModel(.fixed(trimmedFixedDraft), knownProviders: knownProviders)
+                    }
+                }
+            }
+        )
+    }
+
+    private var maxConcurrentBinding: Binding<Int> {
+        Binding(
+            get: { store.settings.maxConcurrent },
+            set: { store.setMaxConcurrent($0) }
+        )
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                if let error = store.errorMessage {
+                    Section {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(error)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Button("Reload") {
+                                    store.reload()
+                                    syncDraftsFromStore(forceModelKind: true)
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
+
+                subAgentsSection
+                limitsSection
+                allowedModelsSection
+                advancedSection
+            }
+            .formStyle(.grouped)
+            .frame(height: 540)
+
+            Divider()
+
+            HStack {
+                Button("Reset Defaults") {
+                    store.resetDefaults()
+                    syncDraftsFromStore(forceModelKind: true)
+                }
+                .disabled(!store.settings.hasAnyExplicitSetting)
+
+                Spacer()
+
+                Text("Saved to agents.json · Override per session with /agents")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 560)
+        .onAppear {
+            store.reload()
+            profileStore.reload()
+            selectedTeamProfileID = profileStore.profile(id: selectedTeamProfileID)?.id ?? PCodeProfile.defaultID
+            loadModelChoices()
+            syncDraftsFromStore(forceModelKind: true)
+        }
+        .onChange(of: store.settings) { old, next in
+            let modelChanged = old.model != next.model || old.hasExplicitModel != next.hasExplicitModel
+            syncDraftsFromStore(forceModelKind: modelChanged)
+        }
+        .onChange(of: routing.mode) { _, _ in
+            if !store.settings.hasExplicitModel {
+                selectedModelKind = routing.mode == "off" ? .same : .auto
+            }
+        }
+        .onChange(of: focusedField) { old, _ in
+            if old == .fixedModel { commitFixedModelDraft() }
+            if old == .tokenBudget { commitTokenBudgetDraft() }
+        }
+        .onChange(of: showLegacyTeams) { _, expanded in
+            if expanded {
+                ensureTeamCatalogLoaded(for: selectedTeamProfile.id)
+            }
+        }
+        .onChange(of: selectedTeamProfileID) { _, newID in
+            if showLegacyTeams {
+                ensureTeamCatalogLoaded(for: newID)
+            }
+        }
+        .onDisappear {
+            commitFixedModelDraft()
+            commitTokenBudgetDraft()
+        }
+    }
+
+    // MARK: - Sections
+
+    private var subAgentsSection: some View {
+        Section("Sub-Agents") {
+            VStack(alignment: .leading, spacing: 6) {
+                Picker("Usage", selection: usageBinding) {
+                    ForEach(PCodeAgentUsageMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                PCodeSectionFootnote(store.settings.usage.summary)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Picker("Worker model", selection: workerModelKindBinding) {
+                    ForEach(PCodeAgentWorkerModel.Kind.allCases) { kind in
+                        Text(kind.label).tag(kind)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                switch selectedModelKind {
+                case .same:
+                    PCodeSectionFootnote(
+                        "Sub-agent workers run on the same model and provider as the active session."
+                    )
+                case .auto:
+                    if routing.mode == "off" {
+                        VStack(alignment: .leading, spacing: 6) {
+                            PCodeSectionFootnote(
+                                "Uses Subscription Quota Routing when enabled, and falls back to the session's model otherwise. Cross-provider routing is currently off."
+                            )
+                            Button("Configure Subscription Quota Routing…") {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    showSubscriptionRouting = true
+                                }
+                            }
+                            .buttonStyle(.link)
+                            .controlSize(.small)
+                        }
+                    } else {
+                        PCodeSectionFootnote(
+                            "Following Subscription Quota Routing (\(routing.summary)). Falls back to the session's model when no route applies."
+                        )
+                    }
+                case .fixed:
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            TextField("provider:model or chain:NAME", text: $fixedModelDraft)
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .controlSize(.small)
+                                .focused($focusedField, equals: .fixedModel)
+                                .onSubmit { commitFixedModelDraft() }
+
+                            if !modelChoices.isEmpty {
+                                Menu("Choose") {
+                                    ForEach(modelChoices, id: \.self) { choice in
+                                        Button(choice) {
+                                            fixedModelDraft = choice
+                                            store.setModel(.fixed(choice), knownProviders: knownProviders)
+                                        }
+                                    }
+                                }
+                                .controlSize(.small)
+                                .fixedSize()
+                            }
+
+                            Button("Apply") { commitFixedModelDraft() }
+                                .controlSize(.small)
+                                .disabled(!isFixedDraftValid || store.settings.model.fixedSpec == trimmedFixedDraft)
+                        }
+
+                        if let notice = fixedDraftNotice {
+                            PCodeSectionFootnote(notice.text, color: notice.isError ? .red : .secondary)
+                        } else if store.settings.fixedModelOutsideAllowedList {
+                            PCodeSectionFootnote(
+                                "This model isn't in Allowed Worker Models below and will be blocked until allowed.",
+                                color: .orange
+                            )
+                        } else if store.settings.model.fixedSpec == nil {
+                            PCodeSectionFootnote(
+                                "Pick or enter a model to save. Workers stay on the session's model until a fixed model is applied."
+                            )
+                        } else {
+                            PCodeSectionFootnote(
+                                "Sub-agent workers always use \(store.settings.model.displayLabel) unless overridden per session."
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var limitsSection: some View {
+        Section("Limits") {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Max concurrent workers")
+                    Spacer()
+                    Text(store.settings.maxConcurrent == 0 ? "Unlimited" : "\(store.settings.maxConcurrent)")
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Stepper(
+                        "",
+                        value: maxConcurrentBinding,
+                        in: 0...max(16, store.settings.maxConcurrent)
+                    )
+                    .labelsHidden()
+                }
+                PCodeSectionFootnote(
+                    "Maximum sub-agents running at once in a session. Set to 0 for unlimited (default: \(PCodeAgentSettings.defaultMaxConcurrent))."
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text("Token budget")
+                    Spacer()
+                    TextField("Unlimited", text: $tokenBudgetDraft)
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 110)
+                        .focused($focusedField, equals: .tokenBudget)
+                        .onSubmit { commitTokenBudgetDraft() }
+
+                    Menu {
+                        ForEach(Self.tokenBudgetPresets, id: \.tokens) { preset in
+                            Button(preset.label) {
+                                tokenBudgetError = nil
+                                tokenBudgetDraft = PCodeAgentSettings.formatTokenBudget(preset.tokens)
+                                store.setTokenBudget(preset.tokens)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .frame(width: 20, height: 20)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Choose a preset token budget")
+                }
+
+                if let tokenBudgetError {
+                    PCodeSectionFootnote(tokenBudgetError, color: .red)
+                } else {
+                    PCodeSectionFootnote(
+                        store.settings.tokenBudget > 0
+                            ? "Caps sub-agent usage at \(PCodeAgentSettings.displayTokenBudget(store.settings.tokenBudget)) tokens (enter 0 or Unlimited to remove)."
+                            : "Optional sub-agent token cap. Enter a count like 250k or 1.5M, or leave Unlimited (0)."
+                    )
+                }
+            }
+        }
+    }
+
+    private var allowedModelsSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text("Allowed worker models")
+                        .font(.callout.weight(.medium))
+                    Text(
+                        store.settings.isModelRestricted
+                            ? "\(store.settings.allowedModels.count) allowed"
+                            : "Unrestricted"
+                    )
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(store.settings.isModelRestricted ? Color.accentColor : .secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(
+                                store.settings.isModelRestricted
+                                    ? Color.accentColor.opacity(0.12)
+                                    : Color.primary.opacity(0.06)
+                            )
+                    )
+                    Spacer()
+                    if store.settings.isModelRestricted {
+                        Button("Clear All") {
+                            store.clearAllowedModels()
+                        }
+                        .buttonStyle(.link)
+                        .controlSize(.small)
+                    }
+                }
+
+                PCodeSectionFootnote(
+                    "Optional hard restriction. When empty, sub-agents may use any available model. When set, workers are strictly limited to these exact specs."
+                )
+
+                if !store.settings.allowedModels.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Array(store.settings.allowedModels.enumerated()), id: \.element) { index, spec in
+                            if index > 0 { Divider() }
+                            HStack(spacing: 8) {
+                                Text(spec)
+                                    .font(.callout.monospaced())
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .help(spec)
+                                Spacer(minLength: 4)
+                                Button {
+                                    store.removeAllowedModel(spec)
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Remove allowed model")
+                                .accessibilityLabel("Remove \(spec)")
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                        }
+                    }
+                    .background(PCodeSettingsListBackground())
+                }
+
+                HStack(spacing: 6) {
+                    TextField("provider:model or chain:NAME", text: $allowedCandidate)
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .focused($focusedField, equals: .allowedModel)
+                        .onSubmit { addAllowedModel() }
+
+                    if !modelChoices.isEmpty {
+                        Menu("Choose") {
+                            ForEach(modelChoices, id: \.self) { choice in
+                                Button(choice) {
+                                    allowedCandidate = choice
+                                    addAllowedModel()
+                                }
+                                .disabled(store.settings.allowedModels.contains(choice))
+                            }
+                        }
+                        .controlSize(.small)
+                        .fixedSize()
+                    }
+
+                    Button("Add") { addAllowedModel() }
+                        .controlSize(.small)
+                        .disabled(!canAddAllowedModel)
+                }
+
+                if let notice = allowedCandidateNotice {
+                    PCodeSectionFootnote(notice.text, color: notice.isError ? .red : .secondary)
+                }
+            }
+        }
+    }
+
+    private var advancedSection: some View {
+        Section("Advanced") {
+            DisclosureGroup(isExpanded: $showSubscriptionRouting) {
+                VStack(alignment: .leading, spacing: 10) {
+                    PCodeSectionFootnote(
+                        "Optional cross-provider routing across your signed-in subscriptions. Off by default — workers only cross providers when you explicitly enable routing here."
+                    )
+
+                    if routing.mode != "off" && store.settings.blocksQuotaRouting {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            PCodeSectionFootnote(
+                                "Worker model is currently pinned to \(store.settings.model.displayLabel) above. Switch it to Automatic to let sub-agents use quota routing.",
+                                color: .orange
+                            )
+                            Button("Use Automatic") {
+                                selectedModelKind = .auto
+                                store.setModel(.auto)
+                            }
+                            .buttonStyle(.link)
+                            .controlSize(.small)
+                            .fixedSize()
+                        }
+                    }
+
+                    PCodeSubscriptionRoutingControls(choices: routingEligibleChoices)
+                }
+                .padding(.top, 8)
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Subscription Quota Routing")
+                    Spacer()
+                    Text(routing.mode == "off" ? "Off" : routing.mode.capitalized)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(routing.mode == "off" ? Color.secondary : Color.accentColor)
+                }
+            }
+
+            DisclosureGroup(isExpanded: $showLegacyTeams) {
+                VStack(alignment: .leading, spacing: 10) {
+                    PCodeSectionFootnote(
+                        "Legacy Model Teams (team:NAME) are kept for compatibility with existing setups. Sub-agent settings above replace them for new workflows."
+                    )
+
+                    if profileStore.profiles.count > 1 {
+                        Picker("Profile", selection: $selectedTeamProfileID) {
+                            ForEach(profileStore.profiles) { profile in
+                                Text(profile.name).tag(profile.id)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .controlSize(.small)
+                        .fixedSize()
+                    }
+
+                    PCodeProfileTeamsSection(
+                        store: profileStore,
+                        profile: selectedTeamProfile,
+                        compactHeader: true
+                    )
+                }
+                .padding(.top, 8)
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Legacy Model Teams")
+                    Spacer()
+                    Text(legacyTeamCount > 0 ? "Compatibility · \(legacyTeamCount)" : "Compatibility")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    // MARK: - Actions & Sync
+
+    private func syncDraftsFromStore(forceModelKind: Bool = false) {
+        if forceModelKind {
+            if store.settings.hasExplicitModel {
+                selectedModelKind = store.settings.model.kind
+                fixedModelDraft = store.settings.model.fixedSpec ?? ""
+            } else {
+                selectedModelKind = routing.mode == "off" ? .same : .auto
+                fixedModelDraft = ""
+            }
+        } else if case .fixed(let spec) = store.settings.model {
+            fixedModelDraft = spec
+        }
+        tokenBudgetDraft = PCodeAgentSettings.formatTokenBudget(store.settings.tokenBudget)
+        tokenBudgetError = nil
+    }
+
+    private func loadModelChoices() {
+        var seen = Set<String>()
+        var collected: [String] = []
+        let homeModels = PCodeCatalogStore().catalog(workspace: NSHomeDirectory()).snapshot.models
+        for spec in homeModels {
+            guard PCodeAgentSettings.isValidWorkerModelSpec(spec, knownProviders: knownProviders),
+                  seen.insert(spec).inserted
+            else { continue }
+            collected.append(spec)
+        }
+        for catalog in profileStore.fallbackCatalogByProfile.values {
+            for chain in catalog.chains {
+                if PCodeAgentSettings.isValidWorkerModelSpec(chain.spec, knownProviders: knownProviders),
+                   seen.insert(chain.spec).inserted
+                {
+                    collected.append(chain.spec)
+                }
+            }
+            for spec in catalog.models {
+                if PCodeAgentSettings.isValidWorkerModelSpec(spec, knownProviders: knownProviders),
+                   seen.insert(spec).inserted
+                {
+                    collected.append(spec)
+                }
+            }
+        }
+        modelChoices = collected
+    }
+
+    private func commitFixedModelDraft() {
+        guard selectedModelKind == .fixed else { return }
+        let trimmed = trimmedFixedDraft
+        guard !trimmed.isEmpty, isFixedDraftValid else { return }
+        fixedModelDraft = trimmed
+        if store.settings.model.fixedSpec != trimmed {
+            store.setModel(.fixed(trimmed), knownProviders: knownProviders)
+        }
+    }
+
+    private func commitTokenBudgetDraft() {
+        guard let parsed = PCodeAgentSettings.parseTokenBudget(tokenBudgetDraft) else {
+            tokenBudgetError = "Enter a whole number like 250k, 1.5M, or 0 for unlimited."
+            return
+        }
+        tokenBudgetError = nil
+        tokenBudgetDraft = PCodeAgentSettings.formatTokenBudget(parsed)
+        if parsed != store.settings.tokenBudget {
+            store.setTokenBudget(parsed)
+        }
+    }
+
+    private func addAllowedModel() {
+        guard canAddAllowedModel else { return }
+        if store.addAllowedModel(trimmedAllowedCandidate, knownProviders: knownProviders) {
+            allowedCandidate = ""
+        }
+    }
+
+    private func ensureTeamCatalogLoaded(for profileID: UUID) {
+        if profileStore.fallbackCatalogByProfile[profileID] == nil,
+           !profileStore.loadingFallbackCatalogProfiles.contains(profileID)
+        {
+            profileStore.refreshFallbackCatalog(for: profileID)
+        }
     }
 }
 
@@ -209,9 +929,9 @@ struct PCodeSettingsView: View {
             PCodeProfilesSettingsPane()
                 .tabItem { Label("Profiles", systemImage: "person.crop.circle") }
                 .tag("profiles")
-            PCodeImplementationRoutingSettings()
-                .tabItem { Label("Routing", systemImage: "arrow.triangle.branch") }
-                .tag("routing")
+            PCodeAgentsSettingsPane()
+                .tabItem { Label("Agents", systemImage: "person.2") }
+                .tag(PCodeAgentsSettingsPane.tab)
             PCodeBrowserSettingsPane(onManageProfiles: { selectedTab = "profiles" })
                 .tabItem { Label("Browser", systemImage: "globe") }
                 .tag("browser")
@@ -226,6 +946,14 @@ struct PCodeSettingsView: View {
                 .tag(PCodeAdvancedSettingsPane.tab)
         }
         .padding(.top, 8)
+        .onAppear {
+            let normalized = PCodeAgentSettings.normalizedSettingsTab(selectedTab)
+            if normalized != selectedTab { selectedTab = normalized }
+        }
+        .onChange(of: selectedTab) { _, next in
+            let normalized = PCodeAgentSettings.normalizedSettingsTab(next)
+            if normalized != next { selectedTab = normalized }
+        }
     }
 
     private var generalTab: some View {
@@ -1153,10 +1881,6 @@ private struct PCodeProfilesSettingsPane: View {
 
                 Divider()
 
-                PCodeProfileTeamsSection(store: store, profile: selectedProfile)
-
-                Divider()
-
                 PCodeProfileMCPSection(store: store, profile: selectedProfile)
 
                 Divider()
@@ -1792,6 +2516,7 @@ private struct PCodeAddFallbackSheet: View {
 private struct PCodeProfileTeamsSection: View {
     @ObservedObject var store: PCodeProfileStore
     let profile: PCodeProfile
+    var compactHeader: Bool = false
 
     /// `nil` = closed; `.some(nil)` = adding; `.some(team)` = editing that team.
     @State private var sheetTeam: PCodeModelTeamInfo??
@@ -1803,16 +2528,37 @@ private struct PCodeProfileTeamsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            PCodeSectionHeader(
-                title: "Model Teams",
-                isLoading: isLoading,
-                refreshHelp: "Refresh teams and available models",
-                refresh: { store.refreshFallbackCatalog(for: profile.id) }
-            )
+            if compactHeader {
+                HStack {
+                    PCodeSectionFootnote(
+                        "Pick a saved team in the model picker as team:NAME."
+                    )
+                    Spacer()
+                    if isLoading {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Button {
+                            store.refreshFallbackCatalog(for: profile.id)
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Refresh teams and available models")
+                    }
+                }
+            } else {
+                PCodeSectionHeader(
+                    title: "Model Teams",
+                    isLoading: isLoading,
+                    refreshHelp: "Refresh teams and available models",
+                    refresh: { store.refreshFallbackCatalog(for: profile.id) }
+                )
 
-            PCodeSectionFootnote(
-                "A lead model plans and checks the work while a second model carries it out. Pick a team in the model picker as team:NAME."
-            )
+                PCodeSectionFootnote(
+                    "A lead model plans and checks the work while a second model carries it out. Pick a team in the model picker as team:NAME."
+                )
+            }
 
             if !teams.isEmpty {
                 VStack(spacing: 0) {

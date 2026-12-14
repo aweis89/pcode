@@ -1,0 +1,710 @@
+import Combine
+import Darwin
+import Foundation
+
+/// How proactively sessions delegate work to sub-agents (`agents.json` -> `"usage"`).
+enum PCodeAgentUsageMode: String, CaseIterable, Identifiable, Sendable {
+    case off = "off"
+    case auto = "auto"
+    case prefer = "prefer"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .off: "Off"
+        case .auto: "Auto"
+        case .prefer: "Prefer"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .off:
+            "Sub-agents stay off by default. Sessions can still override this with /agents."
+        case .auto:
+            "Use sub-agents when a task benefits from parallel or focused work."
+        case .prefer:
+            "Proactively delegate implementation, research, and review to sub-agents."
+        }
+    }
+}
+
+/// Which model sub-agent workers run on (`agents.json` -> `"model"`).
+enum PCodeAgentWorkerModel: Equatable, Sendable {
+    case same
+    case auto
+    case fixed(String)
+
+    enum Kind: String, CaseIterable, Identifiable, Sendable {
+        case same
+        case auto
+        case fixed
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .same: "Same as session"
+            case .auto: "Automatic"
+            case .fixed: "Fixed model"
+            }
+        }
+    }
+
+    var kind: Kind {
+        switch self {
+        case .same: .same
+        case .auto: .auto
+        case .fixed: .fixed
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .same: "same"
+        case .auto: "auto"
+        case .fixed(let spec): spec
+        }
+    }
+
+    var fixedSpec: String? {
+        if case .fixed(let spec) = self { return spec }
+        return nil
+    }
+
+    var displayLabel: String {
+        switch self {
+        case .same: "Same as session"
+        case .auto: "Automatic"
+        case .fixed(let spec): spec
+        }
+    }
+
+    /// Decode a persisted `"model"` value from `agents.json`.
+    /// Accepts `"same"`, `"auto"`, or any non-empty `provider:model` / `chain:NAME` spec
+    /// (never `team:*` and never whitespace).
+    init?(rawValue: String) {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed == rawValue else { return nil }
+        switch trimmed {
+        case "same":
+            self = .same
+        case "auto":
+            self = .auto
+        default:
+            guard PCodeAgentSettings.isStoredWorkerModelSpec(trimmed) else { return nil }
+            self = .fixed(trimmed)
+        }
+    }
+}
+
+enum PCodeAgentSettingsError: LocalizedError, Equatable {
+    case invalidFile(String)
+    case invalidValue(String)
+    case lockFailed(Int32)
+    case writeFailed(Int32)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidFile(let detail):
+            "Could not parse agents.json: \(detail)"
+        case .invalidValue(let key):
+            "Invalid JSON value for agent setting '\(key)'."
+        case .lockFailed(let code):
+            "Could not lock agents.json: \(String(cString: strerror(code)))"
+        case .writeFailed(let code):
+            "Could not save agents.json: \(String(cString: strerror(code)))"
+        }
+    }
+}
+
+/// Global (`<config_dir>/agents.json`) and per-session (`<session_dir>/agents.json`)
+/// sub-agent policy settings shared across Settings and Session UI.
+///
+/// Missing keys inherit from the next broader scope (session -> global -> built-in defaults).
+/// Writes preserve unknown keys and never overwrite malformed files.
+struct PCodeAgentSettings: Equatable, Sendable {
+    enum Key {
+        static let usage = "usage"
+        static let model = "model"
+        static let maxConcurrent = "max_concurrent"
+        static let tokenBudget = "token_budget"
+        static let allowedModels = "allowed_models"
+
+        static let all = [usage, model, maxConcurrent, tokenBudget, allowedModels]
+    }
+
+    static let filename = "agents.json"
+    static let settingsTab = "agents"
+    /// Posted with the written `agents.json` `URL` as `object` whenever `set`/`update` saves.
+    static let didChange = Notification.Name("PCodeAgentSettingsDidChange")
+
+    static let defaultUsage: PCodeAgentUsageMode = .auto
+    static let defaultModel: PCodeAgentWorkerModel = .same
+    static let defaultMaxConcurrent = 3
+    static let defaultTokenBudget = 0
+    static let defaultAllowedModels: [String] = []
+
+    var usage: PCodeAgentUsageMode
+    var model: PCodeAgentWorkerModel
+    /// Maximum concurrent workers per session (`0` = unlimited).
+    var maxConcurrent: Int
+    /// Optional sub-agent token cap (`0` = unlimited).
+    var tokenBudget: Int
+    /// Optional hard restriction on exact worker model specs; empty means unrestricted.
+    var allowedModels: [String]
+
+    var hasExplicitUsage: Bool
+    var hasExplicitModel: Bool
+    var hasExplicitMaxConcurrent: Bool
+    var hasExplicitTokenBudget: Bool
+    var hasExplicitAllowedModels: Bool
+
+    init(
+        usage: PCodeAgentUsageMode = Self.defaultUsage,
+        model: PCodeAgentWorkerModel = Self.defaultModel,
+        maxConcurrent: Int = Self.defaultMaxConcurrent,
+        tokenBudget: Int = Self.defaultTokenBudget,
+        allowedModels: [String] = Self.defaultAllowedModels,
+        hasExplicitUsage: Bool = false,
+        hasExplicitModel: Bool = false,
+        hasExplicitMaxConcurrent: Bool = false,
+        hasExplicitTokenBudget: Bool = false,
+        hasExplicitAllowedModels: Bool = false
+    ) {
+        self.usage = usage
+        self.model = model
+        self.maxConcurrent = max(0, maxConcurrent)
+        self.tokenBudget = max(0, tokenBudget)
+        self.allowedModels = allowedModels
+        self.hasExplicitUsage = hasExplicitUsage
+        self.hasExplicitModel = hasExplicitModel
+        self.hasExplicitMaxConcurrent = hasExplicitMaxConcurrent
+        self.hasExplicitTokenBudget = hasExplicitTokenBudget
+        self.hasExplicitAllowedModels = hasExplicitAllowedModels
+    }
+
+    init(raw: [String: Any]) {
+        if let rawUsage = raw[Key.usage] as? String,
+           let parsedUsage = PCodeAgentUsageMode(rawValue: rawUsage)
+        {
+            self.usage = parsedUsage
+            self.hasExplicitUsage = true
+        } else {
+            self.usage = Self.defaultUsage
+            self.hasExplicitUsage = false
+        }
+
+        if let rawModel = raw[Key.model] as? String,
+           let parsedModel = PCodeAgentWorkerModel(rawValue: rawModel)
+        {
+            self.model = parsedModel
+            self.hasExplicitModel = true
+        } else {
+            self.model = Self.defaultModel
+            self.hasExplicitModel = false
+        }
+
+        if let parsedConcurrent = Self.parseNonNegativeInt(raw[Key.maxConcurrent]) {
+            self.maxConcurrent = parsedConcurrent
+            self.hasExplicitMaxConcurrent = true
+        } else {
+            self.maxConcurrent = Self.defaultMaxConcurrent
+            self.hasExplicitMaxConcurrent = false
+        }
+
+        if let parsedBudget = Self.parseNonNegativeInt(raw[Key.tokenBudget]) {
+            self.tokenBudget = parsedBudget
+            self.hasExplicitTokenBudget = true
+        } else {
+            self.tokenBudget = Self.defaultTokenBudget
+            self.hasExplicitTokenBudget = false
+        }
+
+        if let rawAllowed = raw[Key.allowedModels] as? [Any] {
+            var seen = Set<String>()
+            var cleaned: [String] = []
+            for entry in rawAllowed {
+                guard let spec = entry as? String,
+                      Self.isStoredWorkerModelSpec(spec),
+                      seen.insert(spec).inserted
+                else { continue }
+                cleaned.append(spec)
+            }
+            self.allowedModels = cleaned
+            self.hasExplicitAllowedModels = true
+        } else {
+            self.allowedModels = Self.defaultAllowedModels
+            self.hasExplicitAllowedModels = false
+        }
+    }
+
+    var isModelRestricted: Bool { !allowedModels.isEmpty }
+
+    var hasAnyExplicitSetting: Bool {
+        hasExplicitUsage
+            || hasExplicitModel
+            || hasExplicitMaxConcurrent
+            || hasExplicitTokenBudget
+            || hasExplicitAllowedModels
+    }
+
+    /// True when global `agents.json` explicitly pins workers to `same` or a fixed spec,
+    /// overriding Subscription Quota Routing (`implementation-routing.json`).
+    var blocksQuotaRouting: Bool {
+        hasExplicitModel && model != .auto
+    }
+
+    /// True when a fixed worker model is configured and excluded by `allowedModels`.
+    var fixedModelOutsideAllowedList: Bool {
+        guard case .fixed(let spec) = model, !allowedModels.isEmpty else { return false }
+        return !allowedModels.contains(spec)
+    }
+
+    // MARK: - File Path & Shared Raw API
+
+    /// Location of `agents.json`: `<directory>/agents.json`, or `<config_dir>/agents.json` when `nil`.
+    static func url(directory: URL? = nil) -> URL {
+        url(directory: directory, environment: ProcessInfo.processInfo.environment)
+    }
+
+    static func url(directory: URL? = nil, environment: [String: String]) -> URL {
+        let base = directory ?? PCodeProfileStore.defaultConfigDirURL(env: environment)
+        return base.appendingPathComponent(filename)
+    }
+
+    /// Read raw `agents.json` settings (`directory == nil` reads global config).
+    /// Returns an empty dictionary if the file does not exist or cannot be parsed.
+    static func read(directory: URL? = nil) -> [String: Any] {
+        read(directory: directory, environment: ProcessInfo.processInfo.environment)
+    }
+
+    static func read(directory: URL? = nil, environment: [String: String]) -> [String: Any] {
+        (try? readStrict(directory: directory, environment: environment)) ?? [:]
+    }
+
+    /// Read raw `agents.json` settings, throwing if an existing file is unreadable or malformed.
+    /// Returns `[:]` when the file does not exist.
+    static func readStrict(directory: URL? = nil) throws -> [String: Any] {
+        try readStrict(directory: directory, environment: ProcessInfo.processInfo.environment)
+    }
+
+    static func readStrict(directory: URL? = nil, environment: [String: String]) throws -> [String: Any] {
+        let target = url(directory: directory, environment: environment)
+        let data: Data
+        do {
+            data = try Data(contentsOf: target)
+        } catch CocoaError.fileReadNoSuchFile {
+            return [:]
+        } catch {
+            let nsError = error as NSError
+            if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT) {
+                return [:]
+            }
+            throw error
+        }
+        return try parseObject(data)
+    }
+
+    /// Set or clear (`value == nil`) one key in `agents.json` (`directory == nil` updates global config).
+    /// Unknown keys are preserved; malformed existing files throw rather than being overwritten.
+    static func set(_ key: String, value: Any?, directory: URL? = nil) throws {
+        try set(key, value: value, directory: directory, environment: ProcessInfo.processInfo.environment)
+    }
+
+    static func set(
+        _ key: String,
+        value: Any?,
+        directory: URL? = nil,
+        environment: [String: String]
+    ) throws {
+        if let value, !JSONSerialization.isValidJSONObject([key: value]) {
+            throw PCodeAgentSettingsError.invalidValue(key)
+        }
+        let target = url(directory: directory, environment: environment)
+        if value == nil && !FileManager.default.fileExists(atPath: target.path) {
+            return
+        }
+        try update(directory: directory, environment: environment) { raw in
+            if let value {
+                raw[key] = value
+            } else {
+                raw.removeValue(forKey: key)
+            }
+        }
+    }
+
+    /// Atomically mutate `agents.json` under an exclusive file lock while preserving untouched keys.
+    static func update(
+        directory: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        _ mutate: (inout [String: Any]) throws -> Void
+    ) throws {
+        let target = url(directory: directory, environment: environment)
+        let dir = target.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let lockPath = target.path + ".lock"
+        let lockFD = open(lockPath, O_CREAT | O_RDWR, 0o600)
+        guard lockFD >= 0 else {
+            throw PCodeAgentSettingsError.lockFailed(errno)
+        }
+        defer { close(lockFD) }
+        guard flock(lockFD, LOCK_EX) == 0 else {
+            throw PCodeAgentSettingsError.lockFailed(errno)
+        }
+        defer { flock(lockFD, LOCK_UN) }
+
+        let existed = FileManager.default.fileExists(atPath: target.path)
+        var raw: [String: Any] = [:]
+        if existed {
+            let existing = try Data(contentsOf: target)
+            raw = try parseObject(existing)
+        }
+
+        try mutate(&raw)
+
+        if !existed && raw.isEmpty {
+            return
+        }
+
+        guard JSONSerialization.isValidJSONObject(raw) else {
+            throw PCodeAgentSettingsError.invalidValue("agents.json")
+        }
+        var payload = try JSONSerialization.data(
+            withJSONObject: raw,
+            options: [.prettyPrinted, .sortedKeys]
+        )
+        payload.append(0x0A)
+
+        let tempURL = dir.appendingPathComponent(".\(filename).\(UUID().uuidString).tmp")
+        let tempFD = open(tempURL.path, O_CREAT | O_WRONLY | O_TRUNC, 0o600)
+        guard tempFD >= 0 else {
+            throw PCodeAgentSettingsError.writeFailed(errno)
+        }
+        var writeErrno: Int32 = 0
+        let written: Bool = payload.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return true }
+            var remaining = bytes.count
+            var offset = 0
+            while remaining > 0 {
+                let count = Darwin.write(tempFD, base.advanced(by: offset), remaining)
+                if count <= 0 {
+                    writeErrno = errno
+                    return false
+                }
+                offset += count
+                remaining -= count
+            }
+            return true
+        }
+        close(tempFD)
+        guard written else {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw PCodeAgentSettingsError.writeFailed(writeErrno)
+        }
+        guard rename(tempURL.path, target.path) == 0 else {
+            let err = errno
+            try? FileManager.default.removeItem(at: tempURL)
+            throw PCodeAgentSettingsError.writeFailed(err)
+        }
+
+        NotificationCenter.default.post(name: didChange, object: target)
+    }
+
+    // MARK: - Typed Load & Inheritance
+
+    static func load(directory: URL? = nil) -> PCodeAgentSettings {
+        PCodeAgentSettings(raw: read(directory: directory))
+    }
+
+    static func load(directory: URL? = nil, environment: [String: String]) -> PCodeAgentSettings {
+        PCodeAgentSettings(raw: read(directory: directory, environment: environment))
+    }
+
+    /// Merge raw global and session dictionaries: missing keys in `session` inherit from `global`.
+    static func effectiveRaw(global: [String: Any], session: [String: Any]) -> [String: Any] {
+        var merged = global
+        for (key, value) in session where !(value is NSNull) {
+            merged[key] = value
+        }
+        return merged
+    }
+
+    /// Resolve the effective settings for a session directory overlaid on global settings.
+    static func loadEffective(sessionDirectory: URL?, globalDirectory: URL? = nil) -> PCodeAgentSettings {
+        loadEffective(
+            sessionDirectory: sessionDirectory,
+            globalDirectory: globalDirectory,
+            environment: ProcessInfo.processInfo.environment
+        )
+    }
+
+    static func loadEffective(
+        sessionDirectory: URL?,
+        globalDirectory: URL? = nil,
+        environment: [String: String]
+    ) -> PCodeAgentSettings {
+        let globalRaw = read(directory: globalDirectory, environment: environment)
+        guard let sessionDirectory else {
+            return PCodeAgentSettings(raw: globalRaw)
+        }
+        let sessionRaw = read(directory: sessionDirectory, environment: environment)
+        return PCodeAgentSettings(raw: effectiveRaw(global: globalRaw, session: sessionRaw))
+    }
+
+    // MARK: - Validation & Formatting
+
+    /// Strict validation for user-entered worker model specs (`provider:model`,
+    /// `provider@profile:model`, `provider@*:model`, or `chain:NAME`). Rejects `team:*`,
+    /// whitespace, and unknown providers.
+    static func isValidWorkerModelSpec(
+        _ raw: String,
+        knownProviders: Set<String>? = nil
+    ) -> Bool {
+        PCodeProfileStore.isValidFallbackSpec(raw, knownProviders: knownProviders)
+    }
+
+    /// Lenient validation when reading already-persisted specs from disk so future providers
+    /// are preserved, while still rejecting whitespace, `team:*`, and malformed specs.
+    static func isStoredWorkerModelSpec(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed == raw else { return false }
+        guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return false }
+        if trimmed.hasPrefix("team:") { return false }
+        if trimmed.hasPrefix("chain:") {
+            return PCodeProfileStore.isValidChainName(String(trimmed.dropFirst("chain:".count)))
+        }
+        guard let colon = trimmed.firstIndex(of: ":") else { return false }
+        let head = trimmed[..<colon]
+        let model = trimmed[trimmed.index(after: colon)...]
+        return !head.isEmpty && !model.isEmpty
+    }
+
+    /// Parse human-entered token budgets such as `"0"`, `"unlimited"`, `"250000"`, `"250k"`, or `"1.5m"`.
+    static func parseTokenBudget(_ text: String) -> Int? {
+        let cleaned = text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: ",", with: "")
+        if cleaned.isEmpty || cleaned == "0" || cleaned == "off" || cleaned == "none" || cleaned == "unlimited" {
+            return 0
+        }
+        let scale: Double
+        let numberPart: String
+        if cleaned.hasSuffix("k") {
+            scale = 1_000
+            numberPart = String(cleaned.dropLast())
+        } else if cleaned.hasSuffix("m") {
+            scale = 1_000_000
+            numberPart = String(cleaned.dropLast())
+        } else {
+            scale = 1
+            numberPart = cleaned
+        }
+        guard !numberPart.isEmpty, !numberPart.hasPrefix("-"), !numberPart.hasPrefix("+") else {
+            return nil
+        }
+        if scale == 1 {
+            guard numberPart.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let value = Int(numberPart), value >= 0
+            else { return nil }
+            return value
+        }
+        // Reject scientific notation or stray letters like "1e5k".
+        guard numberPart.allSatisfy({ ($0.isASCII && $0.isNumber) || $0 == "." }),
+              numberPart.filter({ $0 == "." }).count <= 1,
+              let parsed = Double(numberPart),
+              parsed.isFinite, parsed >= 0
+        else { return nil }
+        let scaled = (parsed * scale).rounded()
+        guard scaled.isFinite, scaled >= 0, scaled <= Double(Int.max) else { return nil }
+        return Int(scaled)
+    }
+
+    /// Compact editable form (`""` for unlimited, `"250k"`, `"1.5M"`, or exact integer)
+    /// that round-trips cleanly through `parseTokenBudget`.
+    static func formatTokenBudget(_ tokens: Int) -> String {
+        guard tokens > 0 else { return "" }
+        if tokens % 1_000_000 == 0 {
+            return "\(tokens / 1_000_000)M"
+        }
+        if tokens >= 1_000_000, tokens % 100_000 == 0 {
+            let whole = tokens / 1_000_000
+            let tenths = (tokens % 1_000_000) / 100_000
+            return "\(whole).\(tenths)M"
+        }
+        if tokens % 1_000 == 0 {
+            return "\(tokens / 1_000)k"
+        }
+        return "\(tokens)"
+    }
+
+    /// Human-readable display label for summaries and menus.
+    static func displayTokenBudget(_ tokens: Int) -> String {
+        guard tokens > 0 else { return "Unlimited" }
+        return formatTokenBudget(tokens)
+    }
+
+    /// Map legacy saved Settings tab tags (such as `"routing"`) to their current tab.
+    static func normalizedSettingsTab(_ tab: String) -> String {
+        tab == "routing" ? settingsTab : tab
+    }
+
+    // MARK: - Internal Helpers
+
+    private static func parseObject(_ data: Data) throws -> [String: Any] {
+        let obj: Any
+        do {
+            obj = try JSONSerialization.jsonObject(with: data)
+        } catch {
+            throw PCodeAgentSettingsError.invalidFile(error.localizedDescription)
+        }
+        guard let dict = obj as? [String: Any] else {
+            throw PCodeAgentSettingsError.invalidFile("expected a JSON object")
+        }
+        return dict
+    }
+
+    private static func parseNonNegativeInt(_ raw: Any?) -> Int? {
+        guard let number = raw as? NSNumber else { return nil }
+        if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+        let value = number.doubleValue
+        guard value.isFinite,
+              value >= 0,
+              value.rounded(.towardZero) == value,
+              value <= Double(Int.max)
+        else { return nil }
+        return Int(value)
+    }
+}
+
+/// Observable store for global sub-agent settings (`<config_dir>/agents.json`).
+/// Never writes on init or reload and never opts into cross-provider routing implicitly.
+@MainActor
+final class PCodeAgentSettingsStore: ObservableObject {
+    static let shared = PCodeAgentSettingsStore()
+
+    @Published private(set) var settings: PCodeAgentSettings
+    @Published private(set) var errorMessage: String?
+
+    let directory: URL?
+    private let environment: [String: String]?
+    private var observer: AnyCancellable?
+
+    init(directory: URL? = nil, environment: [String: String]? = nil) {
+        self.directory = directory
+        self.environment = environment
+        let env = environment ?? ProcessInfo.processInfo.environment
+        do {
+            let raw = try PCodeAgentSettings.readStrict(directory: directory, environment: env)
+            self.settings = PCodeAgentSettings(raw: raw)
+            self.errorMessage = nil
+        } catch {
+            self.settings = PCodeAgentSettings()
+            self.errorMessage = error.localizedDescription
+        }
+
+        let targetURL = PCodeAgentSettings.url(directory: directory, environment: env).standardizedFileURL
+        observer = NotificationCenter.default.publisher(for: PCodeAgentSettings.didChange)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] notification in
+                guard let self else { return }
+                if let changed = notification.object as? URL,
+                   changed.standardizedFileURL != targetURL
+                {
+                    return
+                }
+                self.reload()
+            }
+    }
+
+    private var activeEnvironment: [String: String] {
+        environment ?? ProcessInfo.processInfo.environment
+    }
+
+    func reload() {
+        do {
+            let raw = try PCodeAgentSettings.readStrict(directory: directory, environment: activeEnvironment)
+            let parsed = PCodeAgentSettings(raw: raw)
+            if settings != parsed { settings = parsed }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func setUsage(_ mode: PCodeAgentUsageMode) {
+        persist(key: PCodeAgentSettings.Key.usage, value: mode.rawValue)
+    }
+
+    func setModel(_ model: PCodeAgentWorkerModel, knownProviders: Set<String>? = nil) {
+        if case .fixed(let spec) = model {
+            guard PCodeAgentSettings.isValidWorkerModelSpec(spec, knownProviders: knownProviders) else {
+                return
+            }
+        }
+        persist(key: PCodeAgentSettings.Key.model, value: model.rawValue)
+    }
+
+    func clearModel() {
+        persist(key: PCodeAgentSettings.Key.model, value: nil)
+    }
+
+    func setMaxConcurrent(_ value: Int) {
+        persist(key: PCodeAgentSettings.Key.maxConcurrent, value: max(0, value))
+    }
+
+    func setTokenBudget(_ value: Int) {
+        persist(key: PCodeAgentSettings.Key.tokenBudget, value: max(0, value))
+    }
+
+    @discardableResult
+    func addAllowedModel(_ spec: String, knownProviders: Set<String>? = nil) -> Bool {
+        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard PCodeAgentSettings.isValidWorkerModelSpec(trimmed, knownProviders: knownProviders),
+              !settings.allowedModels.contains(trimmed)
+        else { return false }
+        var next = settings.allowedModels
+        next.append(trimmed)
+        persist(key: PCodeAgentSettings.Key.allowedModels, value: next)
+        return errorMessage == nil
+    }
+
+    func removeAllowedModel(_ spec: String) {
+        let next = settings.allowedModels.filter { $0 != spec }
+        guard next != settings.allowedModels else { return }
+        persist(key: PCodeAgentSettings.Key.allowedModels, value: next.isEmpty ? nil : next)
+    }
+
+    func clearAllowedModels() {
+        guard !settings.allowedModels.isEmpty || settings.hasExplicitAllowedModels else { return }
+        persist(key: PCodeAgentSettings.Key.allowedModels, value: nil)
+    }
+
+    /// Clear managed keys in `agents.json` back to built-in defaults while preserving unknown keys.
+    /// Does not modify `implementation-routing.json`.
+    func resetDefaults() {
+        do {
+            try PCodeAgentSettings.update(directory: directory, environment: activeEnvironment) { raw in
+                for key in PCodeAgentSettings.Key.all {
+                    raw.removeValue(forKey: key)
+                }
+            }
+            reload()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func persist(key: String, value: Any?) {
+        do {
+            try PCodeAgentSettings.set(key, value: value, directory: directory, environment: activeEnvironment)
+            reload()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
