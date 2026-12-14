@@ -136,7 +136,8 @@ extension PCodeWorkspace {
     }
 
     func copyBrowserURL(of tab: PCodeBrowserTab) {
-        let string = tab.loadedWebView?.url?.absoluteString ?? tab.committedURL?.absoluteString ?? ""
+        let string = tab.loadedWebView?.url?.absoluteString ?? tab.committedURL?.absoluteString
+            ?? tab.deferredURL?.absoluteString ?? ""
         guard !string.isEmpty, string != "about:blank" else {
             NSSound.beep()
             return

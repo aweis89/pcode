@@ -886,7 +886,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         if action == "open" {
             guard let tab = resolveTab(params) else { return missingTabResult(params) }
             if requiresTabConsent && !isAgentAllowed(tab) { return Self.accessDenied }
-            _ = tab.webView
+            // A restored background tab stays unloaded: its first action loads it and waits.
+            if tab.deferredURL == nil { _ = tab.webView }
             if agentBlockedError(for: tab) != nil {
                 // Don't reveal what the user has open in a profile the agent may not use.
                 return ["ok": true, "tab_id": tab.id.uuidString, "agent_allowed": false]
@@ -1198,6 +1199,20 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             // An open alert/confirm/prompt blocks the page's script, so every bridge call
             // would hang behind it.
             tab.dismissPageDialogsForAgent()
+            // A restored background tab loads its saved page (as the user's own load, as at
+            // launch) before the page is judged or probed. Still uncommitted means unjudgeable.
+            if action != "navigate", tab.deferredURL != nil {
+                tab.hydrate()
+                await tab.waitForPageToSettle()
+                guard version == tab.agentAccessVersion, !tab.isClosed else {
+                    endAgentScope(tab.id)
+                    return ["ok": false, "error": "The browser tab was closed."]
+                }
+                guard tab.committedURL != nil else {
+                    endAgentScope(tab.id)
+                    return ["ok": false, "error": "The tab's page is still loading. Try again shortly."]
+                }
+            }
             if action != "navigate", let blocked = await checkCurrentPageTrust(tab) {
                 endAgentScope(tab.id)
                 return ["ok": false, "error": Self.blockedNavigationMessage(blocked), "blocked_host": blocked]
@@ -1413,7 +1428,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         let key = Self.trustKey(for: url)
         if scope.allowedOnce.contains(key) || approvedPageHost(for: tabID) == key { return nil }
         if scope.blocked.contains(key) { return Task { false } }
-        let window = tab.webView.window ?? activeTab.webView.window
+        let window = tab.loadedWebView?.window ?? activeTab.loadedWebView?.window
         return Task { @MainActor [weak self] in
             guard let self, version == tab.agentAccessVersion, self.isAgentAllowed(tab) else { return false }
             // A prior prompt can finish between the navigation callback and this task.

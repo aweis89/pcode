@@ -285,6 +285,36 @@ struct PCodeBrowserProfileTrustTests {
     }
 
     @Test @MainActor
+    func agentReadOfARestoredBackgroundTabLoadsItThenAsks() async throws {
+        let (store, _, prompt) = Self.makeStore()
+        prompt.answer = .block
+        let tab = store.newTab(activate: false)
+        tab.openDeferred(try #require(URL(string: "data:text/html,<p>restored</p>")))
+        #expect(!tab.hasWebView)
+        let result = await store.performRPCAction("snapshot", params: ["tab_id": tab.id.uuidString])
+        #expect(tab.hasWebView)
+        #expect(tab.deferredURL == nil)
+        #expect(prompt.hosts == ["data:"])
+        #expect(result["ok"] as? Bool == false)
+        #expect(result["blocked_host"] as? String == "data:")
+    }
+
+    @Test @MainActor
+    func blockedNavigateKeepsARestoredTabsSavedPage() async throws {
+        let (store, _, prompt) = Self.makeStore()
+        prompt.answer = .block
+        let tab = store.newTab(activate: false)
+        let saved = try #require(URL(string: "https://example.org/saved"))
+        tab.openDeferred(saved)
+        let result = await store.performRPCAction(
+            "navigate", params: ["url": "https://untrusted.invalid/page", "tab_id": tab.id.uuidString])
+        #expect(result["ok"] as? Bool == false)
+        #expect(prompt.hosts == ["untrusted.invalid"])
+        #expect(tab.deferredURL == saved)
+        #expect(tab.currentURLString == saved.absoluteString)
+    }
+
+    @Test @MainActor
     func trustedAndLocalHostsDoNotPrompt() async {
         let (store, settings, prompt) = Self.makeStore()
         settings.addTrusted("trusted.invalid")

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WebKit
 @testable import Ghostty
 
 @MainActor
@@ -296,5 +297,135 @@ struct PCodeBrowserRegistryTests {
         #expect(newer.folder == nil)
         #expect(newer.order > older.order)
         #expect(registry.entries.first?.id == older.id)
+    }
+
+    /// Saves three tabs (the last one active) to `file`.
+    private func saveThreeTabs(to file: URL, settings: PCodeBrowserSettingsStore) async {
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: file)
+        registry.sync(global: global, sessions: [])
+        for path in ["one", "two", "three"] {
+            global.newTab().currentURLString = "https://example.org/\(path)"
+            await settle()
+        }
+        registry.flush()
+        registry.stop()
+    }
+
+    @Test func restoreBuildsWebViewsOnlyForTheActiveTab() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: PCodeBrowserRegistry.spacesFile(for: file))
+        }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        await saveThreeTabs(to: file, settings: settings)
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: file)
+        registry.sync(global: global, sessions: [])
+        registry.restore()
+        defer { registry.stop() }
+
+        #expect(global.tabs.count == 3)
+        #expect(global.activeTab.currentURLString == "https://example.org/three")
+        #expect(global.activeTab.hasWebView)
+        #expect(global.activeTab.deferredURL == nil)
+        let background = global.tabs.filter { $0.id != global.activeTabID }
+        #expect(background.count == 2)
+        for tab in background {
+            #expect(!tab.hasWebView)
+            #expect(tab.deferredURL?.absoluteString == tab.currentURLString)
+            #expect(tab.addressBarText == tab.currentURLString)
+            #expect(tab.displayTitle == "example.org")
+            #expect(tab.defaultBrowserURL?.absoluteString == tab.currentURLString)
+        }
+        #expect(Set(registry.entries.map(\.url)) == [
+            "https://example.org/one", "https://example.org/two", "https://example.org/three",
+        ])
+        // UI, persistence and selection don't build them.
+        await settle()
+        registry.flush()
+        let first = try #require(background.first { $0.currentURLString == "https://example.org/one" })
+        global.selectTab(first.id)
+        #expect(!first.hasWebView)
+        #expect(background.allSatisfy { !$0.hasWebView })
+    }
+
+    @Test func showingARestoredTabLoadsItsSavedURL() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: PCodeBrowserRegistry.spacesFile(for: file))
+        }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        await saveThreeTabs(to: file, settings: settings)
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: file)
+        registry.sync(global: global, sessions: [])
+        registry.restore()
+        defer { registry.stop() }
+
+        let tab = try #require(global.tabs.first { $0.currentURLString == "https://example.org/one" })
+        #expect(!tab.hasWebView)
+        global.selectTab(tab.id)
+        // What the pane does when it shows the active tab.
+        let view = global.webView
+        #expect(tab.hasWebView)
+        #expect(tab.deferredURL == nil)
+        #expect(view.isLoading || view.url?.absoluteString == "https://example.org/one")
+        #expect(tab.currentURLString == "https://example.org/one")
+    }
+
+    @Test func savingKeepsUnhydratedTabURLs() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: PCodeBrowserRegistry.spacesFile(for: file))
+        }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        await saveThreeTabs(to: file, settings: settings)
+        let expected: Set = ["https://example.org/one", "https://example.org/two", "https://example.org/three"]
+        do {
+            let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+            defer { global.teardown() }
+            let registry = PCodeBrowserRegistry(file: file)
+            registry.sync(global: global, sessions: [])
+            registry.restore()
+            #expect(global.tabs.filter(\.hasWebView).count == 1)
+            await settle()
+            // Shutdown order: save first, then tear down.
+            registry.stop()
+        }
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        for url in expected { #expect(saved.contains(url.replacingOccurrences(of: "/", with: "\\/"))) }
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: file)
+        registry.sync(global: global, sessions: [])
+        registry.restore()
+        defer { registry.stop() }
+        #expect(Set(registry.entries.map(\.url)) == expected)
+    }
+
+    @Test func agentActionOnRestoredTabHydratesIt() async throws {
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        let url = try #require(URL(string: "about:blank#restored"))
+        tab.openDeferred(url)
+        #expect(!tab.hasWebView)
+        #expect(tab.currentURLString == url.absoluteString)
+        _ = await tab.performAgentAction("console_logs", params: [:])
+        #expect(tab.hasWebView)
+        #expect(tab.deferredURL == nil)
+
+        let other = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { other.teardown() }
+        other.openDeferred(url)
+        other.open(try #require(URL(string: "about:blank#picked")))
+        #expect(other.deferredURL == nil)
+        #expect(other.hasWebView)
     }
 }
