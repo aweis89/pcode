@@ -98,15 +98,22 @@ extension PCodeComposerTests {
         #expect(overridden.modelOverride == .same)
         #expect(overridden.hasSessionOverride)
 
-        // Unknown usage strings safely fall back to global rather than crashing or breaking inheritance.
+        // Unknown usage strings, team specs, and non-integer numbers safely fall back.
         let invalid = PCodeSessionAgentPolicySnapshot.resolve(
-            globalRaw: ["usage": "prefer", "max_concurrent": true],
-            sessionRaw: ["usage": "bogus", "model": "   "]
+            globalRaw: [
+                "usage": "prefer",
+                "max_concurrent": true,
+                "token_budget": 12.5,
+                "allowed_models": ["team:duo", "claude:claude-sonnet-5"],
+            ],
+            sessionRaw: ["usage": "bogus", "model": "team:duo"]
         )
         #expect(invalid.effectiveUsage == .prefer)
         #expect(invalid.sessionUsageOverride == nil)
         #expect(invalid.sessionModelOverride == nil)
         #expect(invalid.maxConcurrent == 3)
+        #expect(invalid.tokenBudget == 0)
+        #expect(invalid.allowedModels == ["claude:claude-sonnet-5"])
     }
 
     @Test func savedSessionDirectoryResolutionRejectsUnsavedSymlinksAndTraversal() throws {
@@ -247,7 +254,9 @@ extension PCodeComposerTests {
         #expect(!PCodeSessionAgents.isValidFixedModelSpec("auto"))
         #expect(!PCodeSessionAgents.isValidFixedModelSpec("inherit"))
         #expect(!PCodeSessionAgents.isValidFixedModelSpec("team:duo"))
-        #expect(!PCodeSessionAgents.isValidFixedModelSpec("chain:default"))
+        #expect(!PCodeSessionAgents.isValidFixedModelSpec("chain:"))
+        #expect(!PCodeSessionAgents.isValidFixedModelSpec("chain:bad name"))
+        #expect(PCodeSessionAgents.isValidFixedModelSpec("chain:default"))
         #expect(!PCodeSessionAgents.isValidFixedModelSpec("claude:"))
         #expect(!PCodeSessionAgents.isValidFixedModelSpec(":claude-sonnet-5"))
         #expect(!PCodeSessionAgents.isValidFixedModelSpec("claude:sonnet 5"))
@@ -270,7 +279,7 @@ extension PCodeComposerTests {
 
     @Test func candidateFixedModelsDeduplicatesAndRespectsAllowedModels() {
         let unrestricted = PCodeSessionAgents.candidateFixedModels(
-            cachedModels: ["team:duo", "claude:claude-sonnet-5", "openai:gpt-5.4", "invalid"],
+            cachedModels: ["team:duo", "chain:fast", "claude:claude-sonnet-5", "openai:gpt-5.4", "invalid"],
             routingModels: ["antigravity:gemini-4-neon", "claude:claude-sonnet-5"],
             allowedModels: [],
             currentFixed: "google:gemini-2.5-pro"
@@ -278,6 +287,7 @@ extension PCodeComposerTests {
         #expect(unrestricted == [
             "google:gemini-2.5-pro",
             "antigravity:gemini-4-neon",
+            "chain:fast",
             "claude:claude-sonnet-5",
             "openai:gpt-5.4",
         ])

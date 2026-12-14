@@ -28,10 +28,19 @@ enum PCodeAgentUsageMode: String, CaseIterable, Identifiable, Sendable {
             "Proactively delegate implementation, research, and review to sub-agents."
         }
     }
+
+    static func parse(_ raw: Any?) -> Self? {
+        guard let string = (raw as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+              !string.isEmpty
+        else { return nil }
+        return Self(rawValue: string)
+    }
 }
 
 /// Which model sub-agent workers run on (`agents.json` -> `"model"`).
-enum PCodeAgentWorkerModel: Equatable, Sendable {
+enum PCodeAgentWorkerModel: Equatable, Hashable, Sendable {
     case same
     case auto
     case fixed(String)
@@ -81,13 +90,23 @@ enum PCodeAgentWorkerModel: Equatable, Sendable {
         }
     }
 
+    var shortLabel: String {
+        switch self {
+        case .same: "Same"
+        case .auto: "Auto"
+        case .fixed(let spec):
+            let short = PCodeWorkerIdentity.shortName(spec)
+            return short.isEmpty ? spec : short
+        }
+    }
+
     /// Decode a persisted `"model"` value from `agents.json`.
     /// Accepts `"same"`, `"auto"`, or any non-empty `provider:model` / `chain:NAME` spec
     /// (never `team:*` and never whitespace).
     init?(rawValue: String) {
         let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed == rawValue else { return nil }
-        switch trimmed {
+        switch trimmed.lowercased() {
         case "same":
             self = .same
         case "auto":
@@ -186,9 +205,7 @@ struct PCodeAgentSettings: Equatable, Sendable {
     }
 
     init(raw: [String: Any]) {
-        if let rawUsage = raw[Key.usage] as? String,
-           let parsedUsage = PCodeAgentUsageMode(rawValue: rawUsage)
-        {
+        if let parsedUsage = PCodeAgentUsageMode.parse(raw[Key.usage]) {
             self.usage = parsedUsage
             self.hasExplicitUsage = true
         } else {
@@ -346,15 +363,13 @@ struct PCodeAgentSettings: Equatable, Sendable {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let lockPath = target.path + ".lock"
-        let lockFD = open(lockPath, O_CREAT | O_RDWR, 0o600)
+        let lockFD = Darwin.open(lockPath, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
         guard lockFD >= 0 else {
             throw PCodeAgentSettingsError.lockFailed(errno)
         }
-        defer { close(lockFD) }
-        guard flock(lockFD, LOCK_EX) == 0 else {
-            throw PCodeAgentSettingsError.lockFailed(errno)
-        }
-        defer { flock(lockFD, LOCK_UN) }
+        defer { Darwin.close(lockFD) }
+        try acquireFlock(fd: lockFD, timeout: 5)
+        defer { _ = flock(lockFD, LOCK_UN) }
 
         let existed = FileManager.default.fileExists(atPath: target.path)
         var raw: [String: Any] = [:]
@@ -374,15 +389,26 @@ struct PCodeAgentSettings: Equatable, Sendable {
         }
         var payload = try JSONSerialization.data(
             withJSONObject: raw,
-            options: [.prettyPrinted, .sortedKeys]
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         )
         payload.append(0x0A)
 
         let tempURL = dir.appendingPathComponent(".\(filename).\(UUID().uuidString).tmp")
-        let tempFD = open(tempURL.path, O_CREAT | O_WRONLY | O_TRUNC, 0o600)
+        let tempFD = Darwin.open(
+            tempURL.path,
+            O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC,
+            mode_t(0o600)
+        )
         guard tempFD >= 0 else {
             throw PCodeAgentSettingsError.writeFailed(errno)
         }
+        var renamed = false
+        defer {
+            if !renamed {
+                _ = Darwin.unlink(tempURL.path)
+            }
+        }
+        _ = fchmod(tempFD, mode_t(0o600))
         var writeErrno: Int32 = 0
         let written: Bool = payload.withUnsafeBytes { bytes in
             guard let base = bytes.baseAddress else { return true }
@@ -390,25 +416,29 @@ struct PCodeAgentSettings: Equatable, Sendable {
             var offset = 0
             while remaining > 0 {
                 let count = Darwin.write(tempFD, base.advanced(by: offset), remaining)
-                if count <= 0 {
-                    writeErrno = errno
+                if count > 0 {
+                    offset += count
+                    remaining -= count
+                } else if count < 0 && errno == EINTR {
+                    continue
+                } else {
+                    writeErrno = count == 0 ? EIO : errno
                     return false
                 }
-                offset += count
-                remaining -= count
             }
             return true
         }
-        close(tempFD)
+        let closeResult = Darwin.close(tempFD)
         guard written else {
-            try? FileManager.default.removeItem(at: tempURL)
             throw PCodeAgentSettingsError.writeFailed(writeErrno)
         }
-        guard rename(tempURL.path, target.path) == 0 else {
-            let err = errno
-            try? FileManager.default.removeItem(at: tempURL)
-            throw PCodeAgentSettingsError.writeFailed(err)
+        guard closeResult == 0 else {
+            throw PCodeAgentSettingsError.writeFailed(errno)
         }
+        guard Darwin.rename(tempURL.path, target.path) == 0 else {
+            throw PCodeAgentSettingsError.writeFailed(errno)
+        }
+        renamed = true
 
         NotificationCenter.default.post(name: didChange, object: target)
     }
@@ -472,14 +502,22 @@ struct PCodeAgentSettings: Equatable, Sendable {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed == raw else { return false }
         guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return false }
-        if trimmed.hasPrefix("team:") { return false }
-        if trimmed.hasPrefix("chain:") {
+        let lowered = trimmed.lowercased()
+        if lowered.hasPrefix("team:") { return false }
+        if lowered.hasPrefix("chain:") {
+            guard trimmed.hasPrefix("chain:") else { return false }
             return PCodeProfileStore.isValidChainName(String(trimmed.dropFirst("chain:".count)))
         }
         guard let colon = trimmed.firstIndex(of: ":") else { return false }
         let head = trimmed[..<colon]
         let model = trimmed[trimmed.index(after: colon)...]
-        return !head.isEmpty && !model.isEmpty
+        guard !head.isEmpty, !model.isEmpty else { return false }
+        if let at = head.firstIndex(of: "@") {
+            let provider = head[..<at]
+            let account = head[head.index(after: at)...]
+            guard !provider.isEmpty, !account.isEmpty else { return false }
+        }
+        return true
     }
 
     /// Parse human-entered token budgets such as `"0"`, `"unlimited"`, `"250000"`, `"250k"`, or `"1.5m"`.
@@ -554,6 +592,24 @@ struct PCodeAgentSettings: Equatable, Sendable {
     }
 
     // MARK: - Internal Helpers
+
+    private static func acquireFlock(fd: Int32, timeout: TimeInterval) throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+                return
+            }
+            let code = errno
+            if code == EINTR { continue }
+            if code != EWOULDBLOCK {
+                throw PCodeAgentSettingsError.lockFailed(code)
+            }
+            if Date() >= deadline {
+                throw PCodeAgentSettingsError.lockFailed(ETIMEDOUT)
+            }
+            usleep(10_000)
+        }
+    }
 
     private static func parseObject(_ data: Data) throws -> [String: Any] {
         let obj: Any
@@ -687,6 +743,11 @@ final class PCodeAgentSettingsStore: ObservableObject {
     /// Clear managed keys in `agents.json` back to built-in defaults while preserving unknown keys.
     /// Does not modify `implementation-routing.json`.
     func resetDefaults() {
+        let target = PCodeAgentSettings.url(directory: directory, environment: activeEnvironment)
+        guard FileManager.default.fileExists(atPath: target.path) else {
+            reload()
+            return
+        }
         do {
             try PCodeAgentSettings.update(directory: directory, environment: activeEnvironment) { raw in
                 for key in PCodeAgentSettings.Key.all {

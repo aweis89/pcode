@@ -184,6 +184,30 @@ struct PCodeAgentSettingsTests {
         #expect(!PCodeAgentSettings.isValidWorkerModelSpec("team:duo"))
         #expect(!PCodeAgentSettings.isValidWorkerModelSpec("unknown-provider:model"))
         #expect(!PCodeAgentSettings.isValidWorkerModelSpec("claude:has space"))
+
+        #expect(PCodeAgentSettings.isStoredWorkerModelSpec("chain:fast"))
+        #expect(PCodeAgentSettings.isStoredWorkerModelSpec("openrouter:anthropic/claude-sonnet-5"))
+        #expect(!PCodeAgentSettings.isStoredWorkerModelSpec("TEAM:duo"))
+        #expect(!PCodeAgentSettings.isStoredWorkerModelSpec("CHAIN:fast"))
+        #expect(!PCodeAgentSettings.isStoredWorkerModelSpec("claude@:model"))
+        #expect(!PCodeAgentSettings.isStoredWorkerModelSpec("@work:model"))
+    }
+
+    @Test @MainActor func writesPreserveSlashesAndResetDefaultsIsNoOpWhenMissing() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let target = PCodeAgentSettings.url(directory: dir)
+        let lockPath = target.path + ".lock"
+        let store = PCodeAgentSettingsStore(directory: dir)
+        store.resetDefaults()
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        #expect(!FileManager.default.fileExists(atPath: lockPath))
+
+        try PCodeAgentSettings.set("model", value: "openrouter:anthropic/claude-sonnet-5", directory: dir)
+        let rawText = try String(contentsOf: target, encoding: .utf8)
+        #expect(rawText.contains("openrouter:anthropic/claude-sonnet-5"))
+        #expect(!rawText.contains("\\/"))
     }
 
     @Test @MainActor func storeNeverOptsIntoCrossProviderRoutingAndPreservesUnknownKeysOnReset() throws {

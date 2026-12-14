@@ -237,6 +237,11 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         // Bare `/browser` opens the app's tab picker; typed `/browser pane|off|...` still
         // reach the host for compatibility, though nothing in the app offers them.
         if name == "/browser", parts.count == 1 || parts[1].allSatisfy(\.isWhitespace) { return .native }
+        // Bare `/agents` opens the Inspector's Activity tab on sub-agents; `/agents ...`
+        // with arguments goes to the host for policy changes and status.
+        if name == "/agents" {
+            return (parts.count == 1 || parts[1].allSatisfy(\.isWhitespace)) ? .native : .session
+        }
         if Self.builtInCommands.contains(where: { $0.name == name || $0.aliases.contains(name) }) { return .native }
         return Self.hiddenCommands.contains(name) ? .terminal : .session
     }

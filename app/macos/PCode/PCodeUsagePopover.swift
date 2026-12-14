@@ -697,6 +697,7 @@ struct PCodeUsagePopoverView: View {
         .frame(width: width)
         .onAppear {
             clock = Date()
+            PCodeAgentSettingsStore.shared.reload()
             usageStore.refreshAll(directory: directory, force: false)
         }
         .onChange(of: profileRefreshKey) {
