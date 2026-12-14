@@ -334,6 +334,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var isConsoleOpen = false
     /// Whether the open console drawer is filtered to errors only.
     @Published var consoleErrorsOnly = false
+    /// Device viewport emulation (`PCodeBrowserViewport`): per tab and unsaved; nil fills the pane.
+    @Published var viewport: PCodeBrowserViewport? {
+        didSet { if viewport != oldValue, let view = _webView { applyViewportUserAgent(to: view) } }
+    }
 
     /// Sidebar title: the page title, else the host, else "New Tab".
     var displayTitle: String {
@@ -988,6 +992,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             Task { @MainActor [weak self] in self?.dismissPasskeyFallbackIfRouteChanged() }
         }
         self._webView = view
+        applyViewportUserAgent(to: view)
         if find.isVisible { find.webView = view }
         startAudioTracking(view)
         if !isExtensionPageView {

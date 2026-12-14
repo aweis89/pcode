@@ -98,6 +98,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         width += 120 + 16 // usable address field + internal padding
         if let scope = scopeMode, scope.pane == nil { width += 28 } // BrowserPointButton
         width += 28 // overflow
+        width += 28 // viewport
         if showInlineFill { width += 28 } // fill
         if hasTrailingControls { width += 176 } // split, labeled assistant, window controls
         return width
@@ -170,8 +171,14 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             }
 
             ZStack {
-                PCodeBrowserWebViewContainer(webView: tab.webView)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // The agent overlay draws in web-view coordinates, so it shares the viewport frame.
+                PCodeBrowserViewportFrame(tab: tab) {
+                    ZStack {
+                        PCodeBrowserWebViewContainer(webView: tab.webView)
+                        PCodeBrowserAgentOverlayView(control: tab.agentControl, mark: tab.agentMark)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 // Both sit over the live page, which keeps history and agent access as is.
                 if let document = tab.pdfDocument {
@@ -182,8 +189,6 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 if tab.currentURLString.isEmpty && !tab.isLoading {
                     emptyStateOverlay
                 }
-
-                PCodeBrowserAgentOverlayView(control: tab.agentControl, mark: tab.agentMark)
             }
             .overlay(alignment: .topTrailing) {
                 if tab.pdfDocument == nil { PCodeBrowserFindBar(model: tab.find) }
@@ -257,6 +262,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             }
 
             if !isCompactToolbar && showInlineFill { fillButton }
+            if !isCompactToolbar { PCodeBrowserViewportMenu(tab: tab) }
             overflowMenu
 
             trailingControls()
@@ -658,6 +664,10 @@ struct PCodeBrowserPageMenuItems: View {
             Label("Open in Default Browser", systemImage: "safari")
         }
         .disabled(tab.defaultBrowserURL == nil)
+
+        Menu(tab.viewport.map { "Viewport: \($0.label)" } ?? "Viewport: Responsive") {
+            PCodeBrowserViewportMenuItems(tab: tab)
+        }
 
         PCodeBrowserSitePermissionItems(tab: tab)
         PCodeBrowserContentBlockingMenuItem(tab: tab, settings: tab.settings)

@@ -514,6 +514,8 @@ final class PCodeBrowserAssistant: ObservableObject {
     nonisolated static let readOnlyActions: Set<String> = [
         "snapshot", "screenshot", "console_logs", "network", "timeline", "wait_for", "scroll", "scroll_to",
         "hover", "request_human",
+        // Changes only the tab's layout size (a view setting), never the page's state.
+        "resize_viewport",
     ]
 
     nonisolated static func needsApproval(_ action: String) -> Bool { !readOnlyActions.contains(action) }

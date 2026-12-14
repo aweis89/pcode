@@ -19,6 +19,7 @@ EXPECTED_TOOLS = {
     "browser_snapshot",
     "browser_find",
     "browser_screenshot",
+    "browser_resize_viewport",
     "browser_click",
     "browser_type",
     "browser_press",
@@ -114,6 +115,44 @@ async def test_screenshot_returns_image_for_scoped_tab():
     result = await tools["browser_screenshot"]("tab-1")
     assert isinstance(result, ToolReturn)
     assert result.content[0].data == b"\x89PNG fake"
+
+
+async def test_resize_viewport_sends_a_preset_or_a_size_and_refuses_mixes():
+    message = "Viewport set to Mobile 390×844."
+    calls, request = _recorder(lambda a, p: {"ok": True, "tab_id": p["tab_id"], "message": message})
+    tools = _tools(scoped_browser_capability(request, TabScope(["tab-1"])))
+    resize = tools["browser_resize_viewport"]
+    assert await resize("tab-1", preset="mobile") == message
+    await resize("tab-1", width=500, height=700)
+    assert calls == [
+        ("resize_viewport", {"preset": "mobile", "tab_id": "tab-1"}),
+        ("resize_viewport", {"width": 500, "height": 700, "tab_id": "tab-1"}),
+    ]
+    assert (await resize("tab-1", preset="mobile", width=500)).startswith("Error:")
+    assert (await resize("tab-1", width=500)).startswith("Error:")
+    assert len(calls) == 2
+
+
+async def test_screenshot_viewport_resizes_first_and_says_it_stays():
+    png = base64.b64encode(b"png").decode()
+    calls, request = _recorder(
+        lambda a, p: {
+            "ok": True,
+            "tab_id": p["tab_id"],
+            "png_base64": png,
+            "message": "Viewport set to Tablet 820×1180. The viewport stays set.",
+        }
+    )
+    tools = _tools(scoped_browser_capability(request, TabScope(["tab-1"])))
+    result = await tools["browser_screenshot"]("tab-1", viewport="tablet")
+    assert calls == [("screenshot", {"viewport": "tablet", "tab_id": "tab-1"})]
+    assert "Tablet 820×1180" in result.return_value
+    assert "stays set" in result.return_value
+    await tools["browser_screenshot"]("tab-1", viewport={"width": 600, "height": 900})
+    assert calls[1] == (
+        "screenshot",
+        {"viewport": {"width": 600, "height": 900}, "tab_id": "tab-1"},
+    )
 
 
 def _text(text):

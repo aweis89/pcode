@@ -49,7 +49,30 @@ extension PCodeBrowserTab {
             return await takeDOMSnapshot(params)
 
         case "screenshot":
-            return await takeScreenshot(annotate: params["annotate"] as? Bool == true)
+            // An optional `viewport` resizes first and stays applied (said so in the result),
+            // so a later screenshot or snapshot sees the same layout.
+            var viewportFields: [String: Any]?
+            switch PCodeBrowserViewport.parseScreenshotParam(params["viewport"]) {
+            case .unchanged: break
+            case .invalid(let message): return ["ok": false, "error": message]
+            case .set(let next):
+                let resized = await setViewportAndSettle(next)
+                guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+                guard !isAgentBlocked else { return agentBlockedResult(for: action) }
+                viewportFields = resized
+            }
+            var shot = await takeScreenshot(annotate: params["annotate"] as? Bool == true)
+            if let viewportFields, shot["ok"] as? Bool == true {
+                for key in ["viewport", "width", "height", "mobile_user_agent", "applied"] {
+                    if let value = viewportFields[key] { shot[key] = value }
+                }
+                shot["message"] = "\(viewportFields["message"] as? String ?? "") The viewport stays set; "
+                    + "use resize_viewport with preset reset to undo."
+            }
+            return shot
+
+        case "resize_viewport":
+            return await agentResizeViewport(params)
 
         case "network", "timeline":
             return diagnostics(action, params: params)
