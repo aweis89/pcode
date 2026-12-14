@@ -375,6 +375,8 @@ struct PCodeBrowserNavigator: View {
                     organizeItems(ids)
                     Divider()
                     Button("Copy \(ids.count) URLs") { copyURLs(ids) }
+                    Button("Unload \(ids.count) Tabs") { registry.unload(ids) }
+                        .disabled(!registry.entries.contains { ids.contains($0.id) && registry.canUnload($0) })
                     Button("Archive \(ids.count) Tabs") {
                         registry.archive(ids)
                         selection.clear()
@@ -397,6 +399,8 @@ struct PCodeBrowserNavigator: View {
                     Divider()
                     Button("Copy URL") { copyURLs([entry.id]) }.disabled(entry.url.isEmpty)
                     PCodeBrowserMuteMenuItem(tab: entry.tab)
+                    Button("Unload Tab") { registry.unload([entry.id]) }
+                        .disabled(!registry.canUnload(entry))
                     if entry.sessionID == nil && !entry.pinned {
                         Button("Archive Tab") { registry.archive([entry.id]) }
                     }
@@ -571,6 +575,15 @@ private struct RowDrop: ViewModifier {
 }
 
 @MainActor
+/// Fades a tab whose page isn't in memory (unloaded, or restored and not yet opened).
+struct PCodeBrowserUnloadedDim: ViewModifier {
+    @ObservedObject var tab: PCodeBrowserTab
+
+    func body(content: Content) -> some View {
+        content.opacity(tab.isUnloaded ? 0.6 : 1)
+    }
+}
+
 private struct PCodeBrowserListRow: View {
     let entry: PCodeBrowserEntry
     let selected: Bool
@@ -601,6 +614,7 @@ private struct PCodeBrowserListRow: View {
                         }
                     }
                     .lineLimit(1)
+                    .modifier(PCodeBrowserUnloadedDim(tab: entry.tab))
                     Spacer(minLength: 0)
                     if entry.sessionID != nil {
                         Image(systemName: "link").foregroundStyle(Color.accentColor)

@@ -708,6 +708,49 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         loadDeferredURL()
     }
 
+    /// A page whose web view was never built or was unloaded: it loads on first use.
+    var isUnloaded: Bool { !isClosed && _webView == nil && deferredURL != nil }
+
+    /// Whether `unload()` would free this tab's web view now without losing anything
+    /// the user or an agent is in the middle of. Never the page on screen (its web view
+    /// is in a window), a page that's loading, playing, downloading or uploading, one
+    /// with popups open, one an agent holds or that waits on the user, an extension or
+    /// local page, or a PDF.
+    var canUnload: Bool {
+        guard !isClosed, let view = _webView, view.window == nil, deferredURL == nil,
+              Self.unloadableURL(currentURLString) != nil
+        else { return false }
+        return !isLoading && !view.isLoading && !isPlayingAudio && !isPictureInPictureActive
+            && !agentActionLockHeld && !isAgentDriving && activeAgentActions == 0
+            && !isPausedOrWaiting && !isWaitingForHuman && !isPausedByUser && handoff == nil
+            && popups.isEmpty && !downloads.isActive && pendingUpload == nil
+            && pendingMediaPrompts.isEmpty && humanContinuation == nil
+            && pdfDocument == nil && !isExtensionPageWebView
+    }
+
+    /// Only ordinary web pages reload faithfully from their address alone.
+    static func unloadableURL(_ string: String) -> URL? {
+        guard let url = URL(string: string), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", url.host?.isEmpty == false
+        else { return nil }
+        return url
+    }
+
+    /// Frees this tab's web view (and its WebKit content process) while keeping the tab,
+    /// its title and address. The page reloads the next time it's shown or an agent uses it,
+    /// like a restored tab. Returns whether it unloaded.
+    @discardableResult
+    func unload() -> Bool {
+        guard canUnload, let url = Self.unloadableURL(currentURLString) else { return false }
+        objectWillChange.send()
+        detachWebView()
+        cancelExtensionWait()
+        currentURLString = url.absoluteString
+        addressBarText = url.absoluteString
+        deferredURL = url
+        return true
+    }
+
     private func loadDeferredURL() {
         guard let url = deferredURL, let view = _webView, !isClosed else { return }
         deferredURL = nil

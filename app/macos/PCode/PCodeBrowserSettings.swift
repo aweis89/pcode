@@ -475,6 +475,8 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     var routeTerminalOpen: Bool = false
     /// When idle Browser tabs close into the Archive.
     var autoArchive: PCodeBrowserAutoArchive = .twelveHours
+    /// When idle Browser tabs unload their pages (also under memory pressure unless `.never`).
+    var autoUnload: PCodeBrowserAutoUnload = .hour
     /// When true, human-initiated downloads save straight to ~/Downloads with unique names.
     /// Agent-triggered downloads always prompt with a save panel.
     var autoSaveDownloads: Bool = true
@@ -489,6 +491,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         openLinksIn: PCodeBrowserLinkTarget = .system,
         routeTerminalOpen: Bool = false,
         autoArchive: PCodeBrowserAutoArchive = .twelveHours,
+        autoUnload: PCodeBrowserAutoUnload = .hour,
         autoSaveDownloads: Bool = true,
         contentBlocking: PCodeBrowserContentBlocking = PCodeBrowserContentBlocking()
     ) {
@@ -499,6 +502,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         self.openLinksIn = openLinksIn
         self.routeTerminalOpen = routeTerminalOpen
         self.autoArchive = autoArchive
+        self.autoUnload = autoUnload
         self.autoSaveDownloads = autoSaveDownloads
         self.contentBlocking = contentBlocking
         normalize()
@@ -523,6 +527,8 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         routeTerminalOpen = (try? container.decodeIfPresent(Bool.self, forKey: .routeTerminalOpen)) ?? false
         autoArchive = ((try? container.decodeIfPresent(PCodeBrowserAutoArchive.self, forKey: .autoArchive)) ?? nil)
             ?? .twelveHours
+        autoUnload = ((try? container.decodeIfPresent(PCodeBrowserAutoUnload.self, forKey: .autoUnload)) ?? nil)
+            ?? .hour
         autoSaveDownloads = (try? container.decodeIfPresent(Bool.self, forKey: .autoSaveDownloads)) ?? true
         contentBlocking = (try? container.decodeIfPresent(PCodeBrowserContentBlocking.self, forKey: .contentBlocking))
             ?? PCodeBrowserContentBlocking()
@@ -608,6 +614,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     /// True when terminal CLI routing (`$BROWSER` + `open` shim) is active.
     var isTerminalOpenRoutingEnabled: Bool { settings.openLinksIn == .pcode && settings.routeTerminalOpen }
     var autoArchive: PCodeBrowserAutoArchive { settings.autoArchive }
+    var autoUnload: PCodeBrowserAutoUnload { settings.autoUnload }
     var autoSaveDownloads: Bool { settings.autoSaveDownloads }
     var contentBlocking: PCodeBrowserContentBlocking { settings.contentBlocking }
 
@@ -898,6 +905,10 @@ final class PCodeBrowserSettingsStore: ObservableObject {
 
     func setAutoArchive(_ value: PCodeBrowserAutoArchive) {
         update { $0.autoArchive = value }
+    }
+
+    func setAutoUnload(_ value: PCodeBrowserAutoUnload) {
+        update { $0.autoUnload = value }
     }
 
     // MARK: Downloads
