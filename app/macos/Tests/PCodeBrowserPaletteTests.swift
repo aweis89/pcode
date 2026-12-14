@@ -287,7 +287,7 @@ struct PCodeBrowserPaletteTests {
 
     @Test
     @MainActor
-    func canReuseBlankTabRespectsContentSpaceProfileAndProject() throws {
+    func canReuseBlankTabRespectsContentSpaceAndProfile() throws {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let workProfile = try #require(settings.addProfile(name: "Work"))
         let store = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
@@ -320,26 +320,18 @@ struct PCodeBrowserPaletteTests {
         registry.rename(renamedBlank.id, to: "Scratch")
         #expect(!Palette.canReuseBlankTab(renamedBlank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
 
-        // Space mismatch (same profile, no project) blocks reuse.
+        // Space mismatch (same profile) blocks reuse.
         let personalBlank = store.newTab()
         registry.refresh()
         _ = registry.addSpace(name: "Other")
         #expect(!Palette.canReuseBlankTab(personalBlank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
 
-        // Project mismatch (same space, same profile) blocks reuse.
-        _ = registry.addSpace(name: "Project", projectPath: "/repo")
-        let wrongProjectBlank = store.newTab()
-        registry.assign(wrongProjectBlank.id, projectPath: "/other")
-        #expect(!Palette.canReuseBlankTab(wrongProjectBlank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
-
-        // Profile mismatch (same space, no project) blocks reuse; matching profile+space+project allows reuse.
-        _ = registry.addSpace(name: "Work", profileID: workProfile.id, projectPath: "/work")
+        // Profile mismatch in the active space blocks reuse; matching profile and space allows reuse.
+        _ = registry.addSpace(name: "Work", profileID: workProfile.id)
         let defaultProfileBlank = store.newTab()
-        registry.assign(defaultProfileBlank.id, projectPath: "/work")
         #expect(!Palette.canReuseBlankTab(defaultProfileBlank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
 
         let workTab = store.newTab(profileID: workProfile.id)
-        registry.assign(workTab.id, projectPath: "/work")
         #expect(Palette.canReuseBlankTab(workTab, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
 
         // Session store blank tabs shared with the agent are never reused.

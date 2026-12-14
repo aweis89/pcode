@@ -264,13 +264,8 @@ struct PCodeBrowserPalette: Equatable {
         }
         registry.refresh()
         if let entry = registry.entries.first(where: { $0.id == tab.id }) {
-            guard entry.favoriteID == nil, !entry.pinned, entry.customTitle == nil,
-                  entry.belongs(to: registry.activeSpaceID)
-            else { return false }
-            if let spaceProject = registry.activeSpace.projectPath, entry.projectPath != spaceProject {
-                return false
-            }
-            return true
+            return entry.favoriteID == nil && !entry.pinned && entry.customTitle == nil
+                && entry.belongs(to: registry.activeSpaceID)
         }
         return tab.isPlaceholder
     }
@@ -421,13 +416,8 @@ struct PCodeBrowserPaletteView: View {
     }
 
     private func loadInCurrentTab(_ tab: PCodeBrowserTab, url: URL) {
-        let wasPlaceholder = tab.isPlaceholder
         tab.open(url)
         registry.refresh()
-        if wasPlaceholder, pane == nil, store === workspace.globalBrowserStore,
-           let project = registry.activeSpace.projectPath {
-            registry.assign(tab.id, projectPath: project)
-        }
         workspace.showBrowserTab(tab.id, beside: pane)
     }
 
