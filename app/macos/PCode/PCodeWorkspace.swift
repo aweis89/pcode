@@ -2353,6 +2353,9 @@ final class PCodeWorkspace: ObservableObject {
         currentTabID: { [weak self] in self?.displayedBrowserStore.activeTab.id }
     ))
     private var globalBrowserWindowController: PCodeGlobalBrowserWindowController?
+    /// File > New Browser Window windows, each with its own tabs (`PCodeBrowserWindows.swift`).
+    @MainActor var browserWindowControllers: [PCodeBrowserWindowController] = []
+    var browserWindowTerminateObserver: NSObjectProtocol?
     /// Persistent global Conductor pane (kept outside `panes` so it never lists in the sidebar).
     @Published private(set) var conductorPane: PCodeSessionPane? {
         didSet { syncKeepAwake() }
@@ -9473,7 +9476,10 @@ final class PCodeWorkspace: ObservableObject {
     /// The sessions are marked as restarting, for the relaunched app to
     /// wait for their hosts (`PCodeSessionInfo.awaitRestarted`).
     func beginRestart() {
-        MainActor.assumeIsolated { browserRegistry.flush() }
+        MainActor.assumeIsolated {
+            closeBrowserWindows()
+            browserRegistry.flush()
+        }
         saveOpen()
         saveSelected()
         let defaults = UserDefaults.standard
@@ -15174,6 +15180,8 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         }
         workspace.peek.dismiss(restoreFocus: false)
         MainActor.assumeIsolated {
+            // Before `stop()` saves the registry, so their tabs are kept.
+            workspace.closeBrowserWindows()
             workspace.browserRegistry.stop()
             workspace.browserFocusStore = nil
             // The controller can reopen with these same panes. Their RPC handlers
