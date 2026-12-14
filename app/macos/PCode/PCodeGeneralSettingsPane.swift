@@ -1,0 +1,191 @@
+import AppKit
+import SwiftUI
+
+/// Settings › General: session defaults, the global Conductor, model access to this
+/// app, and keeping the Mac awake.
+struct PCodeGeneralSettingsPane: View {
+    @ObservedObject private var modelAccess: PCodeModelAccess = .shared
+    @ObservedObject private var keepAwake: PCodeKeepAwake = .shared
+    @ObservedObject private var profileStore = PCodeProfileStore.shared
+    @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
+
+    @State private var sandboxDefaultOn: Bool = PCodeSandboxState.fromPreferences().defaultEnabled
+    @State private var conductorModel: String = PCodeConductor.loadModel()
+    @State private var conductorEffort: String = PCodeConductor.loadEffort()
+    @State private var conductorProfileID: UUID = PCodeConductor.loadProfileID()
+    @State private var conductorModelChoices: [String] = []
+
+    var body: some View {
+        Form {
+            Section("Sessions") {
+                Toggle(isOn: sandboxBinding) {
+                    PCodeSettingLabel(
+                        "Sandbox new sessions",
+                        detail: "Limits writes to the repo, caches and temp, and hides credential files. "
+                            + "Each session can switch it in the composer toolbar.")
+                }
+                Toggle(isOn: Binding(get: { taskBoard.enabled }, set: { taskBoard.set($0) })) {
+                    PCodeSettingLabel(
+                        "Show the Task Board",
+                        detail: "The board (⌥⌘B), its Backlog section in the sidebar, and /todo.")
+                }
+            }
+
+            Section {
+                LabeledContent("Model") {
+                    HStack(spacing: 4) {
+                        TextField("Model", text: $conductorModel, prompt: Text("Default session model"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .frame(minWidth: 200, maxWidth: 280)
+                            .onSubmit { saveConductorModel(conductorModel) }
+                        if !conductorModelChoices.isEmpty {
+                            conductorModelMenu
+                        }
+                    }
+                }
+                Picker("Effort", selection: $conductorEffort) {
+                    Text("Default").tag("default")
+                    Text("Low").tag("low")
+                    Text("Medium").tag("medium")
+                    Text("High").tag("high")
+                    Text("XHigh").tag("xhigh")
+                }
+                .onChange(of: conductorEffort) { _, next in
+                    PCodeConductor.saveEffort(next)
+                    PCodeWorkspaceController.existing?.workspace.applyConductorDefaults(effort: next)
+                }
+                if profileStore.profiles.count > 1 {
+                    Picker("Profile", selection: $conductorProfileID) {
+                        ForEach(profileStore.profiles) { profile in
+                            Text(profile.name).tag(profile.id)
+                        }
+                    }
+                    .onChange(of: conductorProfileID) { _, next in
+                        PCodeConductor.saveProfileID(next)
+                        conductorModelChoices = Self.modelChoices(profileID: next)
+                        PCodeWorkspaceController.existing?.workspace.setConductorProfile(next)
+                    }
+                }
+            } header: {
+                Text("Conductor")
+            } footer: {
+                Text(
+                    "The global Conductor (⌥⌘K) keeps its own model and effort, separate from project "
+                        + "sessions. Now: \(PCodeConductor.shortSummary).")
+                    .settingsFooter()
+            }
+
+            Section {
+                Picker(selection: $modelAccess.mode) {
+                    ForEach(PCodeModelAccess.Mode.allCases) { option in
+                        Text(option.label).tag(option)
+                    }
+                } label: {
+                    PCodeSettingLabel(
+                        "Model access to Pcode",
+                        detail: modelAccessCaption,
+                        detailColor: modelAccess.problem == nil ? .secondary : .red)
+                }
+            } header: {
+                Text("Automation")
+            }
+
+            Section {
+                Picker("Keep Mac awake", selection: $keepAwake.mode) {
+                    ForEach(PCodeKeepAwake.Mode.allCases) { option in
+                        Text(option.label).tag(option)
+                    }
+                }
+                Toggle("Only while plugged in", isOn: $keepAwake.onlyOnACPower)
+                    .disabled(keepAwake.mode == .off)
+            } header: {
+                Text("Power")
+            } footer: {
+                Text(keepAwake.statusCaption)
+                    .settingsFooter(color: keepAwake.problem == nil ? .secondary : .red)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear(perform: reload)
+    }
+
+    private var sandboxBinding: Binding<Bool> {
+        Binding(
+            get: { sandboxDefaultOn },
+            set: { newValue in
+                sandboxDefaultOn = newValue
+                PCodePreferences.set("sandbox", value: newValue ? "on" : "off")
+            })
+    }
+
+    private var conductorModelMenu: some View {
+        Menu {
+            Button("Use Default Session Model") {
+                conductorModel = ""
+                saveConductorModel("")
+            }
+            Divider()
+            ForEach(conductorModelChoices, id: \.self) { choice in
+                Button(choice) {
+                    conductorModel = choice
+                    saveConductorModel(choice)
+                }
+            }
+        } label: {
+            Image(systemName: "chevron.up.chevron.down")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Pick a Conductor model")
+    }
+
+    private var modelAccessCaption: String {
+        if let problem = modelAccess.problem { return problem }
+        switch modelAccess.mode {
+        case .off:
+            return "Lets models in pcode sessions see this app's windows, without Screen Recording permission."
+        case .view:
+            return "Models can snapshot Pcode's windows and read their layout and terminal text."
+        case .full:
+            return "Models can also type, click and choose menu items in this app. For debugging Pcode."
+        }
+    }
+
+    private func reload() {
+        keepAwake.start()
+        keepAwake.refreshPowerSource()
+        sandboxDefaultOn = PCodeSandboxState.fromPreferences().defaultEnabled
+        conductorModel = PCodeConductor.loadModel()
+        conductorEffort = PCodeConductor.loadEffort()
+        profileStore.reload()
+        let loadedProfile = PCodeConductor.loadProfileID()
+        conductorProfileID = profileStore.profile(id: loadedProfile)?.id ?? PCodeProfile.defaultID
+        conductorModelChoices = Self.modelChoices(profileID: conductorProfileID)
+        taskBoard.reload()
+    }
+
+    private func saveConductorModel(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        conductorModel = trimmed
+        PCodeConductor.saveModel(trimmed)
+        if !trimmed.isEmpty {
+            PCodeWorkspaceController.existing?.workspace.applyConductorDefaults(model: trimmed)
+        }
+    }
+
+    private static func modelChoices(profileID: UUID) -> [String] {
+        PCodeCatalogStore().catalog(workspace: PCodeConductor.directoryPath(profileID: profileID))
+            .snapshot.models.filter { !$0.hasPrefix("team:") }
+    }
+}
+
+extension View {
+    /// Section-footer text: small, secondary and wrapping.
+    func settingsFooter(color: Color = .secondary) -> some View {
+        font(.caption)
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}

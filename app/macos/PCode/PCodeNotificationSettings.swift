@@ -152,7 +152,6 @@ struct PCodeNotificationSettingsPane: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 620, height: 500)
         .task { await refreshPermission() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await refreshPermission() }

@@ -1,0 +1,221 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - Browser
+
+/// The side-pane browser's settings: where links open, tab archiving, which
+/// sites the agent may open, and the address bar's search engine
+/// (`PCodeBrowserSettingsStore`). Profiles are managed in the unified Profiles pane.
+struct PCodeBrowserSettingsPane: View {
+    @ObservedObject var store: PCodeBrowserSettingsStore = .shared
+    var onManageProfiles: () -> Void = {}
+
+    @State private var newTrusted = ""
+    @State private var newBlocked = ""
+
+    var body: some View {
+        Form {
+            Section("Profiles") {
+                LabeledContent {
+                    Button("Manage Profiles…") {
+                        onManageProfiles()
+                    }
+                } label: {
+                    PCodeSettingLabel(
+                        "Browser profiles",
+                        detail: "Browser profiles are unified with account profiles. "
+                            + "New tabs in a project default to that project's profile.")
+                }
+            }
+
+            Section("Links") {
+                Picker(selection: Binding(get: { store.openLinksIn }, set: { store.setOpenLinksIn($0) })) {
+                    ForEach(PCodeBrowserLinkTarget.allCases) { Text($0.label).tag($0) }
+                } label: {
+                    PCodeSettingLabel(
+                        "Open links in",
+                        detail: store.openLinksIn == .pcode
+                            ? "Web links clicked in a session open in its browser tab, using that session's profile and matching space."
+                            : "Web links clicked in a session open in your macOS default browser.")
+                }
+                .pickerStyle(.menu)
+                if store.openLinksIn == .pcode {
+                    Toggle(isOn: Binding(get: { store.routeTerminalOpen }, set: { store.setRouteTerminalOpen($0) })) {
+                        PCodeSettingLabel(
+                            "Route terminal CLI commands ($BROWSER and open)",
+                            detail: "Sets $BROWSER and shims open for http(s):// URLs in new Pcode terminals and agent "
+                                + "shells (such as gcloud auth login and gh auth login). Non-URL open calls pass "
+                                + "through to /usr/bin/open, and turning this off takes effect immediately.")
+                    }
+                }
+            }
+
+            Section("Tab Archive") {
+                Picker(selection: Binding(get: { store.autoArchive }, set: { store.setAutoArchive($0) })) {
+                    ForEach(PCodeBrowserAutoArchive.allCases) { Text($0.label).tag($0) }
+                } label: {
+                    PCodeSettingLabel(
+                        "Archive tabs",
+                        detail: store.autoArchive == .never
+                            ? "Browser tabs stay open until you close them."
+                            : "Unpinned Browser tabs you haven't used for this long close into the Archive. "
+                                + "Favourites, pinned tabs and tabs a session or agent is using are never archived.")
+                }
+                .pickerStyle(.menu)
+            }
+
+            Section {
+                Picker(selection: Binding(get: { store.trust.mode }, set: { store.setTrustMode($0) })) {
+                    ForEach(PCodeBrowserTrust.Mode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                } label: {
+                    PCodeSettingLabel(
+                        "Agent access",
+                        detail: store.trust.mode == .defaultUntrusted
+                            ? "The agent asks before opening a site that isn't trusted."
+                            : "The agent opens any site except blocked ones, which ask first.")
+                }
+                .pickerStyle(.segmented)
+            } header: {
+                Text("Agent Sites")
+            } footer: {
+                Text("Your own browsing is never checked.")
+                    .settingsFooter()
+            }
+
+            hostSection(
+                "Trusted Sites", entries: store.trust.trusted, text: $newTrusted,
+                showSharedHostNote: true,
+                add: { store.addTrusted($0) }, remove: { store.removeTrusted($0) })
+            hostSection(
+                "Blocked Sites", entries: store.trust.blocked, text: $newBlocked,
+                showSharedHostNote: false,
+                add: { store.addBlocked($0) }, remove: { store.removeBlocked($0) },
+                footer: "An entry covers its subdomains. localhost, 127.0.0.1 and [::1] are always allowed.")
+
+            searchSection
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: Trusted sites
+
+    private func hostSection(
+        _ title: String,
+        entries: [String],
+        text: Binding<String>,
+        showSharedHostNote: Bool,
+        add: @escaping (String) -> Bool,
+        remove: @escaping (String) -> Void,
+        footer: String? = nil
+    ) -> some View {
+        let canAdd = PCodeBrowserTrust.normalizedEntry(text.wrappedValue) != nil
+        let submit = {
+            if add(text.wrappedValue) { text.wrappedValue = "" }
+        }
+        return Section {
+            if entries.isEmpty {
+                Text("None")
+                    .foregroundStyle(.tertiary)
+            }
+            ForEach(entries, id: \.self) { entry in
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(entry)
+                            .font(.callout.monospaced())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if showSharedHostNote && PCodeDomainSuffix.isWildcardSharedHostingEntry(entry) {
+                            Text("Allows all subdomains on this shared host")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Button {
+                        remove(entry)
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Remove \(entry)")
+                    .accessibilityLabel("Remove \(entry)")
+                }
+            }
+            HStack(spacing: 6) {
+                TextField("Add site", text: text, prompt: Text("example.com"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { if canAdd { submit() } }
+                Button("Add", action: submit)
+                    .disabled(!canAdd)
+            }
+        } header: {
+            Text(title)
+        } footer: {
+            if let footer {
+                Text(footer)
+                    .settingsFooter()
+            }
+        }
+    }
+
+    // MARK: Search
+
+    private var searchSection: some View {
+        let problem = store.searchEngine.preset == .custom
+            ? PCodeBrowserSearchEngine.validationError(forTemplate: store.searchEngine.customTemplate)
+            : nil
+        return Section {
+            Picker(
+                "Search engine",
+                selection: Binding(
+                    get: { store.searchEngine.preset },
+                    set: { preset in
+                        var engine = store.searchEngine
+                        engine.preset = preset
+                        store.setSearchEngine(engine)
+                    }
+                )
+            ) {
+                ForEach(PCodeBrowserSearchEngine.Preset.allCases) { preset in
+                    Text(preset.label).tag(preset)
+                }
+            }
+            .pickerStyle(.menu)
+
+            if store.searchEngine.preset == .custom {
+                TextField(
+                    "Search URL",
+                    text: Binding(
+                        get: { store.searchEngine.customTemplate },
+                        set: { template in
+                            var engine = store.searchEngine
+                            engine.customTemplate = template
+                            store.setSearchEngine(engine)
+                        }
+                    ),
+                    prompt: Text("https://example.com/search?q=%s")
+                )
+            }
+        } header: {
+            Text("Search")
+        } footer: {
+            Group {
+                if let problem {
+                    Text("\(problem) Searches use Google until it's fixed.")
+                        .settingsFooter(color: .red)
+                } else if store.searchEngine.preset == .custom {
+                    Text("Address bar text that isn't a URL searches here. %s is replaced by your search terms.")
+                        .settingsFooter()
+                } else {
+                    Text("Address bar text that isn't a URL searches here.")
+                        .settingsFooter()
+                }
+            }
+        }
+    }
+}
