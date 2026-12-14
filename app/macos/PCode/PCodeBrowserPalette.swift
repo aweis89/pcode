@@ -264,7 +264,7 @@ struct PCodeBrowserPaletteView: View {
         let history = current == .all ? store.history.suggestions(
             for: query, profileID: tab.historyProfileID, limit: PCodeBrowserAddressSuggestions.historyLimit) : []
         var palette = PCodeBrowserPalette(
-            query: query, mode: current, tabs: entries.map(PCodeBrowserPalette.Tab.init),
+            query: query, mode: current, tabs: entries.map { PCodeBrowserPalette.Tab($0) },
             history: history, engine: store.settings.searchEngine)
         if let selection { palette.select(selection) }
         return palette
@@ -450,8 +450,8 @@ private struct PaletteRow: View {
     private var subtitle: String? {
         switch item {
         case .tab(let tab):
-            let details = [tab.url.isEmpty ? nil : PCodeBrowserHistory.displayURL(tab.url)] + tab.details.prefix(1)
-            let text = details.compactMap { $0 }.joined(separator: " · ")
+            let url = tab.url.isEmpty ? [] : [PCodeBrowserHistory.displayURL(tab.url)]
+            let text = (url + tab.details.prefix(1)).joined(separator: " · ")
             return text.isEmpty ? nil : text
         case .history(let entry): return PCodeBrowserHistory.displayURL(entry.url)
         case .ask: return "About the current tab"

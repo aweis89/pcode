@@ -11,7 +11,7 @@ struct PCodeBrowserPaletteTests {
     private let fuzzy = Palette.Tab(id: UUID(), title: "Run unit stuff", url: "https://ci.example.com/")
 
     private func history(_ url: String, _ title: String = "") -> PCodeBrowserHistoryEntry {
-        PCodeBrowserHistoryEntry(url: url, title: title, lastVisit: Date(), visitCount: 1)
+        PCodeBrowserHistoryEntry(url: url, title: title, lastVisit: Date(timeIntervalSince1970: 0), visitCount: 1)
     }
 
     @Test

@@ -3328,6 +3328,12 @@ final class PCodeWorkspace: ObservableObject {
         showingGlobalBrowser && !isGlobalBrowserPoppedOut
     }
 
+    /// The popped-out Browser window has the keyboard.
+    @MainActor
+    var isPoppedOutBrowserKey: Bool {
+        isGlobalBrowserPoppedOut && globalBrowserWindowController?.window?.isKeyWindow == true
+    }
+
     /// Detached workspace-level browser store (`projectPath: nil`, no agent attached).
     /// Outlives individual sessions and can be viewed full-width or popped out into its own window.
     @MainActor

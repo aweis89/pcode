@@ -107,8 +107,7 @@ extension PCodeWorkspace {
     /// Opens the palette in whichever window has the Browser in front: the popped-out
     /// window while it is key, else the main window.
     func showBrowserPalette(_ mode: PCodeBrowserPalette.Mode = .all) {
-        let poppedOut = isGlobalBrowserPoppedOut && globalBrowserWindowController?.window?.isKeyWindow == true
-        browserPalette = PCodeBrowserPaletteRequest(mode: mode, poppedOut: poppedOut)
+        browserPalette = PCodeBrowserPaletteRequest(mode: mode, poppedOut: isPoppedOutBrowserKey)
     }
 
     /// Closes tabs from the Browser's sidebar. When that leaves the Browser on its blank
