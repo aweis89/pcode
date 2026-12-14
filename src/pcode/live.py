@@ -2487,6 +2487,16 @@ def error_message(error: Exception, *, unexpected: str | None = None) -> str:
         return f"Authentication failed ({name}). Refresh your provider login and restart."
     if (quota := quota_message(error)) is not None:
         return quota
+    if name == "AntigravityError" and transient(error):
+        if "network issue" in str(error).lower():
+            return (
+                "Could not communicate with Antigravity. "
+                "Check network/proxy settings and provider availability, then retry when ready. "
+                "See the saved session diagnostics."
+            )
+        return (
+            "Antigravity's backend returned a transient error. See the saved session diagnostics."
+        )
     status = getattr(error, "status_code", None)
     if status is not None:
         details = error_details(error)

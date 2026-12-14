@@ -65,6 +65,7 @@ _RATE_LIMIT_MARKERS = (
     "quota exceeded",
     "quota_exceeded",
     "quota exhausted",
+    "quota reached",
     "quota limit",
     "out of quota",
     "model quota",

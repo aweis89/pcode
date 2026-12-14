@@ -854,6 +854,16 @@ def test_is_rate_limit_error_covers_claude_antigravity_and_codex():
         AntigravityError("Antigravity: RESOURCE_EXHAUSTED: quota limit reached")
     )
     assert is_rate_limit_error(
+        AntigravityError(
+            "Antigravity: Individual quota reached. Please upgrade your subscription. Resets in 1h."
+        )
+    )
+    assert is_rate_limit_error(
+        AntigravityError(
+            "Antigravity: Third-party quota reached. Please switch to Gemini models. Resets in 4h."
+        )
+    )
+    assert is_rate_limit_error(
         AntigravityError("Antigravity: You have exhausted your capacity on this model.")
     )
     assert is_rate_limit_error(AntigravityError("Antigravity: 429 Too Many Requests"))

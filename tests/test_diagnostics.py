@@ -303,6 +303,56 @@ def test_generic_429_remains_rate_limit_not_quota_exhausted():
     assert "Provider rate limit reached (HTTP 429)" in summary
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Antigravity: NOT_FOUND (code 404): Requested entity was not found.",
+        "Antigravity: There was a network issue connecting to the server, please try again.",
+        "Antigravity: INTERNAL (code 500): Internal error encountered.",
+        "Antigravity: UNAVAILABLE (code 503): Service unavailable.",
+        "Antigravity: DEADLINE_EXCEEDED (code 504): Deadline exceeded.",
+    ],
+)
+def test_antigravity_transient_inline_errors(message):
+    from pcode.antigravity import AntigravityError
+    from pcode.diagnostics import transient
+    from pcode.live import error_message
+
+    error = AntigravityError(message)
+    assert transient(error) is True
+    rendered = error_message(error)
+    assert "Check the model string" not in rendered
+    assert "Antigravity" in rendered
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Antigravity: Individual quota reached. Please upgrade your subscription. Resets in 1h.",
+        "Antigravity: Third-party quota reached. Please switch to Gemini models. Resets in 4h.",
+        "Antigravity: 5-hour third-party usage limit reached. Resets in 4h52m1s.",
+    ],
+)
+def test_antigravity_inline_quota_errors_classify_as_quota_not_transient(message):
+    from pcode.antigravity import AntigravityError
+    from pcode.diagnostics import quota_exhausted, quota_message, transient
+
+    error = AntigravityError(message)
+    assert transient(error) is False
+    assert quota_exhausted(error) is True
+    summary = quota_message(error)
+    assert summary is not None and "Provider quota or credits exhausted" in summary
+
+
+def test_non_transient_antigravity_errors_are_not_retried():
+    from pcode.antigravity import AntigravityError
+    from pcode.diagnostics import transient
+
+    assert transient(AntigravityError("Antigravity: unknown model")) is False
+    assert transient(AntigravityError("Antigravity: Authentication required")) is False
+    assert transient(AntigravityError("Antigravity (agy acp) exited.")) is False
+
+
 def test_home_relative_shortens_paths_under_home(tmp_path, monkeypatch):
     from pathlib import Path
 

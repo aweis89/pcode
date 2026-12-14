@@ -153,6 +153,17 @@ TRANSIENT_TRANSPORT = frozenset(
 )
 
 
+# Transient backend/transport failures `agy acp` surfaces inline instead of as
+# JSON-RPC errors (observed on `daily-cloudcode-pa` and local network blips).
+ANTIGRAVITY_TRANSIENT_MARKERS = (
+    "not_found (code 404): requested entity was not found.",
+    "there was a network issue connecting to the server",
+    "internal (code 500):",
+    "unavailable (code 503):",
+    "deadline_exceeded (code 504):",
+)
+
+
 def transport_types(error: BaseException) -> set[str]:
     """Name every exception in the bounded cause chain, never its text."""
     names, detail = set(), error_details(error)
@@ -190,6 +201,9 @@ def transient(error: BaseException) -> bool:
                 or detail.get("provider_message", detail.get("message", ""))
                 == "Our servers are currently overloaded. Please try again later."
             )
+        if detail["type"] == "AntigravityError":
+            message = str(detail.get("message", "")).lower()
+            retryable |= any(marker in message for marker in ANTIGRAVITY_TRANSIENT_MARKERS)
         detail = detail.get("cause", detail.get("context", {}))
     return retryable
 
@@ -234,6 +248,7 @@ QUOTA_MARKERS = (
     "5-hour limit",
     "weekly limit",
     "usage limit reached",
+    "quota reached",
 )
 
 
