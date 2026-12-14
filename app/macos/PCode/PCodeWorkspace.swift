@@ -3430,7 +3430,7 @@ final class PCodeWorkspace: ObservableObject {
                 last.store.selectTab(last.id)
             } else if globalBrowserStore.canAutomaticallySwitchTabs {
                 browserFocusStore = nil
-                let profile = globalBrowserStore.profileForNewTab(browserProfileID)
+                let profile = globalBrowserStore.profileForNewTab(emptySpaceProfileID)
                 if globalBrowserStore.activeTab.historyProfileID != profile.id {
                     globalBrowserStore.newTab(profileID: profile.id)
                 }

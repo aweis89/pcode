@@ -260,7 +260,7 @@ struct PCodeBrowserSpaceBar: View {
                                                        message: "A space keeps its own pinned tabs and tabs.")
         else { return }
         registry.addSpace(name: name)
-        workspace.newContextualBrowserTab()
+        workspace.openEmptyBrowserSpace()
     }
 
     private func delete(_ space: PCodeBrowserSpace) {

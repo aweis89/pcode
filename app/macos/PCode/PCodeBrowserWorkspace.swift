@@ -78,9 +78,18 @@ extension PCodeWorkspace {
         if let entry = browserRegistry.mostRecentTab(inSpace: id) {
             showBrowserTab(entry.id)
         } else {
-            newContextualBrowserTab()
+            openEmptyBrowserSpace()
         }
     }
+
+    /// A space switch has no opener: don't borrow a login or folder from the previous space.
+    func openEmptyBrowserSpace() {
+        globalBrowserStore.newTab(profileID: emptySpaceProfileID)
+        browserFocusStore = nil
+        openGlobalBrowser()
+    }
+
+    var emptySpaceProfileID: UUID? { browserRegistry.activeSpaceProfileID ?? browserProfileID }
 
     /// A closed pinned tab reopens in place.
     func reopenPinnedBrowserTab(_ id: UUID) {
@@ -160,8 +169,7 @@ extension PCodeWorkspace {
                     globalBrowserStore.selectTab(stay.id)
                     browserRegistry.touch(stay.id)
                 } else {
-                    let blank = browserRegistry.newTab(in: globalBrowserStore, inheritingFrom: globalBrowserStore)
-                    globalBrowserStore.selectTab(blank.id)
+                    globalBrowserStore.newTab(profileID: emptySpaceProfileID)
                     if browserVisible { showBrowserPalette() }
                 }
                 return

@@ -214,7 +214,8 @@ struct PCodeGlobalBrowserTitleContent: View {
 private struct PCodeGlobalBrowserWindowView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
-    @AppStorage("browser.followActiveSession") private var followsSession = false
+    @AppStorage("browser.followActiveSession") private var followsSession =
+        UserDefaults.standard.bool(forKey: "browser.followActiveProject")
 
     private var colorScheme: ColorScheme {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark

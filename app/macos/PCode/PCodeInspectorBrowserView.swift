@@ -834,7 +834,7 @@ struct PCodeBrowserProfileActions: View {
                 .disabled(profile.id == store.profile(for: tab).id || !store.canTransferTab(tab.id))
             }
         }
-        Picker("Standalone Tabs", selection: $workspace.browserProfileID) {
+        Picker("Default for Empty Spaces", selection: $workspace.browserProfileID) {
             Text("Use Default").tag(nil as UUID?)
             ForEach(settings.profiles) { profile in
                 Text(profile.name).tag(Optional(profile.id))
