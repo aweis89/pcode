@@ -4,30 +4,7 @@ import SwiftUI
 
 // MARK: - Policy & Settings Model
 
-/// Sub-agent delegation usage mode (`agents.json` `"usage"` key).
-enum PCodeAgentUsageMode: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
-    case off
-    case auto
-    case prefer
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .off: return "Off"
-        case .auto: return "Auto"
-        case .prefer: return "Prefer"
-        }
-    }
-
-    var summary: String {
-        switch self {
-        case .off: return "Never delegate to sub-agents."
-        case .auto: return "Delegate when helpful."
-        case .prefer: return "Actively delegate parallelizable work."
-        }
-    }
-
+extension PCodeAgentUsageMode {
     static func parse(_ raw: Any?) -> Self? {
         guard let string = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !string.isEmpty

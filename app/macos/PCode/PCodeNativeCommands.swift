@@ -169,7 +169,7 @@ enum PCodeNativeCommands {
         case "/tree":
             return .action(.tree)
         case "/agents":
-            return .action(.inspector("agents"))
+            return argument.isEmpty ? .action(.inspector("agents")) : nil
         case "/switch", "/resume", "/attach":
             if argument == "-" {
                 return .unsupported("\(name) - isn't native yet: pick the previous session in the sidebar.")
