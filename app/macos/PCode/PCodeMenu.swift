@@ -79,7 +79,7 @@ enum PCodeMenu {
         }
 
         if let editMenu = submenu(named: "Edit", in: menu) {
-            installCut(in: editMenu)
+            installStandardTextItems(in: editMenu)
         }
 
         if replacesTerminalWindows {
@@ -167,16 +167,46 @@ enum PCodeMenu {
 
     // MARK: - Helpers
 
-    /// Ghostty's Edit menu has no Cut (a terminal has nothing to cut), and AppKit text
-    /// views only get ⌘X from a menu item sending `cut:`, so the composer, sheets'
-    /// fields and web pages could not cut. Validation disables it over a terminal.
-    private static func installCut(in editMenu: NSMenu) {
+    /// Ghostty's Edit menu is terminal-shaped: no Cut, Paste and Match Style or Delete.
+    /// AppKit text views (composer, sheets' fields, rename fields) and web pages only get
+    /// those actions, and their shortcuts, from menu items, so add the standard macOS set.
+    /// Nil-targeted items validate down the responder chain, so each is disabled where
+    /// nothing handles it. Emoji & Symbols and Start Dictation are injected by AppKit.
+    private static func installStandardTextItems(in editMenu: NSMenu) {
+        let copy = #selector(NSText.copy(_:))
+        let paste = #selector(NSText.paste(_:))
+        let pasteAsPlainText = #selector(NSTextView.pasteAsPlainText(_:))
         let cut = #selector(NSText.cut(_:))
-        guard editMenu.items.allSatisfy({ $0.action != cut }) else { return }
-        let item = NSMenuItem(title: "Cut", action: cut, keyEquivalent: "x")
-        item.keyEquivalentModifierMask = .command
-        let copyIndex = editMenu.items.firstIndex { $0.action == #selector(NSText.copy(_:)) }
-        editMenu.insertItem(item, at: copyIndex ?? editMenu.numberOfItems)
+        let delete = #selector(NSText.delete(_:))
+        insert("Cut", cut, key: "x", modifiers: .command, before: copy, in: editMenu)
+        insert(
+            "Paste and Match Style", pasteAsPlainText, key: "v",
+            modifiers: [.command, .option, .shift], after: paste, in: editMenu
+        )
+        insert("Delete", delete, before: #selector(NSText.selectAll(_:)), in: editMenu)
+    }
+
+    /// Adds a nil-targeted item next to `anchor` (or at the end) unless one already
+    /// sends `action`, so reconfiguring the menu stays idempotent.
+    private static func insert(
+        _ title: String,
+        _ action: Selector,
+        key: String = "",
+        modifiers: NSEvent.ModifierFlags = .command,
+        before anchor: Selector? = nil,
+        after: Selector? = nil,
+        in menu: NSMenu
+    ) {
+        guard menu.items.allSatisfy({ $0.action != action }) else { return }
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.keyEquivalentModifierMask = modifiers
+        var index = menu.numberOfItems
+        if let anchor, let found = menu.items.firstIndex(where: { $0.action == anchor }) {
+            index = found
+        } else if let after, let found = menu.items.firstIndex(where: { $0.action == after }) {
+            index = found + 1
+        }
+        menu.insertItem(item, at: index)
     }
 
     private static func submenu(named title: String, in menu: NSMenu) -> NSMenu? {

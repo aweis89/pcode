@@ -431,6 +431,30 @@ struct PCodeMenuTests {
         #expect(cut.keyEquivalentModifierMask == .command)
     }
 
+    @Test @MainActor
+    func mainMenuAddsStandardTextEditingItemsInMacOSOrderOnce() throws {
+        let menu = Self.makeMainMenu()
+        PCodeMenu.configureMainMenu(menu, replacesTerminalWindows: true)
+        PCodeMenu.configureMainMenu(menu, replacesTerminalWindows: true)
+
+        let edit = try #require(menu.items.first { $0.title == "Edit" }?.submenu)
+        let actions = edit.items.compactMap { $0.action.map(NSStringFromSelector) }
+        #expect(Array(actions.prefix(8)) == [
+            "undo:", "redo:", "cut:", "copy:", "paste:", "pasteAsPlainText:",
+            "pasteSelection:", "delete:",
+        ])
+        #expect(actions.filter { $0 == "pasteAsPlainText:" }.count == 1)
+        #expect(actions.filter { $0 == "delete:" }.count == 1)
+        #expect(actions[actions.firstIndex(of: "delete:")! + 1] == "selectAll:")
+
+        let match = try #require(edit.items.first { $0.action == #selector(NSTextView.pasteAsPlainText(_:)) })
+        #expect(match.title == "Paste and Match Style")
+        #expect(match.keyEquivalent == "v")
+        #expect(match.keyEquivalentModifierMask == [.command, .option, .shift])
+        let delete = try #require(edit.items.first { $0.action == #selector(NSText.delete(_:)) })
+        #expect(delete.keyEquivalent.isEmpty)
+    }
+
     // MARK: - Dock menu tests
 
     @Test @MainActor
