@@ -67,8 +67,8 @@ struct PCodeBrowserPaletteTests {
         let search = try #require(engine.searchURL(for: "rust"))
         #expect(palette.items.first == .search(query: "rust", engineName: engine.displayName, url: search))
         #expect(palette.items.contains(.tab(fuzzy)))
-        #expect(palette.action([]) == .load(search, newTab: false))
-        #expect(palette.action(.command) == .load(search, newTab: true))
+        #expect(palette.action([]) == .load(search, newTab: true))
+        #expect(palette.action(.command) == .load(search, newTab: false))
     }
 
     @Test
@@ -77,7 +77,10 @@ struct PCodeBrowserPaletteTests {
         let url = try #require(PCodeBrowserAddressBar.url(for: "swift.org"))
         #expect(palette.items.first == .open(url))
         #expect(palette.items.dropFirst().first == .tab(docs))
-        #expect(palette.action([]) == .load(url, newTab: false))
+        #expect(palette.action([]) == .load(url, newTab: true))
+        #expect(palette.action(.command) == .load(url, newTab: false))
+        #expect(palette.returnHintLabel == "New Tab")
+        #expect(palette.commandReturnHintLabel == "Current Tab")
     }
 
     @Test
@@ -201,9 +204,10 @@ struct PCodeBrowserPaletteTests {
         let editor = try #require(field.currentEditor() as? NSTextView)
         let exampleURL = try #require(URL(string: "https://example.com"))
 
-        // 1. Typing a URL then pressing ⌘↩ must open that URL in a new tab, not the initial blank tab.
+        // 1. Typing a URL then pressing ↩ opens it in a new tab; ⌘↩ loads it in the current tab.
         editor.insertText("example.com", replacementRange: editor.selectedRange())
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        _ = field.delegate?.control?(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:)))
         #expect(window.performKeyEquivalent(with: try returnEvent(.command)))
 
         // 2. Typing a question then pressing ⇧↩ must ask the agent with that prompt.
@@ -226,9 +230,75 @@ struct PCodeBrowserPaletteTests {
 
         #expect(actions == [
             .load(exampleURL, newTab: true),
+            .load(exampleURL, newTab: false),
             .ask(prompt: "summarize this"),
             .switchTo(docs.id, beside: true),
-            .load(exampleURL, newTab: true),
+            .load(exampleURL, newTab: false),
         ])
+    }
+
+    @Test
+    func footerHintsMatchSelectedItemAndMode() throws {
+        let wiki = Palette.Favorite(id: UUID(), title: "Wiki", url: "https://wiki.example.com/")
+        var palette = Palette(query: "", mode: .all, tabs: [docs], favorites: [wiki], history: [], engine: engine)
+        #expect(palette.returnHintLabel == "New Tab")
+        #expect(palette.commandReturnHintLabel == nil)
+
+        palette.move(1) // favourite
+        #expect(palette.returnHintLabel == "Open")
+        #expect(palette.commandReturnHintLabel == "New Tab")
+
+        palette.move(1) // open tab
+        #expect(palette.returnHintLabel == "Switch")
+        #expect(palette.commandReturnHintLabel == "New Tab")
+
+        let hist = history("https://forums.swift.org/", "Forums")
+        var searched = Palette(query: "forums", mode: .all, tabs: [], history: [hist], engine: engine)
+        #expect(searched.selectedItem == .history(hist))
+        #expect(searched.action([]) == .load(try #require(URL(string: hist.url)), newTab: true))
+        #expect(searched.action(.command) == .load(try #require(URL(string: hist.url)), newTab: false))
+        #expect(searched.returnHintLabel == "New Tab")
+        #expect(searched.commandReturnHintLabel == "Current Tab")
+
+        searched.move(-2) // .ask
+        #expect(searched.returnHintLabel == "Ask Agent")
+        #expect(searched.commandReturnHintLabel == nil)
+
+        let tabsMode = Palette(query: "", mode: .tabs, tabs: [docs], history: [], engine: engine)
+        #expect(tabsMode.returnHintLabel == "Switch")
+        #expect(tabsMode.commandReturnHintLabel == "New Tab")
+    }
+
+    @Test
+    @MainActor
+    func canReuseBlankTabRespectsContentSpaceProfileAndProject() throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let workProfile = try #require(settings.addProfile(name: "Work"))
+        let store = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
+        let registry = PCodeBrowserRegistry(file: nil)
+        defer { registry.stop(); store.teardown() }
+        registry.sync(global: store, sessions: [])
+
+        // Initial pristine blank placeholder is reusable in the global browser, unless a different project is forced.
+        let blank = store.activeTab
+        #expect(Palette.canReuseBlankTab(blank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
+        #expect(!Palette.canReuseBlankTab(blank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: true))
+
+        // Typing into the address bar or loading makes it non-blank.
+        blank.addressBarText = "https://example.com"
+        #expect(!Palette.canReuseBlankTab(blank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
+
+        // A fresh blank tab in a space with a mismatched profile is not reused.
+        let fresh = store.newTab()
+        registry.refresh()
+        #expect(Palette.canReuseBlankTab(fresh, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
+        _ = registry.addSpace(name: "Work", profileID: workProfile.id, projectPath: "/work")
+        #expect(!Palette.canReuseBlankTab(fresh, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
+
+        // A blank tab created in that space with its profile and project is reusable.
+        let workTab = store.newTab(profileID: workProfile.id)
+        registry.assign(workTab.id, projectPath: "/work")
+        registry.refresh()
+        #expect(Palette.canReuseBlankTab(workTab, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
     }
 }

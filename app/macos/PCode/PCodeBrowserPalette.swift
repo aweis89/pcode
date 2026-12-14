@@ -190,9 +190,10 @@ struct PCodeBrowserPalette: Equatable {
         if items.indices.contains(index) { selection = index }
     }
 
-    /// Return opens the selection (a tab is switched to, a page loads in the current tab);
-    /// Cmd-Return opens it in a new tab; Shift-Return asks the agent about the current tab
-    /// with the typed text; Option-Return shows a tab beside the session.
+    /// Return switches to an open tab or favourite, and opens history, a typed URL, or a web
+    /// search in a new tab. Cmd-Return flips that: a page loads in the current tab, while an
+    /// open tab or favourite opens a fresh copy in a new tab. Shift-Return asks the agent about
+    /// the current tab with the typed text; Option-Return shows a tab beside the session.
     func action(_ modifiers: Modifiers) -> Action? {
         let prompt = query.trimmingCharacters(in: .whitespacesAndNewlines)
         // Tab mode is the old ⌃⌘G switcher: Cmd-Return is a fresh tab, and nothing asks.
@@ -210,12 +211,61 @@ struct PCodeBrowserPalette: Equatable {
             return .openFavorite(fav.id, newTab: modifiers.contains(.command))
         case .history, .open, .search:
             guard let url = item.url else { return nil }
-            return .load(url, newTab: modifiers.contains(.command))
+            return .load(url, newTab: !modifiers.contains(.command))
         case .ask(let prompt):
             return .ask(prompt: prompt)
         case .newBlankTab:
             return .newBlankTab
         }
+    }
+
+    /// Label for the `↩` footer hint based on the selected item.
+    var returnHintLabel: String {
+        switch selectedItem {
+        case .tab: return "Switch"
+        case .favorite: return "Open"
+        case .history, .open, .search, .newBlankTab: return "New Tab"
+        case .ask: return "Ask Agent"
+        case nil: return "Open"
+        }
+    }
+
+    /// Label for the `⌘↩` footer hint, or nil when `⌘↩` has no distinct action.
+    var commandReturnHintLabel: String? {
+        if mode == .tabs { return "New Tab" }
+        switch selectedItem {
+        case .history, .open, .search: return "Current Tab"
+        case .tab: return selectedItem?.url == nil ? nil : "New Tab"
+        case .favorite: return "New Tab"
+        case .ask, .newBlankTab, nil: return nil
+        }
+    }
+
+    /// Whether a new-tab load from the palette should reuse `tab` instead of leaving an
+    /// untouched blank tab behind.
+    @MainActor
+    static func canReuseBlankTab(
+        _ tab: PCodeBrowserTab,
+        in store: PCodeInspectorBrowserStore,
+        registry: PCodeBrowserRegistry,
+        isGlobalBrowser: Bool,
+        hasExplicitProject: Bool
+    ) -> Bool {
+        guard tab.isPristineBlank, !tab.agentActionLockHeld, !store.hasActiveAgentScope(for: tab.id) else {
+            return false
+        }
+        guard isGlobalBrowser else { return true }
+        guard !hasExplicitProject else { return false }
+        if let spaceProfile = registry.activeSpaceProfileID, tab.historyProfileID != spaceProfile {
+            return false
+        }
+        if let entry = registry.entries.first(where: { $0.id == tab.id }) {
+            guard entry.favoriteID == nil, entry.belongs(to: registry.activeSpaceID) else { return false }
+            if let spaceProject = registry.activeSpace.projectPath, entry.projectPath != spaceProject {
+                return false
+            }
+        }
+        return true
     }
 
     /// Lower is better, nil if a term matches nothing: per term 0 for a URL prefix (scheme
@@ -339,7 +389,29 @@ struct PCodeBrowserPaletteView: View {
             registry.refresh()
             workspace.showBrowserTab(current.id, beside: pane)
         case .load(let url, newTab: true):
-            newTab(url: url)
+            let canReuse: Bool
+            if let pane {
+                canReuse = store === pane.browserStore
+                    && PCodeBrowserPalette.canReuseBlankTab(
+                        current, in: store, registry: registry, isGlobalBrowser: false, hasExplicitProject: false)
+            } else {
+                canReuse = (workspace.isGlobalBrowserFullWidth || workspace.isGlobalBrowserPoppedOut)
+                    && store === workspace.globalBrowserStore
+                    && PCodeBrowserPalette.canReuseBlankTab(
+                        current, in: store, registry: registry, isGlobalBrowser: true,
+                        hasExplicitProject: newTabProject != nil)
+            }
+            if canReuse {
+                let wasPlaceholder = current.isPlaceholder
+                current.open(url)
+                registry.refresh()
+                if wasPlaceholder, pane == nil, let project = registry.activeSpace.projectPath {
+                    registry.assign(current.id, projectPath: project)
+                }
+                workspace.showBrowserTab(current.id, beside: pane)
+            } else {
+                newTab(url: url)
+            }
         case .ask(let prompt):
             workspace.askBrowserAgent(tabIDs: [current.id], prompt: prompt)
         case .newBlankTab:
@@ -440,8 +512,10 @@ struct PCodeBrowserPaletteContent: View {
             .frame(height: 320)
             Divider()
             HStack(spacing: 14) {
-                hint("↩", "Open")
-                hint("⌘↩", "New Tab")
+                hint("↩", palette.returnHintLabel)
+                if let commandLabel = palette.commandReturnHintLabel {
+                    hint("⌘↩", commandLabel)
+                }
                 if current == .all { hint("⇧↩", "Ask Agent") }
                 if showsBesideSessionHint, palette.selectedItem.map(Self.isTab) == true {
                     hint("⌥↩", "Beside Session")
@@ -478,7 +552,7 @@ struct PCodeBrowserPaletteContent: View {
         return false
     }
 
-    /// A click opens like Return, Cmd-click in a new tab; Shift never turns a click into Ask.
+    /// A click acts like Return, Cmd-click like Cmd-Return; Shift never turns a click into Ask.
     private static var clickModifiers: PCodeBrowserPalette.Modifiers {
         PCodeBrowserPalette.Modifiers(NSEvent.modifierFlags).subtracting(.shift)
     }
@@ -563,8 +637,8 @@ private struct PaletteRow: View {
         switch item {
         case .tab: return "Switch to Tab"
         case .favorite: return "Favourite"
-        case .history, .open: return "Open"
-        case .search: return "Search"
+        case .history, .open: return "Open in New Tab"
+        case .search: return "Search in New Tab"
         case .ask: return "Ask  ⇧↩"
         case .newBlankTab: return "New Tab"
         }
