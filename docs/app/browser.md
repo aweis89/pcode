@@ -59,7 +59,7 @@ While a download runs, a download icon appears in Browser's toolbar. Click it to
 
 Spaces keep separate sets of tabs, so work, research and personal browsing don't crowd one list. The dots at the bottom of the sidebar are your spaces. Click one, or swipe sideways with two fingers over the sidebar, to switch. Browser lands on that space's most recent tab. Click **+** to add a space. Right-click a space to rename it, give it an emoji or SF Symbol icon and a colour, or delete it. Deleting a space moves its tabs to the neighbouring one. Drag tabs onto a dot to move them there, or use **Move to Space** in a tab's menu. Tabs connected to a session show in every space.
 
-A space can pick a **Profile for New Tabs**, so new tabs there sign in as that profile. Spaces don't change your coding projects or sessions.
+A space can pick a **Profile for New Tabs**, so new tabs there sign in as that profile. Spaces don't change your coding projects or sessions. When you click a link in a coding session with **Open Links In** set to **Pcode Browser**, the tab opens in that session's profile and is filed under the space matched to that profile so it lands in the right space if you later disconnect it or close the session.
 
 Favourites are the icon grid at the top of the sidebar, shared by every space. Choose **Add to Favourites** from a tab's menu. Once the grid is showing, you can also drop tabs or links onto it. Clicking a favourite opens its saved address in its own profile, or jumps to its tab if it's already open. If the tab wanders off, right-click and choose **Go Back to Saved Address**. Favourites are kept across restarts.
 
@@ -169,9 +169,12 @@ Configure link handling, trust rules, and search in **Settings > Browser** (`⌘
 
 | Setting | Options and default | What it controls |
 | --- | --- | --- |
-| **Open Links In** | **Default Browser** (default) or **Pcode Browser** | Where `http://` and `https://` links clicked in a session's transcript or terminal open (using that project's profile when set to **Pcode Browser**) |
+| **Open Links In** | **Default Browser** (default) or **Pcode Browser** | Where `http://` and `https://` links clicked in a session's transcript, terminal, or `/links` open (using that project's profile and matching space when set to **Pcode Browser**) |
+| **Route terminal CLI commands** | Off (default) or On (available when **Open Links In** is **Pcode Browser**) | Sets `$BROWSER` and prepends a `PATH` shim for `open` in new Pcode terminals and agent shells so CLI auth flows (`gcloud auth login`, `gh auth login`, `aws sso login`, bare `open https://...`) open in Pcode Browser using the session's profile and matching space. Files, folders, and `open` calls with flags (`-a`, `-b`, etc.) pass straight through to `/usr/bin/open`. Turning this off takes effect immediately, even in already-open terminals. |
 | **Archive Tabs** | **After 12 Hours** (default), **After 24 Hours**, **After 7 Days**, **After 30 Days**, or **Never** | How long an unpinned Browser tab can sit unused before it closes into the Archive |
 | **Agent Sites** | **Ask for New Sites** (default) or **Allow All but Blocked**, plus **Trusted** and **Blocked** lists | Which hosts the agent may open without prompting. Entries match subdomains, **Blocked** overrides **Trusted**, bare public suffixes (`com`, `co.uk`) are rejected, and shared hosts (`vercel.app`, `github.io`) require an explicit `*.` wildcard |
 | **Search** | **Google** (default), **DuckDuckGo**, **Bing**, **Kagi**, or **Custom** | Search engine for non-URL address bar input (**Custom** takes an `http://` or `https://` template with `%s`) |
+
+You can also open any web URL in Pcode Browser from any terminal with `pcode open-url [--profile NAME|ID] [--project PATH] <url>` while **Open Links In** is set to **Pcode Browser** (it resolves your profile and space from the current session or directory when omitted). If you prefer an external browser profile per Pcode profile, set `BROWSER` under **Settings > Profiles > Environment & Secrets** (with **Visible to shell commands** enabled); both `$BROWSER`-aware CLIs and the `open` shim respect it.
 
 See [keyboard shortcuts](shortcuts.md) for browser shortcuts.

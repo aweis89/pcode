@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Ghostty
@@ -70,5 +71,123 @@ struct PCodeBrowserNavigatorTests {
         #expect(list.visibleIDs(collapsed: ["folder:Alpha", "session:\(sessionB.uuidString)"]) == [
             looseNew.id, looseOld.id, folderB.id, sessionATab.id,
         ])
+    }
+
+    @Test
+    func faviconURLAndFallbackLetterHandleOriginsPortsAndHostlessURLs() {
+        #expect(PCodeBrowserFavicons.cacheKey(for: "HTTPS://GitHub.com/org/repo?tab=1#top") == "https://github.com")
+        #expect(PCodeBrowserFavicons.cacheKey(for: "https://github.com:443/org") == "https://github.com")
+        #expect(PCodeBrowserFavicons.cacheKey(for: "http://example.com:80/page") == "http://example.com")
+        #expect(
+            PCodeBrowserFavicons.faviconURL(for: "https://user:pass@github.com:443/org/repo?x=1")
+                == URL(string: "https://github.com/favicon.ico")
+        )
+        #expect(
+            PCodeBrowserFavicons.faviconURL(for: "http://localhost:3000/dashboard")
+                == URL(string: "http://localhost:3000/favicon.ico")
+        )
+        #expect(
+            PCodeBrowserFavicons.faviconURL(for: "http://[::1]:8080/health")
+                == URL(string: "http://[::1]:8080/favicon.ico")
+        )
+        for nonWeb in ["", "about:blank", "file:///tmp/page.html", "file://localhost/tmp/page.html",
+                       "data:text/html,hi", "javascript:void(0)"] {
+            #expect(PCodeBrowserFavicons.cacheKey(for: nonWeb) == nil)
+            #expect(PCodeBrowserFavicons.faviconURL(for: nonWeb) == nil)
+            #expect(PCodeBrowserFavicons.fallbackLetter(for: nonWeb) == nil)
+        }
+        #expect(PCodeBrowserFavicons.fallbackLetter(for: "https://www.github.com/org") == "G")
+        #expect(PCodeBrowserFavicons.fallbackLetter(for: "http://localhost:3000") == "L")
+        #expect(PCodeBrowserFavicons.fallbackLetter(for: "https://127.0.0.1:8000") == "1")
+        #expect(PCodeBrowserFavicons.fallbackLetter(for: "http://[::1]:8080/health") == nil)
+    }
+
+    @Test
+    func faviconDecodeCapsDimensionsAndRejectsNonRasterOrOversizedPayloads() throws {
+        // Oversized raster PNG gets downscaled to <= maxDecodedPixelSize.
+        let rep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 256, pixelsHigh: 128,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let png = try #require(rep.representation(using: .png, properties: [:]))
+        let decoded = try #require(PCodeBrowserFavicons.decodeImage(from: png))
+        #expect(decoded.size.width == CGFloat(PCodeBrowserFavicons.maxDecodedPixelSize))
+        #expect(decoded.size.height == CGFloat(PCodeBrowserFavicons.maxDecodedPixelSize / 2))
+
+        // Corrupt, empty, oversized, and PDF payloads are all rejected.
+        #expect(PCodeBrowserFavicons.decodeImage(from: Data()) == nil)
+        #expect(PCodeBrowserFavicons.decodeImage(from: Data("<html>not an image</html>".utf8)) == nil)
+        #expect(PCodeBrowserFavicons.decodeImage(from: Data(repeating: 0, count: PCodeBrowserFavicons.maxImageBytes + 1)) == nil)
+        let pdfData = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 32, height: 32)
+        if let consumer = CGDataConsumer(data: pdfData), let ctx = CGContext(consumer: consumer, mediaBox: &box, nil) {
+            ctx.beginPDFPage(nil)
+            ctx.endPDFPage()
+            ctx.closePDF()
+        }
+        #expect(!pdfData.isEmpty)
+        #expect(PCodeBrowserFavicons.decodeImage(from: pdfData as Data) == nil)
+    }
+
+    @Test
+    func foreignProfileOnlyFlagsTabsOutsideSpaceDefault() {
+        let work = UUID()
+        let staging = UUID()
+        // A space with no explicit profile implies the built-in Default profile.
+        #expect(!PCodeBrowserTabPresentation.isForeignProfile(PCodeBrowserProfile.defaultID, spaceProfileID: nil))
+        #expect(PCodeBrowserTabPresentation.isForeignProfile(work, spaceProfileID: nil))
+        // A space bound to a profile implies that profile and flags every other, including Default.
+        #expect(!PCodeBrowserTabPresentation.isForeignProfile(work, spaceProfileID: work))
+        #expect(PCodeBrowserTabPresentation.isForeignProfile(PCodeBrowserProfile.defaultID, spaceProfileID: work))
+        #expect(PCodeBrowserTabPresentation.isForeignProfile(staging, spaceProfileID: work))
+    }
+
+    @Test
+    func tabDetailOmitsImpliedProfileAndEmptyFields() {
+        #expect(
+            PCodeBrowserTabPresentation.detail(url: "https://github.com/org/repo", project: nil, foreignProfileName: nil)
+                == "github.com"
+        )
+        #expect(
+            PCodeBrowserTabPresentation.detail(url: "https://github.com/org/repo", project: "pcode", foreignProfileName: nil)
+                == "github.com · pcode"
+        )
+        #expect(
+            PCodeBrowserTabPresentation.detail(url: "https://github.com/org/repo", project: "pcode", foreignProfileName: "Work")
+                == "github.com · pcode · Work"
+        )
+        #expect(
+            PCodeBrowserTabPresentation.detail(url: "", project: nil, foreignProfileName: nil)
+                == ""
+        )
+        #expect(
+            PCodeBrowserTabPresentation.detail(url: "", project: nil, foreignProfileName: "Work")
+                == "Work"
+        )
+        #expect(
+            PCodeBrowserTabPresentation.dormantDetail(url: "https://linear.app/issues", foreignProfileName: nil)
+                == "linear.app"
+        )
+        #expect(
+            PCodeBrowserTabPresentation.dormantDetail(url: "https://linear.app/issues", foreignProfileName: "Work")
+                == "linear.app · Work"
+        )
+        #expect(
+            PCodeBrowserTabPresentation.dormantDetail(url: "", foreignProfileName: nil)
+                == ""
+        )
+        #expect(
+            PCodeBrowserTabPresentation.dormantDetail(url: "about:blank", foreignProfileName: "Work")
+                == "about:blank · Work"
+        )
+        #expect(
+            PCodeBrowserTabPresentation.archiveDetail(url: "https://www.github.com/org", foreignProfileName: nil, age: "2h ago")
+                == "github.com · 2h ago"
+        )
+        #expect(
+            PCodeBrowserTabPresentation.archiveDetail(url: "https://www.github.com/org", foreignProfileName: "Work", age: "2h ago")
+                == "github.com · Work · 2h ago"
+        )
     }
 }

@@ -68,6 +68,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         MainActor.assumeIsolated {
             PCodeModelAccess.shared.apply()
             PCodeKeepAwake.shared.start()
+            PCodeOpenURLServer.shared.startIfNeeded()
         }
         PCodeWorkspaceController.show(ghostty)
     }
@@ -229,7 +230,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
                 if action == "hide" {
                     PCodeSettingsController.shared.hide()
                 } else {
-                    PCodeSettingsController.shared.show()
+                    PCodeSettingsController.shared.show(tab: args["tab"] as? String)
                 }
                 return PCodeSettingsController.shared.window?.isVisible ?? false
             }

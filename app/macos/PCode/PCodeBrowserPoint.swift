@@ -704,18 +704,22 @@ final class PCodeBrowserPointOverlayView: NSView {
 struct BrowserPointButton: View {
     let workspace: PCodeWorkspace
     @ObservedObject var tab: PCodeBrowserTab
+    /// When true, renders as the leading segment of the unified browser-agent split control.
+    var grouped: Bool = false
     @StateObject private var session = PCodeBrowserPointSession()
     /// The element just picked, while choosing between asking and "Fix in Project".
     @State private var pick: PCodeBrowserPointPick?
     @State private var reviewingFix = false
 
-    init(workspace: PCodeWorkspace, tab: PCodeBrowserTab) {
+    init(workspace: PCodeWorkspace, tab: PCodeBrowserTab, grouped: Bool = false) {
         self.workspace = workspace
         _tab = ObservedObject(wrappedValue: tab)
+        self.grouped = grouped
     }
 
     var body: some View {
         let availability = currentAvailability()
+        let enabled = session.isPointing || availability.isAvailable
         Button {
             pick = nil
             session.toggle(tab: tab, isStillAllowed: { currentAvailability().isAvailable }) { picked in
@@ -728,17 +732,20 @@ struct BrowserPointButton: View {
                 }
             }
         } label: {
-            Image(systemName: "scope")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(session.isPointing ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary))
-                .frame(width: 22, height: 22)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(Color.primary.opacity(session.isPointing ? 0.1 : 0))
-                )
+            if grouped {
+                Image(systemName: "scope")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .frame(width: 26, height: PCodeChromeStyle.titleBarControlHeight)
+                    .contentShape(Rectangle())
+            } else {
+                Image(systemName: "scope")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(!session.isPointing && !availability.isAvailable)
+        .modifier(PointButtonStyle(grouped: grouped, active: session.isPointing))
+        .disabled(!enabled)
         .help(helpText(availability))
         .accessibilityLabel(session.isPointing ? "Cancel pointing" : "Point at an element and ask")
         .popover(isPresented: Binding(get: { pick != nil }, set: { if !$0 { pick = nil } }), arrowEdge: .bottom) {
@@ -812,5 +819,38 @@ struct BrowserPointButton: View {
             magnified: (view?.magnification ?? 1) != 1,
             isPDF: tab.pdfDocument != nil
         )
+    }
+
+    private struct PointButtonStyle: ViewModifier {
+        let grouped: Bool
+        let active: Bool
+
+        func body(content: Content) -> some View {
+            if grouped {
+                content.buttonStyle(GroupedSegmentStyle(active: active))
+            } else {
+                content.buttonStyle(PCodeTitleBarButtonStyle(active: active, cornerRadius: 5))
+            }
+        }
+    }
+
+    private struct GroupedSegmentStyle: ButtonStyle {
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovering = false
+        let active: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            let highlight = enabled && (hovering || configuration.isPressed)
+            return configuration.label
+                .foregroundStyle(active ? Color.white : Color.accentColor)
+                .background(
+                    active
+                        ? Color.accentColor
+                        : (highlight ? Color.accentColor.opacity(configuration.isPressed ? 0.24 : 0.14) : Color.clear)
+                )
+                .opacity(enabled ? 1 : 0.45)
+                .onHover { hovering = $0 }
+                .onDisappear { hovering = false }
+        }
     }
 }

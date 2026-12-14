@@ -1176,6 +1176,152 @@ def test_profile_rate_limit_backup_after_explicit_chain_exhausted(tmp_path, monk
     assert failover_model.candidates == original_candidates
 
 
+def _save_neon_backup(tmp_path, monkeypatch):
+    from pcode import profiles
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("PCODE_PROFILE_ID", profiles.DEFAULT_PROFILE_ID)
+    profiles.save_profiles(
+        profiles.ProfilesConfig(
+            profiles=[
+                profiles.Profile(
+                    id=profiles.DEFAULT_PROFILE_ID,
+                    name="Default",
+                    fallback_models=["antigravity:gemini-4-neon", "claude:claude-opus-5-5"],
+                )
+            ]
+        )
+    )
+
+
+def _five_hour_limit():
+    from pcode.claude_sdk.errors import ClaudeHTTPError
+
+    return ClaudeHTTPError(
+        429,
+        "claude-opus-5-5",
+        {
+            "type": "error",
+            "error": {
+                "type": "rate_limit",
+                "message": (
+                    "You've hit your 5-hour limit · resets 8:40pm (UTC) · out of usage credits"
+                ),
+            },
+        },
+    )
+
+
+def test_profile_backup_takes_over_a_turn_that_already_ran_tools(tmp_path, monkeypatch):
+    """Claude's 5-hour limit mid-turn: the backup resumes from the last settled
+    request, the tool is not re-run, and the journal shows the turn recovered."""
+    from pydantic_ai.messages import ToolReturnPart
+
+    from pcode.history import read_turns
+    from pcode.sessions import SavedSession
+
+    _save_neon_backup(tmp_path, monkeypatch)
+    ran: list[str] = []
+    backup_saw: list[list] = []
+
+    async def claude(messages, _info):
+        if not any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+            yield "Checking first. "
+            yield {0: DeltaToolCall(name="probe", json_args="{}", tool_call_id="c1")}
+            return
+        raise _five_hour_limit()
+        yield ""
+
+    async def neon(messages, _info):
+        backup_saw.append(messages)
+        yield "finished on neon"
+
+    primary = FunctionModel(stream_function=claude, model_name="claude-opus-5-5")
+    primary._pcode_model_spec = "claude:claude-opus-5-5"  # type: ignore[attr-defined]
+    backup = FunctionModel(stream_function=neon, model_name="gemini-4-neon")
+    monkeypatch.setattr(
+        "pcode.agent.resolve_candidate_model",
+        lambda spec, *, side=False: backup if spec == "antigravity:gemini-4-neon" else None,
+    )
+    agent = Agent(primary)
+
+    @agent.tool_plain
+    def probe() -> str:
+        ran.append("probe")
+        return "probe result"
+
+    root = tmp_path / "sessions"
+    session = SavedSession.create("claude:claude-opus-5-5", tmp_path, root)
+    runtime = AgentRuntime(agent, session)
+    notices: list[str] = []
+    runtime.retry_notice = notices.append
+
+    async def run():
+        return [e async for e in runtime.stream("do the work")]
+
+    try:
+        events = asyncio.run(run())
+    finally:
+        runtime.close()
+
+    assert any(isinstance(e, TextDelta) and e.text == "finished on neon" for e in events)
+    assert ran == ["probe"]
+    (seen,) = backup_saw
+    assert "probe result" in str(seen)
+    (notice,) = notices
+    assert notice.startswith("claude:claude-opus-5-5 rate limited")
+    assert notice.endswith("Falling back to antigravity:gemini-4-neon…")
+
+    _, turns, _ = read_turns(session.info, root)
+    failed, resumed = turns.values()
+    assert failed.status == "recovered"
+    assert not any(b.startswith("Turn failed") for b in failed.blocks)
+    assert failed.blocks[-1] == f"Recovered automatically: {notice}"
+    assert resumed.parent == failed.id and resumed.status == "completed"
+    starts = [r for r in session.records() if r["kind"] == "turn_started"]
+    assert "recovery" not in starts[0] and starts[1]["recovery"] == notice
+
+
+def test_subagent_profile_backup_after_tools_already_ran(tmp_path, monkeypatch):
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+
+    from pcode.delegation import ResumableAgent
+
+    _save_neon_backup(tmp_path, monkeypatch)
+    ran: list[str] = []
+
+    def claude(messages, _info):
+        if not any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+            return ModelResponse(parts=[ToolCallPart("probe", {}, tool_call_id="c1")])
+        raise _five_hour_limit()
+
+    def neon(messages, _info):
+        assert "probe result" in str(messages)
+        return ModelResponse(parts=[TextPart("worker finished on neon")])
+
+    primary = FunctionModel(claude, model_name="claude-opus-5-5")
+    primary._pcode_model_spec = "claude:claude-opus-5-5"  # type: ignore[attr-defined]
+    backup = FunctionModel(neon, model_name="gemini-4-neon")
+    resolved: list[str] = []
+
+    def resolve(spec):
+        resolved.append(spec)
+        return backup, None
+
+    monkeypatch.setattr("pcode.delegation._resolve_worker_backup", resolve)
+    agent = Agent(primary)
+
+    @agent.tool_plain
+    def probe() -> str:
+        ran.append("probe")
+        return "probe result"
+
+    result = asyncio.run(ResumableAgent(agent).run("work"))
+    assert result.output == "worker finished on neon"
+    assert ran == ["probe"]
+    assert resolved == ["antigravity:gemini-4-neon"]
+
+
 def test_subagent_rate_limit_backup_failover(tmp_path, monkeypatch):
     from pydantic_ai.messages import ModelResponse, TextPart
 

@@ -478,4 +478,31 @@ struct PCodeNativeCommandsTests {
         #expect(rows.map(\.label) == ["Host", "Model", "Team", "Effort", "Session"])
         #expect(rows[2].value == "team:duo: claude:claude-opus-4-6 → openai-codex:gpt-5.4")
     }
+
+    @Test func linksRoutesWebURLThroughOpenWebLink() throws {
+        var opened: [URL] = []
+        var presentedPicker: PCodePicker?
+        let ctx = PCodeNativeCommands.Context(
+            workspace: "/tmp/demo",
+            hostID: nil,
+            state: { .init() },
+            catalog: { .init(snapshot: .init()) },
+            transcript: { [.init(role: .assistant, text: "See https://example.com/docs for details.")] },
+            request: { _, _, _ in },
+            notify: { _, _ in },
+            toast: { _ in },
+            present: { presentation in
+                if case .picker(_, let picker) = presentation { presentedPicker = picker }
+            },
+            perform: { _ in },
+            openWebLink: { url in
+                opened.append(url)
+                return true
+            }
+        )
+        #expect(PCodeNativeCommands.run("/links", context: ctx))
+        let picker = try #require(presentedPicker)
+        picker.accept()
+        #expect(opened == [URL(string: "https://example.com/docs")!])
+    }
 }

@@ -114,39 +114,28 @@ struct PCodeLSPSettingsPane: View {
     @StateObject private var model = PCodeLSPSettingsModel()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("The Files editor starts a language server for go to definition (⌘-click) and completions. Leave the command empty to use the first one found on your login shell's PATH.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            VStack(spacing: 0) {
-                ForEach(Array(model.registry.servers.enumerated()), id: \.element.id) { index, server in
-                    if index > 0 { Divider() }
+        Form {
+            Section {
+                ForEach(model.registry.servers, id: \.id) { server in
                     PCodeLSPServerRow(model: model, server: server)
                 }
-            }
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                    )
-            )
-
-            HStack(alignment: .firstTextBaseline) {
-                Text("Paths are resolved from your home folder; a project with its own tool versions (mise, direnv) may resolve differently.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                Button("Check Again") { model.checkAgain() }
-                    .controlSize(.small)
+            } header: {
+                Text("Servers")
+            } footer: {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(
+                        "The Files editor starts a language server for go to definition (⌘-click) and completions. "
+                            + "Leave a command empty to use the first one found on your login shell's PATH. Paths "
+                            + "resolve from your home folder, so a project with its own tool versions (mise, direnv) "
+                            + "may resolve differently.")
+                        .settingsFooter()
+                    Spacer(minLength: 8)
+                    Button("Check Again") { model.checkAgain() }
+                        .controlSize(.small)
+                }
             }
         }
-        .padding(20)
-        .frame(width: 560)
+        .formStyle(.grouped)
         .onAppear { model.refresh(recapture: true) }
     }
 }
@@ -173,13 +162,9 @@ private struct PCodeLSPServerRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Toggle(server.displayName, isOn: Binding(
-                    get: { server.isEnabled },
-                    set: { model.setEnabled($0, id: server.id) }
-                ))
-                .font(.system(size: 12.5, weight: .medium))
+                Text(server.displayName)
                 Spacer()
                 Button("Reset") {
                     draft = ""
@@ -189,23 +174,27 @@ private struct PCodeLSPServerRow: View {
                 .controlSize(.small)
                 .disabled(!model.canReset(id: server.id))
                 .help("Use the built-in settings for \(server.displayName)")
+                Toggle(server.displayName, isOn: Binding(
+                    get: { server.isEnabled },
+                    set: { model.setEnabled($0, id: server.id) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                TextField(placeholder, text: $draft)
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.small)
-                    .font(.system(size: 11).monospaced())
-                    .focused($isEditing)
-                    .onSubmit(commit)
-                    .disabled(!server.isEnabled)
+            // A Form shows a TextField's title as its label, so the placeholder goes in `prompt`.
+            TextField("Command", text: $draft, prompt: Text(placeholder))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11).monospaced())
+                .focused($isEditing)
+                .onSubmit(commit)
+                .disabled(!server.isEnabled)
 
-                status
-            }
-            .padding(.leading, 20)
+            status
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.vertical, 2)
         .onAppear { draft = model.commandLine(for: server.id) }
         .onChange(of: isEditing) { editing in
             if !editing { commit() }

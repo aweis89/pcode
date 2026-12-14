@@ -351,8 +351,11 @@ final class PCodeBrowserRegistry: ObservableObject {
                             order: old.order, spaceID: old.spaceID, customTitle: old.customTitle, lastActive: time)
                     } else {
                         opened += 1
+                        let initialSpaceID = sessionID != nil
+                            ? (matchingSpaceID(forProfileID: tab.historyProfileID) ?? activeSpaceID)
+                            : activeSpaceID
                         metadata[tab.id] = Metadata(recency: rank, order: opened,
-                                                    spaceID: activeSpaceID, lastActive: time)
+                                                    spaceID: initialSpaceID, lastActive: time)
                     }
                 }
                 // The tab on screen is in use, however long it sits there.
@@ -651,6 +654,27 @@ final class PCodeBrowserRegistry: ObservableObject {
         return id
     }
 
+    /// The space associated with a profile, if any:
+    /// 1. A space whose `profileID` matches `profileID` (preferring `activeSpace` on ties).
+    /// 2. Else, when `profileID` is set and `activeSpace` is explicitly bound to a *different*
+    ///    profile, the first unscoped space (`profileID == nil`) so tabs don't land in the wrong
+    ///    profile's space.
+    /// 3. Else `nil` (caller falls back to `activeSpaceID`).
+    func matchingSpaceID(forProfileID profileID: UUID?) -> UUID? {
+        guard let profileID else { return nil }
+        if activeSpace.profileID == profileID {
+            return activeSpaceID
+        }
+        if let byProfile = state.spaces.first(where: { $0.profileID == profileID }) {
+            return byProfile.id
+        }
+        if let activeProfile = activeSpace.profileID, activeProfile != profileID,
+           let unscoped = state.spaces.first(where: { $0.profileID == nil }) {
+            return unscoped.id
+        }
+        return nil
+    }
+
     /// Most recently used tab the user would expect to land on in `space`.
     func mostRecentTab(inSpace space: UUID) -> PCodeBrowserEntry? {
         if refreshPending { refresh() }
@@ -773,6 +797,27 @@ final class PCodeBrowserRegistry: ObservableObject {
         opened += 1
         metadata[tab.id] = Metadata(pinned: pinned, recency: -clock,
                                     folder: Self.folderName(folder), order: opened, spaceID: activeSpaceID,
+                                    lastActive: now(), lastURL: Self.safeURL(url.absoluteString),
+                                    profileID: tab.historyProfileID)
+        refresh()
+        return tab
+    }
+
+    /// Opens an external web link (e.g. from `pcode open-url` or a terminal CLI outside a
+    /// live session pane) in `global` using `profileID`, switching to and filing the tab
+    /// in the matching space for `profileID`.
+    @discardableResult
+    func openExternalLink(_ url: URL, profileID: UUID) -> PCodeBrowserTab? {
+        guard let global, PCodeBrowserLinkTarget.isWebLink(url) else { return nil }
+        if refreshPending { refresh() }
+        let targetSpace = matchingSpaceID(forProfileID: profileID) ?? activeSpaceID
+        selectSpace(targetSpace)
+        let tab = global.newTab(profileID: profileID, activate: true)
+        tab.open(url)
+        clock += 1
+        opened += 1
+        metadata[tab.id] = Metadata(pinned: false, recency: clock,
+                                    folder: nil, order: opened, spaceID: targetSpace,
                                     lastActive: now(), lastURL: Self.safeURL(url.absoluteString),
                                     profileID: tab.historyProfileID)
         refresh()

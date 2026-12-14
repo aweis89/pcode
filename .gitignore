@@ -17,3 +17,4 @@ CLAUDE.local.md
 /builds/
 # Upstream Ghostty patches: a global *build-* ignore rule once hid one
 !/app/ghostty/patches/*.patch
+*.profraw

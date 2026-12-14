@@ -470,6 +470,9 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     var trust = PCodeBrowserTrust()
     var searchEngine = PCodeBrowserSearchEngine()
     var openLinksIn: PCodeBrowserLinkTarget = .system
+    /// Route terminal CLI URL openers (`$BROWSER` and an `open` PATH shim) into
+    /// Pcode Browser when `openLinksIn == .pcode`.
+    var routeTerminalOpen: Bool = false
     /// When idle Browser tabs close into the Archive.
     var autoArchive: PCodeBrowserAutoArchive = .twelveHours
     /// When true, human-initiated downloads save straight to ~/Downloads with unique names.
@@ -484,6 +487,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         trust: PCodeBrowserTrust = PCodeBrowserTrust(),
         searchEngine: PCodeBrowserSearchEngine = PCodeBrowserSearchEngine(),
         openLinksIn: PCodeBrowserLinkTarget = .system,
+        routeTerminalOpen: Bool = false,
         autoArchive: PCodeBrowserAutoArchive = .twelveHours,
         autoSaveDownloads: Bool = true,
         contentBlocking: PCodeBrowserContentBlocking = PCodeBrowserContentBlocking()
@@ -493,6 +497,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         self.trust = trust
         self.searchEngine = searchEngine
         self.openLinksIn = openLinksIn
+        self.routeTerminalOpen = routeTerminalOpen
         self.autoArchive = autoArchive
         self.autoSaveDownloads = autoSaveDownloads
         self.contentBlocking = contentBlocking
@@ -515,6 +520,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         searchEngine = try container.decodeIfPresent(PCodeBrowserSearchEngine.self, forKey: .searchEngine)
             ?? PCodeBrowserSearchEngine()
         openLinksIn = (try? container.decodeIfPresent(PCodeBrowserLinkTarget.self, forKey: .openLinksIn)) ?? .system
+        routeTerminalOpen = (try? container.decodeIfPresent(Bool.self, forKey: .routeTerminalOpen)) ?? false
         autoArchive = ((try? container.decodeIfPresent(PCodeBrowserAutoArchive.self, forKey: .autoArchive)) ?? nil)
             ?? .twelveHours
         autoSaveDownloads = (try? container.decodeIfPresent(Bool.self, forKey: .autoSaveDownloads)) ?? true
@@ -594,6 +600,9 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     var trust: PCodeBrowserTrust { settings.trust }
     var searchEngine: PCodeBrowserSearchEngine { settings.searchEngine }
     var openLinksIn: PCodeBrowserLinkTarget { settings.openLinksIn }
+    var routeTerminalOpen: Bool { settings.routeTerminalOpen }
+    /// True when terminal CLI routing (`$BROWSER` + `open` shim) is active.
+    var isTerminalOpenRoutingEnabled: Bool { settings.openLinksIn == .pcode && settings.routeTerminalOpen }
     var autoArchive: PCodeBrowserAutoArchive { settings.autoArchive }
     var autoSaveDownloads: Bool { settings.autoSaveDownloads }
     var contentBlocking: PCodeBrowserContentBlocking { settings.contentBlocking }
@@ -875,6 +884,10 @@ final class PCodeBrowserSettingsStore: ObservableObject {
 
     func setOpenLinksIn(_ target: PCodeBrowserLinkTarget) {
         update { $0.openLinksIn = target }
+    }
+
+    func setRouteTerminalOpen(_ enabled: Bool) {
+        update { $0.routeTerminalOpen = enabled }
     }
 
     // MARK: Archive

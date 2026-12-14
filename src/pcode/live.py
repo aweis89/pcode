@@ -1366,6 +1366,21 @@ class AgentRuntime:
         adopted_candidate_index: int | None = None
         ephemeral_models: list[object] = []
         candidate_index = 0
+        # Why the next attempt runs at all. The failed one is already journaled
+        # as `turn_failed`; the next attempt's `turn_started` carries this so a
+        # reader of the journal sees that attempt superseded, not the turn failed.
+        # Only once an attempt was journaled: a first model that fails to
+        # resolve has no failed attempt to supersede. Chained notices (a 429,
+        # then a backup that fails to resolve) are joined so the cause survives.
+        recovery = ""
+        attempted = False
+
+        def recovering(text: str) -> None:
+            nonlocal recovery
+            if attempted:
+                recovery = f"{recovery} {text}" if recovery else text
+            self.retry_notice(text)
+
         try:
             while True:
                 if using_candidates:
@@ -1397,7 +1412,7 @@ class AgentRuntime:
                             is not None
                         ):
                             next_idx, kind = nxt
-                            self.retry_notice(
+                            recovering(
                                 failover_notice(
                                     candidates[candidate_index].spec,
                                     candidates[next_idx].spec,
@@ -1411,6 +1426,7 @@ class AgentRuntime:
                             continue
                         raise
                 turn_had_events = False
+                attempt_recovery, recovery, attempted = recovery, "", True
                 try:
                     with profiled_activity("turn"):
                         async with aclosing(
@@ -1421,6 +1437,7 @@ class AgentRuntime:
                                 provider_continuation=provider_continuation,
                                 continue_kind=continue_kind,
                                 source=source,
+                                recovery=attempt_recovery,
                             )
                         ) as turn:
                             async for event in turn:
@@ -1457,7 +1474,7 @@ class AgentRuntime:
                                 send = None
                             continue_kind = "checkpoint" if send is None else "retry"
                             listed = ", ".join(servers)
-                            self.retry_notice(
+                            recovering(
                                 "This model rejected hidden MCP tool schemas, so "
                                 f"{listed} now {'sends' if len(servers) == 1 else 'send'} "
                                 "every tool up front. Retrying…"
@@ -1475,7 +1492,7 @@ class AgentRuntime:
                         if self.context.checkpoint.messages is not None:
                             send = None
                         continue_kind = "checkpoint" if send is None else "retry"
-                        self.retry_notice(
+                        recovering(
                             f"This OpenAI project only accepts requests at {host}, so pcode "
                             "now sends them there. Retrying…"
                         )
@@ -1490,7 +1507,7 @@ class AgentRuntime:
                                 repaired = True
                                 send = None
                                 continue_kind = "checkpoint"
-                                self.retry_notice(
+                                recovering(
                                     f"Dropped {dropped} unreadable web search "
                                     f"{'result' if dropped == 1 else 'results'} from an earlier "
                                     "sign-in, and retrying…"
@@ -1509,7 +1526,7 @@ class AgentRuntime:
                             if dropped := drop_orphaned_native_parts(self.context.history):
                                 send = None
                                 continue_kind = "checkpoint"
-                                self.retry_notice(
+                                recovering(
                                     f"Dropped {dropped} server tool "
                                     f"{'block' if dropped == 1 else 'blocks'} whose originating "
                                     "call was compacted away, and retrying…"
@@ -1546,7 +1563,7 @@ class AgentRuntime:
                             if self.context.checkpoint.messages is not None:
                                 send = None
                             continue_kind = "checkpoint" if send is None else "retry"
-                            self.retry_notice(
+                            recovering(
                                 "Google Cloud credentials updated on disk; reloading and retrying…"
                             )
                             continue
@@ -1613,9 +1630,7 @@ class AgentRuntime:
                             candidate_index = next_idx
                             attempt = 0
                             reloaded_auth = False
-                            self.retry_notice(
-                                failover_notice(failed_spec, next_spec, error, kind=kind)
-                            )
+                            recovering(failover_notice(failed_spec, next_spec, error, kind=kind))
                             continue
                     if self.recovery_blocked or self.context.checkpoint.messages is None:
                         raise
@@ -1626,7 +1641,7 @@ class AgentRuntime:
                     attempt += 1
                     send = None
                     continue_kind = "checkpoint"
-                    self.retry_notice(
+                    recovering(
                         f"{error_message(error)} Retrying provider request "
                         f"{attempt}/{self.retry_attempts}…"
                     )
@@ -1748,10 +1763,13 @@ class AgentRuntime:
         provider_continuation: bool = False,
         continue_kind: str = "",
         source: str = "",
+        recovery: str = "",
     ) -> AsyncIterator[Event]:
         """Run one attempt. A `None` prompt continues from history without adding to it.
 
         `request` is the user's request when `send` is a briefing wrapping it.
+        `recovery` is the notice for an automatic retry or failover after the
+        previous attempt failed.
         """
         prompt = "" if provider_continuation else (send or "")
         is_continuation = send is None or provider_continuation
@@ -1774,6 +1792,8 @@ class AgentRuntime:
             extra["continue_kind"] = continue_kind
         if source:
             extra["source"] = source
+        if recovery:
+            extra["recovery"] = recovery
         if saved:
             saved.append(
                 "turn_started",

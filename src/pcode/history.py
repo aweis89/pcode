@@ -317,6 +317,22 @@ class TurnReader:
             if not isinstance(identity, str) or not (parent is None or isinstance(parent, str)):
                 return
             self.parents[identity] = parent
+            # An automatic retry or failover: the attempt it replaces was only
+            # an attempt, and the turn goes on here rather than ending failed.
+            if (
+                isinstance(notice := record.get("recovery"), str)
+                and notice
+                # Every real recovery continues the failed attempt; a new prompt never does.
+                and record.get("continue_kind")
+                and (previous := self.turns.get(parent or "")) is not None
+                and previous.status == "failed"
+            ):
+                previous.status = "recovered"
+                if previous.blocks and previous.blocks[-1].startswith("Turn failed: "):
+                    previous.blocks.pop()
+                previous.blocks.append(
+                    "Recovered automatically: " + " ".join(notice.split())[:ERROR_CHARS]
+                )
             blocks = (
                 []
                 if record.get("continuation") and not record["prompt"]
@@ -454,7 +470,9 @@ def session_title(info: SessionInfo) -> str:
 
 
 # Blocks that can follow a turn's prompt; the prompt may hold blank lines itself.
-_AFTER_PROMPT = re.compile(r"\n\n(?:Assistant|Tool|User \(steering\)|Turn failed): ")
+_AFTER_PROMPT = re.compile(
+    r"\n\n(?:Assistant|Tool|User \(steering\)|Turn failed|Recovered automatically): "
+)
 
 
 def _prompt(text: str) -> str:

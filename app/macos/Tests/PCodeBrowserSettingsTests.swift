@@ -319,9 +319,18 @@ struct PCodeBrowserSettingsTests {
     @Test @MainActor func openLinksInPersists() {
         let (store, defaults) = makeStore()
         #expect(store.openLinksIn == .system)
+        #expect(!store.routeTerminalOpen)
+        #expect(!store.isTerminalOpenRoutingEnabled)
         store.setOpenLinksIn(.pcode)
+        store.setRouteTerminalOpen(true)
+        #expect(store.isTerminalOpenRoutingEnabled)
         let reloaded = PCodeBrowserSettingsStore(defaults: defaults, profileDeleted: { _ in })
         #expect(reloaded.openLinksIn == .pcode)
+        #expect(reloaded.routeTerminalOpen)
+        #expect(reloaded.isTerminalOpenRoutingEnabled)
+        // Switching back to Default Browser turns off active terminal routing immediately.
+        reloaded.setOpenLinksIn(.system)
+        #expect(!reloaded.isTerminalOpenRoutingEnabled)
     }
 
     @Test @MainActor func userLinksReuseTheBlankTabThenOpenNewOnesInTheProjectProfile() throws {

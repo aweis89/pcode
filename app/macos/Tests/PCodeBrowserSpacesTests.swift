@@ -537,4 +537,84 @@ struct PCodeBrowserSpacesTests {
         #expect(reopenedEntry.spaceID == workID)
         #expect(reopenedEntry.projectPath == nil)
     }
+
+    @Test func sessionLinksAndExternalLinksMatchSpaceByProfile() async throws {
+        guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let work = try #require(settings.addProfile(name: "Work"))
+        settings.setDefaultProfile(work.id, forProject: "/tmp/work/repo")
+        let global = makeStore(settings)
+        let workSession = PCodeInspectorBrowserStore(projectPath: "/tmp/work/repo", settings: settings)
+        let personalSession = PCodeInspectorBrowserStore(projectPath: "/tmp/personal/repo", settings: settings)
+        defer {
+            global.teardown()
+            workSession.teardown()
+            personalSession.teardown()
+        }
+        let registry = PCodeBrowserRegistry(file: nil)
+        let workSessionID = UUID()
+        let personalSessionID = UUID()
+        registry.sync(global: global, sessions: [
+            (workSessionID, { "Work session" }, workSession),
+            (personalSessionID, { "Personal session" }, personalSession),
+        ])
+        let personalSpace = registry.activeSpaceID
+        let workSpace = registry.addSpace(name: "Work", profileID: work.id)
+
+        // Active space is Personal, but a link opened in the Work session gets Work's space.
+        registry.selectSpace(personalSpace)
+        let workLink = workSession.openUserLink(URL(string: "https://work.example/oauth")!)
+        await settle()
+        let workEntry = try #require(registry.entries.first { $0.id == workLink.id })
+        #expect(workEntry.spaceID == workSpace.id)
+
+        // When the Work space is active, a Default-profile session avoids landing in Work's space.
+        registry.selectSpace(workSpace.id)
+        let personalLink = personalSession.openUserLink(URL(string: "https://personal.example/docs")!)
+        await settle()
+        let personalEntry = try #require(registry.entries.first { $0.id == personalLink.id })
+        #expect(personalEntry.spaceID == personalSpace)
+
+        // Retiring the session keeps the tab in its matched space (not the active one).
+        registry.selectSpace(personalSpace)
+        workSession.retireTabs(to: global)
+        registry.sync(global: global, sessions: [(personalSessionID, { "Personal session" }, personalSession)])
+        await settle()
+        let retired = try #require(registry.entries.first { $0.id == workLink.id })
+        #expect(retired.sessionID == nil)
+        #expect(retired.spaceID == workSpace.id)
+        #expect(retired.belongs(to: workSpace.id) && !retired.belongs(to: personalSpace))
+
+        // External link opens in Global Browser, switches to the matched space, and uses its profile.
+        registry.selectSpace(personalSpace)
+        let ext = try #require(registry.openExternalLink(
+            URL(string: "https://accounts.google.com/o/oauth2/auth")!,
+            profileID: work.id
+        ))
+        await settle()
+        #expect(registry.activeSpaceID == workSpace.id)
+        let extEntry = try #require(registry.entries.first { $0.id == ext.id })
+        #expect(extEntry.spaceID == workSpace.id)
+        #expect(extEntry.tab.profileID == work.id)
+    }
+
+    @Test func faviconLinksAreRankedAndResolved() throws {
+        let base = try #require(URL(string: "https://chatgpt.com/"))
+        let html = """
+        <link rel="mask-icon" href="/mask.svg"><link rel="fluid-icon" href="/fluid.png">
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml"/>
+        <link rel="apple-touch-icon" href="/touch.png" sizes="180x180"/>
+        <LINK REL='shortcut icon' HREF='https://cdn.example/any.ico'>
+        <link href="/favicon-48x48.png" rel="icon" type="image/png" sizes="48x48"/>
+        <link rel="stylesheet" href="/site.css">
+        <link data-href="/wrong.png" rel="icon" href="http://insecure.example/i.png" sizes="32x32">
+        """
+        let urls = PCodeBrowserFavicons.iconURLs(in: html, base: base).map(\.absoluteString)
+        #expect(urls == [
+            "https://chatgpt.com/favicon-48x48.png",
+            "https://cdn.example/any.ico",
+            "https://chatgpt.com/touch.png",
+            "https://chatgpt.com/favicon.svg",
+        ])
+    }
 }
