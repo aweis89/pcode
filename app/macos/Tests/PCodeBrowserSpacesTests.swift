@@ -196,15 +196,16 @@ struct PCodeBrowserSpacesTests {
         registry.sync(global: global, sessions: [])
         let current = tab(global, "https://example.org/current")
         await settle()
-        let dropped = try #require(registry.openLink(try #require(URL(string: "https://example.org/read")),
-                                                     folder: "Reading"))
+        let link = try #require(URL(string: "https://example.org/read"))
+        let dropped = try #require(registry.openLink(link, folder: "Reading"))
         await settle()
         #expect(global.activeTabID == current.id)
         let entry = try #require(registry.entries.first { $0.id == dropped.id })
         #expect(entry.folder == "Reading")
         #expect(entry.spaceID == registry.activeSpaceID)
         #expect(PCodeBrowserTabList(registry.entries).folders.map(\.name) == ["Reading"])
-        #expect(registry.openLink(try #require(URL(string: "file:///etc/hosts"))) == nil)
+        let file = try #require(URL(string: "file:///etc/hosts"))
+        #expect(registry.openLink(file) == nil)
     }
 
     @Test func spacesFavouritesClosedPinsNamesAndArchiveSurviveRestart() async throws {
