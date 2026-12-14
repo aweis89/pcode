@@ -255,6 +255,7 @@ final class PCodeComposerSession: ObservableObject {
     enum PendingPopover: Equatable {
         case model
         case effort
+        case agents
         case sandbox
         case mcp
     }
@@ -352,9 +353,12 @@ final class PCodeComposerSession: ObservableObject {
     }
     @Published private(set) var workerActivity: [PCodeWorkerActivity] = []
     /// Feed the count through the same debounce and elapsed clock as socket phases.
-    private var activeAgentCount = 0 {
+    @Published private(set) var activeAgentCount = 0 {
         didSet { if oldValue != activeAgentCount { updatePhaseClock() } }
     }
+    /// Bumped on `session_state` pushes and completed turns so the composer Agents pill
+    /// re-reads `agents.json` after `/agents` commands without reading disk during streaming.
+    @Published private(set) var agentsPolicyRefreshToken = 0
     /// The plan's checklist is pinned beside the composer (`PCodePlanCard.swift`). It shows
     /// wherever the pane has room for the card, so it survives a narrow spell.
     @Published var planCardPinned = false
@@ -1167,7 +1171,10 @@ final class PCodeComposerSession: ObservableObject {
             if changes["busy"] != nil { optimisticBusySince = nil }  // The host's own word.
             setState(next)
             if let notice = changes["notice"] as? String, !notice.isEmpty { showToast(notice) }
-            if changes["busy"] as? Bool == false { dropUnechoedPrompts() }
+            if changes["busy"] as? Bool == false {
+                dropUnechoedPrompts()
+                agentsPolicyRefreshToken &+= 1
+            }
         case "session_state":
             guard let session = args.first as? [String: Any] else { return }
             applySessionState(session)
@@ -1187,6 +1194,7 @@ final class PCodeComposerSession: ObservableObject {
             planCardPinned = false
             var next = state
             next.sessionID = ""
+            next.sessionDirectory = ""
             next.turnOutcome = ""
             next.failedAuthProvider = ""
             next.plan = []
@@ -1295,6 +1303,7 @@ final class PCodeComposerSession: ObservableObject {
             awaitingConfigClearWork = nil
         }
         setState(next)
+        agentsPolicyRefreshToken &+= 1
         catalogChanged(session)
         onSessionState?(session)
         if next.sessionID != before, !next.sessionID.isEmpty {

@@ -748,6 +748,7 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
     @State private var effortPopoverShown = false
+    @State private var agentsPopoverShown = false
     @State private var mcpPopoverShown = false
     /// The plan's checklist as a popover on the strip's meter, where the pane has no room
     /// for the card (`session.planCardPinned`).
@@ -1083,6 +1084,13 @@ struct PCodeNativeSessionPaneContent: View {
                 syncPopoverCount()
                 if shown { onInteract?() }
             }
+            .onChange(of: agentsPopoverShown) { _, shown in
+                syncPopoverCount()
+                if shown {
+                    pane.flushDeferredInspectorEvents()
+                    onInteract?()
+                }
+            }
             .onChange(of: sandboxPopoverShown) { _, shown in
                 syncPopoverCount()
                 if shown { onInteract?() }
@@ -1124,6 +1132,7 @@ struct PCodeNativeSessionPaneContent: View {
 
     private func syncPopoverCount() {
         session.uiPopoverOpenCount = (effortPopoverShown ? 1 : 0)
+            + (agentsPopoverShown ? 1 : 0)
             + (sandboxPopoverShown ? 1 : 0)
             + (mcpPopoverShown ? 1 : 0)
             + (planPopoverShown ? 1 : 0)
@@ -1168,6 +1177,8 @@ struct PCodeNativeSessionPaneContent: View {
             switch pending {
             case .model: session.openModelPicker()
             case .effort: effortPopoverShown = true
+            case .agents:
+                if !session.isConductor { agentsPopoverShown = true }
             case .sandbox: sandboxPopoverShown = true
             case .mcp: mcpPopoverShown = true
             }
@@ -1306,6 +1317,21 @@ struct PCodeNativeSessionPaneContent: View {
             if let effortLabel {
                 effortButton(effortLabel)
                     .layoutPriority(1)
+            }
+
+            if !session.isConductor {
+                PCodeComposerAgentsButton(
+                    pane: pane,
+                    session: session,
+                    agentsStore: pane.agentsStore,
+                    interactive: interactive,
+                    canOpenInspector: canOpenInspector,
+                    accent: theme.accent,
+                    isDark: theme.isDark,
+                    workspace: workspace,
+                    popoverShown: $agentsPopoverShown
+                )
+                .layoutPriority(1)
             }
 
             if draftMode == .shell {
@@ -3072,12 +3098,138 @@ struct PCodeEffortPopover: View {
     }
 }
 
+/// Scoped Agents toolbar button that observes `agentsStore` directly so live worker
+/// state updates only redraw this pill instead of the entire composer pane.
+private struct PCodeComposerAgentsButton: View {
+    @ObservedObject var pane: PCodeSessionPane
+    @ObservedObject var session: PCodeComposerSession
+    @ObservedObject var agentsStore: PCodeInspectorAgentsStore
+    let interactive: Bool
+    let canOpenInspector: Bool
+    let accent: NSColor
+    let isDark: Bool
+    let workspace: PCodeWorkspace?
+    @Binding var popoverShown: Bool
+
+    @State private var policy = PCodeSessionAgentPolicySnapshot.default
+
+    private var activeSessionID: String? {
+        if !session.state.sessionID.isEmpty { return session.state.sessionID }
+        if let sid = pane.sessionID, !sid.isEmpty { return sid }
+        return session.resumeSessionID
+    }
+
+    private var savedSessionDirectory: URL? {
+        PCodeSavedSessionDirectory.resolve(
+            reportedDirectory: session.state.sessionDirectory,
+            sessionID: activeSessionID
+        )
+    }
+
+    private var activeCount: Int {
+        max(session.activeAgentCount, agentsStore.activeCount)
+    }
+
+    private var waitingCount: Int {
+        agentsStore.agents.reduce(0) { $0 + (PCodeSessionAgents.isWaiting($1) ? 1 : 0) }
+    }
+
+    var body: some View {
+        let display = PCodeSessionAgentsPillDisplay.make(
+            policy: policy,
+            activeCount: activeCount,
+            waitingCount: waitingCount,
+            interactive: interactive
+        )
+        let pill = PCodeSessionAgentsPillLabel(
+            display: display,
+            accent: accent,
+            isDark: isDark
+        )
+
+        Group {
+            if interactive {
+                Button {
+                    if !popoverShown {
+                        pane.flushDeferredInspectorEvents()
+                        refreshPolicy()
+                    }
+                    popoverShown.toggle()
+                } label: {
+                    pill
+                }
+                .modifier(PCodeComposerControl())
+                .help(display.tooltip)
+                .accessibilityLabel(display.accessibilityLabel)
+                .floatingCard(isPresented: $popoverShown) {
+                    PCodeSessionAgentsPopover(
+                        session: session,
+                        agentsStore: agentsStore,
+                        savedSessionDirectory: savedSessionDirectory,
+                        activeSessionID: activeSessionID,
+                        policy: policy,
+                        canOpenInspector: canOpenInspector,
+                        onPolicyDidChange: {
+                            refreshPolicy()
+                        },
+                        onInspectAgent: { callID in
+                            popoverShown = false
+                            workspace?.dismissDockedConductorIfNeeded()
+                            pane.flushDeferredInspectorEvents()
+                            if callID == nil {
+                                pane.inspectorState.activityFilter = .agents
+                            }
+                            pane.inspectorState.openAgent(callID: callID)
+                        },
+                        onPrefillComposer: { text in
+                            popoverShown = false
+                            session.insert(text)
+                        },
+                        onOpenSettings: {
+                            popoverShown = false
+                            PCodeSettingsController.shared.show(tab: PCodeSessionAgents.settingsTab)
+                        }
+                    )
+                }
+            } else {
+                pill
+                    .help(display.tooltip)
+                    .accessibilityLabel(display.accessibilityLabel)
+            }
+        }
+        .onAppear {
+            refreshPolicy()
+        }
+        .onChange(of: savedSessionDirectory) { _, _ in
+            refreshPolicy()
+        }
+        .onChange(of: session.agentsPolicyRefreshToken) { _, _ in
+            refreshPolicy()
+        }
+        .onChange(of: popoverShown) { _, shown in
+            if shown { pane.flushDeferredInspectorEvents() }
+            refreshPolicy()
+        }
+        .onChange(of: session.activeAgentCount) { _, _ in
+            if popoverShown { pane.flushDeferredInspectorEvents() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            refreshPolicy()
+        }
+    }
+
+    private func refreshPolicy() {
+        policy = PCodeSessionAgents.loadPolicy(sessionDirectory: savedSessionDirectory)
+    }
+}
+
 /// Which control the user clicked on a closed/dormant session's Peek composer tray,
 /// so waking the session immediately focuses or opens that exact control.
 enum PCodePeekWakeAction: Equatable {
     case focusEditor
     case openModelPicker
     case openEffortPopover
+    case openAgentsPopover
     case openSandboxPopover
     case openMCPPopover
     case cycleSendMode
@@ -3089,6 +3241,7 @@ enum PCodePeekWakeAction: Equatable {
 struct PCodeClosedSessionComposerTray: View {
     @EnvironmentObject var ghostty: Ghostty.App
     let seed: PCodeSessionSeed
+    var sessionID: String? = nil
     /// The session's name, shown on the strip's left as the open editor does when idle.
     let title: String
     let plan: [PCodePlanItem]
@@ -3096,6 +3249,7 @@ struct PCodeClosedSessionComposerTray: View {
     let onToggleThinking: () -> Void
     let onWake: (PCodePeekWakeAction) -> Void
     @ObservedObject private var typography = PCodeTypography.shared
+    @State private var agentsPolicy = PCodeSessionAgentPolicySnapshot.default
 
     private static let cornerRadius: CGFloat = PCodeNativeSessionPaneContent.cornerRadius
     private static let toolbarHeight: CGFloat = 38
@@ -3234,6 +3388,23 @@ struct PCodeClosedSessionComposerTray: View {
                         .help("Thinking effort: \(effortLabel)")
                     }
 
+                    let agentsDisplay = PCodeSessionAgentsPillDisplay.make(
+                        policy: agentsPolicy,
+                        activeCount: 0,
+                        interactive: true
+                    )
+                    Button { onWake(.openAgentsPopover) } label: {
+                        PCodeSessionAgentsPillLabel(
+                            display: agentsDisplay,
+                            accent: theme.accent,
+                            isDark: theme.isDark
+                        )
+                    }
+                    .modifier(PCodeComposerControl())
+                    .layoutPriority(1)
+                    .help(agentsDisplay.tooltip)
+                    .accessibilityLabel(agentsDisplay.accessibilityLabel)
+
                     Spacer(minLength: 8)
 
                     if !seed.context.isEmpty {
@@ -3309,6 +3480,13 @@ struct PCodeClosedSessionComposerTray: View {
         .frame(maxWidth: .infinity)
         .background(ghostty.config.backgroundColor)
         .environment(\.colorScheme, colorScheme)
+        .onAppear { refreshAgentsPolicy() }
+        .onChange(of: sessionID) { _, _ in refreshAgentsPolicy() }
+    }
+
+    private func refreshAgentsPolicy() {
+        let dir = PCodeSavedSessionDirectory.resolve(reportedDirectory: nil, sessionID: sessionID)
+        agentsPolicy = PCodeSessionAgents.loadPolicy(sessionDirectory: dir)
     }
 
     private func previewContextMeter(text: String, ratio: Double?) -> some View {

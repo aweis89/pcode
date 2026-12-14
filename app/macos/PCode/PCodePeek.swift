@@ -2247,6 +2247,7 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
 
             PCodeClosedSessionComposerTray(
                 seed: currentSeed,
+                sessionID: target.sessionID,
                 title: target.title,
                 plan: currentPlan,
                 showsThinking: effectiveShowThinking,
