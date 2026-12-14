@@ -415,6 +415,7 @@ final class PCodeWorkspace: ObservableObject {
         self.ghostty = ghostty
         self.peekTargetMirror = PCodePeekTargetMirror(peek: peek)
         PCodeStartupTrace.mark("workspace init")
+        sidebar.host = self
         PCodeWorkspaceMode.warmLoginShellCache()
         typographySizeSubscription = PCodeTypography.shared.$size
             .map(PCodeTypography.clampSize)
@@ -454,7 +455,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             self.syncOcclusion()
             if !self.peek.isShowing {
-                self.scheduleSidebarHideIfPointerOutside()
+                self.sidebar.scheduleHideIfPointerOutside()
                 // Put a peeked pane back at the size it will have when shown.
                 self.schedulePresize()
             }
@@ -462,7 +463,7 @@ final class PCodeWorkspace: ObservableObject {
         peek.windowProvider = { [weak self] in self?.window }
         peek.canOpenOnHover = { [weak self] in
             guard let self else { return false }
-            return self.menuTrackingDepth == 0 && !self.isConductorSplitOverlay
+            return self.sidebar.menuTrackingDepth == 0 && !self.isConductorSplitOverlay
         }
         peek.handleEscape = { [weak self] in
             guard let self else { return .dismissPeek }
@@ -525,22 +526,20 @@ final class PCodeWorkspace: ObservableObject {
             forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            self.menuTrackingDepth += 1
-            self.cancelSidebarHide()
+            self.sidebar.menuDidBeginTracking()
         })
         observers.append(center.addObserver(
             forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            self.menuTrackingDepth = max(0, self.menuTrackingDepth - 1)
-            self.scheduleSidebarHideIfPointerOutside()
+            self.sidebar.menuDidEndTracking()
         })
         observers.append(center.addObserver(
             forName: NSWindow.didEndSheetNotification, object: nil, queue: .main
         ) { [weak self] note in
             guard let self, let sheetWindow = note.object as? NSWindow,
                   sheetWindow === self.window else { return }
-            self.scheduleSidebarHideIfPointerOutside()
+            self.sidebar.scheduleHideIfPointerOutside()
         })
         observers.append(center.addObserver(
             forName: Ghostty.Notification.ghosttyCloseSurface, object: nil, queue: .main
@@ -929,7 +928,7 @@ final class PCodeWorkspace: ObservableObject {
 
     deinit {
         reconcileTimer?.invalidate()
-        stopSidebarMonitoring()
+        sidebar.stopMonitoring()
         observers.forEach(NotificationCenter.default.removeObserver)
     }
 
@@ -2838,62 +2837,8 @@ final class PCodeWorkspace: ObservableObject {
         didSet { UserDefaults.standard.set(Double(sidebarWidth), forKey: Self.sidebarWidthKey) }
     }
 
-    /// When true, the sidebar hides off the left edge and slides the layout over on hover.
-    @Published var sidebarAutoHide: Bool = UserDefaults.standard.bool(forKey: PCodeWorkspace.sidebarAutoHideKey) {
-        didSet {
-            UserDefaults.standard.set(sidebarAutoHide, forKey: Self.sidebarAutoHideKey)
-            if !sidebarAutoHide {
-                cancelSidebarReveal()
-                cancelSidebarHide()
-                sidebarRevealed = false
-            }
-            syncSidebarMouseMonitor()
-        }
-    }
-
-    /// Whether the auto-hiding sidebar is currently slid open.
-    @Published var sidebarRevealed = false
-
-    var sidebarVisible: Bool {
-        PCodeDestinationLayout.sidebarVisible(autoHide: sidebarAutoHide, revealed: sidebarRevealed)
-    }
-
-    /// True while the user is dragging the sidebar's right resize handle.
-    var isResizingSidebar = false {
-        didSet {
-            if isResizingSidebar { cancelSidebarHide() }
-        }
-    }
-
-    /// True while a Finder folder drag is hovering over the sidebar.
-    var isSidebarDropTargeted = false {
-        didSet {
-            if isSidebarDropTargeted {
-                cancelSidebarHide()
-            } else {
-                scheduleSidebarHideIfPointerOutside()
-            }
-        }
-    }
-
-    /// True while the user is dragging a sidebar project folder to reorder it.
-    var isDraggingFolder = false {
-        didSet {
-            if isDraggingFolder {
-                cancelSidebarHide()
-            } else {
-                scheduleSidebarHideIfPointerOutside()
-            }
-        }
-    }
-
-    private var sidebarMonitoringActive = false
-    private var sidebarMouseMonitor: Any?
-    private var sidebarRevealWork: DispatchWorkItem?
-    private var sidebarHideWork: DispatchWorkItem?
-    private var menuTrackingDepth = 0
-    private static let sidebarRevealDelay: TimeInterval = 0.05
-    private static let sidebarHideDelay: TimeInterval = 0.22
+    /// The auto-hiding sidebar's state and hover timers, observed on its own (`PCodeSidebarAutoHide`).
+    let sidebar = PCodeSidebarAutoHide()
 
     private static let pinnedKey = "PCodeWorkspacePinnedFolders"
     private static let hiddenKey = "PCodeWorkspaceHiddenFolders"
@@ -2903,7 +2848,6 @@ final class PCodeWorkspace: ObservableObject {
     private static let activeFolderOrderKey = "PCodeWorkspaceActiveFolderOrder"
     private static let inactiveFolderOrderKey = "PCodeWorkspaceInactiveFolderOrder"
     private static let sidebarWidthKey = "PCodeWorkspaceSidebarWidth"
-    private static let sidebarAutoHideKey = "PCodeWorkspaceSidebarAutoHide"
     private static let sidebarSortModeKey = "PCodeWorkspaceSidebarSortMode"
     /// Named for the old Flat List / Project Folders setting; `PCodeSidebarGroupMode` keeps its values.
     private static let sidebarGroupModeKey = "PCodeWorkspaceSidebarLayoutMode"
@@ -2967,187 +2911,6 @@ final class PCodeWorkspace: ObservableObject {
 
     func resetSidebarWidth() {
         sidebarWidth = PCodeSidebarLayout.defaultWidth
-    }
-
-    func toggleSidebarAutoHide() {
-        // Hiding the sidebar puts its search away too, rather than strand it out of sight.
-        if !sidebarAutoHide { MainActor.assumeIsolated { endSessionSearch() } }
-        cancelSidebarReveal()
-        cancelSidebarHide()
-        isResizingSidebar = false
-        if sidebarAutoHide {
-            sidebarAutoHide = false
-        } else {
-            sidebarRevealed = false
-            sidebarAutoHide = true
-            restoreFocusAfterSidebarHide()
-        }
-    }
-
-    func startSidebarMonitoring() {
-        sidebarMonitoringActive = true
-        syncSidebarMouseMonitor()
-    }
-
-    func stopSidebarMonitoring() {
-        sidebarMonitoringActive = false
-        cancelSidebarReveal()
-        cancelSidebarHide()
-        if let sidebarMouseMonitor {
-            NSEvent.removeMonitor(sidebarMouseMonitor)
-            self.sidebarMouseMonitor = nil
-        }
-    }
-
-    private func syncSidebarMouseMonitor() {
-        if sidebarMonitoringActive && sidebarAutoHide {
-            guard sidebarMouseMonitor == nil else { return }
-            sidebarMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
-                self?.handleSidebarMouseMoved(event)
-                return event
-            }
-        } else if let sidebarMouseMonitor {
-            NSEvent.removeMonitor(sidebarMouseMonitor)
-            self.sidebarMouseMonitor = nil
-        }
-    }
-
-    private func handleSidebarMouseMoved(_ event: NSEvent) {
-        guard sidebarAutoHide, let window, event.window === window,
-              window.isKeyWindow, window.attachedSheet == nil,
-              !showingDirectoryPicker
-        else { return }
-        let bounds = window.contentLayoutRect
-        let point = event.locationInWindow
-        if !sidebarRevealed {
-            if event.type == .mouseMoved && NSEvent.pressedMouseButtons == 0
-                && PCodeSidebarLayout.shouldReveal(at: point, in: bounds) {
-                scheduleSidebarReveal()
-            } else {
-                cancelSidebarReveal()
-            }
-        } else {
-            cancelSidebarReveal()
-            let width = effectiveSidebarWidth(in: bounds.width)
-            if PCodeSidebarLayout.isInsideRevealedZone(at: point, in: bounds, sidebarWidth: width) {
-                cancelSidebarHide()
-            } else {
-                scheduleSidebarHide()
-            }
-        }
-    }
-
-    func sidebarHoverChanged(_ hovering: Bool) {
-        guard sidebarAutoHide else { return }
-        if hovering {
-            cancelSidebarHide()
-        } else {
-            scheduleSidebarHideIfPointerOutside()
-        }
-    }
-
-    private var canAutoHideSidebar: Bool {
-        sidebarAutoHide && sidebarRevealed
-            && !sessionSearchActive
-            && !isResizingSidebar
-            && !isSidebarDropTargeted
-            && !isDraggingFolder
-            && menuTrackingDepth == 0
-            && !peek.isShowing
-            && window?.attachedSheet == nil
-    }
-
-    private func isPointerInsideRevealedSidebar() -> Bool {
-        guard let window else { return false }
-        let bounds = window.contentLayoutRect
-        let width = effectiveSidebarWidth(in: bounds.width)
-        let point = window.mouseLocationOutsideOfEventStream
-        return PCodeSidebarLayout.isInsideRevealedZone(at: point, in: bounds, sidebarWidth: width)
-    }
-
-    private func cancelSidebarReveal() {
-        sidebarRevealWork?.cancel()
-        sidebarRevealWork = nil
-    }
-
-    private func scheduleSidebarReveal() {
-        guard sidebarRevealWork == nil else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.sidebarRevealWork = nil
-            guard self.sidebarAutoHide, !self.sidebarRevealed,
-                  let window = self.window, window.isKeyWindow,
-                  window.attachedSheet == nil, !self.showingDirectoryPicker,
-                  NSEvent.pressedMouseButtons == 0
-            else { return }
-            let point = window.mouseLocationOutsideOfEventStream
-            if PCodeSidebarLayout.shouldReveal(at: point, in: window.contentLayoutRect) {
-                self.cancelSidebarHide()
-                self.sidebarRevealed = true
-            }
-        }
-        sidebarRevealWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.sidebarRevealDelay, execute: work)
-    }
-
-    private func cancelSidebarHide() {
-        sidebarHideWork?.cancel()
-        sidebarHideWork = nil
-    }
-
-    func scheduleSidebarHide() {
-        guard canAutoHideSidebar else { return }
-        cancelSidebarHide()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.canAutoHideSidebar, !self.isPointerInsideRevealedSidebar() else { return }
-            self.hideRevealedSidebar()
-        }
-        sidebarHideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.sidebarHideDelay, execute: work)
-    }
-
-    func scheduleSidebarHideIfPointerOutside() {
-        guard canAutoHideSidebar else { return }
-        if !isPointerInsideRevealedSidebar() {
-            scheduleSidebarHide()
-        }
-    }
-
-    private func hideRevealedSidebar() {
-        guard sidebarRevealed else { return }
-        cancelSidebarHide()
-        sidebarRevealed = false
-        restoreFocusAfterSidebarHide()
-    }
-
-    private func restoreFocusAfterSidebarHide() {
-        guard let window, window.isKeyWindow,
-              window.attachedSheet == nil, !showingDirectoryPicker
-        else { return }
-        guard let pane = selectedPane else {
-            launcherFocusTrigger += 1
-            return
-        }
-        if let responder = window.firstResponder as? NSView, pane.ownsInput(responder) {
-            return
-        }
-        DispatchQueue.main.async { pane.focusInput() }
-    }
-
-    func sidebarWindowDidResignKey() {
-        cancelSidebarReveal()
-        guard canAutoHideSidebar else { return }
-        cancelSidebarHide()
-        sidebarRevealed = false
-    }
-
-    func sidebarWindowWillClose() {
-        cancelSidebarReveal()
-        cancelSidebarHide()
-        isResizingSidebar = false
-        isSidebarDropTargeted = false
-        isDraggingFolder = false
-        sidebarRevealed = false
     }
 
     /// Canonical project path for an open pane (uses `session.json`'s `project` once loaded).
@@ -6413,10 +6176,7 @@ final class PCodeWorkspace: ObservableObject {
     /// A folder header's magnifier passes `projectPath` to search that folder instead.
     @MainActor
     func beginSessionSearch(projectPath: String? = nil) {
-        if sidebarAutoHide {
-            cancelSidebarHide()
-            sidebarRevealed = true
-        }
+        sidebar.reveal()
         guard !sessionSearchActive else { return sessionSearch.focus() }
         sessionSearch.begin(projectPath: (projectPath ?? selectedPane?.projectPath).map(Self.normalizePath))
         sessionSearchActive = true
@@ -6427,7 +6187,7 @@ final class PCodeWorkspace: ObservableObject {
         guard sessionSearchActive else { return }
         sessionSearchActive = false
         sessionSearch.end()
-        scheduleSidebarHideIfPointerOutside()
+        sidebar.scheduleHideIfPointerOutside()
         selectedPane?.focusInput()
     }
 
@@ -7254,5 +7014,27 @@ extension PCodeWorkspace {
         case .waiting: return activityTracker.waitingSince[key]
         case .idle, .failed: return nil
         }
+    }
+}
+
+extension PCodeWorkspace: PCodeSidebarAutoHideHost {
+    var sidebarHideBlocked: Bool { sessionSearchActive || peek.isShowing }
+
+    func sidebarAutoHideWillTurnOn() {
+        MainActor.assumeIsolated { endSessionSearch() }
+    }
+
+    func sidebarDidHide() {
+        guard let window, window.isKeyWindow,
+              window.attachedSheet == nil, !showingDirectoryPicker
+        else { return }
+        guard let pane = selectedPane else {
+            launcherFocusTrigger += 1
+            return
+        }
+        if let responder = window.firstResponder as? NSView, pane.ownsInput(responder) {
+            return
+        }
+        DispatchQueue.main.async { pane.focusInput() }
     }
 }

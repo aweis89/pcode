@@ -120,6 +120,7 @@ struct PCodeGlobalBrowserView: View {
 
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var sidebar: PCodeSidebarAutoHide
     @ObservedObject var store: PCodeInspectorBrowserStore
 
     private var colorScheme: ColorScheme {
@@ -135,7 +136,7 @@ struct PCodeGlobalBrowserView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if workspace.sidebarAutoHide && !workspace.sidebarRevealed {
+            if sidebar.autoHide && !sidebar.revealed {
                 PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: Self.inlineSidebarWidth)
                 Divider()
             }

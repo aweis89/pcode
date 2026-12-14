@@ -69,7 +69,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         let hosting = NSHostingController(
             rootView: PCodeWindowVisibilityReader(
                 visibility: workspace.windowVisibility,
-                content: PCodeWorkspaceView(workspace: workspace)
+                content: PCodeWorkspaceView(workspace: workspace, sidebar: workspace.sidebar)
                     .frame(minWidth: 700, minHeight: 400)
                     .environmentObject(ghostty)))
         // The window keeps its own size; by default the controller shrinks it
@@ -210,7 +210,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         workspace.windowStoppedViewing()
         workspace.peek.windowDidResignKey()
-        workspace.sidebarWindowDidResignKey()
+        workspace.sidebar.windowDidResignKey()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -235,7 +235,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
             workspace.browserAssistant.shutdown()
             workspace.teardownConductor()
         }
-        workspace.sidebarWindowWillClose()
+        workspace.sidebar.windowWillClose()
     }
 
     private func syncTitlebarMetrics(for window: NSWindow) {

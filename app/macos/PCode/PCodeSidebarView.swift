@@ -125,7 +125,7 @@ struct PCodeSidebarView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(sidebarBackground)
-        .onHover { workspace.sidebarHoverChanged($0) }
+        .onHover { workspace.sidebar.hoverChanged($0) }
         .overlay(
             RoundedRectangle(cornerRadius: 4)
                 .stroke(Color.accentColor.opacity(isDropTargeted ? 0.8 : 0), lineWidth: 2)
@@ -135,10 +135,10 @@ struct PCodeSidebarView: View {
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleFolderDrop(providers)
         }
-        .onChange(of: isDropTargeted) { workspace.isSidebarDropTargeted = $0 }
+        .onChange(of: isDropTargeted) { workspace.sidebar.isDropTargeted = $0 }
         .onDisappear {
             isDropTargeted = false
-            workspace.isSidebarDropTargeted = false
+            workspace.sidebar.isDropTargeted = false
             folderDrag.end()
         }
     }

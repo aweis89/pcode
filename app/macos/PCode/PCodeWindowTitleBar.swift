@@ -35,6 +35,7 @@ enum PCodeWindowTitleBarMetrics {
 struct PCodeWindowTitleBar: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var sidebar: PCodeSidebarAutoHide
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
@@ -61,7 +62,7 @@ struct PCodeWindowTitleBar: View {
     /// Where the trailing titlebar content ends before the window-level controls.
     private var trailingClearance: CGFloat {
         PCodeWindowTitleBarMetrics.trailingClearance(
-            sidebarVisible: workspace.sidebarVisible,
+            sidebarVisible: sidebar.visible,
             boardEnabled: taskBoard.enabled,
             sessionVisible: sessionVisible,
             showingBrowserToolbar: showingBrowserToolbar
@@ -83,7 +84,7 @@ struct PCodeWindowTitleBar: View {
             : workspace.sidebarWidth
         return PCodeBrowserTitleBarLayout.browserLeadingClearance(
             baseLeading: baseLeading,
-            sidebarVisible: workspace.sidebarVisible,
+            sidebarVisible: sidebar.visible,
             sidebarWidth: effectiveSidebar
         )
     }
@@ -134,10 +135,10 @@ struct PCodeWindowTitleBar: View {
                 HStack(spacing: Self.toggleSpacing) {
                     titleBarToggle(
                         "sidebar.left",
-                        active: workspace.sidebarAutoHide,
+                        active: sidebar.autoHide,
                         help: PCodeShortcutAction.toggleSidebarAutoHide.help(
-                            workspace.sidebarAutoHide ? "Keep sidebar visible" : "Auto-hide sidebar")
-                    ) { workspace.toggleSidebarAutoHide() }
+                            sidebar.autoHide ? "Keep sidebar visible" : "Auto-hide sidebar")
+                    ) { sidebar.toggleAutoHide() }
                     // Browser supplies page history here; avoid two indistinguishable arrow pairs.
                     if !showingBrowserToolbar {
                         titleBarToggle("chevron.left", help: PCodeShortcutAction.navigateBack.help("Back"), action: { workspace.navigateBack() })
@@ -166,7 +167,7 @@ struct PCodeWindowTitleBar: View {
                         trailingToggles(false, false)
                     }
                 }
-                if !workspace.sidebarVisible {
+                if !sidebar.visible {
                     PCodeWorkspaceDestinations(
                         workspace: workspace, registry: workspace.browserRegistry,
                         boardEnabled: taskBoard.enabled, compact: true

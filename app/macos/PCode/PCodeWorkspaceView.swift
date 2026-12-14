@@ -207,6 +207,7 @@ private struct PCodeWorkspaceShortcutKeys: View {
 struct PCodeWorkspaceView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var sidebar: PCodeSidebarAutoHide
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// `workspace.sidebarWidth` when the current resize drag began.
     @State private var sidebarDragStart: CGFloat?
@@ -220,7 +221,7 @@ struct PCodeWorkspaceView: View {
     // a scroll view, and make the window composite translucent layers.
     var body: some View {
         VStack(spacing: 0) {
-            PCodeWindowTitleBar(workspace: workspace)
+            PCodeWindowTitleBar(workspace: workspace, sidebar: sidebar)
                 .sheet(item: Binding(
                     get: { workspace.browserPalette.flatMap { $0.poppedOut ? nil : $0 } },
                     set: { if $0 == nil { workspace.browserPalette = nil } }
@@ -255,7 +256,7 @@ struct PCodeWorkspaceView: View {
                     let panelWidth = workspace.sessionSearchActive
                         ? PCodeSidebarLayout.searchWidth(sidebarWidth, totalWidth: totalWidth)
                         : sidebarWidth
-                    let sidebarVisible = workspace.sidebarVisible
+                    let sidebarVisible = sidebar.visible
                     let detailLeadingInset: CGFloat = sidebarVisible
                         ? sidebarWidth
                         : PCodeChromeStyle.panelOuterInset
@@ -308,9 +309,9 @@ struct PCodeWorkspaceView: View {
                         .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: workspace.sessionSearchActive)
                         .onChange(of: sidebarVisible) { visible in
                             if visible {
-                                workspace.scheduleSidebarHideIfPointerOutside()
+                                sidebar.scheduleHideIfPointerOutside()
                             } else {
-                                workspace.isSidebarDropTargeted = false
+                                sidebar.isDropTargeted = false
                                 folderDrag.end()
                                 workspace.peek.clearHoverAndUnpinned()
                             }
@@ -326,7 +327,7 @@ struct PCodeWorkspaceView: View {
                                 onDoubleClick: { workspace.resetSidebarWidth() },
                                 onDragStart: {
                                     sidebarDragStart = sidebarWidth
-                                    workspace.isResizingSidebar = true
+                                    sidebar.isResizing = true
                                 },
                                 onDragChanged: { delta in
                                     let start = sidebarDragStart ?? sidebarWidth
@@ -337,8 +338,8 @@ struct PCodeWorkspaceView: View {
                                 },
                                 onDragEnded: {
                                     sidebarDragStart = nil
-                                    workspace.isResizingSidebar = false
-                                    workspace.scheduleSidebarHideIfPointerOutside()
+                                    sidebar.isResizing = false
+                                    sidebar.scheduleHideIfPointerOutside()
                                 }
                             )
                             .frame(width: 11)
@@ -409,16 +410,16 @@ struct PCodeWorkspaceView: View {
         }
         .onAppear {
             folderDrag.onDraggingChanged = { [weak workspace] dragging in
-                workspace?.isDraggingFolder = dragging
+                workspace?.sidebar.isDraggingFolder = dragging
             }
             workspace.peek.startMonitoring()
-            workspace.startSidebarMonitoring()
+            sidebar.startMonitoring()
         }
         .onDisappear {
             folderDrag.end()
             folderDrag.onDraggingChanged = nil
             workspace.peek.stopMonitoring()
-            workspace.stopSidebarMonitoring()
+            sidebar.stopMonitoring()
         }
         .sheet(item: $projectSettingsGroup) { group in
             PCodeProjectSettingsSheet(
@@ -475,6 +476,7 @@ struct PCodeWorkspaceView: View {
                         } else if workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut {
                             PCodeGlobalBrowserView(
                                 workspace: workspace,
+                                sidebar: sidebar,
                                 store: workspace.displayedBrowserStore
                             )
                             .frame(maxWidth: .infinity, maxHeight: .infinity)

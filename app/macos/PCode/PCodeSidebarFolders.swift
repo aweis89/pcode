@@ -238,7 +238,7 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
         dragStartHeight = nil
         dragLastProposedHeight = nil
         dragDidResize = false
-        workspace.isResizingSidebar = false
+        workspace.sidebar.isResizing = false
     }
 
     private func folderResizeDivider(
@@ -271,7 +271,7 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                         dragStartHeight = visibleHeight
                         dragLastProposedHeight = nil
                         dragDidResize = isCapped
-                        workspace.isResizingSidebar = true
+                        workspace.sidebar.isResizing = true
                     },
                     onDragChanged: { delta in
                         let currentContent = measuredHeight
