@@ -393,8 +393,8 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             PCodeBrowserPageMenuItems(store: store, tab: tab, asksAgent: true, includeFill: true)
             Divider()
             Menu("Workspace History") {
-                Button("Back (⌘[)") { workspace.navigateBack() }.disabled(!workspace.canNavigateBack)
-                Button("Forward (⌘])") { workspace.navigateForward() }.disabled(!workspace.canNavigateForward)
+                Button(PCodeShortcutAction.navigateBack.help("Back")) { workspace.navigateBack() }.disabled(!workspace.canNavigateBack)
+                Button(PCodeShortcutAction.navigateForward.help("Forward")) { workspace.navigateForward() }.disabled(!workspace.canNavigateForward)
             }
             Button { workspace.popOutGlobalBrowser() } label: {
                 Label("Pop Out into Separate Window", systemImage: "macwindow")

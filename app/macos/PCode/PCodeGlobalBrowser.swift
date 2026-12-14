@@ -399,16 +399,16 @@ final class PCodeGlobalBrowserMenu: NSObject, NSMenuItemValidation {
 
     func installInViewMenu(_ viewMenu: NSMenu) {
         guard !viewMenu.items.contains(where: { $0.action == #selector(toggleGlobalBrowser(_:)) }) else { return }
-        let item = NSMenuItem(title: Self.title, action: #selector(toggleGlobalBrowser(_:)), keyEquivalent: "g")
-        item.keyEquivalentModifierMask = [.command, .option]
+        let item = NSMenuItem(title: Self.title, action: #selector(toggleGlobalBrowser(_:)), keyEquivalent: "")
+        PCodeShortcutStore.shared.bind(item, to: .toggleGlobalBrowser)
         item.target = self
         if let boardIndex = viewMenu.items.firstIndex(where: { $0.title == PCodeBoardMenu.boardTitle }) {
             viewMenu.insertItem(item, at: boardIndex + 1)
         } else {
             viewMenu.insertItem(item, at: 0)
         }
-        let find = NSMenuItem(title: "Find Browser Tab…", action: #selector(findBrowserTab(_:)), keyEquivalent: "g")
-        find.keyEquivalentModifierMask = [.command, .control]
+        let find = NSMenuItem(title: "Find Browser Tab…", action: #selector(findBrowserTab(_:)), keyEquivalent: "")
+        PCodeShortcutStore.shared.bind(find, to: .findBrowserTab)
         find.target = self
         viewMenu.insertItem(find, at: viewMenu.index(of: item) + 1)
     }

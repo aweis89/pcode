@@ -268,12 +268,16 @@ struct PCodeTitleBarUsageButton: View {
         .accessibilityValue(usageHelp)
     }
 
+    private static var usageShortcutHelp: String {
+        "Plan usage (" + (PCodeShortcutAction.usage.hint.map { "\($0) / " } ?? "") + "/usage)"
+    }
+
     private var usageHelp: String {
-        guard let summary = compactSummary else { return "Plan usage (⌘⇧U / /usage)" }
+        guard let summary = compactSummary else { return Self.usageShortcutHelp }
         let window = summary.window
         return ["\(summary.providerShortName) · \(window.popoverLabel) · \(summary.valueText)",
                 window.resetDescription(now: clock), window.paceDescription(now: clock),
-                summary.isStale ? "Stale usage" : nil, "Plan usage (⌘⇧U / /usage)"]
+                summary.isStale ? "Stale usage" : nil, Self.usageShortcutHelp]
             .compactMap { $0 }.joined(separator: "\n")
     }
 
@@ -760,7 +764,7 @@ struct PCodeUsagePopoverView: View {
             PCodeUsageIconButton(
                 systemImage: "xmark",
                 label: "Close",
-                help: "Close (⌘⇧U)",
+                help: PCodeShortcutAction.usage.help("Close"),
                 iconSize: 9.5,
                 iconWeight: .semibold,
                 action: dismiss
@@ -816,7 +820,7 @@ struct PCodeUsagePopoverView: View {
                     : "Show multi-provider usage inline in the title bar"
             )
 
-            Text("⌘⇧U")
+            Text(PCodeShortcutAction.usage.label)
                 .font(.system(size: 9.5, weight: .regular).monospacedDigit())
                 .foregroundStyle(.secondary.opacity(0.45))
         }

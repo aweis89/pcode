@@ -457,18 +457,16 @@ final class PCodeUnreadMenu: NSObject, NSMenuItemValidation {
     /// Add the unread navigation and toggle items to the Window menu, once.
     func install(in windowMenu: NSMenu) {
         guard !windowMenu.items.contains(where: { $0.action == #selector(nextUnread(_:)) }) else { return }
-        // ⌃⌘U and ⌃⌘⇧U: free in the app's menus and in Ghostty's default bindings.
-        let next = NSMenuItem(title: Self.nextTitle, action: #selector(nextUnread(_:)), keyEquivalent: "u")
-        next.keyEquivalentModifierMask = [.command, .control]
+        let next = NSMenuItem(title: Self.nextTitle, action: #selector(nextUnread(_:)), keyEquivalent: "")
+        PCodeShortcutStore.shared.bind(next, to: .nextUnread)
         next.target = self
         let previous = NSMenuItem(
-            title: Self.previousTitle, action: #selector(previousUnread(_:)), keyEquivalent: "u")
-        previous.keyEquivalentModifierMask = [.command, .control, .shift]
+            title: Self.previousTitle, action: #selector(previousUnread(_:)), keyEquivalent: "")
+        PCodeShortcutStore.shared.bind(previous, to: .previousUnread)
         previous.target = self
-        // ⌥⌘U: free in the app's menus and in Ghostty's default bindings.
         let toggleUnread = NSMenuItem(
-            title: Self.markUnreadTitle, action: #selector(toggleUnread(_:)), keyEquivalent: "u")
-        toggleUnread.keyEquivalentModifierMask = [.command, .option]
+            title: Self.markUnreadTitle, action: #selector(toggleUnread(_:)), keyEquivalent: "")
+        PCodeShortcutStore.shared.bind(toggleUnread, to: .toggleUnread)
         toggleUnread.target = self
         windowMenu.addItem(.separator())
         windowMenu.addItem(next)

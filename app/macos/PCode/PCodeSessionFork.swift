@@ -1616,9 +1616,8 @@ final class PCodeForkMenu: NSObject, NSMenuItemValidation {
     /// Add the item after Find Session… (or New Session), once.
     func install(in fileMenu: NSMenu) {
         guard !fileMenu.items.contains(where: { $0.action == #selector(forkSession(_:)) }) else { return }
-        // ⌘⇧B: free in the app's menus and in Ghostty's default bindings.
-        let item = NSMenuItem(title: Self.title, action: #selector(forkSession(_:)), keyEquivalent: "b")
-        item.keyEquivalentModifierMask = [.command, .shift]
+        let item = NSMenuItem(title: Self.title, action: #selector(forkSession(_:)), keyEquivalent: "")
+        PCodeShortcutStore.shared.bind(item, to: .forkSession)
         item.target = self
         let afterSearch = fileMenu.items.firstIndex { $0.title == PCodeSessionSearchMenu.title }
         let afterNew = fileMenu.items.firstIndex { $0.action == Selector(("newTab:")) }

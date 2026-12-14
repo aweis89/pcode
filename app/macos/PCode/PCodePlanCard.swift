@@ -249,7 +249,7 @@ struct PCodePlanListPanel: View {
                     }
                     .buttonStyle(.plain)
                     .onHover { closeHovered = $0 }
-                    .help("Hide plan (⇧⌘K)")
+                    .help(PCodeShortcutAction.togglePlan.help("Hide plan"))
                     .accessibilityLabel("Hide plan")
                 }
             }

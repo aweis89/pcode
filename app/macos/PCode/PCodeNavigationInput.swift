@@ -37,13 +37,12 @@ struct PCodeNavigationTransition: ViewModifier {
 enum PCodeNavigationDirection {
     case back, forward
 
-    static func shortcut(_ key: String?, modifiers: NSEvent.ModifierFlags) -> Self? {
-        guard modifiers.intersection([.command, .control, .option, .shift]) == .command else { return nil }
-        switch key {
-        case "[": return .back
-        case "]": return .forward
-        default: return nil
-        }
+    static func shortcut(
+        _ key: String?, modifiers: NSEvent.ModifierFlags, shortcuts: PCodeShortcutStore = .shared
+    ) -> Self? {
+        if shortcuts.matches(.navigateBack, characters: key, modifiers: modifiers) { return .back }
+        if shortcuts.matches(.navigateForward, characters: key, modifiers: modifiers) { return .forward }
+        return nil
     }
 
     static func mouseButton(_ number: Int) -> Self? {

@@ -31,7 +31,10 @@ struct PCodeEmptyPaneView: View {
     static let columnWidth: CGFloat = 440
     /// The composer's keys, as `PCodeComposerTextView.action(for:)` and the workspace's
     /// shortcuts bind them.
-    static let keyHints = "/ commands  ·  @ files  ·  ⌘L model  ·  ⇧↩ newline"
+    static var keyHints: String {
+        ["/ commands", "@ files", PCodeShortcutAction.modelPicker.chip("model"), "⇧↩ newline"]
+            .compactMap { $0 }.joined(separator: "  ·  ")
+    }
 
     init(
         workspace: PCodeWorkspace,

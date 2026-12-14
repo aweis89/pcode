@@ -219,7 +219,7 @@ struct PCodeTaskStripSummary: View {
     }
 
     static func tooltip(_ items: [PCodePlanItem], isOpen: Bool = false) -> String {
-        let action = "\(isOpen ? "Hide" : "Show") plan (⇧⌘K)"
+        let action = PCodeShortcutAction.togglePlan.help("\(isOpen ? "Hide" : "Show") plan")
         let count = PCodePlanProgress.countLabel(items)
         if let headline = PCodePlanProgress.headline(items) {
             return "\(count) · \(headline) · \(action)"
