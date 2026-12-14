@@ -558,17 +558,17 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         )
         token = bind_worker(handle)
         outcome = _outcome.set(None)
-        # Propagate runtime-attached shared capabilities (`StepPersistence`,
-        # `TokenAccounting`) down to nested workers, including dynamically built
-        # isolated workers.
+        # Dynamically built isolated workers also need the session's persistence,
+        # accounting and policy when they delegate again.
         from pydantic_ai_harness.step_persistence import StepPersistence
 
+        from pcode.teams import NestedPolicyGuard
         from pcode.token_accounting import TokenAccounting
 
         runtime_shared = tuple(
             cap
             for cap in self._shared_capabilities
-            if isinstance(cap, (StepPersistence, TokenAccounting))
+            if isinstance(cap, (StepPersistence, TokenAccounting, NestedPolicyGuard))
         )
         shared_token = _inherited_shared.set(runtime_shared) if runtime_shared else None
         error_token = (
