@@ -311,7 +311,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var messageProxy: ScriptMessageProxy?
     private var frameMessageProxy: ScriptMessageProxy?
     /// Subframe documents the bridge registered, keyed by their per-document token.
-    private var registeredFrames: [String: RegisteredFrame] = [:]
+    private(set) var registeredFrames: [String: RegisteredFrame] = [:]
     private var frameRegistrationCount = 0
     private var popups: [PCodeBrowserPopupWindow] = []
     /// `(sourceOrigin|scheme)` keys the user chose "Always allow" for on this tab.
@@ -564,7 +564,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
 
         // Private content-world bridge: page scripts cannot see or tamper with DOM refs or tainting.
-        // It also runs in subframes, for embedded-login fill only (agent actions stay main-frame).
+        // It also runs in subframes: embedded-login fill, and agent actions Swift routes to a
+        // registered frame (`PCodeBrowserAgentReach`).
         let bridgeScript = WKUserScript(
             source: PCodeInspectorBrowserStore.agentBridgeJS,
             injectionTime: .atDocumentStart,
@@ -572,6 +573,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             in: PCodeInspectorBrowserStore.agentWorld
         )
         controller.addUserScript(bridgeScript)
+        controller.addUserScript(WKUserScript(
+            source: PCodeBrowserAgentReach.extensionJS,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false,
+            in: PCodeInspectorBrowserStore.agentWorld
+        ))
 
         // The user's page tools (link peek) get their own world, apart from the agent's.
         controller.addUserScript(WKUserScript(
@@ -1440,10 +1447,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             return await transferAction(action, params: params)
 
         case "press", "select", "check", "hover", "drag", "scroll_to", "fill_form", "click_at":
-            return await evalBridge(
-                "window.__pcodeBrowser.interact(action, params)",
-                arguments: ["action": action, "params": params]
-            )
+            return await routedInteract(action, params: params)
 
         case "history":
             // Do not set pendingUserLoad: this navigation belongs to the agent trust scope.
@@ -1461,10 +1465,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             guard let ref = params["ref"] as? String, !ref.isEmpty else {
                 return ["ok": false, "error": "Missing element ref."]
             }
-            return await evalBridge(
-                "window.__pcodeBrowser ? window.__pcodeBrowser.click(ref) : {ok: false, error: 'Browser bridge not ready.'}",
-                arguments: ["ref": ref]
-            )
+            return await agentClick(ref: ref)
 
         case "type":
             guard let ref = params["ref"] as? String, !ref.isEmpty else {
@@ -1472,10 +1473,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             }
             let text = (params["text"] as? String) ?? ""
             let submit = (params["submit"] as? Bool) ?? false
-            return await evalBridge(
-                "window.__pcodeBrowser ? window.__pcodeBrowser.type(ref, text, submit) : {ok: false, error: 'Browser bridge not ready.'}",
-                arguments: ["ref": ref, "text": text, "submit": submit]
-            )
+            return await agentType(ref: ref, text: text, submit: submit)
 
         case "scroll":
             let direction = (params["direction"] as? String) ?? "down"
@@ -1666,10 +1664,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private func takeDOMSnapshot(_ params: [String: Any]) async -> [String: Any] {
         guard !isAgentBlocked else { return agentBlockedResult(for: "snapshot") }
         let blockEpochBefore = agentBlockEpoch
-        var result = await evalBridge(
-            "window.__pcodeBrowser ? window.__pcodeBrowser.snapshot(params) : {ok: false, error: 'Browser bridge not ready.'}",
-            arguments: ["params": params]
-        )
+        var result = await snapshotAcrossFrames(params)
         if isAgentBlocked || agentBlockEpoch != blockEpochBefore {
             return isAgentBlocked
                 ? agentBlockedResult(for: "snapshot")
@@ -2081,7 +2076,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// A subframe document that registered itself. `frameInfo` and `origin` come from the
     /// `WKScriptMessage` WebKit delivered, never from anything the page said.
-    private struct RegisteredFrame {
+    struct RegisteredFrame {
         let frameInfo: WKFrameInfo
         /// `WKFrameInfo.securityOrigin` as `scheme://host[:port]`.
         let origin: String
@@ -2354,7 +2349,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// `evalBridge`, but gives up after `timeoutSeconds` with `{ok: false, timed_out: true}`.
     /// The script keeps running in the page; only the wait ends.
-    private func evalBridge(
+    func evalBridge(
         _ body: String,
         arguments: [String: Any],
         in frame: WKFrameInfo?,

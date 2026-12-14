@@ -36,7 +36,7 @@ struct PCodeBrowserConsoleEntry: Identifiable, Equatable, Sendable {
 /// `Browser`, ...) never reloads pages or drops in-flight OAuth/login state.
 @MainActor
 final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
-    static let agentWorld = WKContentWorld.world(name: "pcode.agent.browser")
+    static let agentWorld = PCodeBrowserAgentReach.makeAgentWorld()
 
     let openedChildTab = PassthroughSubject<(opener: UUID, child: UUID), Never>()
 
@@ -2638,8 +2638,29 @@ extension PCodeInspectorBrowserStore {
       // light DOM and overlay/interactive signals adjacent to login fields. Hard isolation still
       // rests on the per-tab access gate, private-values mode, narrow tainting, and screenshot
       // revalidation/masking.
+      // This world may see closed roots too (PCodeBrowserAgentReach.makeAgentWorld), but these
+      // heuristics were built for a page's view of a host, where only an open root shows.
+      function openShadowRoot(el) {
+        var root = el && el.shadowRoot;
+        return root && root.mode !== 'closed' ? root : null;
+      }
+      // The shadow root to read and act inside: open roots, and closed ones on page content.
+      // A closed root that loads extension resources is extension UI and stays opaque.
+      function shadowOf(el) {
+        var root = el && el.shadowRoot;
+        if (!root || root.mode !== 'closed') return root || null;
+        if (isExtensionElement(el)) return null;
+        try {
+          if (root.querySelector('[src*="-extension:" i],[href*="-extension:" i],[data*="-extension:" i]')) return null;
+          var styles = root.querySelectorAll('style');
+          for (var i = 0; i < styles.length; i++) {
+            if (extensionSchemeRe.test(styles[i].textContent || '')) return null;
+          }
+        } catch (_) { return null; }
+        return root;
+      }
       function isClosedShadowHostNearLogin(el, computedStyle) {
-        if (!el || el.nodeType !== 1 || el.shadowRoot || el.isContentEditable) return false;
+        if (!el || el.nodeType !== 1 || openShadowRoot(el) || el.isContentEditable) return false;
         var tag = el.localName || '';
         var isCustom = tag.indexOf('-') !== -1;
         if (!isCustom && !shadowHostTags[tag]) return false;
@@ -2805,7 +2826,10 @@ extension PCodeInspectorBrowserStore {
         if (!target || target.nodeType !== 1) return;
         if (e.isTrusted) {
           // Native checkbox activation can fire trusted input/change even for a synthetic click.
-          if (target.__pcodeChecking) return;
+          if (target.__pcodeChecking || isNativeAgentEdit(target)) return;
+          // The `change` a blur fires after the agent's native typing, while the field still
+          // holds exactly that text. Any edit by a person fires trusted `input` first.
+          if (e.type === 'change' && agentValues.has(target) && agentValues.get(target) === editableValue(target)) return;
           taintEditable(target);
           return;
         }
@@ -2813,6 +2837,16 @@ extension PCodeInspectorBrowserStore {
         // Exempt only the exact Event instance dispatched by our own agent operation on this element.
         if (agentEvents.get(e) === target || target.__pcodeChecking) return;
         taintEditable(target);
+      }
+      // The element the agent is driving with real AppKit input right now (see
+      // PCodeBrowserAgentReach.extensionJS). Its trusted edits are the agent's, not a human's;
+      // a label's or a contenteditable host's own control counts too.
+      var nativeAgentEdit = null;
+      function isNativeAgentEdit(target) {
+        var el = nativeAgentEdit;
+        if (!el || !target) return false;
+        return target === el || (el.contains && el.contains(target)) ||
+          (el.tagName === 'LABEL' && el.control === target);
       }
       var watchedRoots = new WeakSet();
       function scanTreeForTaintAndShadows(node) {
@@ -3060,7 +3094,7 @@ extension PCodeInspectorBrowserStore {
       // Walk the composed tree once, including assigned slots. Never mutate the page to hide
       // editors, and never fall back to reading a cross-origin or uninstrumented document.
       function readPage(scope, root) {
-        var controls = [], text = [], dialog = false;
+        var controls = [], text = [], dialog = false, frames = [];
         var stack = [{ node: document.body, scoped: !root, dialog: false }];
         while (stack.length) {
           var item = stack.pop(), el = item.node;
@@ -3087,7 +3121,7 @@ extension PCodeInspectorBrowserStore {
           }
           if (el.matches('input,textarea,select') || isSensitive(el) || hasPrivateValue(el)) continue;
           if (el.shadowRoot) watchRoot(el.shadowRoot);
-          var children = (el.shadowRoot || el).childNodes;
+          var children = (shadowOf(el) || el).childNodes;
           if (el.localName === 'slot' && el.assignedNodes) {
             var assigned = el.assignedNodes({ flatten: true });
             if (assigned.length) children = assigned;
@@ -3095,6 +3129,8 @@ extension PCodeInspectorBrowserStore {
             if (!isVisible(el)) continue;
             try {
               var child = el.contentDocument;
+              // Another origin's document: its own bridge reads it, and Swift merges that in.
+              if (!child && include && visible && el.contentWindow) frames.push(el);
               if (!child || !child.defaultView.__pcodeBrowser?.isSensitive) continue;
               children = [child.body];
             } catch (_) { continue; }
@@ -3103,7 +3139,7 @@ extension PCodeInspectorBrowserStore {
             stack.push({ node: children[i], scoped: inside, dialog: item.dialog || isDialog, visible: visible });
           }
         }
-        return { controls: controls, dialog: dialog,
+        return { controls: controls, dialog: dialog, frames: frames,
           text: redact(text.join('')).replace(/[^\S\n]+/g, ' ').replace(/ *\n\s*/g, '\n').trim() };
       }
 
@@ -3202,6 +3238,25 @@ extension PCodeInspectorBrowserStore {
           lines.join('\n').slice(0, 2000) + '\n' + page.text.slice(0, 1000) };
       }
 
+      // `window.frames` indices from this window down to `win`. Every step is allowed across
+      // origins (parent, frames, length, index access and identity), so it works for any frame.
+      function relativeFramePath(win) {
+        var path = [];
+        try {
+          for (var depth = 0; win && win !== window && depth < 16; depth++) {
+            var parent = win.parent, index = -1;
+            if (!parent || parent === win) return null;
+            for (var i = 0; i < parent.frames.length; i++) {
+              if (parent.frames[i] === win) { index = i; break; }
+            }
+            if (index < 0) return null;
+            path.unshift(index);
+            win = parent;
+          }
+        } catch (_) { return null; }
+        return win === window ? path : null;
+      }
+
       // Keep a few independent baselines so a scoped find doesn't consume the page diff.
       var baselines = new Map();
       function snapshot(params = {}) {
@@ -3244,6 +3299,9 @@ extension PCodeInspectorBrowserStore {
         if (lines.length > end) result.push('[truncated: ' + lines.length + ' rows; next offset=' + end + ']');
         if (text.length > 4000) text = text.slice(0, 4000) + '\n[truncated: narrow the scope or query]';
         var pageResult = { ok: true, url: scrubAgentUrl(location.href), title: redact(document.title), elements: result.join('\n'), text: text };
+        // Visible cross-origin frames in scope, as window.frames index paths from this window.
+        pageResult.frames = page.frames.map(function(el) { return relativeFramePath(el.contentWindow); })
+          .filter(function(path) { return path !== null; });
         if (params.workflow) {
           pageResult.destinations = {};
           for (var ref of Array.from(rows.keys()).slice(offset, end)) {
@@ -3578,7 +3636,7 @@ extension PCodeInspectorBrowserStore {
               boxes.set(el, r);
               if (el.tagName === 'IFRAME' && el.contentDocument) visit(el.contentDocument);
             }
-            if (el.shadowRoot) visit(el.shadowRoot);
+            if (shadowOf(el)) visit(shadowOf(el));
           }
         }
         visit(document);
@@ -3604,8 +3662,8 @@ extension PCodeInspectorBrowserStore {
             var f = frameBox(el);
             x = (x - f.x) / f.sx; y = (y - f.y) / f.sy;
             root = el.contentDocument;
-          } else if (el.shadowRoot) {
-            root = el.shadowRoot;
+          } else if (shadowOf(el)) {
+            root = shadowOf(el);
           } else {
             forgetLayout();
             return activate(el, { clientX: x, clientY: y });
@@ -4167,8 +4225,20 @@ extension PCodeInspectorBrowserStore {
           return { ok: true, message: 'Scrolled ' + dir + ' (y=' + Math.round(window.scrollY) + ').' };
         }
       };
+      // Internals for PCodeBrowserAgentReach.extensionJS (native input and frame routing), which
+      // runs next in this same private world. Never reachable from the page.
+      Object.defineProperty(window.__pcodeBrowser, 'kit', { value: {
+        document: bridgeDocument, token: frameToken, isTopFrame: isTopFrame,
+        resolveRef: resolveRef, isVisible: isVisible, isSensitive: isSensitive, disabled: disabled,
+        protectedTarget: protectedTarget, center: center, viewportBox: viewportBox, frameBox: frameBox,
+        shadowOf: shadowOf, editableValue: editableValue, agentValues: agentValues,
+        relativeFramePath: relativeFramePath, failure: failure, success: success,
+        staleRef: staleRef, privateField: privateField,
+        setNativeAgentEdit: function(el) { nativeAgentEdit = el || null; }
+      } });
+      // Subframes answer agent actions too: Swift routes a frame-qualified ref (`@f3:e2`) to the
+      // registered WKFrameInfo, so only Swift (never the page or another frame) can call them.
       if (!isTopFrame) {
-        ["snapshot", "probe", "peek", "click", "type", "scroll", "interact", "upload"].forEach(function(name) { delete window.__pcodeBrowser[name]; });
         // Register this document with Swift. The handler exists only in this content world, so a
         // page can't post to it; Swift takes the frame and its origin from WebKit, not from here.
         // Only http(s) documents: about:blank and srcdoc children inherit their parent's origin,

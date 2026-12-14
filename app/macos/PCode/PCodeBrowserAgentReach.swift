@@ -1,0 +1,757 @@
+import AppKit
+import WebKit
+
+/// How far the agent's browser bridge reaches into a page: closed shadow roots, cross-origin
+/// frames, and real (trusted) input.
+///
+/// - Closed shadow roots: the agent world is created with `allowAccessingClosedShadowRoots`
+///   (macOS 27+), so `el.shadowRoot` returns closed roots there and only there. Pages see no
+///   change. (Wrapping `attachShadow` can't do this: every content world has its own
+///   prototypes, so a wrapper in the agent world never sees the page's calls.) On older macOS
+///   closed roots stay unreachable.
+/// - Cross-origin frames: every frame runs the bridge. A frame registers with Swift (see
+///   `PCodeBrowserTab.handleFrameMessage`), which takes its origin from `WKFrameInfo`, never
+///   from the page. Snapshots merge each visible cross-origin frame in with refs qualified
+///   by its registration (`@f3:e2`), and actions on such a ref go to that `WKFrameInfo`, only
+///   while it still shows the same document (its bridge token).
+/// - Native input: click and type send AppKit events to the web view
+///   (`PCodeBrowserNativeInput`) so the page gets `isTrusted` events, and fall back to the
+///   bridge's synthetic events, saying why, when that can't work.
+enum PCodeBrowserAgentReach {
+    /// The private content world the agent bridge runs in.
+    @MainActor
+    static func makeAgentWorld() -> WKContentWorld {
+        if #available(macOS 27.0, *) {
+            let configuration = WKContentWorld.Configuration()
+            configuration.allowAccessingClosedShadowRoots = true
+            return WKContentWorld(configuration: configuration)
+        }
+        return WKContentWorld.world(name: "pcode.agent.browser")
+    }
+
+    /// A ref as the agent passes it: `@e4` in the main frame, or `@f3:e4` in registered frame 3.
+    struct Ref: Equatable {
+        let frameID: Int?
+        let local: String
+
+        init?(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            let body = trimmed.hasPrefix("@") ? String(trimmed.dropFirst()) : trimmed
+            guard body.hasPrefix("f"), let colon = body.firstIndex(of: ":") else {
+                frameID = nil
+                local = raw
+                return
+            }
+            let id = body[body.index(after: body.startIndex)..<colon]
+            let element = body[body.index(after: colon)...]
+            guard let number = Int(id), number > 0, String(number) == id,
+                  element.hasPrefix("e"), Int(element.dropFirst()) != nil else { return nil }
+            frameID = number
+            local = "@" + element
+        }
+
+        static func qualified(_ local: String, frameID: Int) -> String {
+            "@f\(frameID):" + (local.hasPrefix("@") ? String(local.dropFirst()) : local)
+        }
+    }
+
+    static let staleFrameRef = "Unknown or stale frame ref. Run browser_snapshot again."
+    /// Frames merged into one snapshot, and rows and text kept from each.
+    static let maxSnapshotFrames = 8
+    static let maxFrameRows = 60
+    static let maxFrameText = 1500
+
+    /// Prefixes each `@eN` row of a frame's snapshot with its frame id; drops anything else.
+    static func qualifyRows(_ elements: String, frameID: Int) -> [String] {
+        elements.split(separator: "\n", omittingEmptySubsequences: true).compactMap { line in
+            let row = String(line)
+            guard row.hasPrefix("@e"), let space = row.firstIndex(of: " ") else {
+                return row.hasPrefix("[truncated") ? row : nil
+            }
+            return qualified(String(row[..<space]), frameID: frameID) + String(row[space...])
+        }
+    }
+
+    private static func qualified(_ local: String, frameID: Int) -> String {
+        Ref.qualified(local, frameID: frameID)
+    }
+
+    /// Agent-world script that runs after `agentBridgeJS` in every frame and adds native-input
+    /// targeting and frame geometry, using the bridge's private `kit`.
+    static let extensionJS = #"""
+    (function() {
+      var api = window.__pcodeBrowser;
+      if (!api || !api.kit || api.nativeTarget) return;
+      var kit = api.kit;
+      if (kit.document !== document) return;
+
+      function composedContains(el, node) {
+        for (var n = node, depth = 0; n && depth < 4096; depth++) {
+          if (n === el) return true;
+          n = n.parentNode || n.host || null;
+        }
+        return false;
+      }
+
+      // The element actually under a point of this window's viewport, through same-origin
+      // frames and the shadow roots the bridge reads.
+      function deepHit(x, y) {
+        var root = document, hit = null;
+        for (var depth = 0; depth < 32; depth++) {
+          var el = root.elementFromPoint(x, y);
+          if (!el || el === hit) return hit;
+          hit = el;
+          if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+            var doc = null;
+            try { doc = el.contentDocument; } catch (_) {}
+            if (!doc) return el;
+            var f = contentBox(el);
+            x = (x - f.x) / f.sx; y = (y - f.y) / f.sy;
+            root = doc;
+          } else if (kit.shadowOf(el) && kit.shadowOf(el) !== root) {
+            root = kit.shadowOf(el);
+          } else {
+            return el;
+          }
+        }
+        return hit;
+      }
+
+      // Where a frame element's document starts, in its own document's viewport.
+      function contentBox(frame) {
+        var f = kit.frameBox(frame);
+        var style = frame.ownerDocument.defaultView.getComputedStyle(frame);
+        f.x += (parseFloat(style.paddingLeft) || 0) * f.sx;
+        f.y += (parseFloat(style.paddingTop) || 0) * f.sy;
+        return f;
+      }
+
+      function pathFromTop() {
+        var path = [], win = window;
+        try {
+          for (var depth = 0; win !== win.top && depth < 16; depth++) {
+            var parent = win.parent, index = -1;
+            for (var i = 0; i < parent.frames.length; i++) {
+              if (parent.frames[i] === win) { index = i; break; }
+            }
+            if (index < 0) return null;
+            path.unshift(index);
+            win = parent;
+          }
+        } catch (_) { return null; }
+        return path;
+      }
+
+      // A frame whose parent is another origin gets its own snapshot section. A same-origin
+      // parent's bridge already reads this document.
+      function ownSection() {
+        if (kit.isTopFrame) return true;
+        try { return !window.frameElement; } catch (_) { return true; }
+      }
+
+      function viewport() {
+        var vv = window.visualViewport;
+        return { offset_x: vv ? vv.offsetLeft : 0, offset_y: vv ? vv.offsetTop : 0,
+          width: innerWidth, height: innerHeight };
+      }
+
+      // Elements that open a native menu or picker on a real click (which would block in a
+      // modal loop) are left to synthetic events.
+      function nativeBlocker(el, kind, text) {
+        if (el.matches('select,option,optgroup')) return 'a select menu opens a native popup';
+        if (el.matches('input[type=color],input[type=date],input[type=datetime-local],input[type=month],' +
+            'input[type=week],input[type=time]')) return 'this control opens a native picker';
+        if (el.tagName === 'LABEL' && el.control && el.control.matches('select,input[type=color]'))
+          return 'its control opens a native picker';
+        if (kind === 'type' && /[\r\n]/.test(text) && el.tagName === 'INPUT')
+          return 'a single-line field would submit on a newline';
+        return '';
+      }
+
+      var armed = null;
+      var watched = ['mousemove', 'pointermove', 'mouseover', 'pointerdown', 'mousedown', 'mouseup',
+        'click', 'keydown', 'beforeinput', 'input', 'keyup'];
+      function disarm() {
+        if (!armed) return null;
+        var done = armed;
+        armed = null;
+        done.detach();
+        kit.setNativeAgentEdit(null);
+        done.waiters.forEach(function(w) { w(); });
+        return done;
+      }
+      function arm(el) {
+        disarm();
+        var seen = {}, waiters = [], targets = [el];
+        if (el.tagName === 'LABEL' && el.control) targets.push(el.control);
+        function note(e) {
+          if (!e.isTrusted) return;
+          seen[e.type] = true;
+          waiters.slice().forEach(function(w) { w(); });
+        }
+        targets.forEach(function(t) { watched.forEach(function(type) { t.addEventListener(type, note, true); }); });
+        // Ownership lapses on its own, so a call Swift never finished (a page dialog blocked it)
+        // can't leave a person's later edits counted as the agent's.
+        var expiry = setTimeout(function() { if (armed && armed.el === el) disarm(); }, 15000);
+        armed = { el: el, seen: seen, waiters: waiters, detach: function() {
+          clearTimeout(expiry);
+          targets.forEach(function(t) { watched.forEach(function(type) { t.removeEventListener(type, note, true); }); });
+        } };
+        kit.setNativeAgentEdit(el);
+      }
+      function waitFor(test, ms) {
+        return new Promise(function(resolve) {
+          var current = armed;
+          if (!current || test(current)) { resolve(!!current && test(current)); return; }
+          var timer = null;
+          function check() {
+            if (armed !== current) { finish(false); return; }
+            if (test(current)) finish(true);
+          }
+          function finish(value) {
+            clearTimeout(timer);
+            var i = current.waiters.indexOf(check);
+            if (i >= 0) current.waiters.splice(i, 1);
+            resolve(value);
+          }
+          current.waiters.push(check);
+          timer = setTimeout(function() { finish(test(current)); }, ms);
+        });
+      }
+
+      // Checks a target like click/type would, scrolls it into view, and (when native input
+      // can work) arms trusted-edit ownership for it and returns its center point.
+      api.nativeTarget = function(ref, kind, text) {
+        disarm();
+        var el = kit.resolveRef(ref);
+        if (!el) return { ok: false, error: 'Unknown ref ' + ref + '. Run browser_snapshot first.' };
+        if (!kit.isVisible(el)) return kit.failure(kit.staleRef);
+        var tag = (el.tagName || '').toLowerCase();
+        if (kind === 'type') {
+          if (tag !== 'input' && tag !== 'textarea' && !el.isContentEditable)
+            return { ok: false, error: 'Element ' + ref + ' (' + tag + ') is not a text input.' };
+          if (kit.isSensitive(el))
+            return { ok: false, error: 'Refused to type into a password or sensitive field (' + ref +
+              '). Call browser_request_human so the user can fill it safely.' };
+        }
+        if (kit.protectedTarget(el)) return kit.failure(kit.privateField);
+        if (kind === 'type' && (el.matches(':disabled') || el.readOnly)) return kit.failure('Control is not editable.');
+        if (kind === 'click' && el.closest(':disabled,[inert]')) return kit.failure('Control is disabled.');
+        var why = nativeBlocker(el, kind, String(text || ''));
+        if (why) return { ok: true, native: false, reason: why };
+        kit.center(el);
+        var box = kit.viewportBox(el);
+        if (!box) return { ok: true, native: false, reason: 'its box could not be measured' };
+        var left = Math.max(box.left, 0), top = Math.max(box.top, 0);
+        var right = Math.min(box.left + box.width, innerWidth), bottom = Math.min(box.top + box.height, innerHeight);
+        if (right - left < 1 || bottom - top < 1) return { ok: true, native: false, reason: 'it is outside the viewport' };
+        var x = (left + right) / 2, y = (top + bottom) / 2;
+        var hit = deepHit(x, y);
+        var control = el.tagName === 'LABEL' ? el.control : null;
+        if (!hit || !(composedContains(el, hit) || (control && composedContains(control, hit))))
+          return { ok: true, native: false, reason: 'another element covers it' };
+        if (hit !== el && kit.protectedTarget(hit)) return kit.failure(kit.privateField);
+        arm(el);
+        return { ok: true, native: true, x: x, y: y, viewport: viewport(), path: pathFromTop(),
+          multiline: tag === 'textarea' || !!el.isContentEditable };
+      };
+
+      // Resolves once a trusted event of one of `types` reached the armed target, or after `ms`.
+      api.nativeWait = function(types, ms) {
+        return waitFor(function(a) {
+          return types.some(function(t) { return a.seen[t]; });
+        }, ms).then(function(seen) { return { ok: true, seen: seen }; });
+      };
+
+      // Selects the field's whole content so typing replaces it, as the synthetic path does.
+      api.nativeSelectAll = function() {
+        if (!armed || !armed.el.isConnected) return kit.failure(kit.staleRef);
+        var el = armed.el;
+        var active = el.getRootNode().activeElement;
+        if (active !== el) el.focus({ preventScroll: true });
+        if (el.isContentEditable) {
+          var range = el.ownerDocument.createRange();
+          range.selectNodeContents(el);
+          var selection = el.ownerDocument.defaultView.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        } else {
+          el.select();
+        }
+        return { ok: true, focused: el.getRootNode().activeElement === el };
+      };
+
+      // Resolves once the armed field shows exactly `text` (true), or after `ms` (false).
+      api.nativeValueWait = function(text, ms) {
+        var start = Date.now();
+        return new Promise(function(resolve) {
+          (function poll() {
+            if (!armed) return resolve({ ok: true, matches: false });
+            if (kit.editableValue(armed.el) === text) return resolve({ ok: true, matches: true });
+            if (Date.now() - start >= ms) return resolve({ ok: true, matches: false });
+            setTimeout(poll, 25);
+          })();
+        });
+      };
+
+      // Ends native ownership. With `expected`, records the value as the agent's only when it
+      // is an exact echo (a page that rewrote it may have put anything there).
+      api.nativeFinish = function(expected) {
+        var done = disarm();
+        if (!done) return { ok: true, armed: false };
+        var result = { ok: true, armed: true, seen: Object.keys(done.seen), connected: done.el.isConnected };
+        if (typeof expected === 'string') {
+          result.matches = kit.editableValue(done.el) === expected;
+          if (result.matches) kit.agentValues.set(done.el, expected);
+        }
+        return result;
+      };
+
+      api.nativeViewport = function() { return { ok: true, viewport: viewport() }; };
+
+      // Maps a point in a descendant frame (`path` of window.frames indices from this window)
+      // into this window's viewport, and checks that this frame is what's at that point.
+      api.childFramePoint = function(path, x, y) {
+        var refuse = kit.failure('The frame is hidden or covered.');
+        try {
+          if (!Array.isArray(path) || !path.length) return refuse;
+          var win = window;
+          for (var i = 0; i < path.length - 1; i++) win = win.frames[path[i]];
+          var target = win.frames[path[path.length - 1]];
+          var doc = win.document, frame = null;
+          var candidates = doc.querySelectorAll('iframe,frame');
+          for (var j = 0; j < candidates.length && !frame; j++) {
+            if (candidates[j].contentWindow === target) frame = candidates[j];
+          }
+          if (!frame) {
+            // In a shadow root of that document.
+            var all = doc.querySelectorAll('*');
+            for (var k = 0; k < all.length && !frame; k++) {
+              var root = kit.shadowOf(all[k]);
+              if (!root) continue;
+              var inner = root.querySelectorAll('iframe,frame');
+              for (var m = 0; m < inner.length; m++) {
+                if (inner[m].contentWindow === target) { frame = inner[m]; break; }
+              }
+            }
+          }
+          if (!frame || !kit.isVisible(frame)) return refuse;
+          var f = contentBox(frame);
+          var px = f.x + x * f.sx, py = f.y + y * f.sy;
+          for (var view = frame.ownerDocument.defaultView; view !== window; view = view.parent) {
+            if (!view.frameElement) return refuse;
+            var up = contentBox(view.frameElement);
+            px = up.x + px * up.sx; py = up.y + py * up.sy;
+          }
+          if (px < 0 || py < 0 || px >= innerWidth || py >= innerHeight) return refuse;
+          if (deepHit(px, py) !== frame) return refuse;
+          return { ok: true, x: px, y: py };
+        } catch (_) {
+          return refuse;
+        }
+      };
+
+      api.framePath = function() {
+        return { ok: true, token: kit.token, path: pathFromTop(), section: ownSection() };
+      };
+
+      // A snapshot of this frame for merging into the top page's. Origin and URL come from
+      // Swift's registration, not from here.
+      api.frameSnapshot = function(params) {
+        var shot = api.snapshot(params || {});
+        if (!shot.ok) return shot;
+        return { ok: true, token: kit.token, path: pathFromTop(), section: ownSection(),
+          width: innerWidth, height: innerHeight, elements: shot.elements, text: shot.text,
+          frames: shot.frames || [] };
+      };
+    })();
+    """#
+}
+
+// MARK: - Routing and native input
+
+/// Inputs and results of one `evalEach` pass, shared with its main-actor tasks.
+@MainActor
+final class EvalBatch {
+    let targets: [PCodeBrowserTab.AgentTarget]
+    let params: [String: Any]
+    var results: [[String: Any]]
+
+    init(targets: [PCodeBrowserTab.AgentTarget], params: [String: Any]) {
+        self.targets = targets
+        self.params = params
+        results = Array(repeating: ["ok": false], count: targets.count)
+    }
+}
+
+extension PCodeBrowserTab {
+    /// Where an agent ref lives: the main frame, or a registered frame's current document.
+    struct AgentTarget {
+        let frame: RegisteredFrame?
+        let token: String?
+        let local: String
+
+        var frameInfo: WKFrameInfo? { frame?.frameInfo }
+    }
+
+    func resolveAgentTarget(_ raw: String) -> AgentTarget? {
+        guard let ref = PCodeBrowserAgentReach.Ref(raw) else { return nil }
+        guard let id = ref.frameID else { return AgentTarget(frame: nil, token: nil, local: ref.local) }
+        guard let entry = registeredFrames.first(where: { $0.value.order == id }) else { return nil }
+        return AgentTarget(frame: entry.value, token: entry.key, local: ref.local)
+    }
+
+    /// Runs `body` (with `api` bound to the bridge) where `target` lives, refusing when its
+    /// frame now shows another document.
+    func evalAgent(
+        _ target: AgentTarget,
+        _ body: String,
+        arguments: [String: Any] = [:],
+        timeoutSeconds: Double? = nil
+    ) async -> [String: Any] {
+        var args = arguments
+        args["__token"] = target.token ?? ""
+        let script = """
+        await (async () => {
+          const api = window.__pcodeBrowser;
+          if (!api || !api.kit) return {ok: false, error: 'Browser bridge not ready.'};
+          if (__token && api.kit.token !== __token) return {ok: false, error: \(Self.jsString(PCodeBrowserAgentReach.staleFrameRef))};
+          return (\(body));
+        })()
+        """
+        guard let timeoutSeconds else { return await evalBridge(script, arguments: args, in: target.frameInfo) }
+        return await evalBridge(script, arguments: args, in: target.frameInfo, timeoutSeconds: timeoutSeconds)
+    }
+
+    /// Every registered frame as a target, keyed by its token.
+    var registeredTargets: [AgentTarget] {
+        registeredFrames.sorted { $0.value.order < $1.value.order }
+            .map { AgentTarget(frame: $0.value, token: $0.key, local: "") }
+    }
+
+    /// Runs `body` in every target at once, so a frame WebKit suspended can't hold up the rest.
+    func evalEach(
+        _ targets: [AgentTarget],
+        _ body: String,
+        params: [String: Any] = [:],
+        timeoutSeconds: Double
+    ) async -> [[String: Any]] {
+        let box = EvalBatch(targets: targets, params: params)
+        let tasks = targets.indices.map { index in
+            Task { @MainActor [box] in
+                box.results[index] = await self.evalAgent(
+                    box.targets[index], body, arguments: ["params": box.params], timeoutSeconds: timeoutSeconds)
+            }
+        }
+        for task in tasks { await task.value }
+        return box.results
+    }
+
+    private static func jsString(_ text: String) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: [text])) ?? Data("[\"\"]".utf8)
+        let array = String(decoding: data, as: UTF8.self)
+        return String(array.dropFirst().dropLast())
+    }
+
+    // MARK: Actions
+
+    /// Runs an agent action, then gives keyboard focus back if the page took it. WebKit makes
+    /// the web view first responder whenever page script focuses an element, which would
+    /// pull the user's typing out of their terminal mid-sentence.
+    func keepingUserFocus(_ body: () async -> [String: Any]) async -> [String: Any] {
+        let window = webView.window
+        var saved = window?.firstResponder
+        // A text field's editor stands in for the field; give focus back to the field.
+        if let editor = saved as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSResponder {
+            saved = field
+        }
+        let result = await body()
+        if let window, let saved, let current = window.firstResponder as? NSView, current !== saved,
+           case let view = webView, current === view || current.isDescendant(of: view),
+           (saved as? NSView).map({ $0 !== view && !$0.isDescendant(of: view) }) ?? true {
+            window.makeFirstResponder(saved)
+        }
+        return result
+    }
+
+    /// `interact` actions, routed to the frame their refs live in.
+    func routedInteract(_ action: String, params: [String: Any]) async -> [String: Any] {
+        await keepingUserFocus { await interactRouted(action, params: params) }
+    }
+
+    private func interactRouted(_ action: String, params: [String: Any]) async -> [String: Any] {
+        var params = params
+        var target: AgentTarget?
+        func localize(_ raw: Any?) -> String?? {
+            guard let raw = raw as? String else { return .some(nil) }
+            guard let resolved = resolveAgentTarget(raw) else { return nil }
+            if let existing = target, existing.token != resolved.token { return nil }
+            target = resolved
+            return .some(resolved.local)
+        }
+        for key in ["ref", "target"] where params[key] != nil {
+            guard let local = localize(params[key]) else { return Self.mixedOrStaleFrames }
+            params[key] = local
+        }
+        if var fields = params["fields"] as? [[String: Any]] {
+            for index in fields.indices {
+                guard let local = localize(fields[index]["ref"]) else { return Self.mixedOrStaleFrames }
+                fields[index]["ref"] = local
+            }
+            params["fields"] = fields
+        }
+        return await evalAgent(
+            target ?? AgentTarget(frame: nil, token: nil, local: ""),
+            "api.interact(action, params)",
+            arguments: ["action": action, "params": params]
+        )
+    }
+
+    private static let mixedOrStaleFrames: [String: Any] = [
+        "ok": false,
+        "error": "Unknown or stale frame ref, or refs from different frames. Run browser_snapshot again.",
+    ]
+
+    func agentClick(ref: String) async -> [String: Any] {
+        await keepingUserFocus { await click(ref: ref) }
+    }
+
+    func agentType(ref: String, text: String, submit: Bool) async -> [String: Any] {
+        await keepingUserFocus { await type(ref: ref, text: text, submit: submit) }
+    }
+
+    private func click(ref: String) async -> [String: Any] {
+        guard let target = resolveAgentTarget(ref) else {
+            return ["ok": false, "error": PCodeBrowserAgentReach.staleFrameRef]
+        }
+        let prepared = await evalAgent(target, "api.nativeTarget(ref, 'click')", arguments: ["ref": target.local])
+        guard prepared["ok"] as? Bool == true else { return prepared }
+        var reason = prepared["reason"] as? String ?? "the page couldn't place the element"
+        if prepared["native"] as? Bool == true {
+            let outcome = await nativeClick(target, prepared: prepared)
+            if outcome.clicked {
+                _ = await evalAgent(target, "api.nativeFinish()", timeoutSeconds: 2)
+                return ["ok": true, "input": "native", "message": "Clicked element with native input."]
+            }
+            _ = await evalAgent(target, "api.nativeFinish()", timeoutSeconds: 2)
+            reason = outcome.reason
+        }
+        var result = await evalAgent(target, "api.click(ref)", arguments: ["ref": target.local])
+        if result["ok"] as? Bool == true {
+            result["input"] = "js"
+            result["message"] = "Clicked element with synthetic JS events (native input unavailable: \(reason))."
+        }
+        return result
+    }
+
+    private func type(ref: String, text: String, submit: Bool) async -> [String: Any] {
+        guard let target = resolveAgentTarget(ref) else {
+            return ["ok": false, "error": PCodeBrowserAgentReach.staleFrameRef]
+        }
+        let done = "Typed into \(ref)" + (submit ? " and submitted" : "")
+        let prepared = await evalAgent(
+            target, "api.nativeTarget(ref, 'type', text)", arguments: ["ref": target.local, "text": text])
+        guard prepared["ok"] as? Bool == true else { return prepared }
+        var reason = prepared["reason"] as? String ?? "the page couldn't place the element"
+        if prepared["native"] as? Bool == true {
+            let outcome = await nativeType(target, prepared: prepared, text: text, submit: submit)
+            if outcome.typed {
+                let note = outcome.matches ? "" : " The field shows different text now (the page may reformat input)."
+                return ["ok": true, "input": "native", "message": done + " with native input." + note]
+            }
+            _ = await evalAgent(target, "api.nativeFinish()", timeoutSeconds: 2)
+            reason = outcome.reason
+        }
+        var result = await evalAgent(
+            target, "api.type(ref, text, submit)", arguments: ["ref": target.local, "text": text, "submit": submit])
+        if result["ok"] as? Bool == true {
+            result["input"] = "js"
+            result["message"] = done + " with synthetic JS events (native input unavailable: \(reason))."
+        }
+        return result
+    }
+
+    /// Hovers, then clicks at the armed target with AppKit events. `clicked` is false only when
+    /// nothing was pressed (so a synthetic fallback can't double-click).
+    private func nativeClick(_ target: AgentTarget, prepared: [String: Any]) async -> (clicked: Bool, reason: String) {
+        let view = webView
+        if let reason = PCodeBrowserNativeInput.unavailableReason(view) { return (false, reason) }
+        guard let point = await topViewportPoint(target, prepared: prepared) else {
+            return (false, "the frame is hidden or covered")
+        }
+        guard let viewPoint = PCodeBrowserNativeInput.viewPoint(css: point.css, viewport: point.viewport, in: view) else {
+            return (false, "the element is outside the visible view")
+        }
+        guard !isClosed, !isAgentBlocked else { return (false, "the tab is no longer available") }
+        // Best effort: WebKit drops mouse moves while its window isn't key, but takes presses.
+        PCodeBrowserNativeInput.moveMouse(view, to: viewPoint)
+        PCodeBrowserNativeInput.click(view, at: viewPoint)
+        let pressed = await evalAgent(
+            target, "api.nativeWait(['pointerdown', 'mousedown', 'click'], 800)", timeoutSeconds: 3)
+        // Only a bridge that answered and saw nothing proves the press missed. A timeout (a
+        // dialog the click opened) or a gone document (it navigated) means it landed.
+        if pressed["ok"] as? Bool == true, pressed["seen"] as? Bool == false {
+            return (false, "the native press didn't reach the element")
+        }
+        return (true, "")
+    }
+
+    private func nativeType(
+        _ target: AgentTarget,
+        prepared: [String: Any],
+        text: String,
+        submit: Bool
+    ) async -> (typed: Bool, matches: Bool, reason: String) {
+        let view = webView
+        // A real click puts focus (and the page's focused frame) where a person's would.
+        let clicked = await nativeClick(target, prepared: prepared)
+        guard clicked.clicked else { return (false, false, clicked.reason) }
+        let selected = await evalAgent(target, "api.nativeSelectAll()", timeoutSeconds: 3)
+        guard selected["focused"] as? Bool == true, !isClosed, !isAgentBlocked else {
+            return (false, false, "the field didn't take focus")
+        }
+        // WebKit inserts typed text only while the web view is first responder (it usually is
+        // already: focusing the field made it so). `keepingUserFocus` gives focus back after.
+        if let window = view.window, window.firstResponder !== view {
+            window.makeFirstResponder(view)
+        }
+        if text.isEmpty {
+            PCodeBrowserNativeInput.pressDelete(view)
+        } else {
+            PCodeBrowserNativeInput.type(view, text: text)
+        }
+        let echoed = await evalAgent(
+            target, "api.nativeValueWait(text, ms)",
+            arguments: ["text": text, "ms": min(4000, 800 + text.count * 15)], timeoutSeconds: 8)
+        var matches = echoed["matches"] as? Bool == true
+        if !matches {
+            // No trusted key or input event at all: the keys never reached the field, so the
+            // synthetic path can still type without doubling anything.
+            let heard = await evalAgent(target, "api.nativeWait(['keydown', 'beforeinput', 'input'], 0)", timeoutSeconds: 2)
+            if heard["seen"] as? Bool != true {
+                return (false, false, "WebKit didn't deliver native key events to the field")
+            }
+        }
+        let finished = await evalAgent(target, "api.nativeFinish(text)", arguments: ["text": text], timeoutSeconds: 2)
+        matches = finished["matches"] as? Bool ?? matches
+        if submit, !isClosed, !isAgentBlocked {
+            PCodeBrowserNativeInput.pressReturn(view)
+        }
+        return (true, matches, "")
+    }
+
+    /// The armed target's center in top-level viewport CSS pixels, mapped up through each
+    /// cross-origin ancestor frame's bridge (which also checks the frame isn't covered there).
+    private func topViewportPoint(
+        _ target: AgentTarget,
+        prepared: [String: Any]
+    ) async -> (css: CGPoint, viewport: PCodeBrowserNativeInput.Viewport)? {
+        guard let x = (prepared["x"] as? NSNumber)?.doubleValue,
+              let y = (prepared["y"] as? NSNumber)?.doubleValue
+        else { return nil }
+        guard target.frame != nil else {
+            return (CGPoint(x: x, y: y), PCodeBrowserNativeInput.Viewport(prepared["viewport"] as? [String: Any]))
+        }
+        guard var path = (prepared["path"] as? [NSNumber])?.map(\.intValue), !path.isEmpty else { return nil }
+        // Sections: registered frames whose parent is another origin, by their path from the top.
+        var sections: [[Int]: AgentTarget] = [:]
+        let targets = registeredTargets
+        for (probe, answer) in zip(targets, await evalEach(targets, "api.framePath()", timeoutSeconds: 1)) {
+            if answer["token"] as? String == probe.token, answer["section"] as? Bool == true,
+               let p = (answer["path"] as? [NSNumber])?.map(\.intValue) {
+                sections[p] = probe
+            }
+        }
+        var point = CGPoint(x: x, y: y)
+        while !path.isEmpty {
+            // The nearest ancestor section owns the frame element for `path`.
+            var ownerLength = path.count - 1
+            while ownerLength > 0, sections[Array(path.prefix(ownerLength))] == nil { ownerLength -= 1 }
+            let owner = ownerLength == 0 ? AgentTarget(frame: nil, token: nil, local: "")
+                : sections[Array(path.prefix(ownerLength))]!
+            let mapped = await evalAgent(
+                owner, "api.childFramePoint(path, x, y)",
+                arguments: ["path": Array(path.dropFirst(ownerLength)), "x": point.x, "y": point.y],
+                timeoutSeconds: 3)
+            guard mapped["ok"] as? Bool == true,
+                  let mx = (mapped["x"] as? NSNumber)?.doubleValue,
+                  let my = (mapped["y"] as? NSNumber)?.doubleValue
+            else { return nil }
+            point = CGPoint(x: mx, y: my)
+            path = Array(path.prefix(ownerLength))
+        }
+        let top = await evalAgent(AgentTarget(frame: nil, token: nil, local: ""), "api.nativeViewport()", timeoutSeconds: 3)
+        return (point, PCodeBrowserNativeInput.Viewport(top["viewport"] as? [String: Any]))
+    }
+
+    // MARK: Snapshot
+
+    /// The main frame's snapshot with every visible cross-origin frame's merged in under its
+    /// frame id. A frame-qualified `ref` snapshots just that frame's subtree.
+    func snapshotAcrossFrames(_ params: [String: Any]) async -> [String: Any] {
+        if let raw = params["ref"] as? String, let target = resolveAgentTarget(raw), target.frame != nil {
+            var local = params
+            local["ref"] = target.local
+            local.removeValue(forKey: "workflow")
+            var shot = await evalAgent(target, "api.frameSnapshot(params)", arguments: ["params": local])
+            guard shot["ok"] as? Bool == true, let frame = target.frame else { return shot }
+            let rows = PCodeBrowserAgentReach.qualifyRows(shot["elements"] as? String ?? "", frameID: frame.order)
+            shot = [
+                "ok": true,
+                "elements": (["[frame f\(frame.order) \(frame.origin)]"] + rows).joined(separator: "\n"),
+                "text": shot["text"] as? String ?? "",
+            ]
+            return shot
+        }
+        if let raw = params["ref"] as? String, resolveAgentTarget(raw) == nil {
+            return ["ok": false, "error": PCodeBrowserAgentReach.staleFrameRef]
+        }
+        var result = await evalAgent(AgentTarget(frame: nil, token: nil, local: ""), "api.snapshot(params)",
+                                     arguments: ["params": params])
+        let listed = (result.removeValue(forKey: "frames") as? [[NSNumber]]) ?? []
+        guard result["ok"] as? Bool == true, params["ref"] == nil, !listed.isEmpty, !registeredFrames.isEmpty else {
+            return result
+        }
+        var frameParams = params
+        frameParams.removeValue(forKey: "workflow")
+        frameParams.removeValue(forKey: "offset")
+        let targets = registeredTargets
+        let shots = await evalEach(targets, "api.frameSnapshot(params)", params: frameParams, timeoutSeconds: 2)
+        // Include a frame only where a section that is itself included shows it.
+        var visible = Set(listed.map { $0.map(\.intValue) })
+        let candidates = zip(targets, shots).compactMap { target, shot -> (frame: RegisteredFrame, path: [Int], shot: [String: Any])? in
+            guard let frame = target.frame, shot["ok"] as? Bool == true, shot["token"] as? String == target.token,
+                  shot["section"] as? Bool == true,
+                  let path = (shot["path"] as? [NSNumber])?.map(\.intValue), !path.isEmpty
+            else { return nil }
+            return (frame, path, shot)
+        }.sorted { $0.path.count != $1.path.count ? $0.path.count < $1.path.count : $0.frame.order < $1.frame.order }
+        var elements = [result["elements"] as? String ?? ""]
+        var text = [result["text"] as? String ?? ""]
+        var merged = 0
+        for candidate in candidates where merged < PCodeBrowserAgentReach.maxSnapshotFrames {
+            guard visible.contains(candidate.path) else { continue }
+            for nested in (candidate.shot["frames"] as? [[NSNumber]]) ?? [] {
+                visible.insert(candidate.path + nested.map(\.intValue))
+            }
+            let header = "[frame f\(candidate.frame.order) \(candidate.frame.origin)]"
+            var rows = PCodeBrowserAgentReach.qualifyRows(candidate.shot["elements"] as? String ?? "",
+                                                          frameID: candidate.frame.order)
+            if rows.count > PCodeBrowserAgentReach.maxFrameRows {
+                rows = Array(rows.prefix(PCodeBrowserAgentReach.maxFrameRows))
+                rows.append("[truncated: snapshot this frame with ref=@f\(candidate.frame.order):eN or a query]")
+            }
+            var frameText = candidate.shot["text"] as? String ?? ""
+            if frameText.count > PCodeBrowserAgentReach.maxFrameText {
+                frameText = String(frameText.prefix(PCodeBrowserAgentReach.maxFrameText)) + "\n[truncated]"
+            }
+            if rows.isEmpty && frameText.isEmpty { continue }
+            merged += 1
+            if !rows.isEmpty { elements.append(([header] + rows).joined(separator: "\n")) }
+            if !frameText.isEmpty { text.append(header + "\n" + frameText) }
+        }
+        result["elements"] = elements.filter { !$0.isEmpty }.joined(separator: "\n")
+        result["text"] = text.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        return result
+    }
+}
