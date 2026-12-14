@@ -10137,12 +10137,32 @@ private struct PCodeSidebarHostRoot: View {
     }
 }
 
-struct PCodeWorkspaceDestinations: View {
+private struct PCodeChromeToggleStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+    let active: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let highlight = enabled && (hovering || configuration.isPressed)
+        return configuration.label
+            .background {
+                ZStack {
+                    if active { Color.accentColor.opacity(0.16) }
+                    if highlight { Color.primary.opacity(configuration.isPressed ? 0.14 : 0.07) }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .padding(1)
+            }
+            .opacity(enabled ? 1 : 0.4)
+            .onHover { hovering = $0 }
+    }
+}
+
+private struct PCodeWorkspaceDestinations: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var registry: PCodeBrowserRegistry
     let boardEnabled: Bool
     let compact: Bool
-    @State private var hovered: String?
 
     var body: some View {
         let count = registry.entries.count
@@ -10153,7 +10173,7 @@ struct PCodeWorkspaceDestinations: View {
         HStack(spacing: compact ? 0 : 2) {
             destination("Browser", symbol: "globe", active: workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut,
                         help: "Browse all tabs (⌥⌘G) · Find a tab (⌃⌘G)",
-                        value: count == 1 ? "1 tab" : "\(count) tabs", count: count) {
+                        value: count == 0 ? "" : count == 1 ? "1 tab" : "\(count) tabs", count: count) {
                 workspace.toggleGlobalBrowser()
             }
             if boardEnabled {
@@ -10198,16 +10218,11 @@ struct PCodeWorkspaceDestinations: View {
                     Text(title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
                 }
             }
-            .foregroundStyle(active || running ? Color.accentColor : Color.primary.opacity(0.78))
+            .foregroundStyle(active || running ? Color.accentColor : (compact ? Color.secondary : Color.primary.opacity(0.78)))
             .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? nil : 40)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(active ? Color.accentColor.opacity(0.13) : Color.primary.opacity(hovered == title ? 0.07 : 0)))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { inside in
-            if inside { hovered = title } else if hovered == title { hovered = nil }
-        }
+        .buttonStyle(PCodeChromeToggleStyle(active: active))
         .help(value.isEmpty ? help : "\(help) — \(value)")
         .accessibilityLabel(title)
         .accessibilityValue(value)
@@ -10230,15 +10245,26 @@ private struct PCodeSidebarView: View {
     }
 
     /// Keep workspace destinations separate from controls that change the session list.
+    private var browserSidebarActive: Bool {
+        workspace.isGlobalBrowserFullWidth && !workspace.sessionSearchActive
+    }
+
     private var sidebarHeader: some View {
         VStack(spacing: 8) {
-            PCodeSidebarNewConversationButton(project: workspace.selectedPane.map(workspace.projectName(for:))) {
-                workspace.newSession()
+            if browserSidebarActive {
+                Button { workspace.dismissGlobalBrowser() } label: {
+                    Label("Sessions", systemImage: "chevron.left").frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain).padding(.vertical, 4)
+            } else {
+                PCodeSidebarNewConversationButton(project: workspace.selectedPane.map(workspace.projectName(for:))) {
+                    workspace.newSession()
+                }
             }
             PCodeWorkspaceDestinations(workspace: workspace, registry: workspace.browserRegistry,
                                        boardEnabled: taskBoard.enabled, compact: false)
             Divider()
-            sidebarHeaderRow
+            if !browserSidebarActive && !workspace.sessionSearchActive { sidebarHeaderRow }
         }
         .padding(.horizontal, 10)
         .padding(.top, 8)
@@ -10247,14 +10273,7 @@ private struct PCodeSidebarView: View {
 
     private var sidebarHeaderRow: some View {
         HStack(spacing: 4) {
-            sidebarIconButton(
-                "magnifyingglass",
-                active: workspace.sessionSearchActive,
-                help: "Search sessions and open tabs (⌘⇧O)"
-            ) {
-                if workspace.sessionSearchActive { workspace.endSessionSearch() } else { workspace.beginSessionSearch() }
-            }
-            if !workspace.sessionSearchActive && workspace.unreadFilterOn {
+            if workspace.unreadFilterOn {
                 Button { workspace.unreadFilterOn = false } label: {
                     Label("Unread", systemImage: "xmark.circle.fill")
                         .labelStyle(.titleAndIcon)
@@ -10264,59 +10283,60 @@ private struct PCodeSidebarView: View {
                 .buttonStyle(.plain)
                 .help("Show all sessions")
                 .accessibilityLabel("Clear unread filter")
+            } else {
+                Text("Sessions")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 4)
+                    .accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 4)
+            sidebarIconButton("magnifyingglass", help: "Search sessions and open tabs (⌘⇧O)") {
+                workspace.beginSessionSearch()
+            }
             sidebarIconButton("folder.badge.plus", help: "Open or add project… (⌘⇧N)") {
                 workspace.openDirectoryPicker()
             }
-            if !workspace.sessionSearchActive {
-                PCodeSidebarSortControl(
-                    groupMode: workspace.sidebarGroupMode,
-                    sortMode: workspace.sidebarSortMode,
-                    unreadOnly: $workspace.unreadFilterOn,
-                    unreadCount: workspace.unreadCount,
-                    onSelectGroup: {
-                        workspace.unreadFilterOn = false
-                        workspace.setSidebarGroupMode($0)
-                    },
-                    onSelectSort: {
-                        workspace.unreadFilterOn = false
-                        workspace.setSidebarSortMode($0)
-                    }
-                )
-                .modifier(PCodeNudge(trigger: workspace.nothingUnreadSignal))
-            }
+            PCodeSidebarSortControl(
+                groupMode: workspace.sidebarGroupMode,
+                sortMode: workspace.sidebarSortMode,
+                unreadOnly: $workspace.unreadFilterOn,
+                unreadCount: workspace.unreadCount,
+                onSelectGroup: {
+                    workspace.unreadFilterOn = false
+                    workspace.setSidebarGroupMode($0)
+                },
+                onSelectSort: {
+                    workspace.unreadFilterOn = false
+                    workspace.setSidebarSortMode($0)
+                }
+            )
+            .modifier(PCodeNudge(trigger: workspace.nothingUnreadSignal))
         }
     }
 
     private func sidebarIconButton(
         _ systemName: String,
-        active: Bool = false,
         help: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                .foregroundStyle(Color.secondary)
                 .frame(width: 24, height: 22)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(PCodeChromeToggleStyle(active: false))
         .help(help)
         .accessibilityLabel(PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if workspace.isGlobalBrowserFullWidth && !workspace.sessionSearchActive {
-                Button { workspace.dismissGlobalBrowser() } label: {
-                    Label("Sessions", systemImage: "chevron.left").frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain).padding(12)
+            sidebarHeader
+            if browserSidebarActive {
                 PCodeBrowserSidebar(workspace: workspace, store: workspace.displayedBrowserStore)
-            } else {
-                sidebarHeader
             }
             if workspace.sessionSearchActive {
                 PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
@@ -14136,30 +14156,9 @@ private struct PCodeWindowTitleBar: View {
                 .frame(width: Self.toggleWidth, height: 26)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(ToggleStyle(active: active))
+        .buttonStyle(PCodeChromeToggleStyle(active: active))
         .help(help)
         .accessibilityLabel(PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
-    }
-
-    private struct ToggleStyle: ButtonStyle {
-        @Environment(\.isEnabled) private var enabled
-        @State private var hovering = false
-        let active: Bool
-
-        func makeBody(configuration: Configuration) -> some View {
-            let highlight = enabled && (hovering || configuration.isPressed)
-            return configuration.label
-                .background {
-                    ZStack {
-                        if active { Color.accentColor.opacity(0.16) }
-                        if highlight { Color.primary.opacity(configuration.isPressed ? 0.14 : 0.07) }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .padding(1)
-                }
-                .opacity(enabled ? 1 : 0.4)
-                .onHover { hovering = $0 }
-        }
     }
 }
 
