@@ -305,7 +305,7 @@ def test_aside_answers_while_a_turn_runs_and_records_nothing(tmp_path):
             part.content
             for message in runtime.history
             for part in message.parts
-            if isinstance(part, UserPromptPart)
+            if isinstance(part, UserPromptPart) and not str(part.content).startswith("<sub-agents>")
         ]
         assert prompts == ["Main task"]
         # The conversation's own tools, so the request prefix stays cached.

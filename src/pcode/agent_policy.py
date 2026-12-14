@@ -17,8 +17,9 @@ the layer below when omitted or null)::
 
 Defaults when unset:
 - `usage`: `"auto"`
-- `model`: `"auto"` (uses `implementation-routing.json`, then legacy team/manager
-  defaults, then `"same"` — never cross-provider routing without opt-in)
+- `model`: `"auto"` (uses `implementation-routing.json`, then `"same"`; when
+  unset, preserves legacy team/manager defaults before `"same"` — never
+  cross-provider routing without opt-in)
 - `max_concurrent`: `3` (`0` is unlimited; preserves legacy `worker_concurrency`
   preference if explicitly saved and `max_concurrent` is unset in `agents.json`)
 - `token_budget`: `0` (`0` is unlimited)
@@ -117,6 +118,11 @@ class AgentPolicy:
     def has_explicit_settings(self) -> bool:
         """Whether any key came from global or session `agents.json`."""
         return any(source in ("global", "session") for source in self.sources.values())
+
+    @property
+    def has_explicit_model(self) -> bool:
+        """Whether `model` was explicitly set in global or session `agents.json`."""
+        return self.sources.get("model") in ("global", "session")
 
     @property
     def is_restricted(self) -> bool:
@@ -708,7 +714,8 @@ def effective_worker_model(
         source = "policy_same"
         reason = "Session model (policy: same)"
     else:
-        # `model == "auto"`: existing implementation-routing.json -> team -> manager -> same.
+        # `model == "auto"`: implementation-routing.json first. Explicit `auto`
+        # falls back to `same`; unset preserves legacy team -> manager -> same.
         # No cross-provider routing without explicit opt-in.
         allowed = resolved_policy.allowed_models or None
         decision = routing.select_route_for_model(session_model, allowed_models=allowed)
@@ -716,6 +723,10 @@ def effective_worker_model(
             candidate = decision.worker
             source = "routing_auto" if decision.mode == "auto" else "routing_manual"
             reason = "Automatic routing" if decision.mode == "auto" else "Manual routing"
+        elif resolved_policy.has_explicit_model:
+            candidate = session_model
+            source = "policy_auto_same"
+            reason = "Session model (policy: auto)"
         elif team is not None:
             candidate = team.worker
             source = "team"
@@ -824,6 +835,8 @@ def _policy_notes(
         notes.append(f"- Default worker model: {effective_worker}.")
     elif model_source == "policy_same":
         notes.append("- Default worker model: the session's own model (`same`).")
+    elif model_source == "policy_auto_same":
+        notes.append("- Default worker model: the session's own model (`auto`, no active route).")
     elif model_source in ("routing_auto", "routing_manual") and effective_worker:
         notes.append(
             f"- Implementation routing sends default workers to {effective_worker}; "
@@ -856,7 +869,7 @@ def reminder(
         return (
             f"{REMINDER_TAG}\n"
             "Sub-agent delegation is off for this session. Do the work directly and do not "
-            "call `delegate_task`.\n"
+            "call `delegate_task` or `run_workflow`.\n"
             "</sub-agents>"
         )
 

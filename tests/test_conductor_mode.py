@@ -1345,8 +1345,12 @@ async def test_start_session_links_kanban_task_and_handles_task_guards(
             fail_startup = kwargs.get("task_id") == failing_task.id
 
             async def responder(messages, info):
-                last = messages[-1].parts[-1].content if messages and messages[-1].parts else ""
-                seen_prompts.append(str(last))
+                user_parts = [
+                    str(p.content)
+                    for p in (messages[-1].parts if messages else ())
+                    if not str(getattr(p, "content", "")).startswith("<sub-agents>")
+                ]
+                seen_prompts.append(user_parts[-1] if user_parts else "")
                 yield "task started ok"
 
             agent = Agent(FunctionModel(stream_function=responder))

@@ -35,6 +35,7 @@ from pcode.preferences import config_dir
 
 TEAM_PREFIX = "team:"
 DELEGATE = "delegate_task"
+WORKFLOW = "run_workflow"
 REMINDER_TAG = "<model-team>"
 _REMINDER_TAGS = (REMINDER_TAG, routing.REMINDER_TAG, agent_policy.REMINDER_TAG)
 REMINDER = """\
@@ -272,45 +273,275 @@ def _subagent_default_model(ctx, agent_name: str):
     return getattr(ctx, "model", None)
 
 
-def _spent_tokens(ctx, fallback: Callable[[], int] | None = None, *, top_hub=None) -> int:
+def _spent_tokens(
+    ctx,
+    fallback: Callable[[], int] | None = None,
+    *,
+    top_hub=None,
+    ancestor_hubs: tuple[object, ...] = (),
+) -> int:
     from pcode import worker_channel
 
     hub = worker_channel.hub_for(ctx)
-    if top_hub is not None:
-        total = top_hub.total_tokens()
-        if hub is not None and hub is not top_hub:
-            total += hub.total_tokens()
-        return total
-    if hub is not None:
-        return hub.total_tokens()
+    hubs: list[object] = []
+    seen: set[int] = set()
+    for candidate in (top_hub, *ancestor_hubs, hub):
+        if candidate is not None and id(candidate) not in seen:
+            seen.add(id(candidate))
+            hubs.append(candidate)
+    if hubs:
+        return sum(h.total_tokens() for h in hubs)
     if fallback is not None:
         return fallback()
     return 0
+
+
+def _workflow_allowed(ctx, policy: agent_policy.AgentPolicy, session) -> tuple[bool, str]:
+    """Verify whether `run_workflow` can guarantee `policy.allowed_models` (fail closed)."""
+    if policy.invalid_allowed_models:
+        return (
+            False,
+            "Sub-agent model allowlist (allowed_models) in agents.json is malformed; "
+            "run_workflow is refused until it is fixed.",
+        )
+    allowed_display = ", ".join(policy.allowed_models)
+    workflows = [
+        cap
+        for cap in (getattr(ctx, "capabilities", None) or {}).values()
+        if getattr(cap, "tool_name", None) == WORKFLOW
+    ]
+    if not workflows:
+        return (
+            False,
+            f"run_workflow is blocked while allowed_models ({allowed_display}) is set because "
+            "workflow worker models cannot be verified. Use delegate_task with an allowed model.",
+        )
+    for workflow in workflows:
+        if getattr(workflow, "inherit_model", False):
+            ok, _, err = agent_policy.check_model_allowed(policy, session, session=session)
+            if not ok:
+                return (
+                    False,
+                    f"run_workflow is blocked under allowed_models ({allowed_display}): {err} "
+                    "Use delegate_task with an allowed model instead.",
+                )
+            continue
+        entries = getattr(workflow, "_catalog", None) or getattr(workflow, "agents", None)
+        if not entries:
+            return (
+                False,
+                f"run_workflow is blocked while allowed_models ({allowed_display}) is set because "
+                "workflow worker models cannot be verified. Use delegate_task instead.",
+            )
+        for entry in entries:
+            agent_obj = getattr(entry, "agent", entry)
+            wrapped = getattr(agent_obj, "wrapped", agent_obj)
+            model = getattr(wrapped, "model", None) or getattr(agent_obj, "model", None)
+            ok, _, err = agent_policy.check_model_allowed(policy, model, session=session)
+            if not ok:
+                return (
+                    False,
+                    f"run_workflow is blocked under allowed_models ({allowed_display}): {err} "
+                    "Use delegate_task with an allowed model instead.",
+                )
+    return True, ""
+
+
+def _check_workflow(
+    ctx,
+    policy: agent_policy.AgentPolicy,
+    *,
+    spent_fn: Callable[[], int],
+    warning_notice: Callable[[str], None] | None = None,
+) -> None:
+    if policy.usage == "off":
+        raise ModelRetry(
+            "Sub-agent delegation is disabled for this session (usage=off). "
+            "Do the work directly without calling run_workflow."
+        )
+    if policy.token_budget > 0:
+        spent = spent_fn()
+        if spent >= policy.token_budget:
+            if warning_notice is not None:
+                warning_notice("Sub-agent token budget spent; new delegations refused.")
+            raise ModelRetry(
+                f"Sub-agent token budget ({policy.token_budget:,} worker tokens) is spent "
+                f"({spent:,} used). Do not delegate more: finish with what the workers "
+                "produced, or ask the user to raise token_budget."
+            )
+    if policy.is_restricted:
+        ok, err = _workflow_allowed(ctx, policy, getattr(ctx, "model", None))
+        if not ok:
+            raise ModelRetry(err)
+
+
+def _bind_delegation_slots(
+    ctx,
+    slots: agent_policy.DynamicWorkerSlots,
+    *,
+    exclude: object = None,
+) -> bool:
+    """Ensure any `WorkspaceSubAgents` capability on `ctx` uses `slots` for built-in workers.
+
+    Returns True when `WorkspaceSubAgents` owns built-in `worker` slotting so
+    `wrap_tool_execute` does not acquire a duplicate concurrency gate.
+    """
+    owned = False
+    for capability in (getattr(ctx, "capabilities", None) or {}).values():
+        if capability is exclude or isinstance(capability, (TeamCapability, NestedPolicyGuard)):
+            continue
+        if not hasattr(capability, "worker_slots"):
+            continue
+        if getattr(capability, "worker_slots", None) is slots:
+            owned = True
+            continue
+        toolset = getattr(capability, "_run_toolset", None)
+        if toolset is not None and hasattr(toolset, "worker_slots"):
+            capability.worker_slots = slots
+            toolset.worker_slots = slots
+            owned = True
+    return owned
+
+
+def _will_refuse_delegate(
+    ctx,
+    policy: agent_policy.AgentPolicy,
+    args: dict,
+    *,
+    spent_fn: Callable[[], int],
+) -> bool:
+    """Fast refusal pre-check so blocked calls never stall waiting for a concurrency slot."""
+    if policy.usage == "off" or policy.invalid_allowed_models:
+        return True
+    if policy.token_budget > 0 and spent_fn() >= policy.token_budget:
+        return True
+    if policy.is_restricted:
+        session = getattr(ctx, "model", None)
+        agent_name = str(args.get("agent_name") or "worker")
+        explicit_raw = str(args.get("model") or "").strip()
+        if explicit_raw or agent_name != "worker":
+            candidate = explicit_raw or _subagent_default_model(ctx, agent_name)
+            ok, _, _ = agent_policy.check_model_allowed(policy, candidate, session=session)
+            if not ok:
+                return True
+    return False
 
 
 @dataclass
 class NestedPolicyGuard(AbstractCapability):
     """Hard sub-agent policy enforcement shared with nested workers.
 
-    Enforces `usage=off`, `token_budget`, and `allowed_models` inside workers
-    that delegate further, without injecting team defaults or reminders.
+    Enforces `usage=off`, `token_budget`, `allowed_models`, and `max_concurrent`
+    inside workers (shared or isolated) that delegate further, propagating across
+    all nested depths without injecting team defaults or reminders.
     """
 
     session_dir: Path | Callable[[], Path | None] | None = field(default=None, repr=False)
     top_hub: object = field(default=None, repr=False)
     token_spent: Callable[[], int] | None = field(default=None, repr=False)
+    ancestor_hubs: tuple[object, ...] = field(default=(), repr=False)
+    _slots: agent_policy.DynamicWorkerSlots | None = field(default=None, init=False, repr=False)
+
+    async def for_run(self, ctx):
+        # Each worker run gets its own slot gate so nested delegations respect
+        # `max_concurrent` without deadlocking on the parent worker's held slot.
+        return NestedPolicyGuard(
+            session_dir=self.session_dir,
+            top_hub=self.top_hub,
+            token_spent=self.token_spent,
+            ancestor_hubs=self.ancestor_hubs,
+        )
+
+    def _policy(self) -> agent_policy.AgentPolicy:
+        return agent_policy.load_policy(_resolve_dir(self.session_dir))
+
+    def _run_slots(self) -> agent_policy.DynamicWorkerSlots:
+        if self._slots is None:
+            self._slots = agent_policy.DynamicWorkerSlots(lambda: self._policy().max_concurrent)
+        return self._slots
+
+    def _spent(self, ctx) -> int:
+        return _spent_tokens(
+            ctx,
+            self.token_spent,
+            top_hub=self.top_hub,
+            ancestor_hubs=self.ancestor_hubs,
+        )
+
+    def _child_guard(self, ctx) -> NestedPolicyGuard:
+        from pcode import worker_channel
+
+        hub = worker_channel.hub_for(ctx)
+        hubs = list(self.ancestor_hubs)
+        if hub is not None and hub is not self.top_hub and all(h is not hub for h in hubs):
+            hubs.append(hub)
+        return NestedPolicyGuard(
+            session_dir=self.session_dir,
+            top_hub=self.top_hub,
+            token_spent=self.token_spent,
+            ancestor_hubs=tuple(hubs),
+        )
+
+    def _sync_nested(self, ctx) -> bool:
+        """Bind this run's `DynamicWorkerSlots` and propagate `NestedPolicyGuard` to deeper runs."""
+        slots = self._run_slots()
+        owned = _bind_delegation_slots(ctx, slots, exclude=self)
+        child_guard: NestedPolicyGuard | None = None
+        for capability in (getattr(ctx, "capabilities", None) or {}).values():
+            if capability is self or isinstance(capability, (TeamCapability, NestedPolicyGuard)):
+                continue
+            if not hasattr(capability, "shared_capabilities"):
+                continue
+            if child_guard is None:
+                child_guard = self._child_guard(ctx)
+            shared = [
+                c
+                for c in (capability.shared_capabilities or ())
+                if not isinstance(c, NestedPolicyGuard)
+            ]
+            shared.append(child_guard)
+            capability.shared_capabilities = shared
+            toolset = getattr(capability, "_run_toolset", None)
+            if toolset is not None and hasattr(toolset, "_shared_capabilities"):
+                ts_shared = [
+                    c
+                    for c in (toolset._shared_capabilities or ())
+                    if not isinstance(c, NestedPolicyGuard)
+                ]
+                ts_shared.append(child_guard)
+                toolset._shared_capabilities = ts_shared
+        return owned
+
+    async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
+        if tool_def.name != DELEGATE or not isinstance(args, dict):
+            return await handler(args)
+        owned = self._sync_nested(ctx)
+        agent_name = str(args.get("agent_name") or "worker")
+        if agent_name == "worker" and owned:
+            return await handler(args)
+        policy = self._policy()
+        if _will_refuse_delegate(ctx, policy, args, spent_fn=lambda: self._spent(ctx)):
+            return await handler(args)
+        async with self._run_slots():
+            return await handler(args)
 
     async def before_tool_execute(self, ctx, *, call, tool_def, args):
-        if tool_def.name != DELEGATE or not isinstance(args, dict):
+        if not isinstance(args, dict):
             return args
-        policy = agent_policy.load_policy(_resolve_dir(self.session_dir))
+        if tool_def.name == WORKFLOW:
+            _check_workflow(ctx, self._policy(), spent_fn=lambda: self._spent(ctx))
+            return args
+        if tool_def.name != DELEGATE:
+            return args
+        self._sync_nested(ctx)
+        policy = self._policy()
         if policy.usage == "off":
             raise ModelRetry(
                 "Sub-agent delegation is disabled for this session (usage=off). "
                 "Complete the work directly without calling delegate_task."
             )
         if policy.token_budget > 0:
-            spent = _spent_tokens(ctx, self.token_spent, top_hub=self.top_hub)
+            spent = self._spent(ctx)
             if spent >= policy.token_budget:
                 raise ModelRetry(
                     f"Sub-agent token budget ({policy.token_budget:,} worker tokens) is spent "
@@ -353,6 +584,7 @@ class TeamCapability(AbstractCapability):
     worker_slots: agent_policy.DynamicWorkerSlots | None = field(default=None, repr=False)
     warning_notice: Callable[[str], None] | None = field(default=None, repr=False)
     token_spent: Callable[[], int] | None = field(default=None, repr=False)
+    remind: bool = field(default=True, repr=False)
     # The run that already got this turn's reminder; shared by copies.
     _reminded: dict = field(default_factory=dict, repr=False)
     _fallback_slots: agent_policy.DynamicWorkerSlots | None = field(
@@ -371,31 +603,34 @@ class TeamCapability(AbstractCapability):
             )
         return self._fallback_slots
 
-    def _delegation_owns_slots(self, ctx) -> bool:
-        slots = self._slots()
-        for capability in (getattr(ctx, "capabilities", None) or {}).values():
-            if capability is self:
-                continue
-            if getattr(capability, "worker_slots", None) is slots:
-                return True
-        return False
-
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
         if tool_def.name != DELEGATE or not isinstance(args, dict) or _side(ctx):
-            return await handler(args)
-        # Skip waiting for a concurrency slot when delegation is disabled.
-        if self._policy().usage == "off":
             return await handler(args)
         agent_name = str(args.get("agent_name") or "worker")
         # Built-in workers already acquire the shared `worker_slots` inside
         # `WorkspaceSubAgents.delegate_task` (preserving QUEUED status and worktree snapshotting).
-        if agent_name == "worker" and self._delegation_owns_slots(ctx):
+        if agent_name == "worker" and _bind_delegation_slots(ctx, self._slots(), exclude=self):
+            return await handler(args)
+        policy = self._policy()
+        if _will_refuse_delegate(
+            ctx, policy, args, spent_fn=lambda: _spent_tokens(ctx, self.token_spent)
+        ):
             return await handler(args)
         async with self._slots():
             return await handler(args)
 
     async def before_tool_execute(self, ctx, *, call, tool_def, args):
-        if tool_def.name != DELEGATE or not isinstance(args, dict) or _side(ctx):
+        if not isinstance(args, dict) or _side(ctx):
+            return args
+        if tool_def.name == WORKFLOW:
+            _check_workflow(
+                ctx,
+                self._policy(),
+                spent_fn=lambda: _spent_tokens(ctx, self.token_spent),
+                warning_notice=self.warning_notice,
+            )
+            return args
+        if tool_def.name != DELEGATE:
             return args
         from pcode.isolated_delegation import _model_label
 
@@ -443,6 +678,9 @@ class TeamCapability(AbstractCapability):
         elif route := await routing.resolve_worker(ctx, allowed_models=allowed):
             worker = route.worker
             reason = "Automatic routing" if route.mode == "auto" else "Manual routing"
+        elif policy.has_explicit_model:
+            clear_model = True
+            reason = "Session model (policy: auto)"
         elif team := _current_team(self.team):
             worker = team.worker
             reason = f"Model team: {team.name}"
@@ -481,7 +719,7 @@ class TeamCapability(AbstractCapability):
         # Once per user turn, persisted in history so the prompt prefix stays
         # cached; skip mid-turn requests and a retry that already carries it.
         # See `remind` in `pcode.extensions.manager`.
-        if _side(ctx):
+        if _side(ctx) or not self.remind:
             return request_context
         from pcode.steering import run_request
 
@@ -494,6 +732,7 @@ class TeamCapability(AbstractCapability):
         prompts = [p for p in parts if isinstance(p, UserPromptPart)]
         if (
             prompts
+            and any(str(p.content).strip() for p in prompts)
             and not any(isinstance(p, ToolReturnPart) for p in parts)
             and not any(str(p.content).startswith(_REMINDER_TAGS) for p in prompts)
         ):
@@ -501,33 +740,29 @@ class TeamCapability(AbstractCapability):
             team = _current_team(self.team)
             session = getattr(ctx, "model", None)
             spent = _spent_tokens(ctx, self.token_spent) if policy.token_budget > 0 else 0
+            eff = agent_policy.effective_worker_model(session, policy=policy, team=team)
 
             if policy.usage == "off":
                 parts.append(UserPromptPart(agent_policy.reminder(policy)))
             elif team is not None:
-                effective_worker: str | None = None
-                if policy.model not in agent_policy.MODEL_MODES and policy.invalid_model is None:
-                    effective_worker = policy.model
-                elif policy.model == "auto":
-                    decision = routing.select_route(
-                        ctx, allowed_models=policy.allowed_models or None
-                    )
-                    routed = decision.worker if decision is not None else None
-                    if routed and routing.known_unusable(routed, session):
-                        routed = None
-                    effective_worker = routed
                 parts.append(
                     UserPromptPart(
                         reminder(
                             team,
-                            worker=effective_worker,
+                            worker=eff.model,
+                            model_source=eff.source,
                             policy=policy,
                             spent_tokens=spent,
                         )
                     )
                 )
-            elif policy.usage == "prefer" or policy.has_explicit_settings:
-                eff = agent_policy.effective_worker_model(session, policy=policy)
+            elif (
+                not policy.has_explicit_settings
+                and eff.source in ("routing_auto", "routing_manual")
+                and eff.model
+            ):
+                parts.append(UserPromptPart(routing.reminder(eff.model)))
+            else:
                 parts.append(
                     UserPromptPart(
                         agent_policy.reminder(
@@ -538,13 +773,6 @@ class TeamCapability(AbstractCapability):
                         )
                     )
                 )
-            else:
-                decision = routing.select_route(ctx)
-                routed = decision.worker if decision is not None else None
-                if routed and routing.known_unusable(routed, session):
-                    routed = None
-                if routed is not None:
-                    parts.append(UserPromptPart(routing.reminder(routed)))
         return request_context
 
 
@@ -552,14 +780,33 @@ def reminder(
     team: Team,
     *,
     worker: str | None = None,
+    model_source: str = "",
     policy: agent_policy.AgentPolicy | None = None,
     spent_tokens: int = 0,
 ) -> str:
     """The `<model-team>` block the lead gets once per user turn."""
-    if policy is not None and policy.model == "same":
+    if policy is not None and policy.invalid_model is not None:
         role = (
-            f"You lead the model team {team.spec}; sub-agent policy overrides workers to the "
-            "session's model (`same`) unless you pass another model."
+            f"You lead the model team {team.spec}; configured sub-agent model "
+            f"{policy.invalid_model!r} is invalid."
+        )
+    elif model_source == "policy_same" or (policy is not None and policy.model == "same"):
+        target = f"{worker} (`same`)" if worker else "the session's model (`same`)"
+        role = (
+            f"You lead the model team {team.spec}; sub-agent policy overrides workers to "
+            f"{target} unless you pass another model."
+        )
+    elif model_source == "policy_auto_same" or (
+        policy is not None and policy.model == "auto" and policy.has_explicit_model and not worker
+    ):
+        target = (
+            f"{worker} (`auto`, no active route)"
+            if worker
+            else "the session's model (`auto`, no active route)"
+        )
+        role = (
+            f"You lead the model team {team.spec}; sub-agent policy runs workers on "
+            f"{target} unless you pass another model."
         )
     else:
         effective_worker = worker or team.worker

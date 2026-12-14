@@ -306,14 +306,33 @@ def test_policy_model_precedence_over_routing_team_and_manager(tmp_path):
     assert "model" not in out
     assert cap.sources["c1"][1] == "Session model (policy: same)"
 
-    # Explicit model=auto with routing off falls back to team (no cross-provider surprise).
+    # Explicit model=auto with routing off falls back to `same` (NOT team or manager).
     _write_routing({"version": 1, "mode": "off", "models": [FIRST]})
     set_session(session_dir, "model", "auto")
+    out = asyncio.run(
+        call_delegate({"task": "a", "model": "openai:gpt-5-mini"}, raw_args={"task": "a"})
+    )
+    assert "model" not in out
+    assert cap.sources["c1"][1] == "Session model (policy: auto)"
+
+    # Clearing `model` (unset) restores legacy fallback: team, then hook-injected manager model.
+    set_session(session_dir, "model", None)
     out = asyncio.run(call_delegate({"task": "a"}))
     assert out["model"] == TEAM.worker
+    assert cap.sources["c1"][1] == f"Model team: {TEAM.name}"
 
-    # Without team and without routing, model=auto uses the session's own model (no cross-provider).
     plain_cap = TeamCapability(None, session_dir=session_dir)
+    out = asyncio.run(
+        plain_cap.before_tool_execute(
+            _ctx(model="anthropic:claude-opus-4-6"),
+            call=_call({"task": "a"}),
+            tool_def=tool_def,
+            args={"task": "a", "model": "openai:gpt-5-mini"},
+        )
+    )
+    assert out["model"] == "openai:gpt-5-mini"
+
+    # Without team/manager and without routing, unset auto uses the session's own model.
     out = asyncio.run(
         plain_cap.before_tool_execute(
             _ctx(model="anthropic:claude-opus-4-6"),
@@ -498,8 +517,210 @@ def test_usage_off_prevents_delegation_and_reminds_lead(tmp_path):
     assert len(req.messages[0].parts) == 2
     note = str(req.messages[0].parts[-1].content)
     assert note.startswith(REMINDER_TAG)
-    assert "do not call `delegate_task`" in note.lower()
+    assert "do not call `delegate_task` or `run_workflow`" in note.lower()
     assert TEAM_REMINDER_TAG not in note
+
+
+def test_default_no_settings_auto_guides_delegation_without_fixed_model():
+    cap = TeamCapability(None)
+    assert cap.get_instructions() is None
+    assert cap.get_toolset() is None
+
+    req = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("fix parser")])])
+    asyncio.run(cap.before_model_request(_ctx("run-default", messages=req.messages), req))
+    assert len(req.messages[0].parts) == 2
+    note = str(req.messages[0].parts[-1].content)
+    assert note.startswith(REMINDER_TAG)
+    assert "sub-agent policy: auto." in note.lower()
+    assert "proportional" in note.lower()
+    assert "run_in_background=True" in note
+    assert "include_reports" in note
+    assert "verify" in note.lower()
+    assert "Default worker model" not in note
+    assert "Implementation routing" not in note
+    assert TEAM.lead not in note
+
+    # Cache stability: retry and tool-return requests do not duplicate the reminder; side skips it.
+    asyncio.run(cap.before_model_request(_ctx("run-retry", messages=req.messages), req))
+    assert len(req.messages[0].parts) == 2
+    req_side = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("aside")])])
+    asyncio.run(
+        cap.before_model_request(_ctx("run-side", side=True, messages=req_side.messages), req_side)
+    )
+    assert len(req_side.messages[0].parts) == 1
+
+
+def test_explicit_auto_and_team_same_align_prompt_call_and_status(tmp_path):
+    session_dir = tmp_path / "sess"
+    session_dir.mkdir()
+    tool_def = SimpleNamespace(name="delegate_task")
+
+    # 1. team + same: status, actual call, and prompt all point to session model (not team.worker).
+    set_session(session_dir, "model", "same")
+    eff = effective_worker_model(
+        TEAM.lead, directory=session_dir, team=TEAM, manager_worker_model="openai:gpt-5-mini"
+    )
+    assert eff.model == TEAM.lead and eff.source == "policy_same"
+    cap = TeamCapability(TEAM, session_dir=session_dir)
+    out = asyncio.run(
+        cap.before_tool_execute(
+            _ctx(model=TEAM.lead),
+            call=_call({"task": "x"}),
+            tool_def=tool_def,
+            args={"task": "x", "model": "openai:gpt-5-mini"},
+        )
+    )
+    assert "model" not in out
+    req = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("implement")])])
+    asyncio.run(
+        cap.before_model_request(_ctx("r-same", model=TEAM.lead, messages=req.messages), req)
+    )
+    note = str(req.messages[0].parts[-1].content)
+    assert note.startswith(TEAM_REMINDER_TAG)
+    assert TEAM.lead in note and "`same`" in note and TEAM.worker not in note
+
+    # 2. team + explicit auto without usable route: falls back to same (not team or manager).
+    set_session(session_dir, "model", "auto")
+    eff_auto = effective_worker_model(
+        TEAM.lead, directory=session_dir, team=TEAM, manager_worker_model="openai:gpt-5-mini"
+    )
+    assert eff_auto.model == TEAM.lead and eff_auto.source == "policy_auto_same"
+    out_auto = asyncio.run(
+        cap.before_tool_execute(
+            _ctx(model=TEAM.lead),
+            call=_call({"task": "x"}),
+            tool_def=tool_def,
+            args={"task": "x", "model": "openai:gpt-5-mini"},
+        )
+    )
+    assert "model" not in out_auto
+    req2 = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("implement")])])
+    asyncio.run(
+        cap.before_model_request(_ctx("r-auto", model=TEAM.lead, messages=req2.messages), req2)
+    )
+    note2 = str(req2.messages[0].parts[-1].content)
+    assert note2.startswith(TEAM_REMINDER_TAG)
+    assert TEAM.lead in note2 and "no active route" in note2 and TEAM.worker not in note2
+
+    # 3. Unset model preserves legacy team/manager fallback in status, call, and prompt.
+    set_session(session_dir, "model", None)
+    eff_legacy_team = effective_worker_model(
+        TEAM.lead, directory=session_dir, team=TEAM, manager_worker_model="openai:gpt-5-mini"
+    )
+    assert eff_legacy_team.model == TEAM.worker and eff_legacy_team.source == "team"
+    eff_legacy_mgr = effective_worker_model(
+        TEAM.lead, directory=session_dir, team=None, manager_worker_model="openai:gpt-5-mini"
+    )
+    assert eff_legacy_mgr.model == "openai:gpt-5-mini" and eff_legacy_mgr.source == "manager"
+    req3 = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("implement")])])
+    asyncio.run(
+        cap.before_model_request(_ctx("r-legacy", model=TEAM.lead, messages=req3.messages), req3)
+    )
+    note3 = str(req3.messages[0].parts[-1].content)
+    assert note3.startswith(TEAM_REMINDER_TAG) and TEAM.worker in note3
+
+
+def test_run_workflow_blocked_when_off_budget_spent_or_allowlist_unverified(tmp_path):
+    session_dir = tmp_path / "sess"
+    session_dir.mkdir()
+    cap = TeamCapability(None, session_dir=session_dir)
+    wf_def = SimpleNamespace(name="run_workflow")
+    wf_args = {"code": "await worker(task='hi')"}
+    wf_call = _call(wf_args, tool_name="run_workflow")
+
+    # usage=off blocks run_workflow.
+    set_session(session_dir, "usage", "off")
+    with pytest.raises(ModelRetry, match="usage=off.*run_workflow"):
+        asyncio.run(cap.before_tool_execute(_ctx(), call=wf_call, tool_def=wf_def, args=wf_args))
+
+    # token_budget spent blocks run_workflow.
+    set_session(session_dir, "usage", "auto")
+    set_session(session_dir, "token_budget", 1000)
+    hub = WorkerHub()
+    hub.claim("w1", {"agent_name": "worker", "task": "earlier"}).tokens = 1000
+    with pytest.raises(ModelRetry, match="token budget"):
+        asyncio.run(
+            cap.before_tool_execute(
+                _ctx(capabilities={"sub": SimpleNamespace(hub=hub)}),
+                call=wf_call,
+                tool_def=wf_def,
+                args=wf_args,
+            )
+        )
+    set_session(session_dir, "token_budget", 0)
+
+    # allowed_models fails closed when workflow capability is absent or model is unverified.
+    set_session(session_dir, "allowed_models", ["openai:gpt-5.6-luna"])
+    with pytest.raises(ModelRetry, match="run_workflow is blocked"):
+        asyncio.run(
+            cap.before_tool_execute(
+                _ctx(model="openai:gpt-5.6-luna"), call=wf_call, tool_def=wf_def, args=wf_args
+            )
+        )
+
+    inherit_wf = SimpleNamespace(tool_name="run_workflow", inherit_model=True)
+    with pytest.raises(ModelRetry, match="run_workflow is blocked"):
+        asyncio.run(
+            cap.before_tool_execute(
+                _ctx(model="openai:gpt-6-astra", capabilities={"wf": inherit_wf}),
+                call=wf_call,
+                tool_def=wf_def,
+                args=wf_args,
+            )
+        )
+    with pytest.raises(ModelRetry, match="run_workflow is blocked"):
+        asyncio.run(
+            cap.before_tool_execute(
+                _ctx(model=FunctionModel(lambda m, i: None), capabilities={"wf": inherit_wf}),
+                call=wf_call,
+                tool_def=wf_def,
+                args=wf_args,
+            )
+        )
+    # Allowed session model with verified inherit_model=True workflow passes.
+    assert (
+        asyncio.run(
+            cap.before_tool_execute(
+                _ctx(model="openai:gpt-5.6-luna", capabilities={"wf": inherit_wf}),
+                call=wf_call,
+                tool_def=wf_def,
+                args=wf_args,
+            )
+        )
+        == wf_args
+    )
+
+    # Non-inheriting workflow checks every registered agent model.
+    fixed_bad = SimpleNamespace(
+        tool_name="run_workflow",
+        inherit_model=False,
+        _catalog=[SimpleNamespace(agent=SimpleNamespace(model="openai:gpt-6-astra"))],
+    )
+    with pytest.raises(ModelRetry, match="run_workflow is blocked"):
+        asyncio.run(
+            cap.before_tool_execute(
+                _ctx(model="openai:gpt-5.6-luna", capabilities={"wf": fixed_bad}),
+                call=wf_call,
+                tool_def=wf_def,
+                args=wf_args,
+            )
+        )
+    fixed_ok = SimpleNamespace(
+        tool_name="run_workflow",
+        inherit_model=False,
+        _catalog=[SimpleNamespace(agent=SimpleNamespace(model="openai:gpt-5.6-luna"))],
+    )
+    assert (
+        asyncio.run(
+            cap.before_tool_execute(
+                _ctx(model="openai:gpt-6-astra", capabilities={"wf": fixed_ok}),
+                call=wf_call,
+                tool_def=wf_def,
+                args=wf_args,
+            )
+        )
+        == wf_args
+    )
 
 
 def test_adaptive_lead_instructions_auto_and_prefer(tmp_path):
@@ -715,6 +936,162 @@ def test_runtime_enforces_max_concurrent_with_real_workspace_subagents(tmp_path)
     assert peak == 2
     assert active == 0
     assert runtime._worker_slots.active == 0
+
+
+def test_real_isolated_and_nested_delegations_enforce_limits_without_deadlock(tmp_path):
+    from pcode.agent import create_coder
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    (repo / "README.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    save_preferences(worktree="on", worker_isolation="on")
+    set_global("max_concurrent", 1)
+
+    state = {"iso_seen": False, "active_l2": 0, "peak_l2": 0, "l2_done": 0, "l3_ran": 0}
+
+    async def scripted(messages, info):
+        tools = {t.name for t in info.function_tools}
+        is_parent = "task_worktree" in tools
+        can_delegate = "delegate_task" in tools
+        has_return = any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts)
+        if is_parent:
+            if has_return:
+                yield "parent done"
+            else:
+                yield {
+                    0: DeltaToolCall(
+                        name="delegate_task",
+                        json_args=json.dumps(
+                            {
+                                "agent_name": "worker",
+                                "task": "ISO-L1",
+                                "workspace_mode": "isolated",
+                            }
+                        ),
+                        tool_call_id="p0",
+                    )
+                }
+        elif can_delegate:
+            prompt_text = str(messages[0].parts[0].content)
+            if "ISO-L1" in prompt_text:
+                state["iso_seen"] = "isolated task worktree" in prompt_text
+                if has_return:
+                    yield "L1 done"
+                else:
+                    yield {
+                        i: DeltaToolCall(
+                            name="delegate_task",
+                            json_args=json.dumps({"agent_name": "worker", "task": f"L2-{i}"}),
+                            tool_call_id=f"c{i}",
+                        )
+                        for i in range(3)
+                    }
+            else:
+                if has_return:
+                    state["l2_done"] += 1
+                    yield "L2 done"
+                else:
+                    state["active_l2"] += 1
+                    state["peak_l2"] = max(state["peak_l2"], state["active_l2"])
+                    await asyncio.sleep(0.03)
+                    state["active_l2"] -= 1
+                    # Flip usage=off before L2 attempts L3 to prove NestedPolicyGuard propagated.
+                    set_global("usage", "off")
+                    yield {
+                        0: DeltaToolCall(
+                            name="delegate_task",
+                            json_args=json.dumps({"agent_name": "worker", "task": "L3"}),
+                            tool_call_id="g0",
+                        )
+                    }
+        else:
+            state["l3_ran"] += 1
+            yield "L3 ran"
+
+    runtime = AgentRuntime(
+        Agent(FunctionModel(stream_function=scripted), capabilities=[create_coder(repo)])
+    )
+    try:
+
+        async def run():
+            async with asyncio.timeout(20):
+                return await _drain(runtime.stream("run isolated nested"))
+
+        asyncio.run(run())
+    finally:
+        runtime.close()
+
+    assert state["iso_seen"] is True
+    assert state["peak_l2"] == 1
+    assert state["l3_ran"] == 0
+    assert runtime._worker_slots.active == 0
+
+
+def test_single_concurrency_gate_and_refused_call_does_not_deadlock():
+    set_global("max_concurrent", 1)
+    set_global("allowed_models", ["openai:gpt-5.6-luna"])
+
+    slots = DynamicWorkerSlots(lambda: load_policy().max_concurrent)
+    cap = TeamCapability(None, worker_slots=slots)
+    sub = SimpleNamespace(worker_slots=slots)
+    tool_def = SimpleNamespace(name="delegate_task")
+
+    async def run():
+        # Built-in worker owned by WorkspaceSubAgents does not acquire slots twice.
+        async def fake_delegate(args):
+            async with slots:
+                assert slots.active == 1
+                return "ok"
+
+        res = await cap.wrap_tool_execute(
+            _ctx(model="openai:gpt-5.6-luna", capabilities={"sub": sub}),
+            call=_call({"agent_name": "worker", "task": "work"}),
+            tool_def=tool_def,
+            args={"agent_name": "worker", "task": "work"},
+            handler=fake_delegate,
+        )
+        assert res == "ok" and slots.active == 0
+
+        # While the lone slot is held, a disallowed specialized call fails immediately.
+        async with slots:
+            assert slots.locked()
+
+            async def refused_handler(args):
+                await cap.before_tool_execute(
+                    _ctx(model="openai:gpt-5.6-luna", capabilities={"sub": sub}),
+                    call=_call(args),
+                    tool_def=tool_def,
+                    args=args,
+                )
+                return "unreachable"
+
+            async with asyncio.timeout(2):
+                with pytest.raises(ModelRetry, match="not in allowed_models"):
+                    await cap.wrap_tool_execute(
+                        _ctx(model="openai:gpt-5.6-luna", capabilities={"sub": sub}),
+                        call=_call(
+                            {
+                                "agent_name": "researcher",
+                                "task": "x",
+                                "model": "openai:gpt-6-astra",
+                            }
+                        ),
+                        tool_def=tool_def,
+                        args={
+                            "agent_name": "researcher",
+                            "task": "x",
+                            "model": "openai:gpt-6-astra",
+                        },
+                        handler=refused_handler,
+                    )
+
+    asyncio.run(run())
 
 
 # --- Token budget & nested worker guard ---

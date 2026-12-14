@@ -29,7 +29,7 @@ def prompts(history):
         part.content
         for message in history
         for part in message.parts
-        if isinstance(part, UserPromptPart)
+        if isinstance(part, UserPromptPart) and not str(part.content).startswith("<sub-agents>")
     ]
 
 
@@ -401,7 +401,12 @@ try:
     print(json.dumps({
         "active": saved.tree.active,
         "nodes": len(saved.tree.nodes),
-        "prompts": [p.content for m in history for p in m.parts if isinstance(p, UserPromptPart)],
+        "prompts": [
+            p.content
+            for m in history
+            for p in m.parts
+            if isinstance(p, UserPromptPart) and not str(p.content).startswith("<sub-agents>")
+        ],
     }))
 finally:
     saved.close()
