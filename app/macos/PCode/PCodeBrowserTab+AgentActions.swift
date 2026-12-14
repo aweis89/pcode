@@ -469,10 +469,9 @@ extension PCodeBrowserTab {
             return ["ok": false, "error": "Tab unavailable for agent control."]
         }
         let view = webView
-        // A never-shown background tab has a zero frame; give it a stage so layout and capture work.
-        let needsStage = view.window == nil && (view.bounds.width <= 0 || view.bounds.height <= 0)
-        if needsStage {
-            return await withNativeStage { await takeScreenshotBody(annotate: annotate, rect: rect) }
+        // A windowless background tab borrows a stage so layout and `takeSnapshot` work reliably.
+        if view.window == nil {
+            return await withNativeStage { _ in await takeScreenshotBody(annotate: annotate, rect: rect) }
         }
         return await takeScreenshotBody(annotate: annotate, rect: rect)
     }

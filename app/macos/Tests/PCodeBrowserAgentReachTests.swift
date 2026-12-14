@@ -101,7 +101,20 @@ struct PCodeBrowserAgentReachTests {
             if !tab.webView.isLoading,
                (try? await page(tab, "return document.readyState")) == "complete" { break }
         }
-        // Snapshot, click, type, screenshot, and click_at all run natively via the offscreen stage.
+        // Screenshot FIRST on a zero-bounds background tab exercises `resizedFromEmpty` staging
+        // before any click/type has sized the view, followed by click_at, click, and type.
+        let shot = await tab.performAgentAction("screenshot", params: [:])
+        #expect(shot["ok"] as? Bool == true, "\(shot)")
+        #expect(tab.webView.window == nil)
+
+        let clickedAt = await tab.performAgentAction("click_at", params: ["x": 60, "y": 38])
+        #expect(clickedAt["ok"] as? Bool == true, "\(clickedAt)")
+        #expect(clickedAt["input"] as? String == "native", "\(clickedAt)")
+        #expect(try await page(tab, "return document.getElementById('b').dataset.trusted") == "true")
+        #expect(tab.webView.window == nil)
+
+        // Snapshot, click, and type all run natively via the offscreen stage.
+        _ = try await page(tab, "document.getElementById('b').dataset.trusted = 'reset'")
         let snapshot = await tab.performAgentAction("snapshot", params: [:])
         let elements = snapshot["elements"] as? String ?? ""
         let button = try ref(elements, labeled: "\"Go\"")
@@ -119,16 +132,6 @@ struct PCodeBrowserAgentReachTests {
         #expect(typed["input"] as? String == "native", "\(typed)")
         #expect(try await page(tab, "return document.getElementById('i').value") == "Hello bg!")
         #expect(try await page(tab, "return document.getElementById('i').dataset.input") == "true")
-        #expect(tab.webView.window == nil)
-
-        // Screenshot and coordinate click work on the background tab too.
-        _ = try await page(tab, "document.getElementById('b').dataset.trusted = 'reset'")
-        let shot = await tab.performAgentAction("screenshot", params: [:])
-        #expect(shot["ok"] as? Bool == true, "\(shot)")
-        let clickedAt = await tab.performAgentAction("click_at", params: ["x": 60, "y": 38])
-        #expect(clickedAt["ok"] as? Bool == true, "\(clickedAt)")
-        #expect(clickedAt["input"] as? String == "native", "\(clickedAt)")
-        #expect(try await page(tab, "return document.getElementById('b').dataset.trusted") == "true")
         #expect(tab.webView.window == nil)
     }
 
@@ -164,8 +167,110 @@ struct PCodeBrowserAgentReachTests {
         let uiContainer = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
         view.removeFromSuperview()
         uiContainer.addSubview(view)
+        #expect(!PCodeBrowserNativeInput.Stage.isStaged(view))
+        // A concurrent lease after the view was taken out and detached again gets a fresh stage.
+        let lease5 = PCodeBrowserNativeInput.Stage.lease(view)
+        #expect(lease5 != nil)
+        #expect(PCodeBrowserNativeInput.Stage.isStaged(view))
         lease4?.release()
+        #expect(PCodeBrowserNativeInput.Stage.isStaged(view))
+        lease5?.release()
+        #expect(!PCodeBrowserNativeInput.Stage.isStaged(view))
         #expect(view.superview === uiContainer)
+    }
+
+    @Test func sameOriginIframeClickAtAndPressDoNotDoubleFire() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let (window, _) = host(tab)
+        defer { window.close() }
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <html><body style="margin:0">
+        <iframe id="f" style="position:absolute;left:0;top:0;width:300px;height:200px;border:0"
+          srcdoc='<body style="margin:0"><button id="ib" style="position:absolute;left:10px;top:10px;width:100px;height:40px"
+            onclick="window.clicks = (window.clicks || 0) + 1"
+            onkeydown="window.keys = (window.keys || 0) + 1">Inner</button></body>'></iframe>
+        </body></html>
+        """)
+        for _ in 0..<40 {
+            let ready = try? await page(tab, "return document.getElementById('f').contentDocument?.getElementById('ib') ? '1' : '0'")
+            if ready == "1" { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let snapshot = await store.performRPCAction("snapshot", params: [:])
+        let innerRef = try ref(snapshot["elements"] as? String ?? "", labeled: "\"Inner\"")
+
+        let shot = await store.performRPCAction("screenshot", params: [:])
+        #expect(shot["ok"] as? Bool == true)
+        let clickedAt = await store.performRPCAction("click_at", params: ["x": 50, "y": 30])
+        #expect(clickedAt["ok"] as? Bool == true, "\(clickedAt)")
+        #expect(clickedAt["input"] as? String == "js", "\(clickedAt)")
+        #expect(try await page(tab, "return String(document.getElementById('f').contentWindow.clicks || 0)") == "1")
+
+        let pressed = await store.performRPCAction("press", params: ["ref": innerRef, "key": "Escape"])
+        #expect(pressed["ok"] as? Bool == true, "\(pressed)")
+        #expect(pressed["input"] as? String == "js", "\(pressed)")
+        #expect(try await page(tab, "return String(document.getElementById('f').contentWindow.keys || 0)") == "1")
+    }
+
+    @Test func pressSecurityAndNonAsciiEdgeCases() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let (window, terminal) = host(tab)
+        defer { window.close() }
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <html><body style="margin:0">
+        <input id="lead" aria-label="Lead" value="old" style="position:absolute;left:20px;top:20px;width:160px;height:28px">
+        <form onsubmit="event.preventDefault(); document.body.dataset.submitted = document.getElementById('pure').value">
+          <input id="pure" aria-label="Pure" value="old" style="position:absolute;left:20px;top:60px;width:160px;height:28px">
+        </form>
+        <input id="mut" aria-label="Mutate" value="safe" style="position:absolute;left:20px;top:110px;width:160px;height:28px">
+        <input id="beforePw" aria-label="Note" value="" style="position:absolute;left:20px;top:150px;width:160px;height:28px">
+        <input id="pw" type="password" aria-label="Secret" value="topsecret" style="position:absolute;left:20px;top:190px;width:160px;height:28px">
+        <script>
+          mut.addEventListener('keydown', e => { if (e.key === 'ArrowDown') mut.value = 'injected-secret'; });
+        </script>
+        </body></html>
+        """)
+        // Use `tab.performAgentAction` directly because this fixture includes `<input type="password">`,
+        // which would trigger the store's auth-wall pause waiting for human resume.
+        let snapshot = await tab.performAgentAction("snapshot", params: [:])
+        let elements = snapshot["elements"] as? String ?? ""
+        let leadRef = try ref(elements, labeled: "\"Lead\"")
+        let pureRef = try ref(elements, labeled: "\"Pure\"")
+        let mutRef = try ref(elements, labeled: "\"Mutate\"")
+        let beforePwRef = try ref(elements, labeled: "\"Note\"")
+        let pwRef = try ref(elements, labeled: "\"Secret\"")
+
+        // Leading non-ASCII replaces existing text cleanly.
+        let typedLead = await tab.performAgentAction("type", params: ["ref": leadRef, "text": "éabc"])
+        #expect(typedLead["ok"] as? Bool == true && typedLead["input"] as? String == "native", "\(typedLead)")
+        #expect(try await page(tab, "return document.getElementById('lead').value") == "éabc")
+
+        // Pure non-ASCII with submit: true commits text and submits the form.
+        let typedPure = await tab.performAgentAction("type", params: ["ref": pureRef, "text": "日本語", "submit": true])
+        #expect(typedPure["ok"] as? Bool == true && typedPure["input"] as? String == "native", "\(typedPure)")
+        #expect(try await page(tab, "return document.body.dataset.submitted ?? ''") == "日本語")
+
+        // Pressing a key that mutates an editable field taints it fail-closed (so later interactions refuse it).
+        let pressedMut = await tab.performAgentAction("press", params: ["ref": mutRef, "key": "ArrowDown"])
+        #expect(pressedMut["ok"] as? Bool == true && pressedMut["input"] as? String == "native", "\(pressedMut)")
+        let afterMut = await tab.performAgentAction("snapshot", params: [:])
+        #expect(!((afterMut["elements"] as? String)?.contains("injected-secret") == true), "\(afterMut)")
+        let afterTaintRefused = await tab.performAgentAction("press", params: ["ref": mutRef, "key": "Tab"])
+        #expect(afterTaintRefused["ok"] as? Bool == false, "\(afterTaintRefused)")
+
+        // Native Tab from an input adjacent to a password field never leaves focus on the password.
+        let pressedTab = await tab.performAgentAction("press", params: ["ref": beforePwRef, "key": "Tab"])
+        #expect(pressedTab["ok"] as? Bool == true, "\(pressedTab)")
+        #expect(try await page(tab, "return document.activeElement?.id ?? ''") != "pw")
+
+        // Direct press on a password field is refused.
+        let refusedPw = await tab.performAgentAction("press", params: ["ref": pwRef, "key": "Enter"])
+        #expect(refusedPw["ok"] as? Bool == false, "\(refusedPw)")
+        #expect(window.firstResponder === terminal)
     }
 
     @Test func typingAccentedSymbolsAndEmojiPreservesOrderInInputAndContentEditable() async throws {
@@ -411,6 +516,21 @@ struct PCodeBrowserAgentReachTests {
         #expect(typed["ok"] as? Bool == true, "\(typed)")
         #expect(try await page(tab, "return document.getElementById('name').value", in: frame) == "Ada")
 
+        // Cross-origin frame press uses synthetic dispatch so a focused main-frame control never
+        // receives a stray trusted keypress.
+        _ = try await page(tab, """
+            const b = document.createElement('button');
+            b.id = 'top-btn';
+            b.onclick = () => { document.body.dataset.topClicked = '1'; };
+            document.body.appendChild(b);
+            b.focus();
+            """)
+        _ = try await page(tab, "document.body.dataset.paid = 'reset'", in: frame)
+        let framePress = await store.performRPCAction("press", params: ["ref": pay, "key": "Enter"])
+        #expect(framePress["ok"] as? Bool == true && framePress["input"] as? String == "js", "\(framePress)")
+        #expect(try await page(tab, "return document.body.dataset.paid ?? 'none'", in: frame) == "false")
+        #expect(try await page(tab, "return document.body.dataset.topClicked ?? 'none'") == "none")
+
         // Cross-origin frame refs work natively even after detaching (background tab stage),
         // and still fall back cleanly to synthetic JS when native input is unavailable (hidden view).
         tab.webView.removeFromSuperview()
@@ -478,14 +598,15 @@ struct PCodeBrowserAgentReachTests {
         for text in ["é", "É", "ß", "€", "—", "😀", "👍🏽", "🇫🇷", "中"] {
             #expect(Keystroke(typing: text) == nil, "\(text)")
         }
-        // Mixed strings split into alternating keystroke runs and batched text runs.
-        let segments = PCodeBrowserNativeInput.typeSegments(for: "Caf\u{e9} \u{1f600}\u{1f389}hi")
+        // Mixed strings split into alternating keystroke runs and batched text runs, and CRLF
+        // normalizes to Return rather than falling into commitText.
+        let segments = PCodeBrowserNativeInput.typeSegments(for: "Caf\u{e9} \u{1f600}\u{1f389}hi\r\n")
         #expect(segments.count == 5, "\(segments)")
         if case .keys(let k0) = segments[0] { #expect(k0.count == 3) } else { Issue.record("expected keys") }
         #expect(segments[1] == .text("é"))
         if case .keys(let k2) = segments[2] { #expect(k2.count == 1) } else { Issue.record("expected space key") }
         #expect(segments[3] == .text("😀🎉"))
-        if case .keys(let k4) = segments[4] { #expect(k4.count == 2) } else { Issue.record("expected keys") }
+        if case .keys(let k4) = segments[4] { #expect(k4.count == 3 && k4.last?.keyCode == 0x24) } else { Issue.record("expected keys + Return") }
     }
 
     @Test func pressCombosParseToKeystrokes() throws {
@@ -500,13 +621,19 @@ struct PCodeBrowserAgentReachTests {
         #expect(down.characters.unicodeScalars.first?.value == UInt32(NSDownArrowFunctionKey))
         let ctrlA = try Keystroke.parse("Control+a")
         #expect(ctrlA.characters == "\u{1}" && ctrlA.charactersIgnoringModifiers == "a" && ctrlA.modifiers == [.control])
-        #expect(try Keystroke.parse("Shift+a").characters == "A")
+        #expect(try Keystroke.parse("Control+@").characters == "\u{0}")
+        #expect(try Keystroke.parse("Control+^").characters == "\u{1e}")
+        #expect(try Keystroke.parse("Control+_").characters == "\u{1f}")
+        let shiftA = try Keystroke.parse("Shift+a")
+        #expect(shiftA.characters == "A" && shiftA.charactersIgnoringModifiers == "A")
         #expect(try Keystroke.parse("Escape").keyCode == 0x35)
         #expect(try Keystroke.parse("Space").characters == " ")
         #expect(try Keystroke.parse("F5").keyCode == 0x60)
         #expect(try Keystroke.parse("Alt+ArrowLeft").modifiers.contains(.option))
         #expect(try Keystroke.parse("+").charactersIgnoringModifiers == "=")
         #expect(try Keystroke.parse("Shift++").modifiers.contains(.shift))
+        #expect(throws: Keystroke.Unsupported.self) { try Keystroke.parse("++") }
+        #expect(throws: Keystroke.Unsupported.self) { try Keystroke.parse("+Shift++") }
         #expect(throws: Keystroke.Unsupported.self) { try Keystroke.parse("Meta+a") }
         #expect(throws: Keystroke.Unsupported.self) { try Keystroke.parse("Hyper+a") }
         #expect(throws: Keystroke.Unsupported.self) { try Keystroke.parse("é") }
@@ -772,6 +899,18 @@ struct PCodeBrowserAgentReachTests {
         let typeRes = await store.performRPCAction("type", params: ["ref": frameRef, "text": "x"])
         #expect(typeRes["ok"] as? Bool == false)
         #expect((typeRes["error"] as? String)?.contains("blocked for agent") == true, "\(typeRes)")
+
+        let pressRes = await store.performRPCAction("press", params: ["ref": frameRef, "key": "Enter"])
+        #expect(pressRes["ok"] as? Bool == false)
+        #expect((pressRes["error"] as? String)?.contains("blocked for agent") == true, "\(pressRes)")
+
+        let hoverRes = await store.performRPCAction("hover", params: ["ref": frameRef])
+        #expect(hoverRes["ok"] as? Bool == false)
+        #expect((hoverRes["error"] as? String)?.contains("blocked for agent") == true, "\(hoverRes)")
+
+        let dragRes = await store.performRPCAction("drag", params: ["ref": frameRef, "target": frameRef])
+        #expect(dragRes["ok"] as? Bool == false)
+        #expect((dragRes["error"] as? String)?.contains("blocked for agent") == true, "\(dragRes)")
 
         let scopedRes = await store.performRPCAction("snapshot", params: ["ref": frameRef])
         #expect(scopedRes["ok"] as? Bool == false)

@@ -182,12 +182,22 @@ enum PCodeBrowserAgentReach {
 
       function isHtml5Draggable(el) {
         for (var node = el; node && node.nodeType === 1; node = node.parentElement || node.getRootNode().host) {
-          var attr = node.getAttribute && node.getAttribute('draggable');
+          var attr = (node.getAttribute && node.getAttribute('draggable') || '').toLowerCase();
           if (attr === 'true') return true;
           if (attr === 'false') return false;
           if ((node.tagName === 'IMG' || (node.tagName === 'A' && node.hasAttribute('href'))) && node.draggable) return true;
         }
         return false;
+      }
+
+      function deepActiveElement(root) {
+        var active = root && root.activeElement;
+        for (var depth = 0; active && depth < 32; depth++) {
+          var shadow = kit.shadowOf(active);
+          if (shadow && shadow.activeElement) { active = shadow.activeElement; continue; }
+          break;
+        }
+        return active || null;
       }
 
       // Elements that open a native menu or picker on a real click (which would block in a
@@ -248,16 +258,22 @@ enum PCodeBrowserAgentReach {
           var path = typeof e.composedPath === 'function' ? e.composedPath() : [];
           var hit = hitsArmed(path[0] || e.target);
           (hit ? armed.seen : armed.stray)[e.type] = true;
-          if (e.type === 'keyup') armed.keyups += 1;
+          if (hit && e.type === 'keyup') armed.segmentKeyUps += 1;
           armed.waiters.slice().forEach(function(w) { w(); });
         }, true);
       });
+      function isEditable(el) {
+        if (!el || el.nodeType !== 1) return false;
+        var tag = (el.tagName || '').toLowerCase();
+        return tag === 'input' || tag === 'textarea' || !!el.isContentEditable;
+      }
       function arm(el, extra) {
         disarm();
         // Ownership lapses on its own, so a call Swift never finished (a page dialog blocked it)
         // can't leave a person's later edits counted as the agent's.
         var expiry = setTimeout(function() { if (armed && armed.el === el) disarm(); }, 15000);
-        armed = { el: el, extra: extra || null, seen: {}, stray: {}, keyups: 0, waiters: [],
+        armed = { el: el, extra: extra || null, beforeValue: isEditable(el) ? kit.editableValue(el) : null,
+          seen: {}, stray: {}, segmentKeyUps: 0, waiters: [],
           detach: function() { clearTimeout(expiry); } };
         kit.setNativeAgentEdit(el);
       }
@@ -315,6 +331,8 @@ enum PCodeBrowserAgentReach {
         if (kit.protectedTarget(el)) return kit.failure(kit.privateField);
         if (kind === 'type' && (el.matches(':disabled') || el.readOnly)) return kit.failure('Control is not editable.');
         if (kind === 'click' && el.closest(':disabled,[inert]')) return kit.failure('Control is disabled.');
+        if (el.ownerDocument !== document)
+          return { ok: true, native: false, reason: 'element is inside a same-origin iframe' };
         var why = nativeBlocker(el, kind, String(text || ''));
         if (why) return { ok: true, native: false, reason: why };
         if (kind === 'press') {
@@ -348,6 +366,8 @@ enum PCodeBrowserAgentReach {
         if (!dst || !kit.isVisible(dst)) return kit.failure(kit.staleRef);
         if (kit.protectedTarget(dst)) return kit.failure(kit.privateField);
         if (dst.ownerDocument !== el.ownerDocument) return kit.failure('Cannot drag across documents.');
+        if (el.ownerDocument !== document)
+          return { ok: true, native: false, reason: 'element is inside a same-origin iframe' };
         var why = nativeBlocker(el, 'drag', '');
         if (why) return { ok: true, native: false, reason: why };
         var srcPt = hitPoint(el, true);
@@ -383,6 +403,8 @@ enum PCodeBrowserAgentReach {
         if (!resolved.ok) return resolved;
         var el = resolved.el;
         if (el.closest(':disabled,[inert]')) return kit.failure('Control is disabled.');
+        if (el.ownerDocument !== document)
+          return { ok: true, native: false, reason: 'element is inside a same-origin iframe' };
         var why = nativeBlocker(el, 'click', '');
         if (why) return { ok: true, native: false, reason: why };
         arm(el);
@@ -394,11 +416,43 @@ enum PCodeBrowserAgentReach {
         return { ok: true };
       };
 
-      // Resolves once `total` trusted keyup events have reached this window (draining WebKit's
-      // asynchronous key event queue before a synchronous `insertText:` chunk), or after `ms`.
-      api.nativeWaitKeyUps = function(total, ms) {
-        return waitFor(function(a) { return a.keyups >= total; }, ms).then(function(done) {
-          return { ok: true, done: done };
+      // Drains one `.keys` segment's trusted keyups on the armed element before a synchronous
+      // `insertText:` chunk, resetting the per-segment counter and reporting focus/stray state.
+      api.nativeWaitSegmentKeys = function(count, ms) {
+        var current = armed;
+        return waitFor(function(a) {
+          return a.segmentKeyUps >= count || a.stray.keydown || a.stray.beforeinput || a.stray.input;
+        }, ms).then(function(done) {
+          if (!current || armed !== current) return { ok: true, done: false, stray: false, focused: false };
+          current.segmentKeyUps = 0;
+          var stray = !!(current.stray.keydown || current.stray.beforeinput || current.stray.input);
+          var focused = current.el.isConnected && current.el.getRootNode().activeElement === current.el;
+          return { ok: true, done: done, stray: stray, focused: focused };
+        });
+      };
+
+      // Round-trip check after a `.text` (`insertText:`) chunk before queuing further keys.
+      api.nativeCheckSegmentFocus = function() {
+        if (!armed) return { ok: true, stray: false, focused: false };
+        armed.segmentKeyUps = 0;
+        var stray = !!(armed.stray.keydown || armed.stray.beforeinput || armed.stray.input);
+        var focused = armed.el.isConnected && armed.el.getRootNode().activeElement === armed.el;
+        return { ok: true, stray: stray, focused: focused };
+      };
+
+      // Waits for the drag's release (`pointerup`/`mouseup`) to finish processing in WebKit so
+      // `Stage` is never torn down mid-drag, then reports whether the drag hit the armed targets.
+      api.nativeWaitDrag = function(ms) {
+        var current = armed;
+        return waitFor(function(a) {
+          return a.seen.pointerup || a.seen.mouseup || a.stray.pointerup || a.stray.mouseup;
+        }, ms).then(function() {
+          if (!current) return { ok: true, seen: false, stray: false };
+          var seen = !!(current.seen.pointerdown || current.seen.mousedown ||
+            current.seen.pointerup || current.seen.mouseup);
+          var stray = !seen && !!(current.stray.pointerdown || current.stray.mousedown ||
+            current.stray.pointerup || current.stray.mouseup);
+          return { ok: true, seen: seen, stray: stray };
         });
       };
 
@@ -460,9 +514,11 @@ enum PCodeBrowserAgentReach {
       };
 
       // Ends native ownership. With `expected`, records the value as the agent's only when it
-      // is an exact echo; any mismatch (or `forceTaint` on failure) marks the field private so
-      // the agent cannot read unexpected content back out.
-      api.nativeFinish = function(expected, forceTaint) {
+      // is an exact echo; any mismatch (or `forceTaint` on failure, or `taintIfChanged` when a
+      // `press` altered an editable field) marks the field private so the agent cannot read
+      // unexpected content back out. If a native key (e.g. Tab) moved focus onto a protected
+      // element, blur it so keyboard focus never stays parked on a sensitive field.
+      api.nativeFinish = function(expected, forceTaint, taintIfChanged) {
         var done = disarm();
         if (!done) return { ok: true, armed: false };
         var result = { ok: true, armed: true, seen: Object.keys(done.seen), connected: done.el.isConnected };
@@ -474,6 +530,14 @@ enum PCodeBrowserAgentReach {
             kit.agentValues.set(done.el, expected);
           } else {
             kit.taintEditable(done.el);
+          }
+        } else if (taintIfChanged && done.beforeValue !== null && kit.editableValue(done.el) !== done.beforeValue) {
+          kit.taintEditable(done.el);
+        }
+        if (taintIfChanged) {
+          var active = deepActiveElement(document);
+          if (active && active !== done.el && kit.protectedTarget(active)) {
+            try { active.blur(); } catch (_) {}
           }
         }
         return result;
@@ -1002,14 +1066,36 @@ extension PCodeBrowserTab {
         "error": "Unknown or stale frame ref, or refs from different frames. Run browser_snapshot again.",
     ]
 
+    /// Per-action guard capturing access version and the window `webView` was bound to (either
+    /// the guarded real window from `keepingUserFocus`, or a private offscreen `Stage` window).
+    struct NativeActionContext {
+        let version: UUID
+        weak var expectedWindow: NSWindow?
+        let stageLease: PCodeBrowserNativeInput.Lease?
+
+        @MainActor
+        func isSameWindow(_ view: WKWebView) -> Bool {
+            guard let window = view.window else { return false }
+            if let stageLease { return stageLease.owns(window) }
+            return window === expectedWindow
+        }
+    }
+
     /// Mounts a windowless tab (`view.window == nil`) in an offscreen `Stage` for the duration
     /// of a native-input action, waiting briefly for WebKit to lay out if the view started empty.
-    func withNativeStage(_ body: () async -> [String: Any]) async -> [String: Any] {
+    func withNativeStage(_ body: (NativeActionContext) async -> [String: Any]) async -> [String: Any] {
+        let version = agentAccessVersion
         let view = webView
         let lease = PCodeBrowserNativeInput.Stage.lease(view)
         defer { lease?.release() }
+        let ctx = NativeActionContext(
+            version: version,
+            expectedWindow: lease?.hostWindow ?? view.window,
+            stageLease: lease
+        )
         if lease?.resizedFromEmpty == true {
             for _ in 0..<12 {
+                guard stillAllowed(version), ctx.isSameWindow(view) else { break }
                 let size = await evalAgent(
                     AgentTarget(frame: nil, token: nil, local: ""),
                     "({ok: true, w: innerWidth, h: innerHeight})",
@@ -1022,31 +1108,32 @@ extension PCodeBrowserTab {
                 try? await Task.sleep(nanoseconds: 25_000_000)
             }
         }
-        return await body()
+        guard stillAllowed(version) else { return Self.revokedActionResult }
+        return await body(ctx)
     }
 
     func agentClick(ref: String) async -> [String: Any] {
-        await keepingUserFocus { await withNativeStage { await click(ref: ref) } }
+        await keepingUserFocus { await withNativeStage { ctx in await click(ref: ref, ctx: ctx) } }
     }
 
     func agentType(ref: String, text: String, submit: Bool) async -> [String: Any] {
-        await keepingUserFocus { await withNativeStage { await type(ref: ref, text: text, submit: submit) } }
+        await keepingUserFocus { await withNativeStage { ctx in await type(ref: ref, text: text, submit: submit, ctx: ctx) } }
     }
 
     func agentPress(ref: String, key: String) async -> [String: Any] {
-        await keepingUserFocus { await withNativeStage { await press(ref: ref, key: key) } }
+        await keepingUserFocus { await withNativeStage { ctx in await press(ref: ref, key: key, ctx: ctx) } }
     }
 
     func agentHover(ref: String) async -> [String: Any] {
-        await keepingUserFocus { await withNativeStage { await hover(ref: ref) } }
+        await keepingUserFocus { await withNativeStage { ctx in await hover(ref: ref, ctx: ctx) } }
     }
 
     func agentDrag(ref: String, target: String) async -> [String: Any] {
-        await keepingUserFocus { await withNativeStage { await drag(ref: ref, targetRef: target) } }
+        await keepingUserFocus { await withNativeStage { ctx in await drag(ref: ref, targetRef: target, ctx: ctx) } }
     }
 
     func agentClickAt(x: Double, y: Double) async -> [String: Any] {
-        await keepingUserFocus { await withNativeStage { await clickAt(x: x, y: y) } }
+        await keepingUserFocus { await withNativeStage { ctx in await clickAt(x: x, y: y, ctx: ctx) } }
     }
 
     /// How a native attempt went: it ran, nothing reached the page (so synthetic events can
@@ -1055,13 +1142,27 @@ extension PCodeBrowserTab {
         case done(matches: Bool)
         case fallback(String)
         case failed(String)
+
+        var didDeliver: Bool {
+            switch self {
+            case .done, .failed: return true
+            case .fallback: return false
+            }
+        }
     }
+
+    private static let revokedActionResult: [String: Any] = [
+        "ok": false,
+        "error": "The tab is no longer available for agent control.",
+    ]
 
     private func stillAllowed(_ version: UUID) -> Bool {
-        !isClosed && !isAgentBlocked && !agentActionRevoked && agentAccessVersion == version
+        !isClosed && !isAgentBlocked && !agentActionRevoked
+            && agentAccessVersion == version
+            && (validateAgentAccess?() ?? true)
     }
 
-    private func click(ref: String) async -> [String: Any] {
+    private func click(ref: String, ctx: NativeActionContext) async -> [String: Any] {
         guard let target = resolveAgentTarget(ref) else {
             return ["ok": false, "error": PCodeBrowserAgentReach.staleFrameRef]
         }
@@ -1072,7 +1173,7 @@ extension PCodeBrowserTab {
         guard prepared["ok"] as? Bool == true else { return prepared }
         var reason = prepared["reason"] as? String ?? "the page couldn't place the element"
         if prepared["native"] as? Bool == true {
-            let outcome = await nativeClick(target, prepared: prepared)
+            let outcome = await nativeClick(target, prepared: prepared, ctx: ctx)
             _ = await evalAgent(target, "api.nativeFinish()", timeoutSeconds: 2)
             switch outcome {
             case .done:
@@ -1083,6 +1184,7 @@ extension PCodeBrowserTab {
                 reason = why
             }
         }
+        guard stillAllowed(ctx.version) else { return Self.revokedActionResult }
         var result = await evalAgent(target, "api.click(ref)", arguments: ["ref": target.local])
         if result["ok"] as? Bool == true {
             result["input"] = "js"
@@ -1091,7 +1193,7 @@ extension PCodeBrowserTab {
         return result
     }
 
-    private func type(ref: String, text: String, submit: Bool) async -> [String: Any] {
+    private func type(ref: String, text: String, submit: Bool, ctx: NativeActionContext) async -> [String: Any] {
         guard let target = resolveAgentTarget(ref) else {
             return ["ok": false, "error": PCodeBrowserAgentReach.staleFrameRef]
         }
@@ -1104,7 +1206,7 @@ extension PCodeBrowserTab {
         guard prepared["ok"] as? Bool == true else { return prepared }
         var reason = prepared["reason"] as? String ?? "the page couldn't place the element"
         if prepared["native"] as? Bool == true {
-            let outcome = await nativeType(target, prepared: prepared, text: text, submit: submit)
+            let outcome = await nativeType(target, prepared: prepared, text: text, submit: submit, ctx: ctx)
             switch outcome {
             case .done(let matches):
                 let note = matches ? "" : " The field shows different text now (the page may reformat input)."
@@ -1117,6 +1219,7 @@ extension PCodeBrowserTab {
                 reason = why
             }
         }
+        guard stillAllowed(ctx.version) else { return Self.revokedActionResult }
         var result = await evalAgent(
             target, "api.type(ref, text, submit)", arguments: ["ref": target.local, "text": text, "submit": submit])
         if result["ok"] as? Bool == true {
@@ -1126,7 +1229,7 @@ extension PCodeBrowserTab {
         return result
     }
 
-    private func press(ref: String, key: String) async -> [String: Any] {
+    private func press(ref: String, key: String, ctx: NativeActionContext) async -> [String: Any] {
         guard !key.isEmpty else { return ["ok": false, "error": "Expected a key."] }
         guard let target = resolveAgentTarget(ref) else {
             return ["ok": false, "error": PCodeBrowserAgentReach.staleFrameRef]
@@ -1136,20 +1239,30 @@ extension PCodeBrowserTab {
         }
         let stroke: PCodeBrowserNativeInput.Keystroke?
         var reason: String
-        do {
-            stroke = try PCodeBrowserNativeInput.Keystroke.parse(key)
-            reason = "the page couldn't focus the element"
-        } catch {
+        // Cross-origin frame keypresses cannot safely verify WebKit's page-level focused frame
+        // without clicking (which would activate buttons/links), so use synthetic dispatch there.
+        if target.frame != nil {
             stroke = nil
-            reason = error.reason
+            reason = "cross-origin frame keypresses use synthetic events"
+        } else {
+            do {
+                stroke = try PCodeBrowserNativeInput.Keystroke.parse(key)
+                reason = "the page couldn't focus the element"
+            } catch {
+                stroke = nil
+                reason = error.reason
+            }
         }
         if let stroke {
             let prepared = await evalAgent(
                 target, "api.nativeTarget(ref, 'press', key)", arguments: ["ref": target.local, "key": key])
             guard prepared["ok"] as? Bool == true else { return prepared }
             if prepared["native"] as? Bool == true {
-                let outcome = await nativePress(target, stroke: stroke)
-                _ = await evalAgent(target, "api.nativeFinish()", timeoutSeconds: 2)
+                let outcome = await nativePress(target, stroke: stroke, ctx: ctx)
+                let taintOnChange = outcome.didDeliver
+                _ = await evalAgent(
+                    target, "api.nativeFinish(null, false, taintIfChanged)",
+                    arguments: ["taintIfChanged": taintOnChange], timeoutSeconds: 2)
                 switch outcome {
                 case .done:
                     return ["ok": true, "input": "native", "message": "Pressed \(key) with native input."]
@@ -1162,6 +1275,7 @@ extension PCodeBrowserTab {
                 reason = why
             }
         }
+        guard stillAllowed(ctx.version) else { return Self.revokedActionResult }
         var result = await evalAgent(
             target, "api.interact('press', params)",
             arguments: ["params": ["ref": target.local, "key": key]])
@@ -1172,7 +1286,7 @@ extension PCodeBrowserTab {
         return result
     }
 
-    private func hover(ref: String) async -> [String: Any] {
+    private func hover(ref: String, ctx: NativeActionContext) async -> [String: Any] {
         guard let target = resolveAgentTarget(ref) else {
             return ["ok": false, "error": PCodeBrowserAgentReach.staleFrameRef]
         }
@@ -1183,7 +1297,7 @@ extension PCodeBrowserTab {
         guard prepared["ok"] as? Bool == true else { return prepared }
         var reason = prepared["reason"] as? String ?? "the page couldn't place the element"
         if prepared["native"] as? Bool == true {
-            let outcome = await nativeHover(target, prepared: prepared)
+            let outcome = await nativeHover(target, prepared: prepared, ctx: ctx)
             _ = await evalAgent(target, "api.nativeFinish()", timeoutSeconds: 2)
             switch outcome {
             case .done:
@@ -1194,6 +1308,7 @@ extension PCodeBrowserTab {
                 reason = why
             }
         }
+        guard stillAllowed(ctx.version) else { return Self.revokedActionResult }
         var result = await evalAgent(
             target, "api.interact('hover', params)",
             arguments: ["params": ["ref": target.local]])
@@ -1204,7 +1319,7 @@ extension PCodeBrowserTab {
         return result
     }
 
-    private func drag(ref: String, targetRef: String) async -> [String: Any] {
+    private func drag(ref: String, targetRef: String, ctx: NativeActionContext) async -> [String: Any] {
         guard let src = resolveAgentTarget(ref),
               let dst = resolveAgentTarget(targetRef),
               src.token == dst.token else {
@@ -1219,7 +1334,7 @@ extension PCodeBrowserTab {
         guard prepared["ok"] as? Bool == true else { return prepared }
         var reason = prepared["reason"] as? String ?? "the page couldn't place the drag endpoints"
         if prepared["native"] as? Bool == true {
-            let outcome = await nativeDrag(src, prepared: prepared)
+            let outcome = await nativeDrag(src, prepared: prepared, ctx: ctx)
             _ = await evalAgent(src, "api.nativeFinish()", timeoutSeconds: 2)
             switch outcome {
             case .done:
@@ -1230,6 +1345,7 @@ extension PCodeBrowserTab {
                 reason = why
             }
         }
+        guard stillAllowed(ctx.version) else { return Self.revokedActionResult }
         var result = await evalAgent(
             src, "api.interact('drag', params)",
             arguments: ["params": ["ref": src.local, "target": dst.local]])
@@ -1240,7 +1356,7 @@ extension PCodeBrowserTab {
         return result
     }
 
-    private func clickAt(x: Double, y: Double) async -> [String: Any] {
+    private func clickAt(x: Double, y: Double, ctx: NativeActionContext) async -> [String: Any] {
         let target = AgentTarget(frame: nil, token: nil, local: "")
         let prepared = await evalAgent(
             target, "api.nativeClickAtTarget(x, y)",
@@ -1248,7 +1364,7 @@ extension PCodeBrowserTab {
         guard prepared["ok"] as? Bool == true else { return prepared }
         var reason = prepared["reason"] as? String ?? "the page couldn't place the point"
         if prepared["native"] as? Bool == true {
-            let outcome = await nativeClick(target, prepared: prepared)
+            let outcome = await nativeClick(target, prepared: prepared, ctx: ctx)
             _ = await evalAgent(target, "api.nativeFinish()", timeoutSeconds: 2)
             switch outcome {
             case .done:
@@ -1261,6 +1377,7 @@ extension PCodeBrowserTab {
                 reason = why
             }
         }
+        guard stillAllowed(ctx.version) else { return Self.revokedActionResult }
         var result = await evalAgent(
             target, "api.interact('click_at', params)",
             arguments: ["params": ["x": x, "y": y]])
@@ -1272,19 +1389,23 @@ extension PCodeBrowserTab {
     }
 
     /// Hovers, then clicks at the armed target with AppKit events.
-    private func nativeClick(_ target: AgentTarget, prepared: [String: Any]) async -> NativeOutcome {
+    private func nativeClick(
+        _ target: AgentTarget,
+        prepared: [String: Any],
+        ctx: NativeActionContext
+    ) async -> NativeOutcome {
         let view = webView
-        let version = agentAccessVersion
+        guard ctx.isSameWindow(view) else { return .fallback("the tab moved to another window") }
         if let reason = PCodeBrowserNativeInput.unavailableReason(view) { return .fallback(reason) }
-        let expectedWindow = view.window
         guard let point = await topViewportPoint(target, prepared: prepared) else {
             return .fallback("the frame is hidden or covered")
         }
-        guard view.window === expectedWindow else { return .fallback("the tab moved to another window") }
+        guard ctx.isSameWindow(view) else { return .fallback("the tab moved to another window") }
+        if let reason = PCodeBrowserNativeInput.unavailableReason(view) { return .fallback(reason) }
         guard let viewPoint = PCodeBrowserNativeInput.viewPoint(css: point.css, viewport: point.viewport, in: view) else {
             return .fallback("the element is outside the visible view")
         }
-        guard stillAllowed(version) else { return .failed("The tab is no longer available for agent control.") }
+        guard stillAllowed(ctx.version) else { return .failed("The tab is no longer available for agent control.") }
         // Best effort: WebKit drops mouse moves while its window isn't key, but takes presses.
         recordNativeAgentInput()
         PCodeBrowserNativeInput.moveMouse(view, to: viewPoint)
@@ -1300,19 +1421,23 @@ extension PCodeBrowserTab {
         return .fallback("the native press didn't reach the page")
     }
 
-    private func nativeHover(_ target: AgentTarget, prepared: [String: Any]) async -> NativeOutcome {
+    private func nativeHover(
+        _ target: AgentTarget,
+        prepared: [String: Any],
+        ctx: NativeActionContext
+    ) async -> NativeOutcome {
         let view = webView
-        let version = agentAccessVersion
+        guard ctx.isSameWindow(view) else { return .fallback("the tab moved to another window") }
         if let reason = PCodeBrowserNativeInput.unavailableReason(view) { return .fallback(reason) }
-        let expectedWindow = view.window
         guard let point = await topViewportPoint(target, prepared: prepared) else {
             return .fallback("the frame is hidden or covered")
         }
-        guard view.window === expectedWindow else { return .fallback("the tab moved to another window") }
+        guard ctx.isSameWindow(view) else { return .fallback("the tab moved to another window") }
+        if let reason = PCodeBrowserNativeInput.unavailableReason(view) { return .fallback(reason) }
         guard let viewPoint = PCodeBrowserNativeInput.viewPoint(css: point.css, viewport: point.viewport, in: view) else {
             return .fallback("the element is outside the visible view")
         }
-        guard stillAllowed(version) else { return .failed("The tab is no longer available for agent control.") }
+        guard stillAllowed(ctx.version) else { return .failed("The tab is no longer available for agent control.") }
         recordNativeAgentInput()
         PCodeBrowserNativeInput.moveMouse(view, to: viewPoint)
         let hovered = await evalAgent(
@@ -1321,11 +1446,14 @@ extension PCodeBrowserTab {
         return .fallback("the native hover didn't reach the page")
     }
 
-    private func nativeDrag(_ target: AgentTarget, prepared: [String: Any]) async -> NativeOutcome {
+    private func nativeDrag(
+        _ target: AgentTarget,
+        prepared: [String: Any],
+        ctx: NativeActionContext
+    ) async -> NativeOutcome {
         let view = webView
-        let version = agentAccessVersion
+        guard ctx.isSameWindow(view) else { return .fallback("the tab moved to another window") }
         if let reason = PCodeBrowserNativeInput.unavailableReason(view) { return .fallback(reason) }
-        let expectedWindow = view.window
         guard let sx = (prepared["x"] as? NSNumber)?.doubleValue,
               let sy = (prepared["y"] as? NSNumber)?.doubleValue,
               let tx = (prepared["tx"] as? NSNumber)?.doubleValue,
@@ -1334,16 +1462,15 @@ extension PCodeBrowserTab {
         guard let start = await topViewportPoint(target, css: CGPoint(x: sx, y: sy), prepared: prepared),
               let end = await topViewportPoint(target, css: CGPoint(x: tx, y: ty), prepared: prepared)
         else { return .fallback("the frame is hidden or covered") }
-        guard view.window === expectedWindow else { return .fallback("the tab moved to another window") }
+        guard ctx.isSameWindow(view) else { return .fallback("the tab moved to another window") }
+        if let reason = PCodeBrowserNativeInput.unavailableReason(view) { return .fallback(reason) }
         guard let startPoint = PCodeBrowserNativeInput.viewPoint(css: start.css, viewport: start.viewport, in: view),
               let endPoint = PCodeBrowserNativeInput.viewPoint(css: end.css, viewport: end.viewport, in: view)
         else { return .fallback("the drag endpoints are outside the visible view") }
-        guard stillAllowed(version) else { return .failed("The tab is no longer available for agent control.") }
+        guard stillAllowed(ctx.version) else { return .failed("The tab is no longer available for agent control.") }
         recordNativeAgentInput()
         PCodeBrowserNativeInput.drag(view, from: startPoint, to: endPoint)
-        let moved = await evalAgent(
-            target, "api.nativeWait(['pointerdown', 'mousedown', 'pointermove', 'mousemove', 'mouseup'], 800)",
-            timeoutSeconds: 3)
+        let moved = await evalAgent(target, "api.nativeWaitDrag(1200)", timeoutSeconds: 3)
         guard moved["ok"] as? Bool == true, moved["seen"] as? Bool == false else { return .done(matches: true) }
         if moved["stray"] as? Bool == true {
             return .failed("The drag landed on another element (something moved over the target). Run browser_snapshot again.")
@@ -1351,11 +1478,15 @@ extension PCodeBrowserTab {
         return .fallback("the native drag didn't reach the page")
     }
 
-    private func nativePress(_ target: AgentTarget, stroke: PCodeBrowserNativeInput.Keystroke) async -> NativeOutcome {
+    private func nativePress(
+        _ target: AgentTarget,
+        stroke: PCodeBrowserNativeInput.Keystroke,
+        ctx: NativeActionContext
+    ) async -> NativeOutcome {
         let view = webView
-        let version = agentAccessVersion
+        guard ctx.isSameWindow(view) else { return .fallback("the tab moved to another window") }
         if let reason = PCodeBrowserNativeInput.unavailableReason(view) { return .fallback(reason) }
-        guard stillAllowed(version) else { return .failed("The tab is no longer available for agent control.") }
+        guard stillAllowed(ctx.version) else { return .failed("The tab is no longer available for agent control.") }
         if let window = view.window, window.firstResponder !== view {
             window.makeFirstResponder(view)
         }
@@ -1374,21 +1505,23 @@ extension PCodeBrowserTab {
         _ target: AgentTarget,
         prepared: [String: Any],
         text: String,
-        submit: Bool
+        submit: Bool,
+        ctx: NativeActionContext
     ) async -> NativeOutcome {
         let view = webView
-        let version = agentAccessVersion
-        let expectedWindow = view.window
         // A real click puts focus (and the page's focused frame) where a person's would.
-        let clicked = await nativeClick(target, prepared: prepared)
+        let clicked = await nativeClick(target, prepared: prepared, ctx: ctx)
         guard case .done = clicked else { return clicked }
         let selected = await evalAgent(target, "api.nativeSelectAll()", timeoutSeconds: 3)
-        guard stillAllowed(version) else { return .failed("The tab is no longer available for agent control.") }
+        guard stillAllowed(ctx.version) else { return .failed("The tab is no longer available for agent control.") }
         guard selected["focused"] as? Bool == true else {
             return .failed("The field didn't keep focus after the click. Run browser_snapshot again.")
         }
-        guard view.window === expectedWindow else {
+        guard ctx.isSameWindow(view) else {
             return .failed("The tab moved to another window before typing could finish.")
+        }
+        if let reason = PCodeBrowserNativeInput.unavailableReason(view) {
+            return .failed("Native input became unavailable before typing (\(reason)).")
         }
         // WebKit inserts typed text only while the web view is first responder (it usually is
         // already: focusing the field made it so). `keepingUserFocus` gives focus back after
@@ -1397,22 +1530,42 @@ extension PCodeBrowserTab {
             window.makeFirstResponder(view)
         }
         recordNativeAgentInput()
+        var abortedError: String?
         if text.isEmpty {
             PCodeBrowserNativeInput.pressDelete(view)
         } else {
-            var expectedKeyUps = 0
-            await PCodeBrowserNativeInput.type(view, text: text) { [weak self] keyCount in
-                guard let self else { return }
+            _ = await PCodeBrowserNativeInput.type(view, text: text) { [weak self] keyCount in
+                guard let self else { return false }
+                let status: [String: Any]
                 if keyCount > 0 {
-                    expectedKeyUps += keyCount
-                    _ = await self.evalAgent(
-                        target, "api.nativeWaitKeyUps(total, ms)",
-                        arguments: ["total": expectedKeyUps, "ms": min(2000, 300 + keyCount * 25)],
+                    status = await self.evalAgent(
+                        target, "api.nativeWaitSegmentKeys(count, ms)",
+                        arguments: ["count": keyCount, "ms": min(2000, 300 + keyCount * 25)],
                         timeoutSeconds: 3)
                 } else {
-                    _ = await self.evalAgent(target, "({ok: true})", timeoutSeconds: 2)
+                    status = await self.evalAgent(target, "api.nativeCheckSegmentFocus()", timeoutSeconds: 2)
                 }
+                guard self.stillAllowed(ctx.version) else {
+                    abortedError = "The tab is no longer available for agent control."
+                    return false
+                }
+                guard ctx.isSameWindow(view) else {
+                    abortedError = "The tab moved to another window while typing."
+                    return false
+                }
+                if let reason = PCodeBrowserNativeInput.unavailableReason(view) {
+                    abortedError = "Native input became unavailable while typing (\(reason))."
+                    return false
+                }
+                if status["stray"] as? Bool == true || status["focused"] as? Bool == false {
+                    abortedError = "Some keystrokes went to another element (the page moved focus). Run browser_snapshot again."
+                    return false
+                }
+                return true
             }
+        }
+        if let abortedError {
+            return .failed(abortedError)
         }
         let echoed = await evalAgent(
             target, "api.nativeValueWait(text, ms)",
@@ -1429,14 +1582,15 @@ extension PCodeBrowserTab {
         }
         let multiline = prepared["multiline"] as? Bool == true
         // Return while still armed, so its trusted key events count as the agent's.
-        if submit, !multiline, stillAllowed(version), view.window === expectedWindow {
+        if submit, !multiline, stillAllowed(ctx.version), ctx.isSameWindow(view),
+           PCodeBrowserNativeInput.unavailableReason(view) == nil {
             recordNativeAgentInput()
             PCodeBrowserNativeInput.pressReturn(view)
         }
         let finished = await evalAgent(target, "api.nativeFinish(text)", arguments: ["text": text], timeoutSeconds: 2)
         matches = finished["matches"] as? Bool ?? matches
         // In a textarea or editor, Return is a newline; submit the way the synthetic path does.
-        if submit, multiline, stillAllowed(version) {
+        if submit, multiline, stillAllowed(ctx.version) {
             _ = await evalAgent(target, "api.submitField(ref)", arguments: ["ref": target.local], timeoutSeconds: 3)
         }
         return .done(matches: matches)

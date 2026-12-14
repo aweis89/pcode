@@ -91,7 +91,9 @@ enum PCodeBrowserNativeInput {
     /// Because WebKit queues `keyDown`/`keyUp` events asynchronously in UIProcess while
     /// `insertText:` commits ahead of that queue, callers pass a `flush` hook (receiving how
     /// many keystrokes were just queued, or `0` after a committed text chunk) to drain WebKit's
-    /// queue between segments so mixed ASCII and non-ASCII text stays in exact order.
+    /// queue between segments so mixed ASCII and non-ASCII text stays in exact order. Returning
+    /// `false` from `flush` stops remaining segments immediately (e.g. if access was revoked or
+    /// focus moved mid-type).
     enum TypeSegment: Equatable {
         case keys([Keystroke])
         case text(String)
@@ -100,7 +102,7 @@ enum PCodeBrowserNativeInput {
     static func typeSegments(for text: String) -> [TypeSegment] {
         var segments: [TypeSegment] = []
         for character in text {
-            let chars = character == "\n" ? "\r" : String(character)
+            let chars = (character == "\n" || character == "\r\n") ? "\r" : String(character)
             if let stroke = Keystroke(typing: chars) {
                 if case .keys(var existing) = segments.last {
                     existing.append(stroke)
@@ -120,19 +122,21 @@ enum PCodeBrowserNativeInput {
         return segments
     }
 
-    static func type(_ view: WKWebView, text: String, flush: (Int) async -> Void = { _ in }) async {
+    @discardableResult
+    static func type(_ view: WKWebView, text: String, flush: (Int) async -> Bool = { _ in true }) async -> Bool {
         let segments = typeSegments(for: text)
         for (index, segment) in segments.enumerated() {
             let isLast = index == segments.count - 1
             switch segment {
             case .keys(let strokes):
                 for stroke in strokes { key(view, stroke) }
-                if !isLast { await flush(strokes.count) }
+                if !isLast, !(await flush(strokes.count)) { return false }
             case .text(let chunk):
                 commitText(view, chunk)
-                if !isLast { await flush(0) }
+                if !isLast, !(await flush(0)) { return false }
             }
         }
+        return true
     }
 
     static func pressReturn(_ view: WKWebView) { key(view, Keystroke(typing: "\r")!) }
@@ -190,10 +194,15 @@ enum PCodeBrowserNativeInput {
         /// A `browser_press` key like `Enter`, `Shift+Tab`, `Control+a` or `ArrowDown`.
         /// Throws a short reason when native input can't (or shouldn't) send it.
         static func parse(_ combo: String) throws(Unsupported) -> Keystroke {
-            var parts = combo.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
-            // "Shift++" and a bare "+" name the plus key.
-            if combo.hasSuffix("++") || combo == "+" {
-                parts = Array(combo.dropLast(combo == "+" ? 1 : 2).split(separator: "+").map(String.init)) + ["+"]
+            var parts: [String]
+            // "Shift++" and a bare "+" name the plus key; keep empty modifiers so "++" / "+Shift++" fail.
+            if combo == "+" {
+                parts = ["+"]
+            } else if combo.hasSuffix("++") {
+                let prefix = combo.dropLast(2)
+                parts = prefix.split(separator: "+", omittingEmptySubsequences: false).map(String.init) + ["+"]
+            } else {
+                parts = combo.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
             }
             guard let name = parts.popLast(), !name.isEmpty else { throw Unsupported("the key is empty") }
             var modifiers: NSEvent.ModifierFlags = []
@@ -217,7 +226,9 @@ enum PCodeBrowserNativeInput {
                 // Shift+a types "A", Shift+1 types "!", as a real Shift would.
                 if modifiers.contains(.shift), let ch = name.first {
                     if ch.isASCII, ch.isLowercase {
-                        typed.characters = name.uppercased()
+                        let upper = name.uppercased()
+                        typed.characters = upper
+                        typed.charactersIgnoringModifiers = upper
                     } else if let shifted = shiftedOf[ch] {
                         typed.characters = String(shifted)
                     }
@@ -228,8 +239,9 @@ enum PCodeBrowserNativeInput {
             }
             stroke.modifiers.formUnion(modifiers)
             // Control+letter (and @ [ \ ] ^ _) sends the C0 control character, as AppKit does.
-            if modifiers.contains(.control), let ascii = stroke.charactersIgnoringModifiers.uppercased().first?.asciiValue,
-               stroke.charactersIgnoringModifiers.count == 1, (0x40...0x5F).contains(ascii) {
+            if modifiers.contains(.control), name.count == 1,
+               let ascii = name.uppercased().first?.asciiValue,
+               (0x40...0x5F).contains(ascii) {
                 stroke.characters = String(UnicodeScalar(ascii - 0x40))
             }
             return stroke
@@ -347,25 +359,36 @@ enum PCodeBrowserNativeInput {
         private weak var previousSuperview: NSView?
         private let previousFrame: NSRect
         private let previousTranslates: Bool
-        fileprivate let resizedFromEmpty: Bool
         private var leases = 1
+        private var abandoned = false
 
         /// Mounts `view` in a stage when it has no window. Nil when it already has one (it
         /// doesn't need a stage) and so nothing to release.
         static func lease(_ view: WKWebView) -> Lease? {
             let id = ObjectIdentifier(view)
             if let stage = active[id] {
-                stage.leases += 1
-                return Lease(stage)
+                if view.superview === stage.window.contentView {
+                    stage.leases += 1
+                    return Lease(stage, resizedFromEmpty: false)
+                }
+                // The UI took `view` out of `stage`. If it's in a real window, no stage is
+                // needed; if detached again, retire the stale stage and mount a fresh one.
+                if view.window != nil { return nil }
+                stage.abandon()
+                active.removeValue(forKey: id)
             }
             guard view.window == nil else { return nil }
+            let wasEmpty = view.frame.size.width < 1 || view.frame.size.height < 1
             let stage = Stage(view)
             active[id] = stage
-            return Lease(stage)
+            return Lease(stage, resizedFromEmpty: wasEmpty)
         }
 
-        /// True while `view` is mounted in a stage.
-        static func isStaged(_ view: WKWebView) -> Bool { active[ObjectIdentifier(view)] != nil }
+        /// True while `view` is actually mounted in its stage window.
+        static func isStaged(_ view: WKWebView) -> Bool {
+            guard let stage = active[ObjectIdentifier(view)] else { return false }
+            return view.superview === stage.window.contentView
+        }
 
         private init(_ view: WKWebView) {
             self.view = view
@@ -373,9 +396,7 @@ enum PCodeBrowserNativeInput {
             previousFrame = view.frame
             previousTranslates = view.translatesAutoresizingMaskIntoConstraints
             var size = view.frame.size
-            let wasEmpty = size.width < 1 || size.height < 1
-            if wasEmpty { size = Self.defaultSize }
-            resizedFromEmpty = wasEmpty
+            if size.width < 1 || size.height < 1 { size = Self.defaultSize }
             window = NSWindow(
                 contentRect: NSRect(origin: CGPoint(x: -100_000, y: -100_000), size: size),
                 styleMask: [.borderless],
@@ -396,10 +417,19 @@ enum PCodeBrowserNativeInput {
             content.addSubview(view)
         }
 
+        private func abandon() {
+            abandoned = true
+            window.contentView = nil
+            window.close()
+        }
+
         fileprivate func release() {
+            guard !abandoned else { return }
             leases -= 1
             guard leases <= 0 else { return }
-            Self.active.removeValue(forKey: ObjectIdentifier(view))
+            if Self.active[ObjectIdentifier(view)] === self {
+                Self.active.removeValue(forKey: ObjectIdentifier(view))
+            }
             if view.superview === window.contentView {
                 let size = view.frame.size
                 view.removeFromSuperview()
@@ -439,9 +469,14 @@ enum PCodeBrowserNativeInput {
     @MainActor
     final class Lease {
         private var stage: Stage?
-        fileprivate init(_ stage: Stage) { self.stage = stage }
+        let resizedFromEmpty: Bool
 
-        var resizedFromEmpty: Bool { stage?.resizedFromEmpty ?? false }
+        fileprivate init(_ stage: Stage, resizedFromEmpty: Bool) {
+            self.stage = stage
+            self.resizedFromEmpty = resizedFromEmpty
+        }
+
+        var hostWindow: NSWindow? { stage?.window }
 
         func owns(_ window: NSWindow) -> Bool { stage?.window === window }
 
