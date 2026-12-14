@@ -16,7 +16,7 @@ struct PCodeBrowserContentBlockingTests {
 
     @MainActor
     private static func waitUntil(
-        timeoutSeconds: Double = 5,
+        timeoutSeconds: Double = 15,
         _ condition: @MainActor () -> Bool
     ) async -> Bool {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
@@ -231,11 +231,17 @@ struct PCodeBrowserContentBlockingTests {
         let (ruleStore, dir) = try Self.makeTempRuleStore()
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
         let settings = PCodeBrowserSettingsStore(defaults: scratch.defaults)
         let blocker = PCodeBrowserContentBlocker(
             store: ruleStore,
             identifier: "test.pending.v1",
-            cleanupPrefix: nil
+            cleanupPrefix: nil,
+            rulesJSONProvider: {
+                _ = gate.wait(timeout: .now() + 15)
+                return PCodeBrowserContentBlockingRules.json
+            }
         )
         let tab = PCodeBrowserTab(
             dataStore: .nonPersistent(),
@@ -248,8 +254,10 @@ struct PCodeBrowserContentBlockingTests {
         _ = tab.webView
         #expect(!tab.isContentBlockingActive)
 
-        let attached = await Self.waitUntil { tab.isContentBlockingActive }
-        #expect(attached)
+        gate.signal()
+        let compiled = await blocker.loadRuleList()
+        #expect(compiled != nil)
+        #expect(tab.isContentBlockingActive)
         #expect(blocker.compiledRuleList != nil)
     }
 
@@ -349,13 +357,19 @@ struct PCodeBrowserContentBlockingTests {
         let (ruleStore, dir) = try Self.makeTempRuleStore()
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
         let settings = PCodeBrowserSettingsStore(defaults: scratch.defaults)
         settings.setContentBlockingEnabled(false)
 
         let blocker = PCodeBrowserContentBlocker(
             store: ruleStore,
             identifier: "test.late-enable.v1",
-            cleanupPrefix: nil
+            cleanupPrefix: nil,
+            rulesJSONProvider: {
+                _ = gate.wait(timeout: .now() + 15)
+                return PCodeBrowserContentBlockingRules.json
+            }
         )
         let tab = PCodeBrowserTab(dataStore: .nonPersistent(), settings: settings, contentBlocker: blocker)
         defer { tab.teardown() }
@@ -368,8 +382,11 @@ struct PCodeBrowserContentBlockingTests {
 
         // Turning blocking on starts async compilation, attaches once ready, and reloads the tab.
         settings.setContentBlockingEnabled(true)
-        let ready = await Self.waitUntil { tab.isContentBlockingActive && tab.contentBlockingReloadCount == 1 }
-        #expect(ready)
+        #expect(!tab.isContentBlockingActive)
+        gate.signal()
+        _ = try #require(await blocker.loadRuleList())
+        #expect(tab.isContentBlockingActive)
+        #expect(tab.contentBlockingReloadCount == 1)
     }
 
     @Test @MainActor
@@ -550,14 +567,16 @@ struct PCodeBrowserContentBlockingTests {
         let (ruleStore, dir) = try Self.makeTempRuleStore()
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
         let settings = PCodeBrowserSettingsStore(defaults: scratch.defaults)
-        // Slow provider so compile hasn't finished yet when we toggle off.
+        // Gated provider so compile is guaranteed unfinished when we toggle off.
         let blocker = PCodeBrowserContentBlocker(
             store: ruleStore,
             identifier: "test.disable-early.v1",
             cleanupPrefix: nil,
             rulesJSONProvider: {
-                Thread.sleep(forTimeInterval: 0.5)
+                _ = gate.wait(timeout: .now() + 15)
                 return PCodeBrowserContentBlockingRules.json
             }
         )
@@ -571,5 +590,97 @@ struct PCodeBrowserContentBlockingTests {
         settings.setContentBlockingEnabled(false)
         #expect(tab.contentBlockingReloadCount == 0)
         #expect(!tab.isContentBlockingActive)
+
+        // Even after the in-flight compile completes, the disabled tab stays detached without reload.
+        gate.signal()
+        _ = await blocker.loadRuleList()
+        #expect(tab.contentBlockingReloadCount == 0)
+        #expect(!tab.isContentBlockingActive)
+    }
+
+    @Test @MainActor
+    func hydrateHoldsDeferredWebPageForRuleListUpToCap() async throws {
+        let scratch = PCodeScratchDefaults("content-blocking-hydrate-hold")
+        defer { scratch.remove() }
+        let (ruleStore, dir) = try Self.makeTempRuleStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let settings = PCodeBrowserSettingsStore(defaults: scratch.defaults)
+        let blocker = PCodeBrowserContentBlocker(
+            store: ruleStore,
+            identifier: "test.hydrate-hold.v1",
+            cleanupPrefix: nil,
+            rulesJSONProvider: {
+                _ = gate.wait(timeout: .now() + 15)
+                return PCodeBrowserContentBlockingRules.json
+            }
+        )
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent(), settings: settings, contentBlocker: blocker)
+        tab.contentBlockingHoldTimeout = 5.0
+        defer { tab.teardown() }
+
+        let restoredURL = try #require(URL(string: "https://example.com/restored"))
+        tab.openDeferred(restoredURL)
+        tab.hydrate()
+        // The restored page waits for the rule list rather than loading unblocked.
+        #expect(tab.deferredURL == restoredURL)
+        #expect(tab.extensionWait != nil)
+        #expect(!tab.isContentBlockingActive)
+
+        // Once compilation finishes, the rule list attaches and the deferred page loads.
+        gate.signal()
+        if let wait = tab.extensionWait { await wait.value }
+        #expect(tab.isContentBlockingActive)
+        #expect(tab.deferredURL == nil)
+        #expect(tab.extensionWait == nil)
+    }
+
+    @Test @MainActor
+    func popupRegistrationSurvivesTabUnregisteringBeforeCompile() async throws {
+        let scratch = PCodeScratchDefaults("content-blocking-popup-owner")
+        defer { scratch.remove() }
+        let (ruleStore, dir) = try Self.makeTempRuleStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let settings = PCodeBrowserSettingsStore(defaults: scratch.defaults)
+        settings.addContentBlockingAllowlist("allowlisted.example")
+        let blocker = PCodeBrowserContentBlocker(
+            store: ruleStore,
+            identifier: "test.popup-owner.v1",
+            cleanupPrefix: nil,
+            rulesJSONProvider: {
+                _ = gate.wait(timeout: .now() + 15)
+                return PCodeBrowserContentBlockingRules.json
+            }
+        )
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent(), settings: settings, contentBlocker: blocker)
+        defer { tab.teardown() }
+
+        // Put the tab on an allowlisted page (unregisters tab) while a popup targets a blocked site.
+        tab.webView.loadHTMLString("<p>allowlisted</p>", baseURL: URL(string: "https://allowlisted.example/")!)
+        #expect(await Self.waitUntil { tab.committedURL?.host == "allowlisted.example" })
+
+        let popup = PCodeBrowserPopupWindow(
+            configuration: WKWebViewConfiguration(),
+            windowFeatures: WKWindowFeatures(),
+            openerWindow: nil,
+            uiDelegate: tab,
+            makeGate: { _ in tab },
+            onOpenInBrowser: { _ in },
+            onClose: { _ in }
+        )
+        tab.popups.append(popup)
+        tab.syncPopupContentBlocking(popup, for: URL(string: "https://blocked.example/"), reloadIfChanged: false)
+        // Re-syncing the allowlisted tab unregisters `tab` only, leaving `popup` registered (L1).
+        tab.syncContentBlocking(for: URL(string: "https://allowlisted.example/"), reloadIfChanged: false)
+
+        gate.signal()
+        _ = try #require(await blocker.loadRuleList())
+        #expect(!tab.isContentBlockingActive)
+        #expect(tab.popupAttachedRuleLists[ObjectIdentifier(popup.webView)] != nil)
     }
 }

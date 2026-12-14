@@ -155,6 +155,9 @@ final class PCodeBrowserRegistry: ObservableObject {
     func start(workspace: PCodeWorkspace) {
         guard !started else { return }
         started = true
+        if workspace.globalBrowserStore.settings.contentBlocking.enabled {
+            PCodeBrowserContentBlocker.shared.prepareIfNeeded()
+        }
         sync(workspace: workspace)
         restore()
         archiveInactiveTabs()
@@ -510,6 +513,9 @@ final class PCodeBrowserRegistry: ObservableObject {
             if let url, let parsed = URL(string: url) { tab.openDeferred(parsed) }
         }
         dormant = closedPins.reversed()
+        if global.settings.contentBlocking.enabled {
+            PCodeBrowserContentBlocker.shared.prepareIfNeeded()
+        }
         if let placeholder, global.tabs.count > 1 { global.closeTab(placeholder.id) }
         global.activeTab.hydrate()
         refresh()

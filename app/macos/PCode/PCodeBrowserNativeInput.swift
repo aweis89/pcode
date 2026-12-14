@@ -36,6 +36,7 @@ enum PCodeBrowserNativeInput {
             return "the tab's view isn't in a window (a background tab)"
         }
         if window.windowNumber <= 0 { return "the tab's window isn't on screen" }
+        if window.attachedSheet != nil { return "a sheet is open on the window" }
         if view.isHiddenOrHasHiddenAncestor { return "the tab's view is hidden" }
         if view.bounds.width < 1 || view.bounds.height < 1 { return "the tab's view has no size" }
         return nil

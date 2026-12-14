@@ -892,7 +892,12 @@ PANE_BROWSER_INSTRUCTIONS = (
     "You have access to Pcode.app's embedded side-pane browser (`WKWebView`), visible "
     "next to the conversation. Use `browser_navigate` to load a URL, `browser_snapshot` "
     "to inspect interactive elements with stable `@eN` refs (`@f2:e5` for elements in "
-    "cross-origin frames), `browser_click` and "
+    "cross-origin frames; supported by `browser_snapshot`/`browser_find` and element "
+    "actions `browser_click`, `browser_type`, `browser_press`, `browser_select`, "
+    "`browser_check`, `browser_hover`, `browser_drag`, `browser_scroll_to`, and "
+    "`browser_fill_form` within one frame, while `browser_wait_for`, `browser_upload`, "
+    "`browser_workflow`, and `browser_request_human(ref=...)` only accept main-frame "
+    "`@eN` refs), `browser_click` and "
     "`browser_type` to act by ref, `browser_scroll` to move through the page, "
     "`browser_screenshot` to see the rendered page, and `browser_console_logs` to "
     "inspect console output, JS errors, and failed network requests. Use `browser_find` "
@@ -1389,8 +1394,9 @@ def pane_browser_capability(pcode: Any):
         """Return a compact interactive DOM snapshot (`@e1`, `@e2`, ...) and page text.
 
         Sensitive fields (passwords, OTPs, payment fields, human-filled inputs) are
-        always returned as `[REDACTED]`. Narrow by scope, subtree ref or text query.
-        Use changes_only to compare with the last matching snapshot, and offset to page.
+        always returned as `[REDACTED]`. Narrow by scope, subtree ref (`@eN` or
+        cross-origin `@fN:eM`), or text query. Use changes_only to compare with the
+        last matching snapshot, and offset to page.
         """
         result = await _call("snapshot", _snapshot_params(scope, ref, query, changes_only, offset))
         if not result.get("ok"):
@@ -1476,15 +1482,15 @@ def pane_browser_capability(pcode: Any):
         return await _action("hover", ref=ref)
 
     async def browser_drag(ref: str, target: str) -> str:
-        """Drag an element from its ref to a target ref."""
+        """Drag an element from its ref to a target ref (same frame for `@fN:eM` refs)."""
         return await _action("drag", ref=ref, target=target)
 
     async def browser_scroll_to(ref: str) -> str:
-        """Scroll a referenced element into view."""
+        """Scroll a referenced element (`@eN` or `@fN:eM`) into view."""
         return await _action("scroll_to", ref=ref)
 
     async def browser_fill_form(fields: list[_FormField]) -> str:
-        """Fill 1–30 nonsensitive fields by ref. Use booleans for checks, strings otherwise."""
+        """Fill 1–30 nonsensitive fields by ref (same frame for `@fN:eM`). Booleans for checks."""
         return await _action("fill_form", fields=fields)
 
     async def browser_click_at(x: float, y: float) -> str:
@@ -1507,8 +1513,10 @@ def pane_browser_capability(pcode: Any):
     ) -> str:
         """Wait for all supplied conditions (at least one, up to 20000 ms).
 
-        Wait for text to appear, gone text to disappear, a ref's state (default visible),
-        a URL substring, dialog presence/absence, or a new completed download (true).
+        Wait for text to appear, gone text to disappear, a main-frame `@eN` ref's state
+        (default visible), a URL substring, dialog presence/absence, or a new completed
+        download (true). Checks the main frame only; cross-origin `@fN:eM` refs are not
+        supported (poll with `browser_snapshot` instead).
         """
         return await _action(
             "wait_for",
@@ -1527,7 +1535,10 @@ def pane_browser_capability(pcode: Any):
         return await _action("downloads")
 
     async def browser_upload(ref: str, paths: list[str]) -> str:
-        """Open a file input's picker. Paths are suggestions only; the user chooses files."""
+        """Open a main-frame `@eN` file input's picker (cross-origin `@fN:eM` refs unsupported).
+
+        Paths are suggestions only; the user chooses files.
+        """
         return await _action("upload", ref=ref, paths=paths)
 
     async def browser_network(
@@ -1582,7 +1593,7 @@ def pane_browser_capability(pcode: Any):
         Args:
             reason: Short explanation shown in the browser pane banner.
             kind: Manual help, login, or explicit approval.
-            ref: Optional control needing attention.
+            ref: Optional main-frame `@eN` control needing attention.
             resume_on_navigation: Offer user opt-in on manual handoffs only.
             next_step: What you plan to do after resuming.
         """

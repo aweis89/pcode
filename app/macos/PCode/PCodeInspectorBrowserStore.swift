@@ -654,6 +654,15 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         tab.isInAgentScope = { [weak self] in
             self?.hasActiveAgentScope(for: tabID) ?? false
         }
+        tab.isFrameOriginApproved = { [weak self] url in
+            guard let self else { return false }
+            let key = Self.trustKey(for: url)
+            if self.approvedPageHost(for: tabID) == key { return true }
+            if let scope = self.agentScopes[tabID], scope.depth > 0, scope.allowedOnce.contains(key) {
+                return true
+            }
+            return false
+        }
         // Same profile as the opener, so the new tab keeps its signed-in session (and the
         // data store WebKit's configuration already carries). Only an opener the user is
         // looking at may switch tabs; a background page's opens land behind it.

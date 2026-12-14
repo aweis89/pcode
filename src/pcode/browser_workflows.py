@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ MAX_WORKFLOWS = 20
 MAX_STEPS = 20
 MAX_NAME = 64
 _RECORDABLE = frozenset({"click", "type", "check", "select", "hover", "scroll_to"})
+_FRAME_REF_RE = re.compile(r"^@?f[1-9]\d*:e[1-9]\d*$")
 _FORMAT_VERSION = 1
 _KEY_BYTES = 32
 
@@ -194,9 +196,18 @@ class PaneWorkflows:
         try:
             if action not in _RECORDABLE or len(self.steps) >= MAX_STEPS or args.get("wait_for"):
                 return {"ok": False, "error": "Stop recording before this action (max 20 steps)."}
+            raw_ref = str(args.get("ref", "")).strip()
+            if _FRAME_REF_RE.match(raw_ref):
+                return {
+                    "ok": False,
+                    "error": (
+                        "Workflow recording only supports main-frame refs (@eN), "
+                        "not cross-origin frame refs (@fN:eM)."
+                    ),
+                }
             page = await self.rpc("snapshot", {"workflow": True})
             targets = _targets(page, self.key)
-            ref = "@" + str(args.get("ref", "")).lstrip("@")
+            ref = "@" + raw_ref.lstrip("@")
             target = targets.get(ref)
             if not target or list(targets.values()).count(target) != 1:
                 return {"ok": False, "error": "Recording requires a unique, nonsensitive target."}
@@ -222,7 +233,8 @@ class PaneWorkflows:
 
         Start on the desired page, stop to save (kept across sessions, never typed
         values). Replay on that same page with fresh nonsensitive values for each
-        type/select in order. Requires human approval.
+        type/select in order. Requires human approval. Supports main-frame `@eN` refs
+        only (not cross-origin `@fN:eM` frame refs).
         Never record credentials, approval prompts, or irreversible operations.
         """
         if self.busy:

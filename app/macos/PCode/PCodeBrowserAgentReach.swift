@@ -354,14 +354,19 @@ enum PCodeBrowserAgentReach {
       };
 
       // Ends native ownership. With `expected`, records the value as the agent's only when it
-      // is an exact echo (a page that rewrote it may have put anything there).
+      // is an exact echo; any mismatch (reformatted text, stray paste, etc.) marks the field
+      // private so the agent cannot read unexpected content back out.
       api.nativeFinish = function(expected) {
         var done = disarm();
         if (!done) return { ok: true, armed: false };
         var result = { ok: true, armed: true, seen: Object.keys(done.seen), connected: done.el.isConnected };
         if (typeof expected === 'string') {
           result.matches = kit.editableValue(done.el) === expected;
-          if (result.matches) kit.agentValues.set(done.el, expected);
+          if (result.matches) {
+            kit.agentValues.set(done.el, expected);
+          } else {
+            kit.taintEditable(done.el);
+          }
         }
         return result;
       };
@@ -443,6 +448,242 @@ final class EvalBatch {
     }
 }
 
+/// Process-wide focus guard shared across all browser tabs in a window (H2, M4, L3).
+///
+/// Reference-counted per window so concurrent agent actions on two tabs in split view never
+/// overwrite the user's saved responder with the other tab's `PCodeBrowserWebView`. While active:
+/// - Any key event delivered while a guarded web view holds first responder restores first
+///   responder to the user's saved responder and lets AppKit dispatch the event normally (or
+///   swallows it if restoration fails), so Cmd-key equivalents and typing go to the user's view.
+/// - Edit-menu actions and `performKeyEquivalent` targeting a guarded `PCodeBrowserWebView`
+///   forward to the user's saved responder (or are swallowed).
+@MainActor
+final class PCodeBrowserFocusGuard {
+    static let shared = PCodeBrowserFocusGuard()
+
+    private final class WeakWebView {
+        weak var view: WKWebView?
+        init(_ view: WKWebView) { self.view = view }
+    }
+
+    private final class WindowState {
+        weak var window: NSWindow?
+        weak var savedResponder: NSResponder?
+        var refCount = 0
+        var guardedViews: [ObjectIdentifier: Int] = [:]
+        var weakViews: [ObjectIdentifier: WeakWebView] = [:]
+        var userClicked = false
+        var monitor: Any?
+
+        init(window: NSWindow, savedResponder: NSResponder) {
+            self.window = window
+            self.savedResponder = savedResponder
+        }
+    }
+
+    final class Session {
+        fileprivate let windowID: ObjectIdentifier
+        fileprivate let viewID: ObjectIdentifier
+        fileprivate weak var view: WKWebView?
+        fileprivate var ended = false
+
+        fileprivate init(windowID: ObjectIdentifier, viewID: ObjectIdentifier, view: WKWebView) {
+            self.windowID = windowID
+            self.viewID = viewID
+            self.view = view
+        }
+    }
+
+    private var windows: [ObjectIdentifier: WindowState] = [:]
+
+    /// True if `responder` is a browser web view or lives inside one.
+    static func isInsideBrowserWebView(_ responder: NSResponder?) -> Bool {
+        guard var view = responder as? NSView else { return false }
+        while true {
+            if view is PCodeBrowserWebView || view is WKWebView { return true }
+            guard let parent = view.superview else { return false }
+            view = parent
+        }
+    }
+
+    private static func isResponder(_ responder: NSResponder?, inside view: NSView) -> Bool {
+        guard let responderView = responder as? NSView else { return false }
+        return responderView === view || responderView.isDescendant(of: view)
+    }
+
+    private static func isResponderInGuardedView(_ responder: NSResponder?, state: WindowState) -> Bool {
+        for (id, count) in state.guardedViews where count > 0 {
+            if let view = state.weakViews[id]?.view, isResponder(responder, inside: view) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Begins guarding `view` in its window. Returns nil when there is no non-browser user
+    /// responder to protect (the user was already interacting with a web view or no window).
+    func begin(for view: WKWebView) -> Session? {
+        guard let window = view.window else { return nil }
+        let windowID = ObjectIdentifier(window)
+        let viewID = ObjectIdentifier(view)
+        if let state = windows[windowID] {
+            state.refCount += 1
+            state.guardedViews[viewID, default: 0] += 1
+            state.weakViews[viewID] = WeakWebView(view)
+            return Session(windowID: windowID, viewID: viewID, view: view)
+        }
+
+        guard let keyTarget = window.firstResponder else { return nil }
+        var saved: NSResponder = keyTarget
+        // A text field's editor stands in for the field; give focus back to the field.
+        if let editor = keyTarget as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSResponder {
+            saved = field
+        }
+        // Never save a browser web view (or any descendant of one) as the user's responder.
+        guard !Self.isInsideBrowserWebView(saved) else { return nil }
+
+        let state = WindowState(window: window, savedResponder: saved)
+        state.refCount = 1
+        state.guardedViews[viewID] = 1
+        state.weakViews[viewID] = WeakWebView(view)
+        state.monitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak state] event in
+            guard let state, let window = state.window, event.window === window, !state.userClicked else {
+                return event
+            }
+            switch event.type {
+            case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+                state.userClicked = true
+                return event
+            default:
+                guard Self.isResponderInGuardedView(window.firstResponder, state: state) else {
+                    return event
+                }
+                // L3/H2: restore first responder to the user's saved responder and let AppKit
+                // dispatch the event (including Cmd-key equivalents and IME) natively.
+                if let saved = state.savedResponder, !Self.isInsideBrowserWebView(saved) {
+                    window.makeFirstResponder(saved)
+                }
+                if !Self.isResponderInGuardedView(window.firstResponder, state: state) {
+                    return event
+                }
+                // Restoration failed: swallow so the keystroke never lands in the web view.
+                return nil
+            }
+        }
+        windows[windowID] = state
+        return Session(windowID: windowID, viewID: viewID, view: view)
+    }
+
+    func end(_ session: Session?) {
+        guard let session, !session.ended else { return }
+        session.ended = true
+        guard let state = windows[session.windowID] else { return }
+        if let count = state.guardedViews[session.viewID] {
+            if count <= 1 {
+                state.guardedViews.removeValue(forKey: session.viewID)
+                state.weakViews.removeValue(forKey: session.viewID)
+            } else {
+                state.guardedViews[session.viewID] = count - 1
+            }
+        }
+        state.refCount = max(0, state.refCount - 1)
+        if !state.userClicked, let window = state.window,
+           let saved = state.savedResponder, !Self.isInsideBrowserWebView(saved),
+           let view = session.view,
+           Self.isResponder(window.firstResponder, inside: view)
+        {
+            window.makeFirstResponder(saved)
+        }
+        if state.refCount == 0 {
+            if let monitor = state.monitor {
+                NSEvent.removeMonitor(monitor)
+                state.monitor = nil
+            }
+            if !state.userClicked, let window = state.window,
+               let saved = state.savedResponder, !Self.isInsideBrowserWebView(saved),
+               Self.isInsideBrowserWebView(window.firstResponder)
+            {
+                window.makeFirstResponder(saved)
+            }
+            windows.removeValue(forKey: session.windowID)
+        }
+    }
+
+    /// True while `view` is actively guarded against receiving user keyboard/menu input.
+    func isGuarding(_ view: WKWebView) -> Bool {
+        guard let window = view.window,
+              let state = windows[ObjectIdentifier(window)],
+              !state.userClicked,
+              (state.guardedViews[ObjectIdentifier(view)] ?? 0) > 0,
+              let saved = state.savedResponder,
+              !Self.isInsideBrowserWebView(saved)
+        else { return false }
+        return true
+    }
+
+    /// The user's saved non-browser responder for `view`'s window, when `view` is guarded.
+    func savedResponder(for view: WKWebView) -> NSResponder? {
+        guard isGuarding(view), let window = view.window,
+              let saved = windows[ObjectIdentifier(window)]?.savedResponder,
+              !Self.isInsideBrowserWebView(saved)
+        else { return nil }
+        return saved
+    }
+
+    /// Restores first responder to the saved responder when `view` is guarded. Returns true if
+    /// first responder is now outside all guarded views.
+    @discardableResult
+    func restoreFirstResponder(from view: WKWebView) -> Bool {
+        guard let window = view.window,
+              let state = windows[ObjectIdentifier(window)],
+              !state.userClicked
+        else { return true }
+        if let saved = state.savedResponder, !Self.isInsideBrowserWebView(saved) {
+            window.makeFirstResponder(saved)
+        }
+        return !Self.isResponderInGuardedView(window.firstResponder, state: state)
+    }
+
+    /// Resolves a safe non-browser target for an Edit-menu action while `view` is guarded.
+    /// When `restoreFocus` is true (action dispatch), restores first responder first so field
+    /// editors (e.g. for an `NSTextField`) are active; menu validation passes `false` to stay read-only.
+    func actionTarget(for action: Selector, sender: Any?, from view: WKWebView, restoreFocus: Bool = true) -> AnyObject? {
+        guard isGuarding(view), let window = view.window else { return nil }
+        if restoreFocus {
+            _ = restoreFirstResponder(from: view)
+        }
+        var candidates: [NSResponder] = []
+        if let current = window.firstResponder, !Self.isInsideBrowserWebView(current) {
+            candidates.append(current)
+        }
+        if let saved = savedResponder(for: view) {
+            if let field = saved as? NSTextField, let editor = field.currentEditor(),
+               !Self.isInsideBrowserWebView(editor),
+               !candidates.contains(where: { $0 === editor })
+            {
+                candidates.append(editor)
+            }
+            if !candidates.contains(where: { $0 === saved }) {
+                candidates.append(saved)
+            }
+        }
+        for responder in candidates {
+            if responder.responds(to: action) {
+                return responder
+            }
+            if let supplemental = responder.supplementalTarget(forAction: action, sender: sender) as AnyObject?,
+               !(supplemental is WKWebView),
+               !Self.isInsideBrowserWebView(supplemental as? NSResponder)
+            {
+                return supplemental
+            }
+        }
+        return nil
+    }
+}
+
 extension PCodeBrowserTab {
     /// Where an agent ref lives: the main frame, or a registered frame's current document.
     struct AgentTarget {
@@ -453,6 +694,20 @@ extension PCodeBrowserTab {
         var frameInfo: WKFrameInfo? { frame?.frameInfo }
     }
 
+    /// Whether the agent may read or act inside a cross-origin `RegisteredFrame` under the
+    /// trusted-sites blocklist and approval rules (M3).
+    func isFrameAllowed(_ frame: RegisteredFrame) -> Bool {
+        guard let url = URL(string: frame.origin) else { return false }
+        if settings.trust.decision(for: url, isMainFrame: true) == .allowed {
+            return true
+        }
+        return isFrameOriginApproved?(url) ?? false
+    }
+
+    private static func blockedFrameResult(_ frame: RegisteredFrame) -> [String: Any] {
+        ["ok": false, "error": "Frame \(frame.origin) is blocked for agent access."]
+    }
+
     func resolveAgentTarget(_ raw: String) -> AgentTarget? {
         guard let ref = PCodeBrowserAgentReach.Ref(raw) else { return nil }
         guard let id = ref.frameID else { return AgentTarget(frame: nil, token: nil, local: ref.local) }
@@ -461,8 +716,20 @@ extension PCodeBrowserTab {
     }
 
     /// Runs `body` (with `api` bound to the bridge) where `target` lives, refusing when its
-    /// frame now shows another document.
+    /// frame now shows another document or its origin is blocked for the agent.
     func evalAgent(
+        _ target: AgentTarget,
+        _ body: String,
+        arguments: [String: Any] = [:],
+        timeoutSeconds: Double? = nil
+    ) async -> [String: Any] {
+        if let frame = target.frame, !isFrameAllowed(frame) {
+            return Self.blockedFrameResult(frame)
+        }
+        return await evalAgentUnchecked(target, body, arguments: arguments, timeoutSeconds: timeoutSeconds)
+    }
+
+    private func evalAgentUnchecked(
         _ target: AgentTarget,
         _ body: String,
         arguments: [String: Any] = [:],
@@ -480,6 +747,20 @@ extension PCodeBrowserTab {
         """
         guard let timeoutSeconds else { return await evalBridge(script, arguments: args, in: target.frameInfo) }
         return await evalBridge(script, arguments: args, in: target.frameInfo, timeoutSeconds: timeoutSeconds)
+    }
+
+    /// Queries only `api.framePath()` (structural path + token, zero page content) so a blocked
+    /// frame can still be placed as a `[frame fN origin: blocked for agent]` placeholder if visible.
+    private func evalFramePaths(_ targets: [AgentTarget], timeoutSeconds: Double) async -> [[String: Any]] {
+        let box = EvalBatch(targets: targets, params: [:])
+        let tasks = targets.indices.map { index in
+            Task { @MainActor [box] in
+                box.results[index] = await self.evalAgentUnchecked(
+                    box.targets[index], "api.framePath()", timeoutSeconds: timeoutSeconds)
+            }
+        }
+        for task in tasks { await task.value }
+        return box.results
     }
 
     /// Every registered frame as a target, keyed by its token.
@@ -518,53 +799,13 @@ extension PCodeBrowserTab {
     /// the web view first responder whenever page script focuses an element, which would
     /// pull the user's typing out of their terminal mid-sentence.
     ///
-    /// While the action runs, the user's own key events in this window go to the responder
-    /// they were typing in, never to the page (a password typed into the terminal must not land
-    /// in a field the agent is driving). A click of the user's in the window ends both the
-    /// redirect and the restore: they chose where focus goes.
+    /// Uses the process-wide `PCodeBrowserFocusGuard` so concurrent actions on two tabs in the
+    /// same window never save another browser web view as the user's responder, and so user
+    /// keystrokes, Cmd-key equivalents, and Edit-menu actions route back to the user's responder.
     func keepingUserFocus(_ body: () async -> [String: Any]) async -> [String: Any] {
-        let view = webView
-        guard let window = view.window, let keyTarget = window.firstResponder else { return await body() }
-        var saved: NSResponder = keyTarget
-        // A text field's editor stands in for the field; give focus back to the field.
-        if let editor = keyTarget as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSResponder {
-            saved = field
-        }
-        if let savedView = saved as? NSView, savedView === view || savedView.isDescendant(of: view) {
-            return await body() // The user was in the page already.
-        }
-        final class State { var userClicked = false }
-        let state = State()
-        let monitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
-        ) { [weak window, weak view] event in
-            guard let window, event.window === window, !state.userClicked else { return event }
-            switch event.type {
-            case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-                state.userClicked = true
-                return event
-            default:
-                guard let view, let current = window.firstResponder as? NSView,
-                      current === view || current.isDescendant(of: view) else { return event }
-                if event.type == .keyDown, event.modifierFlags.contains(.command),
-                   NSApp.mainMenu?.performKeyEquivalent(with: event) == true {
-                    return nil
-                }
-                switch event.type {
-                case .keyDown: keyTarget.keyDown(with: event)
-                case .keyUp: keyTarget.keyUp(with: event)
-                default: keyTarget.flagsChanged(with: event)
-                }
-                return nil
-            }
-        }
-        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
-        let result = await body()
-        if !state.userClicked, let current = window.firstResponder as? NSView, current !== saved,
-           current === view || current.isDescendant(of: view) {
-            window.makeFirstResponder(saved)
-        }
-        return result
+        let session = PCodeBrowserFocusGuard.shared.begin(for: webView)
+        defer { PCodeBrowserFocusGuard.shared.end(session) }
+        return await body()
     }
 
     /// `interact` actions, routed to the frame their refs live in.
@@ -592,6 +833,9 @@ extension PCodeBrowserTab {
                 fields[index]["ref"] = local
             }
             params["fields"] = fields
+        }
+        if let frame = target?.frame, !isFrameAllowed(frame) {
+            return Self.blockedFrameResult(frame)
         }
         return await evalAgent(
             target ?? AgentTarget(frame: nil, token: nil, local: ""),
@@ -629,6 +873,9 @@ extension PCodeBrowserTab {
         guard let target = resolveAgentTarget(ref) else {
             return ["ok": false, "error": PCodeBrowserAgentReach.staleFrameRef]
         }
+        if let frame = target.frame, !isFrameAllowed(frame) {
+            return Self.blockedFrameResult(frame)
+        }
         let prepared = await evalAgent(target, "api.nativeTarget(ref, 'click')", arguments: ["ref": target.local])
         guard prepared["ok"] as? Bool == true else { return prepared }
         var reason = prepared["reason"] as? String ?? "the page couldn't place the element"
@@ -655,6 +902,9 @@ extension PCodeBrowserTab {
     private func type(ref: String, text: String, submit: Bool) async -> [String: Any] {
         guard let target = resolveAgentTarget(ref) else {
             return ["ok": false, "error": PCodeBrowserAgentReach.staleFrameRef]
+        }
+        if let frame = target.frame, !isFrameAllowed(frame) {
+            return Self.blockedFrameResult(frame)
         }
         let done = "Typed into \(ref)" + (submit ? " and submitted" : "")
         let prepared = await evalAgent(
@@ -697,6 +947,7 @@ extension PCodeBrowserTab {
         }
         guard stillAllowed(version) else { return .failed("The tab is no longer available for agent control.") }
         // Best effort: WebKit drops mouse moves while its window isn't key, but takes presses.
+        recordNativeAgentInput()
         PCodeBrowserNativeInput.moveMouse(view, to: viewPoint)
         PCodeBrowserNativeInput.click(view, at: viewPoint)
         let pressed = await evalAgent(
@@ -732,6 +983,7 @@ extension PCodeBrowserTab {
         if let window = view.window, window.firstResponder !== view {
             window.makeFirstResponder(view)
         }
+        recordNativeAgentInput()
         if text.isEmpty {
             PCodeBrowserNativeInput.pressDelete(view)
         } else {
@@ -753,6 +1005,7 @@ extension PCodeBrowserTab {
         let multiline = prepared["multiline"] as? Bool == true
         // Return while still armed, so its trusted key events count as the agent's.
         if submit, !multiline, stillAllowed(version) {
+            recordNativeAgentInput()
             PCodeBrowserNativeInput.pressReturn(view)
         }
         let finished = await evalAgent(target, "api.nativeFinish(text)", arguments: ["text": text], timeoutSeconds: 2)
@@ -813,12 +1066,13 @@ extension PCodeBrowserTab {
     /// The main frame's snapshot with every visible cross-origin frame's merged in under its
     /// frame id. A frame-qualified `ref` snapshots just that frame's subtree.
     func snapshotAcrossFrames(_ params: [String: Any]) async -> [String: Any] {
-        if let raw = params["ref"] as? String, let target = resolveAgentTarget(raw), target.frame != nil {
+        if let raw = params["ref"] as? String, let target = resolveAgentTarget(raw), let frame = target.frame {
+            guard isFrameAllowed(frame) else { return Self.blockedFrameResult(frame) }
             var local = params
             local["ref"] = target.local
             local.removeValue(forKey: "workflow")
             let shot = await evalAgent(target, "api.frameSnapshot(params)", arguments: ["params": local])
-            guard shot["ok"] as? Bool == true, let frame = target.frame else { return shot }
+            guard shot["ok"] as? Bool == true else { return shot }
             let rows = PCodeBrowserAgentReach.qualifyRows(shot["elements"] as? String ?? "", frameID: frame.order)
             let pieces = [(["[frame f\(frame.order) \(frame.origin)]"] + rows).joined(separator: "\n"),
                           shot["text"] as? String ?? ""]
@@ -841,32 +1095,56 @@ extension PCodeBrowserTab {
         var frameParams = params
         frameParams.removeValue(forKey: "workflow")
         let targets = registeredTargets
-        let shots = await evalEach(targets, "api.frameSnapshot(params)", params: frameParams, timeoutSeconds: 2)
+        let allowedTargets = targets.filter { $0.frame.map(isFrameAllowed) ?? false }
+        let blockedTargets = targets.filter { !($0.frame.map(isFrameAllowed) ?? false) }
+        async let allowedShots = evalEach(allowedTargets, "api.frameSnapshot(params)", params: frameParams, timeoutSeconds: 2)
+        async let blockedPaths = evalFramePaths(blockedTargets, timeoutSeconds: 2)
+        let (shots, paths) = await (allowedShots, blockedPaths)
         // Include a frame only where a section that is itself included shows it.
         var visible = Set(listed.map { $0.map(\.intValue) })
-        let candidates = zip(targets, shots).compactMap { target, shot -> (frame: RegisteredFrame, path: [Int], shot: [String: Any])? in
+        struct FrameCandidate {
+            let frame: RegisteredFrame
+            let path: [Int]
+            let shot: [String: Any]?
+            let blocked: Bool
+        }
+        var candidates: [FrameCandidate] = zip(allowedTargets, shots).compactMap { target, shot in
             guard let frame = target.frame, shot["ok"] as? Bool == true, shot["token"] as? String == target.token,
                   shot["section"] as? Bool == true,
                   let path = (shot["path"] as? [NSNumber])?.map(\.intValue), !path.isEmpty
             else { return nil }
-            return (frame, path, shot)
-        }.sorted { $0.path.count != $1.path.count ? $0.path.count < $1.path.count : $0.frame.order < $1.frame.order }
+            return FrameCandidate(frame: frame, path: path, shot: shot, blocked: false)
+        }
+        candidates.append(contentsOf: zip(blockedTargets, paths).compactMap { target, info in
+            guard let frame = target.frame, info["ok"] as? Bool == true, info["token"] as? String == target.token,
+                  info["section"] as? Bool == true,
+                  let path = (info["path"] as? [NSNumber])?.map(\.intValue), !path.isEmpty
+            else { return nil }
+            return FrameCandidate(frame: frame, path: path, shot: nil, blocked: true)
+        })
+        candidates.sort { $0.path.count != $1.path.count ? $0.path.count < $1.path.count : $0.frame.order < $1.frame.order }
         var elements: [String] = []
         var text: [String] = []
         var merged = 0
         for candidate in candidates where merged < PCodeBrowserAgentReach.maxSnapshotFrames {
             guard visible.contains(candidate.path) else { continue }
-            for nested in (candidate.shot["frames"] as? [[NSNumber]]) ?? [] {
+            if candidate.blocked {
+                merged += 1
+                elements.append("[frame f\(candidate.frame.order) \(candidate.frame.origin): blocked for agent]")
+                continue
+            }
+            guard let shot = candidate.shot else { continue }
+            for nested in (shot["frames"] as? [[NSNumber]]) ?? [] {
                 visible.insert(candidate.path + nested.map(\.intValue))
             }
             let header = "[frame f\(candidate.frame.order) \(candidate.frame.origin)]"
-            var rows = PCodeBrowserAgentReach.qualifyRows(candidate.shot["elements"] as? String ?? "",
+            var rows = PCodeBrowserAgentReach.qualifyRows(shot["elements"] as? String ?? "",
                                                           frameID: candidate.frame.order)
             if rows.count > PCodeBrowserAgentReach.maxFrameRows {
                 rows = Array(rows.prefix(PCodeBrowserAgentReach.maxFrameRows))
                 rows.append("[truncated: snapshot this frame with ref=@f\(candidate.frame.order):eN or a query]")
             }
-            var frameText = candidate.shot["text"] as? String ?? ""
+            var frameText = shot["text"] as? String ?? ""
             if frameText.count > PCodeBrowserAgentReach.maxFrameText {
                 frameText = String(frameText.prefix(PCodeBrowserAgentReach.maxFrameText)) + "\n[truncated]"
             }

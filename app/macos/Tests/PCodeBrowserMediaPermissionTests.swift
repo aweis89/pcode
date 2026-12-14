@@ -273,4 +273,64 @@ struct PCodeBrowserMediaPermissionTests {
         // The prompt finishing later doesn't answer again.
         #expect(decisions.values == [.deny, .deny])
     }
+
+    @Test @MainActor
+    func agentOpenedPopupIgnoresRememberedGrantsAndDeniesWhileAgentActs() async throws {
+        let tab = makeTab()
+        defer { tab.teardown() }
+        tab.settings.mediaPermissions.grant([.camera, .microphone], origin: Self.meet, profileID: tab.historyProfileID)
+
+        let agentPopup = PCodeBrowserPopupWindow(
+            configuration: WKWebViewConfiguration(),
+            windowFeatures: WKWindowFeatures(),
+            openerWindow: nil,
+            uiDelegate: tab,
+            openedByAgent: true,
+            makeGate: { _ in tab },
+            onOpenInBrowser: { _ in },
+            onClose: { _ in }
+        )
+        let userPopup = PCodeBrowserPopupWindow(
+            configuration: WKWebViewConfiguration(),
+            windowFeatures: WKWindowFeatures(),
+            openerWindow: nil,
+            uiDelegate: tab,
+            openedByAgent: false,
+            makeGate: { _ in tab },
+            onOpenInBrowser: { _ in },
+            onClose: { _ in }
+        )
+        tab.popups.append(contentsOf: [agentPopup, userPopup])
+
+        var prompts = 0
+        tab.mediaPermissionPrompt = { _, _, _ in
+            prompts += 1
+            return .allow
+        }
+        let decisions = Decisions()
+
+        // 1. While the agent is acting, an agent-opened popup is denied immediately despite Always Allow.
+        tab.isInAgentScope = { true }
+        tab.handleMediaCaptureRequest(
+            origin: Self.meet, request: Self.both, isMainFrame: true,
+            in: agentPopup.webView, decisionHandler: decisions.handler())
+        #expect(decisions.values == [.deny])
+        #expect(prompts == 0)
+
+        // 2. Once the agent stops acting, an agent-opened popup still must prompt (ignores grants).
+        tab.isInAgentScope = { false }
+        tab.handleMediaCaptureRequest(
+            origin: Self.meet, request: Self.both, isMainFrame: true,
+            in: agentPopup.webView, decisionHandler: decisions.handler())
+        try await waitUntil { decisions.values.count == 2 }
+        #expect(decisions.values == [.deny, .grant])
+        #expect(prompts == 1)
+
+        // 3. A user-opened popup still honors the remembered grant without prompting.
+        tab.handleMediaCaptureRequest(
+            origin: Self.meet, request: Self.mic, isMainFrame: true,
+            in: userPopup.webView, decisionHandler: decisions.handler())
+        #expect(decisions.values == [.deny, .grant, .grant])
+        #expect(prompts == 1)
+    }
 }

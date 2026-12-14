@@ -570,6 +570,7 @@ final class PCodeBrowserDownloadList: ObservableObject {
         var destination: URL?
         var byteCount: Int64?
         var date: Date
+        var errorMessage: String?
 
         init(
             id: String,
@@ -578,7 +579,8 @@ final class PCodeBrowserDownloadList: ObservableObject {
             fraction: Double? = nil,
             destination: URL? = nil,
             byteCount: Int64? = nil,
-            date: Date = Date()
+            date: Date = Date(),
+            errorMessage: String? = nil
         ) {
             self.id = id
             self.name = name
@@ -587,6 +589,7 @@ final class PCodeBrowserDownloadList: ObservableObject {
             self.destination = destination
             self.byteCount = byteCount
             self.date = date
+            self.errorMessage = errorMessage
         }
     }
 
@@ -618,6 +621,7 @@ final class PCodeBrowserDownloadList: ObservableObject {
         let byteCount: Int64?
         let date: Date
         let state: State
+        let errorMessage: String?
 
         init?(item: Item) {
             // Skip unanswered save-panel prompts so quitting mid-sheet doesn't leave a ghost row.
@@ -630,6 +634,7 @@ final class PCodeBrowserDownloadList: ObservableObject {
             self.byteCount = item.byteCount
             self.date = item.date
             self.state = item.state
+            self.errorMessage = item.state == .failed ? item.errorMessage : nil
         }
     }
 
@@ -684,13 +689,24 @@ final class PCodeBrowserDownloadList: ObservableObject {
         save()
     }
 
-    func finished(id: String, state: State, destination: URL? = nil, byteCount: Int64? = nil) {
+    func finished(
+        id: String,
+        state: State,
+        destination: URL? = nil,
+        byteCount: Int64? = nil,
+        suggestedName: String? = nil,
+        errorMessage: String? = nil
+    ) {
         let trackedProgress = progress.removeValue(forKey: id)
         cancel[id] = nil
         let wasWaiting = items.first { $0.id == id }?.state == .waiting
         update(id) {
             $0.state = state
             $0.date = now()
+            $0.errorMessage = state == .failed ? errorMessage : nil
+            if $0.name == "Download", let suggestedName, !suggestedName.isEmpty {
+                $0.name = suggestedName
+            }
             if state == .completed {
                 $0.fraction = 1
                 if let destination {
@@ -818,7 +834,8 @@ final class PCodeBrowserDownloadList: ObservableObject {
                     fraction: saved.state == .completed ? 1 : nil,
                     destination: destination,
                     byteCount: saved.byteCount,
-                    date: saved.date
+                    date: saved.date,
+                    errorMessage: saved.state == .failed ? saved.errorMessage : nil
                 ))
             }
         }
@@ -939,8 +956,9 @@ private struct PCodeBrowserDownloadsPopover: View {
                 default:
                     Text(subtitle(item, missing: isMissing))
                         .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .foregroundStyle(item.state == .failed ? Color.red : Color.secondary)
+                        .lineLimit(item.state == .failed ? 2 : 1)
+                        .help(item.errorMessage ?? "")
                 }
             }
             Spacer(minLength: 0)
@@ -990,7 +1008,11 @@ private struct PCodeBrowserDownloadsPopover: View {
         case .cancelled:
             parts.append("Cancelled")
         case .failed:
-            parts.append("Failed")
+            if let message = item.errorMessage, !message.isEmpty {
+                parts.append(message)
+            } else {
+                parts.append("Failed")
+            }
         case .interrupted:
             parts.append("Interrupted")
         }

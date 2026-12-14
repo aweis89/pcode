@@ -130,12 +130,19 @@ extension PCodeBrowserTab {
             attachedContentRuleList = nil
             isContentBlockingActive = false
         }
-        for popup in popups {
-            syncPopupContentBlocking(popup, for: popup.webView.url, reloadIfChanged: false)
-        }
+    }
+
+    private func applyPopupContentBlockingAfterCompile(_ popup: PCodeBrowserPopupWindow) {
+        guard !isClosed, popups.contains(where: { $0 === popup }) else { return }
+        let key = ObjectIdentifier(popup.webView)
+        let shouldReload = popupPendingContentBlockingReload.remove(key) != nil
+        let targetURL = popup.webView.url
+        syncPopupContentBlocking(popup, for: targetURL, reloadIfChanged: shouldReload)
     }
 
     /// Keeps a popup window's isolated `WKUserContentController` in sync with content-blocking rules.
+    /// Uses `popup` (not `self`) as its `PCodeBrowserContentBlocker` registration owner so tab and
+    /// popup registrations never clobber each other (L1).
     func syncPopupContentBlocking(
         _ popup: PCodeBrowserPopupWindow,
         for url: URL?,
@@ -151,6 +158,7 @@ extension PCodeBrowserTab {
 
         if desired {
             if let ruleList = contentBlocker.compiledRuleList {
+                popupPendingContentBlockingReload.remove(key)
                 if previous !== ruleList {
                     if let previous { controller.remove(previous) }
                     controller.add(ruleList)
@@ -160,15 +168,23 @@ extension PCodeBrowserTab {
                     }
                 }
             } else {
-                contentBlocker.register(owner: self) { [weak self] _ in
-                    self?.applyContentBlockingAfterCompile()
+                if reloadIfChanged {
+                    popupPendingContentBlockingReload.insert(key)
+                }
+                contentBlocker.register(owner: popup) { [weak self, weak popup] _ in
+                    guard let self, let popup else { return }
+                    self.applyPopupContentBlockingAfterCompile(popup)
                 }
             }
-        } else if let previous {
-            controller.remove(previous)
-            popupAttachedRuleLists.removeValue(forKey: key)
-            if reloadIfChanged, let loaded = popup.webView.url, loaded.scheme?.lowercased() != "about" {
-                popup.webView.reload()
+        } else {
+            popupPendingContentBlockingReload.remove(key)
+            contentBlocker.unregister(owner: popup)
+            if let previous {
+                controller.remove(previous)
+                popupAttachedRuleLists.removeValue(forKey: key)
+                if reloadIfChanged, let loaded = popup.webView.url, loaded.scheme?.lowercased() != "about" {
+                    popup.webView.reload()
+                }
             }
         }
     }

@@ -40,6 +40,7 @@ extension PCodeInspectorBrowserStore {
         scope.depth -= 1
         if scope.depth <= 0 {
             agentScopes[tabID] = nil
+            tab(withID: tabID)?.recordAgentActivityEnd()
         } else {
             agentScopes[tabID] = scope
         }

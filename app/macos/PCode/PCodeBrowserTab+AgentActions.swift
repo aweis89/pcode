@@ -31,6 +31,7 @@ extension PCodeBrowserTab {
             activeAgentActions = max(0, activeAgentActions - 1)
             isAgentDriving = activeAgentActions > 0
             agentLastActionEnd = Date()
+            recordAgentActivityEnd()
             refreshAgentControl()
             endAgentMark(markSerial)
         }

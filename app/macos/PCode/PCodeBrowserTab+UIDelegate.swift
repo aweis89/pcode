@@ -52,11 +52,15 @@ extension PCodeBrowserTab: WKUIDelegate {
             // Give popups their own WKUserContentController so content-blocking state on the
             // opener tab and popup stay independent.
             configuration.userContentController = WKUserContentController()
+            let openerPopup = webView === self._webView ? nil : self.popups.first { $0.webView === webView }
+            let openerByAgent = self.agentIsActing
+                || (openerPopup?.isAgentAssociated ?? self.committedPageByAgent)
             let popup = PCodeBrowserPopupWindow(
                 configuration: configuration,
                 windowFeatures: windowFeatures,
                 openerWindow: webView.window ?? self._webView?.window,
                 uiDelegate: self,
+                openedByAgent: openerByAgent,
                 makeGate: { [weak self] popup in
                     PopupNavigationGate(tab: self, popup: popup)
                 },
@@ -349,10 +353,13 @@ extension PCodeBrowserTab: WKUIDelegate {
         let permissions = settings.mediaPermissions
         let profile = historyProfileID
         let isAgentView = webView === _webView
+        let popup = isAgentView ? nil : popups.first { $0.webView === webView }
+        let isAgentOriginView = isAgentView ? committedPageByAgent : (popup?.isAgentAssociated ?? false)
+        let agentActingForView = (isAgentView || (popup?.isAgentAssociated ?? false)) && agentIsActing
         // A grant is for the site as the page the user is on. Embedded, the same origin asks
         // again (otherwise any page could iframe an always-allowed site and get the camera),
-        // and so does a page the agent navigated to.
-        let usesGrants = isMainFrame && !(isAgentView && committedPageByAgent)
+        // and so does a page (or popup) the agent navigated to or opened.
+        let usesGrants = isMainFrame && !isAgentOriginView
         let granted: @MainActor () -> Set<PCodeBrowserMediaDevice> = {
             guard usesGrants, let origin else { return [] }
             return permissions.granted(origin: origin, profileID: profile)
@@ -361,7 +368,7 @@ extension PCodeBrowserTab: WKUIDelegate {
             origin: origin,
             request: request,
             isClosed: isClosed,
-            agentActing: isAgentView && agentIsActing,
+            agentActing: agentActingForView,
             granted: granted(),
             deniedOnPage: deniedMediaRequests[viewID]?.contains(key) ?? false
         )
@@ -407,7 +414,9 @@ extension PCodeBrowserTab: WKUIDelegate {
             }
             if let previous { _ = await previous.value }
             guard let self, !self.isClosed, !Task.isCancelled, let webView else { return }
-            if webView === self._webView, self.agentIsActing { return }
+            let stillAgentView = webView === self._webView
+                || (self.popups.first { $0.webView === webView }?.isAgentAssociated ?? false)
+            if stillAgentView, self.agentIsActing { return }
             if request.devices.isSubset(of: granted()) {
                 choice = .allow // An earlier queued prompt chose Always Allow.
                 return
@@ -592,6 +601,11 @@ extension PCodeBrowserTab: WKUIDelegate {
     func transferAction(_ action: String, params: [String: Any]) async -> [String: Any] {
         guard !isClosed else { return Self.closedResult }
         if action == "downloads" { return downloads.status() }
+        if action == "upload", let ref = params["ref"] as? String,
+           PCodeBrowserAgentReach.Ref(ref)?.frameID != nil
+        {
+            return ["ok": false, "error": "browser_upload only supports main-frame refs (@eN), not cross-origin frame refs (@fN:eM)."]
+        }
         guard action == "upload", let ref = params["ref"] as? String, !ref.isEmpty,
               pendingUpload == nil, !isPausedOrWaiting, let window = webView.window,
               window.isVisible, window.attachedSheet == nil,
@@ -780,6 +794,9 @@ extension PCodeBrowserTab: WKUIDelegate {
             waiters.answer(.deny)
         }
         let key = ObjectIdentifier(popup.webView)
+        contentBlocker.unregister(owner: popup)
+        popupPendingContentBlockingReload.remove(key)
+        humanInputTracker.clear(for: popup.webView)
         if let ruleList = popupAttachedRuleLists.removeValue(forKey: key) {
             popup.webView.configuration.userContentController.remove(ruleList)
         }
@@ -801,16 +818,28 @@ private final class PopupNavigationGate: NSObject, WKNavigationDelegate {
 
     nonisolated func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
         MainActor.assumeIsolated {
+            guard let tab = self.tab else { return }
             let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-            let byAgent = (isMainFrame && self.mainFrameNavigationByAgent) || (self.tab?.agentIsActing ?? false)
-            self.tab?.downloads.start(download, triggeredByAgent: byAgent)
+            let policy = tab.downloadPolicy(
+                isMainFrame: isMainFrame,
+                in: webView,
+                popup: self.popup,
+                popupMainFrameByAgent: self.mainFrameNavigationByAgent
+            )
+            tab.downloads.start(download, triggeredByAgent: policy.triggeredByAgent, allowAutoSave: policy.allowAutoSave)
         }
     }
 
     nonisolated func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         MainActor.assumeIsolated {
-            let byAgent = (navigationResponse.isForMainFrame && self.mainFrameNavigationByAgent) || (self.tab?.agentIsActing ?? false)
-            self.tab?.downloads.start(download, triggeredByAgent: byAgent)
+            guard let tab = self.tab else { return }
+            let policy = tab.downloadPolicy(
+                isMainFrame: navigationResponse.isForMainFrame,
+                in: webView,
+                popup: self.popup,
+                popupMainFrameByAgent: self.mainFrameNavigationByAgent
+            )
+            tab.downloads.start(download, triggeredByAgent: policy.triggeredByAgent, allowAutoSave: policy.allowAutoSave)
         }
     }
 
@@ -857,6 +886,9 @@ private final class PopupNavigationGate: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         MainActor.assumeIsolated {
             self.tab?.clearSuppressedDialogs(for: webView)
+            if self.mainFrameNavigationByAgent || (self.tab?.agentIsActing ?? false) {
+                self.popup?.committedPageByAgent = true
+            }
             self.popup?.recordCommit(url: webView.url)
             if let popup = self.popup {
                 self.tab?.syncPopupContentBlocking(popup, for: webView.url, reloadIfChanged: false)

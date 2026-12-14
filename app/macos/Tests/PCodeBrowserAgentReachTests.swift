@@ -238,4 +238,240 @@ struct PCodeBrowserAgentReachTests {
         #expect(PCodeBrowserNativeInput.keyCode(for: "\r") == (0x24, false))
         #expect(PCodeBrowserNativeInput.keyCode(for: "é").code == 0x7F)
     }
+
+    // MARK: - H2, M3, M4, L2, L4
+
+    @Test func cmdVAndEditActionsDuringKeepingUserFocusRouteToSavedResponder() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let (window, terminal) = host(tab)
+        defer { window.close() }
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <html><body><input id="q" aria-label="Search" value=""></body></html>
+        """)
+        let webView = try #require(tab.webView as? PCodeBrowserWebView)
+        terminal.string = ""
+        #expect(window.firstResponder === terminal)
+
+        let pasteboard = NSPasteboard.general
+        let priorString = pasteboard.string(forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString("SECRET-TOKEN", forType: .string)
+        defer {
+            pasteboard.clearContents()
+            if let priorString { pasteboard.setString(priorString, forType: .string) }
+        }
+
+        _ = await tab.keepingUserFocus {
+            // Simulate WebKit taking first responder while the agent drives native typing.
+            window.makeFirstResponder(webView)
+            #expect(window.firstResponder === webView)
+            _ = try? await webView.callAsyncJavaScript(
+                "document.getElementById('q').focus()", contentWorld: .page)
+
+            // 1. Direct Edit-menu paste targeting the guarded web view routes to `terminal`.
+            webView.paste(nil)
+            #expect(terminal.string == "SECRET-TOKEN")
+            #expect(window.firstResponder === terminal)
+
+            // 2. Cmd+V key equivalent targeting the guarded web view restores `terminal` and never
+            //    reaches the web view.
+            window.makeFirstResponder(webView)
+            let cmdV = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: "v",
+                charactersIgnoringModifiers: "v",
+                isARepeat: false,
+                keyCode: 0x09
+            )!
+            _ = webView.performKeyEquivalent(with: cmdV)
+            #expect(window.firstResponder === terminal)
+            return ["ok": true]
+        }
+
+        #expect(try await page(tab, "return document.getElementById('q').value") == "")
+        #expect(window.firstResponder === terminal)
+    }
+
+    @Test func nativeTypeMismatchMarksFieldPrivateWithoutExtensions() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let (window, _) = host(tab)
+        defer { window.close() }
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <html><body>
+        <input id="f" aria-label="Code" value="">
+        <script>
+          f.addEventListener('input', () => { f.value = 'SECRET-INJECTED'; });
+        </script>
+        </body></html>
+        """)
+        let before = await store.performRPCAction("snapshot", params: [:])
+        let field = try ref(before["elements"] as? String ?? "", labeled: "\"Code\"")
+        let typed = await store.performRPCAction("type", params: ["ref": field, "text": "abc"])
+        #expect(typed["ok"] as? Bool == true)
+        #expect(typed["input"] as? String == "native")
+
+        // Because the value at nativeFinish didn't match what the agent typed, the field is marked
+        // private and redacted from snapshots even without browser extensions.
+        let after = await store.performRPCAction("snapshot", params: [:])
+        let elements = after["elements"] as? String ?? ""
+        #expect(elements.contains("[REDACTED]"), "\(elements)")
+        #expect(!elements.contains("SECRET-INJECTED"), "\(elements)")
+    }
+
+    @Test func concurrentFocusGuardsShareRefcountAndNeverSaveWebView() throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tabA = store.activeTab
+        let tabB = store.newTab(activate: false)
+        let (window, terminal) = host(tabA)
+        defer { window.close() }
+        tabB.webView.frame = NSRect(x: 400, y: 0, width: 400, height: 600)
+        window.contentView?.addSubview(tabB.webView)
+        let webViewA = try #require(tabA.webView as? PCodeBrowserWebView)
+        let webViewB = try #require(tabB.webView as? PCodeBrowserWebView)
+
+        window.makeFirstResponder(terminal)
+        let sessionA = PCodeBrowserFocusGuard.shared.begin(for: webViewA)
+        #expect(sessionA != nil)
+        // Tab A's native typing makes webViewA first responder.
+        window.makeFirstResponder(webViewA)
+        // Tab B enters guard concurrently: must keep `terminal` as saved responder, never `webViewA`.
+        let sessionB = PCodeBrowserFocusGuard.shared.begin(for: webViewB)
+        #expect(sessionB != nil)
+        #expect(PCodeBrowserFocusGuard.shared.savedResponder(for: webViewB) === terminal)
+        #expect(PCodeBrowserFocusGuard.shared.savedResponder(for: webViewA) === terminal)
+
+        // Ending session A leaves session B guarding with `terminal` preserved.
+        PCodeBrowserFocusGuard.shared.end(sessionA)
+        #expect(PCodeBrowserFocusGuard.shared.isGuarding(webViewB))
+        #expect(PCodeBrowserFocusGuard.shared.savedResponder(for: webViewB) === terminal)
+
+        window.makeFirstResponder(webViewB)
+        PCodeBrowserFocusGuard.shared.end(sessionB)
+        #expect(window.firstResponder === terminal)
+        #expect(!PCodeBrowserFocusGuard.shared.isGuarding(webViewB))
+
+        // Starting a fresh guard when a PCodeBrowserWebView is already first responder never saves it.
+        window.makeFirstResponder(webViewA)
+        let webViewSession = PCodeBrowserFocusGuard.shared.begin(for: webViewB)
+        #expect(webViewSession == nil)
+        #expect(!PCodeBrowserFocusGuard.shared.isGuarding(webViewB))
+    }
+
+    @Test func blockedCrossOriginFrameShowsPlaceholderAndRefusesActions() async throws {
+        let server = try await LocalHTTPServer(pages: [
+            "/bank": """
+            <body style="margin:0">
+            <button id="send">Wire Funds</button>
+            <p>Secret Balance $9999</p>
+            </body>
+            """,
+        ])
+        defer { server.stop() }
+        let port = server.port
+        server.setPage("/top", """
+        <body style="margin:0"><h1>Portal</h1>
+        <iframe src="http://127.0.0.1:\(port)/bank" style="width:400px;height:200px"></iframe>
+        </body>
+        """)
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        settings.setTrustMode(.defaultTrusted)
+        settings.addBlocked("bank.example")
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let (window, _) = host(tab)
+        defer { window.close() }
+        tab.webView.load(URLRequest(url: URL(string: "http://localhost:\(port)/top")!))
+
+        for _ in 0..<60 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            if !tab.registeredFrames.isEmpty { break }
+        }
+        let token = try #require(tab.registeredFrames.keys.first)
+        let original = try #require(tab.registeredFrames[token])
+        // Re-tag the real WKFrameInfo with a blocked origin to exercise M3 end-to-end without DNS.
+        tab.registeredFrames[token] = PCodeBrowserTab.RegisteredFrame(
+            frameInfo: original.frameInfo,
+            origin: "https://bank.example",
+            order: original.order
+        )
+        let frameRef = "@f\(original.order):e1"
+
+        let shot = await store.performRPCAction("snapshot", params: [:])
+        let elements = shot["elements"] as? String ?? ""
+        let text = shot["text"] as? String ?? ""
+        #expect(elements.contains("[frame f\(original.order) https://bank.example: blocked for agent]"), "\(elements)")
+        #expect(!elements.contains("Wire Funds"), "\(elements)")
+        #expect(!text.contains("Secret Balance"), "\(text)")
+
+        let clickRes = await store.performRPCAction("click", params: ["ref": frameRef])
+        #expect(clickRes["ok"] as? Bool == false)
+        #expect((clickRes["error"] as? String)?.contains("blocked for agent") == true, "\(clickRes)")
+
+        let typeRes = await store.performRPCAction("type", params: ["ref": frameRef, "text": "x"])
+        #expect(typeRes["ok"] as? Bool == false)
+        #expect((typeRes["error"] as? String)?.contains("blocked for agent") == true, "\(typeRes)")
+
+        let scopedRes = await store.performRPCAction("snapshot", params: ["ref": frameRef])
+        #expect(scopedRes["ok"] as? Bool == false)
+        #expect((scopedRes["error"] as? String)?.contains("blocked for agent") == true, "\(scopedRes)")
+
+        // Removing the block restores full snapshot and interaction access.
+        settings.removeBlocked("bank.example")
+        let unblocked = await store.performRPCAction("snapshot", params: [:])
+        let unblockedElements = unblocked["elements"] as? String ?? ""
+        #expect(unblockedElements.contains("Wire Funds"), "\(unblockedElements)")
+    }
+
+    @Test func nativeInputUnavailableWhileWindowHasAttachedSheet() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let (window, _) = host(tab)
+        defer { window.close() }
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <button id="b" onclick="this.dataset.trusted = String(event.isTrusted)">Go</button>
+        """)
+        #expect(PCodeBrowserNativeInput.unavailableReason(tab.webView) == nil)
+
+        let sheet = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        sheet.isReleasedWhenClosed = false
+        window.beginSheet(sheet, completionHandler: nil)
+        defer { window.endSheet(sheet) }
+
+        #expect(window.attachedSheet != nil)
+        let reason = PCodeBrowserNativeInput.unavailableReason(tab.webView)
+        #expect(reason?.contains("sheet") == true, "\(String(describing: reason))")
+
+        let snapshot = await store.performRPCAction("snapshot", params: [:])
+        let button = try ref(snapshot["elements"] as? String ?? "", labeled: "\"Go\"")
+        let clicked = await store.performRPCAction("click", params: ["ref": button])
+        #expect(clicked["ok"] as? Bool == true)
+        #expect(clicked["input"] as? String == "js", "\(clicked)")
+        #expect((clicked["message"] as? String)?.contains("sheet") == true, "\(clicked)")
+    }
+
+    @Test func uploadRefusesCrossOriginFrameRefsWithClearError() async {
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        let result = await tab.transferAction("upload", params: ["ref": "@f2:e3", "paths": []])
+        #expect(result["ok"] as? Bool == false)
+        let error = result["error"] as? String ?? ""
+        #expect(error.contains("main-frame") && error.contains("@fN:eM"), "\(error)")
+    }
 }

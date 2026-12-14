@@ -208,3 +208,18 @@ def test_file_from_another_version_is_never_overwritten(tmp_path):
     message = _record(PaneWorkflows(AsyncMock(side_effect=[_PAGE, {"ok": True}]), path), _PAGE)
     assert "another pcode version" in message
     assert path.read_text() == '{"version": 2, "workflows": {}}'
+
+
+def test_recording_rejects_cross_origin_frame_ref_with_clear_error(tmp_path):
+    rpc = AsyncMock()
+    workflows = PaneWorkflows(rpc, tmp_path / "wf.json")
+
+    async def run():
+        assert await workflows.browser_workflow("start", "sample") == "Recording sample."
+        return await workflows.call("click", {"ref": "@f2:e5"})
+
+    result = asyncio.run(run())
+    assert result["ok"] is False
+    assert "main-frame" in result["error"]
+    assert "@fN:eM" in result["error"]
+    rpc.assert_not_awaited()

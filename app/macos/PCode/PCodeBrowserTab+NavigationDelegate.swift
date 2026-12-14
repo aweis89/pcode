@@ -26,13 +26,15 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     nonisolated func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
         MainActor.assumeIsolated {
             let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-            self.downloads.start(download, triggeredByAgent: self.isAgentTriggeredDownload(isMainFrame: isMainFrame))
+            let policy = self.downloadPolicy(isMainFrame: isMainFrame, in: webView)
+            self.downloads.start(download, triggeredByAgent: policy.triggeredByAgent, allowAutoSave: policy.allowAutoSave)
         }
     }
 
     nonisolated func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         MainActor.assumeIsolated {
-            self.downloads.start(download, triggeredByAgent: self.isAgentTriggeredDownload(isMainFrame: navigationResponse.isForMainFrame))
+            let policy = self.downloadPolicy(isMainFrame: navigationResponse.isForMainFrame, in: webView)
+            self.downloads.start(download, triggeredByAgent: policy.triggeredByAgent, allowAutoSave: policy.allowAutoSave)
         }
     }
 

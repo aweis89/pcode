@@ -1,6 +1,126 @@
 import AppKit
 import WebKit
 
+/// Records real user mouse/key input delivered through `NSApp` event dispatch per browser web view.
+/// Native agent input calls `WKWebView` responder methods directly and never passes through AppKit's
+/// local event monitor, so it cannot spoof a human gesture.
+@MainActor
+final class PCodeBrowserHumanInputTracker {
+    static let shared = PCodeBrowserHumanInputTracker()
+
+    private struct Entry {
+        weak var view: WKWebView?
+        var timestamp: Date
+    }
+
+    private var entries: [ObjectIdentifier: Entry] = [:]
+    private var monitor: Any?
+    var now: () -> Date = Date.init
+
+    func installIfNeeded() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]
+        ) { [weak self] event in
+            self?.handleEvent(event)
+            return event
+        }
+    }
+
+    private func handleEvent(_ event: NSEvent) {
+        guard let window = event.window else { return }
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            guard let contentView = window.contentView else { return }
+            let point = contentView.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+            guard let hit = contentView.hitTest(point),
+                  let webView = Self.enclosingBrowserWebView(of: hit)
+            else { return }
+            recordInput(for: webView, at: now())
+        case .keyDown:
+            guard let responderView = window.firstResponder as? NSView,
+                  let webView = Self.enclosingBrowserWebView(of: responderView)
+            else { return }
+            // Key events while the focus guard is redirecting away from an agent-driven web view
+            // belong to the user's saved responder (e.g. terminal), not to this page.
+            if PCodeBrowserFocusGuard.shared.isGuarding(webView) { return }
+            recordInput(for: webView, at: now())
+        default:
+            break
+        }
+    }
+
+    private static func enclosingBrowserWebView(of view: NSView) -> PCodeBrowserWebView? {
+        var current: NSView? = view
+        while let candidate = current {
+            if let webView = candidate as? PCodeBrowserWebView { return webView }
+            current = candidate.superview
+        }
+        return nil
+    }
+
+    func recordInput(for webView: WKWebView, at date: Date? = nil) {
+        pruneDeadViews()
+        entries[ObjectIdentifier(webView)] = Entry(view: webView, timestamp: date ?? now())
+    }
+
+    func hasRecentInput(in webView: WKWebView, within window: TimeInterval, now currentTime: Date? = nil) -> Bool {
+        pruneDeadViews()
+        guard let entry = entries[ObjectIdentifier(webView)], entry.view === webView else { return false }
+        let elapsed = (currentTime ?? now()).timeIntervalSince(entry.timestamp)
+        return elapsed >= 0 && elapsed <= window
+    }
+
+    func clear(for webView: WKWebView) {
+        entries.removeValue(forKey: ObjectIdentifier(webView))
+    }
+
+    private func pruneDeadViews() {
+        entries = entries.filter { $0.value.view != nil }
+    }
+}
+
+/// Sliding-window per-site rate limiter for automatic (no save panel) downloads.
+@MainActor
+final class PCodeBrowserAutoSaveRateLimiter {
+    let maxCount: Int
+    let window: TimeInterval
+    private var timestampsBySite: [String: [Date]] = [:]
+
+    init(maxCount: Int = 3, window: TimeInterval = 10) {
+        self.maxCount = maxCount
+        self.window = window
+    }
+
+    /// Returns true and records the auto-save if `site` is under the limit within `window`;
+    /// returns false (requiring a save panel) once `maxCount` auto-saves have occurred in `window`.
+    func recordIfAllowed(site: String, now: Date) -> Bool {
+        let cutoff = now.addingTimeInterval(-window)
+        var recent = (timestampsBySite[site] ?? []).filter { $0 >= cutoff && $0 <= now }
+        if recent.count >= maxCount {
+            timestampsBySite[site] = recent
+            return false
+        }
+        recent.append(now)
+        timestampsBySite[site] = recent
+        return true
+    }
+
+    /// Normalized site key for rate-limiting (resolving `blob:` origins, falling back to page URL).
+    nonisolated static func siteKey(responseURL: URL?, pageURL: URL?) -> String {
+        for candidate in [responseURL, pageURL].compactMap({ $0 }) {
+            let resolved = PCodeBrowserTrust.trustURL(for: candidate)
+            if let host = resolved.host, !host.isEmpty {
+                return PCodeBrowserTrust.normalizedHost(host)
+            }
+            if let scheme = resolved.scheme?.lowercased(), !scheme.isEmpty, scheme != "about", scheme != "blob" {
+                return scheme + ":"
+            }
+        }
+        return "unknown"
+    }
+}
+
 @MainActor
 final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanelDelegate {
     // WKDownload holds its delegate weakly. Keep each transfer and its destination
@@ -9,15 +129,17 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
         let id = UUID().uuidString
         let download: WKDownload
         let triggeredByAgent: Bool
+        let allowAutoSave: Bool
         var panel: NSSavePanel?
         var suggestedName: String?
         var destination: URL?
         var staging: URL?
         var allowOverwrite = false
 
-        init(_ download: WKDownload, triggeredByAgent: Bool) {
+        init(_ download: WKDownload, triggeredByAgent: Bool, allowAutoSave: Bool) {
             self.download = download
             self.triggeredByAgent = triggeredByAgent
+            self.allowAutoSave = allowAutoSave
         }
 
         func cleanUp() {
@@ -35,7 +157,12 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
     private var recent: [String] = []
     private var completed = 0
 
-    private func record(_ transfer: Transfer, _ outcome: Outcome, byteCount: Int64? = nil) {
+    private func record(
+        _ transfer: Transfer,
+        _ outcome: Outcome,
+        byteCount: Int64? = nil,
+        errorMessage: String? = nil
+    ) {
         if outcome == .completed { completed += 1 }
         list.finished(
             id: transfer.id,
@@ -47,10 +174,17 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
                 }
             }(),
             destination: outcome == .completed ? transfer.destination : nil,
-            byteCount: byteCount
+            byteCount: byteCount,
+            suggestedName: transfer.suggestedName,
+            errorMessage: errorMessage
         )
         recent.insert("\(transfer.id): \(outcome.rawValue)", at: 0)
         if recent.count > 20 { recent.removeLast() }
+    }
+
+    private func fail(_ transfer: Transfer, message: String) {
+        record(transfer, .failed, errorMessage: message)
+        reportFailure(message)
     }
 
     func status() -> [String: Any] {
@@ -72,18 +206,20 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
         FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
     }
 
+    /// Clock used for download gesture / cooldown / rate-limit checks (overridable in tests).
+    var now: () -> Date = Date.init
+    /// Per-site sliding-window cap for automatic downloads without a save panel.
+    let autoSaveRateLimiter = PCodeBrowserAutoSaveRateLimiter()
+
     var chooseDestination: (NSSavePanel, NSWindow?) async -> URL? = { panel, window in
         // Never let a hidden tab or a burst of scripted clicks spawn standalone panels.
         guard let window, window.isVisible, window.attachedSheet == nil else { return nil }
         let result = await panel.beginSheetModal(for: window)
         return result == .OK ? panel.url : nil
     }
-    var reportFailure: (String) -> Void = { message in
-        let alert = NSAlert()
-        alert.messageText = "Download failed"
-        alert.informativeText = message
-        alert.runModal()
-    }
+    /// Non-modal failure hook. Failures are shown directly on the download row in the downloads
+    /// popover; never call `NSAlert.runModal()` here (which would block the whole app).
+    var reportFailure: (String) -> Void = { _ in }
 
     static func policy(for response: WKNavigationResponse) -> WKNavigationResponsePolicy {
         let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
@@ -144,8 +280,8 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
     /// The toolbar's downloads popover (`PCodeBrowserDownloadList`); tests pass their own.
     var list = PCodeBrowserDownloadList.shared
 
-    func start(_ download: WKDownload, triggeredByAgent: Bool = false) {
-        let transfer = Transfer(download, triggeredByAgent: triggeredByAgent)
+    func start(_ download: WKDownload, triggeredByAgent: Bool = false, allowAutoSave: Bool = false) {
+        let transfer = Transfer(download, triggeredByAgent: triggeredByAgent, allowAutoSave: allowAutoSave && !triggeredByAgent)
         transfers[ObjectIdentifier(download)] = transfer
         download.delegate = self
         list.started(id: transfer.id, progress: download.progress) { [weak self, weak download] in
@@ -180,7 +316,15 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
         let name = Self.sanitizedFilename(suggestedFilename)
         transfer.suggestedName = name
 
-        let useSavePanel = transfer.triggeredByAgent || !autoSaveEnabled()
+        let siteKey = PCodeBrowserAutoSaveRateLimiter.siteKey(
+            responseURL: response.url,
+            pageURL: download.webView?.url
+        )
+        let canAutoSave = !transfer.triggeredByAgent
+            && transfer.allowAutoSave
+            && autoSaveEnabled()
+            && autoSaveRateLimiter.recordIfAllowed(site: siteKey, now: now())
+        let useSavePanel = !canAutoSave
         let destination: URL
         if useSavePanel {
             let panel = NSSavePanel()
@@ -204,8 +348,7 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
             var isDirectory: ObjCBool = false
             if FileManager.default.fileExists(atPath: chosen.path, isDirectory: &isDirectory), isDirectory.boolValue {
                 transfers[key] = nil
-                record(transfer, .failed)
-                reportFailure("A folder already exists there. Download again and choose a file name.")
+                fail(transfer, message: "A folder already exists there. Download again and choose a file name.")
                 return nil
             }
             transfer.allowOverwrite = true
@@ -213,16 +356,14 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
         } else {
             guard let dir = downloadsDirectory() else {
                 transfers[key] = nil
-                record(transfer, .failed)
-                reportFailure("Could not locate your Downloads folder.")
+                fail(transfer, message: "Could not locate your Downloads folder.")
                 return nil
             }
             do {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             } catch {
                 transfers[key] = nil
-                record(transfer, .failed)
-                reportFailure("Could not prepare your Downloads folder.")
+                fail(transfer, message: "Could not prepare your Downloads folder.")
                 return nil
             }
             let reserved = Set(transfers.values.compactMap { $0.destination?.standardizedFileURL })
@@ -242,8 +383,7 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
             return directory.appendingPathComponent("download")
         } catch {
             transfers[key] = nil
-            record(transfer, .failed)
-            reportFailure("Could not prepare the download. Choose another folder and try again.")
+            fail(transfer, message: "Could not prepare the download. Choose another folder and try again.")
             return nil
         }
     }
@@ -252,7 +392,7 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
         guard let transfer = transfers.removeValue(forKey: ObjectIdentifier(download)) else { return }
         defer { transfer.cleanUp() }
         guard let directory = transfer.staging, let destination = transfer.destination else {
-            record(transfer, .failed)
+            fail(transfer, message: "Could not save the download.")
             return
         }
         do {
@@ -263,8 +403,7 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
             let byteCount = (try? FileManager.default.attributesOfItem(atPath: finalDestination.path)[.size] as? NSNumber)?.int64Value
             record(transfer, .completed, byteCount: byteCount)
         } catch {
-            record(transfer, .failed)
-            reportFailure("Could not save the download. Choose a different name or folder and try again.")
+            fail(transfer, message: "Could not save the download. Choose a different name or folder and try again.")
         }
     }
 
@@ -316,8 +455,7 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
             record(transfer, .cancelled)
             return
         }
-        record(transfer, .failed)
         // Network error descriptions can contain sensitive URLs.
-        reportFailure("The transfer failed. Check your connection and try again.")
+        fail(transfer, message: "The transfer failed. Check your connection and try again.")
     }
 }

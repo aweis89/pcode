@@ -19,7 +19,7 @@ extension PCodeInspectorBrowserStore {
         }
         // The page probe runs in the main frame only; a frame ref there would read as "hidden".
         if let ref = conditions["ref"] as? String, PCodeBrowserAgentReach.Ref(ref)?.frameID != nil {
-            return "wait_for refs must be main-frame refs (@eN). Wait on text for content inside a frame."
+            return "browser_wait_for only supports main-frame refs (@eN), not cross-origin frame refs (@fN:eM). Poll with browser_snapshot to check content inside a cross-origin frame."
         }
         if let state = conditions["state"], conditions["ref"] == nil || !["visible", "enabled", "hidden"].contains(state as? String ?? "") {
             return "Use a ref with state visible, enabled or hidden."

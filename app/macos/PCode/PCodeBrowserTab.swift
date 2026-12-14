@@ -228,6 +228,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     let downloads = PCodeBrowserDownloads()
+    /// Tracks real user input (via AppKit event dispatch) per web view for download auto-save gating.
+    var humanInputTracker: PCodeBrowserHumanInputTracker = .shared
+    /// Window within which a real user gesture permits download auto-save (H1).
+    static let humanInputAutoSaveWindow: TimeInterval = 5.0
+    /// Cooldown after the last agent action or native agent input during which downloads prompt (H1 + M1).
+    static let agentDownloadCooldown: TimeInterval = 5.0
     /// The find bar over this tab's page (`PCodeBrowserInteractions.swift`).
     let find = PCodeBrowserFindModel()
     var pendingUpload: UploadRequest?
@@ -256,6 +262,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
     var agentActionLockWaiters: [CheckedContinuation<Void, Never>] = []
     var agentLastActionEnd: Date?
+    /// Timestamps for H1/M1 download cooldown (never cleared by UI overlay linger/pause).
+    var lastAgentActivityEndedAt: Date?
+    var lastNativeAgentInputAt: Date?
     var agentControlTimer: Task<Void, Never>?
     var agentMarkTimer: Task<Void, Never>?
     var agentMarkSerial = 0
@@ -279,6 +288,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// task that resolves to whether the user allowed it. Evaluated synchronously when
     /// WebKit asks, so "is an agent action running" is answered at that moment.
     var agentNavigationGate: ((_ url: URL, _ initiatorOrigin: URL?) -> Task<Bool, Never>?)?
+    /// Set by the store: returns whether a cross-origin frame's origin URL is already approved for
+    /// this tab/scope (Allow Once or approved page host) beyond static `settings.trust`.
+    var isFrameOriginApproved: ((URL) -> Bool)?
     /// Set by the store: whether an agent action's scope is open on this tab. The scope
     /// outlasts the action itself until the page it set off settles.
     var isInAgentScope: () -> Bool = { false }
@@ -322,8 +334,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var contentBlockingSubscription: AnyCancellable?
     var attachedContentRuleList: WKContentRuleList?
     var popupAttachedRuleLists: [ObjectIdentifier: WKContentRuleList] = [:]
+    var popupPendingContentBlockingReload: Set<ObjectIdentifier> = []
     var lastDesiredContentBlocking = false
     var pendingContentBlockingReload = false
+    /// Cap on how long `hydrate()` waits for the content-blocker rule list on a restored page (M5).
+    var contentBlockingHoldTimeout: TimeInterval = 1.0
     /// Subframe documents the bridge registered, keyed by their per-document token.
     var registeredFrames: [String: RegisteredFrame] = [:]
     var frameRegistrationCount = 0
@@ -430,12 +445,58 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Whether the agent is acting on this tab right now.
     var agentIsActing: Bool { activeAgentActions > 0 || isInAgentScope() }
 
+    func recordAgentActivityEnd() {
+        lastAgentActivityEndedAt = downloads.now()
+    }
+
+    func recordNativeAgentInput() {
+        let timestamp = downloads.now()
+        lastNativeAgentInputAt = timestamp
+        lastAgentActivityEndedAt = timestamp
+    }
+
+    /// True while the agent is acting or within `window` after the last agent action / native input.
+    func hasRecentAgentActivity(within window: TimeInterval = PCodeBrowserTab.agentDownloadCooldown) -> Bool {
+        if agentIsActing { return true }
+        let currentTime = downloads.now()
+        for timestamp in [lastAgentActivityEndedAt, lastNativeAgentInputAt].compactMap({ $0 }) {
+            let elapsed = currentTime.timeIntervalSince(timestamp)
+            if elapsed >= 0 && elapsed <= window { return true }
+        }
+        return false
+    }
+
     /// Whether a download starting now was initiated by an agent action rather than the user.
     func isAgentTriggeredDownload(isMainFrame: Bool) -> Bool {
         if isMainFrame {
             return mainFrameNavigationByAgent || (agentIsActing && !mainFrameNavigationByUser)
         }
         return agentIsActing
+    }
+
+    /// Decides whether a download starting in `webView` was agent-triggered and whether auto-save
+    /// (without a save panel) is permitted. Auto-save requires a recent real human gesture in
+    /// `webView`, no recent agent activity (including native-input cooldown), and a user-committed page.
+    func downloadPolicy(
+        isMainFrame: Bool,
+        in webView: WKWebView,
+        popup: PCodeBrowserPopupWindow? = nil,
+        popupMainFrameByAgent: Bool = false
+    ) -> (triggeredByAgent: Bool, allowAutoSave: Bool) {
+        let triggeredByAgent: Bool
+        if popup != nil {
+            triggeredByAgent = (isMainFrame && popupMainFrameByAgent) || hasRecentAgentActivity()
+        } else {
+            triggeredByAgent = isAgentTriggeredDownload(isMainFrame: isMainFrame) || hasRecentAgentActivity()
+        }
+        let pageByAgent = popup?.isAgentAssociated ?? committedPageByAgent
+        let hasHumanGesture = humanInputTracker.hasRecentInput(
+            in: webView,
+            within: Self.humanInputAutoSaveWindow,
+            now: downloads.now()
+        )
+        let allowAutoSave = !triggeredByAgent && !pageByAgent && hasHumanGesture
+        return (triggeredByAgent, allowAutoSave)
     }
 
     init(
@@ -590,18 +651,50 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         extensionWait = nil
     }
 
-    /// Content scripts only reach pages loaded after their extension is, so the first page of
-    /// a restored tab waits for the profile's extensions, at most `loadTimeout`. Returns whether
-    /// the load was held; it starts by itself afterwards (unless a new page replaced it).
+    private func needsContentBlockingHold(for url: URL?) -> Bool {
+        guard let url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              settings.contentBlocking.shouldBlock(url: url),
+              contentBlocker.compiledRuleList == nil
+        else { return false }
+        return true
+    }
+
+    /// Content scripts only reach pages loaded after their extension is, and content-blocking
+    /// rules only block requests made after the rule list is attached, so the first page of a
+    /// restored tab waits for the profile's extensions (at most `loadTimeout`) and for the
+    /// content-blocker rule list (at most `contentBlockingHoldTimeout`, ~1s). Returns whether the
+    /// load was held; it starts by itself afterwards (unless a new page replaced it).
     private func holdForExtensions() -> Bool {
         if extensionWait != nil { return true }
-        guard #available(macOS 15.4, *),
-              _webView?.configuration.webExtensionController != nil,
-              let host = settings.extensionHost as? PCodeBrowserExtensionHost,
-              host.isLoading(historyProfileID) else { return false }
+        let waitForContentBlocking = needsContentBlockingHold(for: deferredURL)
+        var extHost: AnyObject?
+        if #available(macOS 15.4, *),
+           _webView?.configuration.webExtensionController != nil,
+           let host = settings.extensionHost as? PCodeBrowserExtensionHost,
+           host.isLoading(historyProfileID)
+        {
+            extHost = host
+        }
+        guard extHost != nil || waitForContentBlocking else { return false }
         let profileID = historyProfileID
-        extensionWait = Task { @MainActor [weak self, weak host] in
-            await host?.waitUntilLoaded(profileID)
+        let blockerTimeout = contentBlockingHoldTimeout
+        if waitForContentBlocking {
+            contentBlocker.prepareIfNeeded()
+        }
+        extensionWait = Task { @MainActor [weak self, weak extHost] in
+            if #available(macOS 15.4, *), let host = extHost as? PCodeBrowserExtensionHost {
+                await host.waitUntilLoaded(profileID)
+            }
+            if waitForContentBlocking, let self, !Task.isCancelled, !self.isClosed,
+               self.needsContentBlockingHold(for: self.deferredURL)
+            {
+                _ = await self.contentBlocker.waitUntilReady(timeout: blockerTimeout)
+                if !Task.isCancelled, !self.isClosed {
+                    self.syncContentBlocking(for: self.deferredURL, reloadIfChanged: false)
+                }
+            }
             guard let self, !Task.isCancelled else { return }
             self.extensionWait = nil
             self.loadDeferredURL()
@@ -721,6 +814,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         config.userContentController = controller
 
         let view = PCodeBrowserWebView(frame: .zero, configuration: config)
+        humanInputTracker.installIfNeeded()
         view.browserTab = self
         view.navigationDelegate = self
         view.uiDelegate = self
@@ -768,6 +862,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         let openPopups = popups
         popups.removeAll()
         for popup in openPopups {
+            contentBlocker.unregister(owner: popup)
+            humanInputTracker.clear(for: popup.webView)
             popup.teardown(closeWindow: true)
         }
         lastExternalAppTask?.cancel()
@@ -785,6 +881,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         contentBlocker.unregister(owner: self)
         pendingContentBlockingReload = false
         if let view = _webView {
+            humanInputTracker.clear(for: view)
             view.stopLoading()
             view.navigationDelegate = nil
             view.uiDelegate = nil
@@ -806,6 +903,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
         attachedContentRuleList = nil
         popupAttachedRuleLists.removeAll()
+        popupPendingContentBlockingReload.removeAll()
         isContentBlockingActive = false
         lastDesiredContentBlocking = false
         isPictureInPictureActive = false
@@ -817,6 +915,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         agentControlTimer?.cancel()
         agentMarkTimer?.cancel()
         agentLastActionEnd = nil
+        lastAgentActivityEndedAt = nil
+        lastNativeAgentInputAt = nil
+        isFrameOriginApproved = nil
         agentControl = .none
         agentMark = nil
         screenshotMaskDepth = 0

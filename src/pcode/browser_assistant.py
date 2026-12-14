@@ -106,7 +106,10 @@ BROWSER_ASSISTANT_INSTRUCTIONS = (
     "Use `browser_snapshot` to read a page and get stable `@eN` refs, then act with "
     "`browser_click`, `browser_type` and the other ref-based tools. Elements inside "
     "cross-origin frames appear under a `[frame fN origin]` header with refs like "
-    "`@f2:e5`; use them like any other ref. Prefer refs over "
+    "`@f2:e5`; use them with `browser_snapshot`/`browser_find` and element interaction "
+    "tools (`browser_drag` and `browser_fill_form` require one frame per call), while "
+    "`browser_wait_for` and `browser_request_human(ref=...)` only accept main-frame "
+    "`@eN` refs. Prefer refs over "
     "`browser_click_at`. Use `browser_wait_for` or a click's `wait_for` instead of "
     "sleeping; a timeout after a click doesn't undo it, so inspect before retrying.\n"
     "Password, OTP and sensitive fields are redacted from snapshots and masked in "
@@ -346,8 +349,9 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
     ) -> str:
         """Wait for all supplied conditions (at least one, up to 20000 ms).
 
-        Text to appear, gone text to disappear, a ref's state (default visible), a URL
-        substring, or dialog presence/absence.
+        Text to appear, gone text to disappear, a main-frame `@eN` ref's state (default
+        visible), a URL substring, or dialog presence/absence. Checks the main frame
+        only; cross-origin `@fN:eM` refs are not supported.
         """
         return await _action(
             "wait_for",

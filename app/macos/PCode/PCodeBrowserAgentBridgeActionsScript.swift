@@ -845,6 +845,7 @@ extension PCodeInspectorBrowserStore {
         resolveRef: resolveRef, isVisible: isVisible, isSensitive: isSensitive, disabled: disabled,
         protectedTarget: protectedTarget, center: center, viewportBox: viewportBox, frameBox: frameBox,
         shadowOf: shadowOf, editableValue: editableValue, agentValues: agentValues,
+        taintEditable: taintEditable,
         relativeFramePath: relativeFramePath, failure: failure, success: success, redact: redact,
         staleRef: staleRef, privateField: privateField,
         setNativeAgentEdit: function(el) { nativeAgentEdit = el || null; }

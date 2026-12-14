@@ -239,6 +239,12 @@ final class PCodeBrowserPopupWindow {
     let window: NSWindow
     let webView: WKWebView
     let state = PCodeBrowserPopupState()
+    /// True if this popup was opened while the agent was acting or from an agent-committed page.
+    let openedByAgent: Bool
+    /// True if an agent action navigated this popup's main frame.
+    var committedPageByAgent = false
+    /// Whether this popup should be treated as agent-associated for media grants and downloads.
+    var isAgentAssociated: Bool { openedByAgent || committedPageByAgent }
     private(set) var gate: NSObject?
     /// True once an http(s) document has committed in this popup. A pure redirect popup that
     /// hands off to an external app (`slack://`, `com.okta.authenticator://`) before committing
@@ -253,10 +259,12 @@ final class PCodeBrowserPopupWindow {
         windowFeatures: WKWindowFeatures,
         openerWindow: NSWindow?,
         uiDelegate: WKUIDelegate,
+        openedByAgent: Bool = false,
         makeGate: (PCodeBrowserPopupWindow) -> (NSObject & WKNavigationDelegate),
         onOpenInBrowser: @escaping (URL) -> Void,
         onClose: @escaping (PCodeBrowserPopupWindow) -> Void
     ) {
+        self.openedByAgent = openedByAgent
         let screen = openerWindow?.screen ?? NSScreen.main
         let size = Self.resolvedSize(for: windowFeatures, visibleFrame: screen?.visibleFrame)
         configuration.preferences.isElementFullscreenEnabled = true
@@ -265,6 +273,7 @@ final class PCodeBrowserPopupWindow {
             frame: NSRect(x: 0, y: 0, width: size.width, height: size.height),
             configuration: configuration
         )
+        PCodeBrowserHumanInputTracker.shared.installIfNeeded()
         webView.uiDelegate = uiDelegate
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true

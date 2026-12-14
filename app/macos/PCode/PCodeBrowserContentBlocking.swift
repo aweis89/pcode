@@ -268,6 +268,30 @@ final class PCodeBrowserContentBlocker {
         return await startLoadTask().value
     }
 
+    /// Waits up to `timeout` seconds for the compiled rule list to become ready, without
+    /// cancelling the underlying load task if the timeout expires (M5).
+    @discardableResult
+    func waitUntilReady(timeout: TimeInterval = 1.0) async -> WKContentRuleList? {
+        if let existing = compiledRuleList {
+            return existing
+        }
+        prepareIfNeeded()
+        guard let inFlight = loadTask else { return compiledRuleList }
+        guard timeout > 0 else { return compiledRuleList }
+        return await withTaskGroup(of: WKContentRuleList?.self) { group in
+            group.addTask { @MainActor in
+                await inFlight.value
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? compiledRuleList
+        }
+    }
+
     private func startLoadTask() -> Task<WKContentRuleList?, Never> {
         let store = ruleListStore
         let identifier = self.identifier

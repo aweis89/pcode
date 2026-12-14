@@ -131,6 +131,7 @@ struct PCodeBrowserDownloadTests {
         let list = PCodeBrowserDownloadList()
         tab.downloads.list = list
         tab.downloads.downloadsDirectory = { folder }
+        tab.humanInputTracker = PCodeBrowserHumanInputTracker()
         var panelPrompted = 0
         var errors: [String] = []
         tab.downloads.chooseDestination = { _, _ in
@@ -161,6 +162,7 @@ struct PCodeBrowserDownloadTests {
                 try await Task.sleep(for: .milliseconds(50))
             }
         }
+        tab.humanInputTracker.recordInput(for: view, at: tab.downloads.now())
         _ = try await view.callAsyncJavaScript(script, contentWorld: .page)
         for _ in 0..<100 where list.items.first?.state != .completed || tab.downloads.isActive {
             try await Task.sleep(for: .milliseconds(50))
@@ -270,6 +272,9 @@ struct PCodeBrowserDownloadTests {
         let list = PCodeBrowserDownloadList()
         tab.downloads.list = list
         tab.downloads.downloadsDirectory = { folder }
+        tab.humanInputTracker = PCodeBrowserHumanInputTracker()
+        var clock = Date()
+        tab.downloads.now = { clock }
         let approvedTarget = folder.appendingPathComponent("approved.json")
         var panelCount = 0
         var panelMessages: [String] = []
@@ -302,13 +307,166 @@ struct PCodeBrowserDownloadTests {
         #expect(panelCount == 2)
         #expect(try String(contentsOf: approvedTarget, encoding: .utf8) == payload)
 
-        // After the agent action finishes, a human click on the same tab auto-saves without a panel.
+        // Right after the agent action finishes (within cooldown, and on an agent-committed page),
+        // even with a human gesture recorded, downloads must still use the save panel (H1).
+        clock = clock.addingTimeInterval(1.0)
+        tab.humanInputTracker.recordInput(for: tab.webView, at: clock)
         _ = try await tab.webView.callAsyncJavaScript("document.querySelector('a').click()", contentWorld: .page)
-        for _ in 0..<100 where list.items.count < 3 || tab.downloads.isActive {
+        for _ in 0..<100 where panelCount < 3 || tab.downloads.isActive {
             try await Task.sleep(for: .milliseconds(50))
         }
-        #expect(panelCount == 2)
+        #expect(panelCount == 3)
+
+        // Once the user navigates themselves, the cooldown expires, and they perform a recent
+        // human gesture, downloads auto-save without a save panel.
+        clock = clock.addingTimeInterval(10.0)
+        tab.open(try #require(URL(string: baseURL)))
+        for _ in 0..<100 where tab.webView.isLoading || tab.committedPageByAgent {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(!tab.committedPageByAgent)
+        tab.humanInputTracker.recordInput(for: tab.webView, at: clock)
+        _ = try await tab.webView.callAsyncJavaScript("document.querySelector('a').click()", contentWorld: .page)
+        for _ in 0..<100 where list.items.count < 4 || tab.downloads.isActive {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(panelCount == 3)
         let autoSaved = folder.appendingPathComponent("fixture.json")
         #expect(try String(contentsOf: autoSaved, encoding: .utf8) == payload)
+    }
+
+    @Test
+    func downloadWithoutHumanGestureUsesSavePanelEvenWhenAutoSaveEnabled() async throws {
+        let payload = #"{"nogesture":true}"#
+        let server = try await LocalHTTPServer(pages: ["/": "<title>Fixture</title><a href='/file'>Save</a>"])
+        defer { server.stop() }
+        server.setPage("/file", payload, headers: "Content-Disposition: attachment; filename=auto.json")
+
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        #expect(settings.autoSaveDownloads == true)
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent(), settings: settings)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer {
+            tab.teardown()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        tab.downloads.list = PCodeBrowserDownloadList()
+        tab.downloads.downloadsDirectory = { folder }
+        tab.humanInputTracker = PCodeBrowserHumanInputTracker()
+        let chosen = folder.appendingPathComponent("prompted.json")
+        var panelCount = 0
+        tab.downloads.chooseDestination = { _, _ in
+            panelCount += 1
+            return chosen
+        }
+        tab.downloads.reportFailure = { Issue.record("Unexpected download error: \($0)") }
+
+        let url = try #require(URL(string: "http://127.0.0.1:\(server.port)/"))
+        tab.open(url)
+        for _ in 0..<100 where tab.webView.isLoading || tab.webView.url == nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        // Scripted download with no real human gesture must prompt instead of auto-saving.
+        _ = try await tab.webView.callAsyncJavaScript("document.querySelector('a').click()", contentWorld: .page)
+        for _ in 0..<100 where panelCount == 0 || tab.downloads.isActive {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(panelCount == 1)
+        #expect(try String(contentsOf: chosen, encoding: .utf8) == payload)
+    }
+
+    @Test
+    func autoSaveRateLimitSwitchesToSavePanelAfterThreePerSite() async throws {
+        let payload = #"{"burst":true}"#
+        let server = try await LocalHTTPServer(pages: ["/": "<title>Burst</title><a href='/file'>Save</a>"])
+        defer { server.stop() }
+        server.setPage("/file", payload, headers: "Content-Disposition: attachment; filename=burst.json")
+
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent(), settings: settings)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer {
+            tab.teardown()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let list = PCodeBrowserDownloadList()
+        tab.downloads.list = list
+        tab.downloads.downloadsDirectory = { folder }
+        tab.humanInputTracker = PCodeBrowserHumanInputTracker()
+        var clock = Date()
+        tab.downloads.now = { clock }
+        var panelCount = 0
+        tab.downloads.chooseDestination = { _, _ in
+            panelCount += 1
+            return folder.appendingPathComponent("fourth.json")
+        }
+        tab.downloads.reportFailure = { Issue.record("Unexpected download error: \($0)") }
+
+        let url = try #require(URL(string: "http://127.0.0.1:\(server.port)/"))
+        tab.open(url)
+        for _ in 0..<100 where tab.webView.isLoading || tab.webView.url == nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        // First 3 downloads within 10s with real human gestures auto-save.
+        for index in 1...3 {
+            clock = clock.addingTimeInterval(0.5)
+            tab.humanInputTracker.recordInput(for: tab.webView, at: clock)
+            _ = try await tab.webView.callAsyncJavaScript("document.querySelector('a').click()", contentWorld: .page)
+            for _ in 0..<100 where list.items.count < index || tab.downloads.isActive {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        #expect(panelCount == 0)
+
+        // 4th download from the same site within 10s exceeds rate limit -> save panel.
+        clock = clock.addingTimeInterval(0.5)
+        tab.humanInputTracker.recordInput(for: tab.webView, at: clock)
+        _ = try await tab.webView.callAsyncJavaScript("document.querySelector('a').click()", contentWorld: .page)
+        for _ in 0..<100 where panelCount == 0 || tab.downloads.isActive {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(panelCount == 1)
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("fourth.json").path))
+    }
+
+    @Test
+    func downloadFailureRecordsNonModalErrorOnDownloadListRow() async throws {
+        let payload = #"{"fail":true}"#
+        let server = try await LocalHTTPServer(pages: ["/": "<title>Fail</title><a href='/file'>Save</a>"])
+        defer { server.stop() }
+        server.setPage("/file", payload, headers: "Content-Disposition: attachment; filename=fail.json")
+
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent(), settings: settings)
+        defer { tab.teardown() }
+
+        let list = PCodeBrowserDownloadList()
+        tab.downloads.list = list
+        tab.downloads.downloadsDirectory = { nil }
+        tab.humanInputTracker = PCodeBrowserHumanInputTracker()
+        var reportedErrors: [String] = []
+        tab.downloads.reportFailure = { reportedErrors.append($0) }
+
+        let url = try #require(URL(string: "http://127.0.0.1:\(server.port)/"))
+        tab.open(url)
+        for _ in 0..<100 where tab.webView.isLoading || tab.webView.url == nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        tab.humanInputTracker.recordInput(for: tab.webView, at: tab.downloads.now())
+        _ = try await tab.webView.callAsyncJavaScript("document.querySelector('a').click()", contentWorld: .page)
+        for _ in 0..<100 where list.items.first?.state != .failed || tab.downloads.isActive {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        let item = try #require(list.items.first)
+        #expect(item.state == .failed)
+        #expect(item.name == "fail.json")
+        #expect(item.errorMessage?.contains("Downloads folder") == true)
+        #expect(reportedErrors.count == 1)
     }
 }

@@ -76,7 +76,8 @@ enum PCodeBrowserSelection {
 }
 
 /// The browser's web view: WebKit's own context menu plus "Ask Agent About Selection" for a text
-/// selection, "Peek Link" for a link, and `NSTextContent` opt-in for macOS one-time-code AutoFill.
+/// selection, "Peek Link" for a link, `NSTextContent` opt-in for macOS one-time-code AutoFill,
+/// and focus-guard forwarding so Edit-menu / Cmd-key actions never leak into an agent-driven field.
 final class PCodeBrowserWebView: WKWebView, NSTextContent {
     weak var browserTab: PCodeBrowserTab?
 
@@ -84,6 +85,111 @@ final class PCodeBrowserWebView: WKWebView, NSTextContent {
     /// `Ghostty-Info.plist`'s `NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac`
     /// keeps those suggestions off the terminal and composer views.
     var contentType: NSTextContentType? = .oneTimeCode
+
+    private static let redirectedEditActions: Set<Selector> = [
+        Selector(("paste:")),
+        Selector(("pasteAsPlainText:")),
+        #selector(selectAll(_:)),
+        Selector(("undo:")),
+        Selector(("redo:")),
+        Selector(("cut:")),
+        Selector(("copy:")),
+        Selector(("delete:")),
+    ]
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if PCodeBrowserFocusGuard.shared.isGuarding(self) {
+            let restored = PCodeBrowserFocusGuard.shared.restoreFirstResponder(from: self)
+            guard restored else { return true }
+            if let savedView = PCodeBrowserFocusGuard.shared.savedResponder(for: self) as? NSView,
+               savedView.performKeyEquivalent(with: event)
+            {
+                return true
+            }
+            return false
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override var undoManager: UndoManager? {
+        if PCodeBrowserFocusGuard.shared.isGuarding(self) {
+            return PCodeBrowserFocusGuard.shared.savedResponder(for: self)?.undoManager
+        }
+        return super.undoManager
+    }
+
+    override func supplementalTarget(forAction action: Selector, sender: Any?) -> Any? {
+        if PCodeBrowserFocusGuard.shared.isGuarding(self), Self.redirectedEditActions.contains(action) {
+            return PCodeBrowserFocusGuard.shared.actionTarget(for: action, sender: sender, from: self, restoreFocus: false)
+        }
+        return super.supplementalTarget(forAction: action, sender: sender)
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if PCodeBrowserFocusGuard.shared.isGuarding(self),
+           let action = item.action,
+           Self.redirectedEditActions.contains(action)
+        {
+            guard let target = PCodeBrowserFocusGuard.shared.actionTarget(for: action, sender: item, from: self, restoreFocus: false) else {
+                return false
+            }
+            if let validator = target as? NSUserInterfaceValidations {
+                return validator.validateUserInterfaceItem(item)
+            }
+            return true
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    @objc func paste(_ sender: Any?) {
+        handleEditAction(Selector(("paste:")), sender: sender)
+    }
+
+    @objc func pasteAsPlainText(_ sender: Any?) {
+        handleEditAction(Selector(("pasteAsPlainText:")), sender: sender)
+    }
+
+    override func selectAll(_ sender: Any?) {
+        if PCodeBrowserFocusGuard.shared.isGuarding(self) {
+            forwardOrSwallowEditAction(#selector(selectAll(_:)), sender: sender)
+            return
+        }
+        super.selectAll(sender)
+    }
+
+    @objc func cut(_ sender: Any?) {
+        handleEditAction(Selector(("cut:")), sender: sender)
+    }
+
+    @objc func copy(_ sender: Any?) {
+        handleEditAction(Selector(("copy:")), sender: sender)
+    }
+
+    @objc func delete(_ sender: Any?) {
+        handleEditAction(Selector(("delete:")), sender: sender)
+    }
+
+    private func handleEditAction(_ selector: Selector, sender: Any?) {
+        if PCodeBrowserFocusGuard.shared.isGuarding(self) {
+            forwardOrSwallowEditAction(selector, sender: sender)
+            return
+        }
+        invokeSuperEditAction(selector, sender: sender)
+    }
+
+    private func forwardOrSwallowEditAction(_ selector: Selector, sender: Any?) {
+        guard let target = PCodeBrowserFocusGuard.shared.actionTarget(for: selector, sender: sender, from: self) else {
+            return
+        }
+        NSApp.sendAction(selector, to: target, from: sender)
+    }
+
+    private func invokeSuperEditAction(_ selector: Selector, sender: Any?) {
+        guard let method = class_getInstanceMethod(WKWebView.self, selector) else { return }
+        let imp = method_getImplementation(method)
+        typealias Fn = @convention(c) (AnyObject, Selector, Any?) -> Void
+        unsafeBitCast(imp, to: Fn.self)(self, selector, sender)
+    }
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
