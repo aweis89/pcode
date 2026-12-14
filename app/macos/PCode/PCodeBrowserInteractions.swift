@@ -119,11 +119,10 @@ extension PCodeWorkspace {
     /// Reopens the most recently closed tab in its profile, project and folder.
     @discardableResult
     func reopenClosedBrowserTab() -> Bool {
+        let settings = globalBrowserStore.settings
         while let closed = browserRegistry.popClosedTab() {
-            guard let url = URL(string: closed.url) else { continue }
-            let settings = globalBrowserStore.settings
-            let profile = settings.profile(id: closed.profileID)?.id
-                ?? settings.defaultProfile(forProject: closed.projectPath).id
+            guard let url = URL(string: closed.url),
+                  let profile = settings.profile(id: closed.profileID)?.id else { continue }
             let tab = globalBrowserStore.newTab(url: url, profileID: profile)
             browserRegistry.assign(tab.id, projectPath: closed.projectPath)
             browserRegistry.move(tab.id, toFolder: closed.folder)

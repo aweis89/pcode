@@ -53,6 +53,8 @@ struct PCodeBrowserAgentActivityTests {
         }
         let feed = Feed(activities: acts, tabsByID: [:], maxFinished: 3)
         #expect(feed.entries.map(\.id) == ["t7", "t6", "t5"])
+        // Clear must dismiss every finished item, not just the visible 3.
+        #expect(feed.finishedIDs == ["t7", "t6", "t5", "t4", "t3", "t2", "t1"])
     }
 
     @Test func statusLabelsMatchStates() {

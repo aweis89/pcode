@@ -50,12 +50,13 @@ struct PCodeBrowserActivityFeed: Equatable {
     }
 
     let entries: [Entry]
+    /// Every non-dismissed finished request id (including ones beyond `maxFinished`), so Clear clears all of them.
+    let finishedIDs: [String]
 
     var isEmpty: Bool { entries.isEmpty }
     var hasActive: Bool { entries.contains(where: \.isActive) }
     var hasAttention: Bool { entries.contains(where: \.needsAttention) }
-    var hasFinished: Bool { entries.contains { !$0.isActive } }
-    var finishedIDs: [String] { entries.filter { !$0.isActive }.map(\.id) }
+    var hasFinished: Bool { !finishedIDs.isEmpty }
 
     init(
         activities: [PCodeBrowserAssistant.Activity],
@@ -80,6 +81,7 @@ struct PCodeBrowserActivityFeed: Equatable {
                 finished.append(entry)
             }
         }
+        finishedIDs = finished.map(\.id)
         entries = active + finished.prefix(max(0, maxFinished))
     }
 }
@@ -438,12 +440,12 @@ private struct ActivityRow: View {
             }
             Button("Stop Agent", action: stop)
         }
-        if !entry.closableTabIDs.isEmpty {
-            Divider()
-            let count = entry.closableTabIDs.count
-            Button(count == 1 ? "Close Tab" : "Close \(count) Tabs", action: closeTabs)
-        }
         if !entry.isActive {
+            if !entry.closableTabIDs.isEmpty {
+                Divider()
+                let count = entry.closableTabIDs.count
+                Button(count == 1 ? "Close Tab" : "Close \(count) Tabs", action: closeTabs)
+            }
             Divider()
             Button("Dismiss", action: dismiss)
         }

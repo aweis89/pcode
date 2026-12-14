@@ -63,8 +63,8 @@ struct PCodeBrowserPalette: Equatable {
     enum Action: Equatable {
         /// Show an open tab; `beside` puts it next to the session (Option-Return).
         case switchTo(UUID, beside: Bool)
-        /// Open or switch to a saved favourite in its profile.
-        case openFavorite(UUID)
+        /// Open or switch to a saved favourite in its profile (`newTab` opens a fresh copy in that profile).
+        case openFavorite(UUID, newTab: Bool)
         /// Load in the current tab, or a new one.
         case load(URL, newTab: Bool)
         /// Open the browser agent on the current tab with this prompt prefilled.
@@ -207,8 +207,7 @@ struct PCodeBrowserPalette: Equatable {
             if modifiers.contains(.command), let url = item.url { return .load(url, newTab: true) }
             return .switchTo(tab.id, beside: modifiers.contains(.option))
         case .favorite(let fav):
-            if modifiers.contains(.command), let url = item.url { return .load(url, newTab: true) }
-            return .openFavorite(fav.id)
+            return .openFavorite(fav.id, newTab: modifiers.contains(.command))
         case .history, .open, .search:
             guard let url = item.url else { return nil }
             return .load(url, newTab: modifiers.contains(.command))
@@ -425,10 +424,11 @@ struct PCodeBrowserPaletteView: View {
         switch action {
         case .switchTo(let id, let beside):
             workspace.showBrowserTab(id, beside: beside ? (pane ?? workspace.selectedPane) : pane)
-        case .openFavorite(let id):
-            workspace.openBrowserFavorite(id)
+        case .openFavorite(let id, let newTab):
+            workspace.openBrowserFavorite(id, newTab: newTab)
         case .load(let url, newTab: false):
             current.open(url)
+            registry.refresh()
             workspace.showBrowserTab(current.id, beside: pane)
         case .load(let url, newTab: true):
             newTab(url: url)

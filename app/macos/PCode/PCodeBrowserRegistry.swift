@@ -119,17 +119,26 @@ final class PCodeBrowserRegistry: ObservableObject {
     /// Closed tabs for ⇧⌘T, newest last.
     private(set) var closedTabs: [PCodeBrowserClosedTab] = []
     /// The sidebar's visible rows, top to bottom, as the navigator last drew them (for ⌘1–9).
-    /// Before a navigator has drawn, pinned tabs then the Tabs view's opening order.
+    /// Before a navigator has drawn, pinned tabs then the Tabs view's opening order for the active space.
     var sidebarRows: [UUID] {
         get {
             let live = Set(entries.map(\.id))
-            let drawn = drawnSidebarRows.filter(live.contains)
-            if !drawn.isEmpty { return drawn }
-            return entries.sorted { ($0.pinned ? 1 : 0, $0.order) > ($1.pinned ? 1 : 0, $1.order) }.map(\.id)
+            if hasDrawnSidebarRows { return drawnSidebarRows.filter(live.contains) }
+            let space = activeSpaceID
+            return entries
+                .filter { $0.favoriteID == nil && $0.belongs(to: space) }
+                .sorted { ($0.pinned ? 1 : 0, $0.order) > ($1.pinned ? 1 : 0, $1.order) }
+                .map(\.id)
         }
-        set { drawnSidebarRows = newValue }
+        set {
+            hasDrawnSidebarRows = true
+            drawnSidebarRows = newValue
+        }
     }
+    private var hasDrawnSidebarRows = false
     private var drawnSidebarRows: [UUID] = []
+    /// Tabs being closed into the Archive; excluded from the ⇧⌘T closed-tab stack.
+    private var archivingTabIDs: Set<UUID> = []
 
     func popClosedTab() -> PCodeBrowserClosedTab? {
         closedTabs.popLast()
@@ -329,7 +338,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         }
     }
 
-    private func refresh() {
+    func refresh() {
         guard let global else { return }
         refreshPending = false
         let time = now()
@@ -357,8 +366,14 @@ final class PCodeBrowserRegistry: ObservableObject {
                     }
                 }
                 // The tab on screen is in use, however long it sits there.
+                // Throttle passive bumps while active so noisy tab updates don't rewrite disk every tick.
                 if let rank = activations[tab.id] { metadata[tab.id]?.recency = rank }
-                if activations[tab.id] != nil || store.activeTabID == tab.id { metadata[tab.id]?.lastActive = time }
+                if activations[tab.id] != nil {
+                    metadata[tab.id]?.lastActive = time
+                } else if store.activeTabID == tab.id,
+                          metadata[tab.id].map({ abs(time.timeIntervalSince($0.lastActive)) >= 60 }) ?? true {
+                    metadata[tab.id]?.lastActive = time
+                }
                 metadata[tab.id]?.profileID = tab.historyProfileID
                 if let url = Self.safeURL(tab.currentURLString) { metadata[tab.id]?.lastURL = url }
                 if !tab.pageTitle.isEmpty { metadata[tab.id]?.lastTitle = tab.pageTitle }
@@ -376,15 +391,21 @@ final class PCodeBrowserRegistry: ObservableObject {
         draining.removeAll { !$0.tabs.contains(where: \.agentActionLockHeld) }
         for store in draining { collect(store, sessionID: nil, sessionName: nil) }
         activations.removeAll()
-        // Only a closed tab can come back with ⇧⌘T; one moving between stores stays live, and
-        // tabs torn down with a closed session's store weren't closed by the user.
+        // Only a closed tab can come back with ⇧⌘T; one moving between stores stays live,
+        // tabs torn down with a closed session's store weren't closed by the user,
+        // and pinned/archived/deleted-profile tabs have their own lifecycle.
         let tracked = [global] + sessions.map(\.store)
         for entry in entries where !live.contains(entry.id) && entry.tab.isClosed
             && tracked.contains(where: { $0 === entry.store }) {
+            if archivingTabIDs.contains(entry.id) { continue }
+            if let info = metadata[entry.id], info.pinned, info.favoriteID == nil, info.lastURL != nil { continue }
+            guard global.settings.profile(id: entry.tab.historyProfileID) != nil else { continue }
             guard let closed = PCodeBrowserClosedTab(entry: entry, profileID: entry.tab.historyProfileID) else { continue }
             closedTabs.append(closed)
             if closedTabs.count > PCodeBrowserClosedTab.limit { closedTabs.removeFirst() }
         }
+        archivingTabIDs.removeAll()
+        closedTabs.removeAll { global.settings.profile(id: $0.profileID) == nil }
         tabSubscriptions = tabSubscriptions.filter { live.contains($0.key) }
         // Closing a pinned tab only unloads it: it stays in the pinned section.
         var nextDormant = dormant
@@ -398,6 +419,13 @@ final class PCodeBrowserRegistry: ObservableObject {
         nextDormant.removeAll { global.settings.profile(id: $0.profileID) == nil }
         nextDormant = nextDormant.map { spaceIDs.contains($0.spaceID ?? UUID()) ? $0 : $0.with(spaceID: activeSpaceID) }
         if nextDormant != dormant { dormant = nextDormant }
+        if state.favorites.contains(where: { global.settings.profile(id: $0.profileID) == nil })
+            || state.archive.contains(where: { global.settings.profile(id: $0.profileID) == nil }) {
+            var pruned = state
+            pruned.favorites.removeAll { global.settings.profile(id: $0.profileID) == nil }
+            pruned.archive.removeAll { global.settings.profile(id: $0.profileID) == nil }
+            state = pruned
+        }
         metadata = metadata.filter { live.contains($0.key) }
         result.sort { (metadata[$0.id]?.recency ?? 0) > (metadata[$1.id]?.recency ?? 0) }
         // Tab publishers also fire for console output and other unrelated state.
@@ -447,9 +475,13 @@ final class PCodeBrowserRegistry: ObservableObject {
         guard !restored, let global, let file else { return }
         restored = true
         if let spacesFile, let data = try? Data(contentsOf: spacesFile),
-           let loaded = try? JSONDecoder().decode(PCodeBrowserSpacesState.self, from: data) {
+           var loaded = try? JSONDecoder().decode(PCodeBrowserSpacesState.self, from: data) {
+            let hadStale = loaded.favorites.contains { global.settings.profile(id: $0.profileID) == nil }
+                || loaded.archive.contains { global.settings.profile(id: $0.profileID) == nil }
+            loaded.favorites.removeAll { global.settings.profile(id: $0.profileID) == nil }
+            loaded.archive.removeAll { global.settings.profile(id: $0.profileID) == nil }
             state = loaded
-            savedState = loaded.saved
+            savedState = hadStale ? nil : loaded.saved
         }
         guard let data = try? Data(contentsOf: file),
               let saved = try? JSONDecoder().decode([SavedTab].self, from: data) else { return }
@@ -710,16 +742,19 @@ final class PCodeBrowserRegistry: ObservableObject {
     }
 
     /// The favourite's open tab, else a new one at its saved address in its profile.
+    /// With `newTab: true`, always opens a fresh copy in the favourite's profile.
     @discardableResult
-    func open(favorite id: UUID) -> PCodeBrowserEntry? {
-        if let entry = tab(for: id) { return entry }
-        guard let global, let favorite = state.favorites.first(where: { $0.id == id }) else { return nil }
+    func open(favorite id: UUID, newTab: Bool = false) -> PCodeBrowserEntry? {
+        if !newTab, let entry = tab(for: id) { return entry }
+        guard let global, let favorite = state.favorites.first(where: { $0.id == id }),
+              global.settings.profile(id: favorite.profileID) != nil else { return nil }
         let tab = global.newTab(url: URL(string: favorite.url), profileID: favorite.profileID)
         tab.currentURLString = favorite.url
         clock += 1
         opened += 1
         metadata[tab.id] = Metadata(recency: clock, order: opened, spaceID: activeSpaceID,
-                                    customTitle: favorite.customTitle, favoriteID: id, lastActive: now(),
+                                    customTitle: newTab ? nil : favorite.customTitle,
+                                    favoriteID: newTab ? nil : id, lastActive: now(),
                                     lastURL: favorite.url, profileID: favorite.profileID)
         refresh()
         return entries.first { $0.id == tab.id }
@@ -778,8 +813,9 @@ final class PCodeBrowserRegistry: ObservableObject {
                 url: url, profileID: entry.tab.historyProfileID, spaceID: entry.spaceID,
                 customTitle: entry.customTitle, pageTitle: entry.tab.pageTitle.isEmpty ? nil : entry.tab.pageTitle,
                 projectPath: entry.projectPath, folder: entry.folder, archivedAt: time))
-            // Not reopened as a closed pin: archiving is a deliberate close.
+            // Not reopened as a closed pin or ⇧⌘T entry: archiving is a deliberate close.
             metadata[entry.id]?.pinned = false
+            archivingTabIDs.insert(entry.id)
             entry.store.closeTab(entry.id)
         }
         guard !archived.isEmpty else { return 0 }
@@ -803,7 +839,8 @@ final class PCodeBrowserRegistry: ObservableObject {
     /// Reopens an archived tab in its space and folder, and drops it from the Archive.
     @discardableResult
     func restoreArchived(_ id: UUID, activate: Bool = true) -> PCodeBrowserTab? {
-        guard let global, let item = state.archive.first(where: { $0.id == id }) else { return nil }
+        guard let global, let item = state.archive.first(where: { $0.id == id }),
+              global.settings.profile(id: item.profileID) != nil else { return nil }
         if refreshPending { refresh() }
         let tab = global.newTab(url: URL(string: item.url), profileID: item.profileID, activate: activate)
         tab.currentURLString = item.url

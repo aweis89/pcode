@@ -246,7 +246,8 @@ enum PCodeBrowserFixHandoff {
     /// tab when `share` is on and the session can take it. Never sends anything.
     static func deliver(
         _ base: PCodeBrowserFixBrief.Context, to target: PCodeBrowserFixTarget, share: Bool,
-        tab: PCodeBrowserTab, workspace: PCodeWorkspace
+        tab: PCodeBrowserTab, workspace: PCodeWorkspace,
+        canStillShare: @escaping () -> Bool = { true }
     ) {
         let pane: PCodeSessionPane
         switch target {
@@ -267,13 +268,14 @@ enum PCodeBrowserFixHandoff {
 
         var context = base
         let composer = pane.composer
-        let sharing = share && composer != nil && !tab.isClosed
+        let sharing = share && composer != nil && !tab.isClosed && canStillShare()
         context.sharesTab = sharing
         if sharing, let composer {
             if composer.connection == .attached {
                 workspace.shareBrowser(.share(tab.id), with: pane, toast: { composer.showToast($0) })
             } else {
-                shareWhenAttached(tab: tab, pane: pane, composer: composer, workspace: workspace)
+                shareWhenAttached(
+                    tab: tab, pane: pane, composer: composer, workspace: workspace, canStillShare: canStillShare)
             }
         }
 
@@ -290,9 +292,13 @@ enum PCodeBrowserFixHandoff {
 
     /// A new session's host isn't attached yet, and sharing needs it: share once it is.
     private static func shareWhenAttached(
-        tab: PCodeBrowserTab, pane: PCodeSessionPane, composer: PCodeComposerSession, workspace: PCodeWorkspace
+        tab: PCodeBrowserTab,
+        pane: PCodeSessionPane,
+        composer: PCodeComposerSession,
+        workspace: PCodeWorkspace,
+        canStillShare: @escaping () -> Bool
     ) {
-        final class Flag { var shared = false }
+        final class Flag { var handled = false }
         let key = UUID()
         let flag = Flag()
         waiters[key] = composer.$connection
@@ -306,14 +312,18 @@ enum PCodeBrowserFixHandoff {
                 receiveCompletion: { [weak composer] _ in
                     MainActor.assumeIsolated {
                         waiters[key] = nil
-                        if !flag.shared { composer?.showToast("Couldn't share the tab yet. Run /browser to share it.") }
+                        if !flag.handled { composer?.showToast("Couldn't share the tab yet. Run /browser to share it.") }
                     }
                 },
                 receiveValue: { [weak tab, weak pane, weak composer, weak workspace] state in
                     MainActor.assumeIsolated {
                         guard state == .attached, let tab, !tab.isClosed, let pane, let composer, let workspace,
                               workspace.panes.contains(where: { $0 === pane }) else { return }
-                        flag.shared = true
+                        flag.handled = true
+                        guard canStillShare() else {
+                            composer.showToast("Page changed, so the tab wasn't shared. Run /browser to share it.")
+                            return
+                        }
                         workspace.shareBrowser(.share(tab.id), with: pane, toast: { composer.showToast($0) })
                     }
                 })
@@ -517,7 +527,12 @@ struct PCodeBrowserFixReview: View {
         if includeScreenshot, case .ready(let data) = screenshot { capture = data }
         let png = capture, prepared = base
         let share = share && targetCanShare
-        let tab = tab, workspace = workspace
+        let tab = tab, workspace = workspace, allowed = isStillAllowed,
+            expectedURL = PCodeBrowserFixBrief.pageURL(pick.pageURL)
+        let canStillShare: () -> Bool = { [weak tab] in
+            guard let tab, !tab.isClosed, allowed() else { return false }
+            return tab.webView.url.flatMap(PCodeBrowserFixBrief.pageURL) == expectedURL
+        }
         dismiss()
         Task { @MainActor in
             var context = prepared
@@ -527,7 +542,8 @@ struct PCodeBrowserFixReview: View {
                 }
                 if let saved, saved.unsendable == nil { context.screenshotReference = saved.reference }
             }
-            PCodeBrowserFixHandoff.deliver(context, to: target, share: share, tab: tab, workspace: workspace)
+            PCodeBrowserFixHandoff.deliver(
+                context, to: target, share: share, tab: tab, workspace: workspace, canStillShare: canStillShare)
         }
     }
 }

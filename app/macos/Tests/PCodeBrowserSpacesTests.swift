@@ -369,4 +369,91 @@ struct PCodeBrowserSpacesTests {
         let twelveHours: TimeInterval = 12 * 3600
         #expect(PCodeBrowserAutoArchive.twelveHours.interval == twelveHours)
     }
+
+    @Test func closingPinnedOrArchivedTabsDoesNotPolluteReopenStack() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = makeStore(settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [])
+        let keep = tab(global, "https://example.org/keep")
+        let pinned = tab(global, "https://example.org/pinned")
+        let archived = tab(global, "https://example.org/archived")
+        let regular = tab(global, "https://example.org/regular")
+        await settle()
+        registry.setPinned([pinned.id], true)
+        global.closeTab(pinned.id)
+        await settle()
+        #expect(registry.dormant.count == 1)
+        #expect(registry.closedTabs.isEmpty)
+
+        #expect(registry.archive([archived.id]) == 1)
+        await settle()
+        #expect(registry.archive.count == 1)
+        #expect(registry.closedTabs.isEmpty)
+
+        global.closeTab(regular.id)
+        await settle()
+        #expect(registry.closedTabs.map(\.url) == [PCodeBrowserRegistry.safeURL("https://example.org/regular")])
+        _ = keep
+    }
+
+    @Test func deletedProfilePrunesClosedTabsFavoritesAndArchive() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let work = try #require(settings.addProfile(name: "Work"))
+        let global = makeStore(settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [])
+        _ = tab(global, "https://example.org/default")
+        let favTab = global.newTab(profileID: work.id)
+        favTab.currentURLString = "https://work.example/fav"
+        let archTab = global.newTab(profileID: work.id)
+        archTab.currentURLString = "https://work.example/arch"
+        let closedTab = global.newTab(profileID: work.id)
+        closedTab.currentURLString = "https://work.example/closed"
+        await settle()
+
+        registry.addFavorite(from: favTab.id)
+        #expect(registry.archive([archTab.id]) == 1)
+        global.closeTab(closedTab.id)
+        await settle()
+        #expect(registry.favorites.count == 1)
+        #expect(registry.archive.count == 1)
+        #expect(registry.closedTabs.count == 1)
+
+        settings.deleteProfile(work.id)
+        await settle()
+        #expect(registry.favorites.isEmpty)
+        #expect(registry.archive.isEmpty)
+        #expect(registry.closedTabs.isEmpty)
+    }
+
+    @Test func newTabInEmptySpaceDoesNotInheritPreviousSpaceFolderAndSidebarRowsStayInSpace() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = makeStore(settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [])
+        let first = tab(global, "https://example.org/first")
+        await settle()
+        registry.assign(first.id, projectPath: "/tmp/proj")
+        registry.move(first.id, toFolder: "Reading")
+
+        // Switch to a fresh empty space while `first` is still the active tab.
+        let space2 = registry.addSpace(name: "Empty")
+        registry.selectSpace(space2.id)
+        // Before navigator draws, undrawn sidebarRows only considers the active space.
+        #expect(registry.sidebarRows.isEmpty)
+        // After navigator draws empty, sidebarRows stays empty instead of falling back.
+        registry.sidebarRows = []
+        #expect(registry.sidebarRows.isEmpty)
+
+        let fresh = registry.newTab(in: global, inheritingFrom: global)
+        await settle()
+        let entry = try #require(registry.entries.first { $0.id == fresh.id })
+        #expect(entry.spaceID == space2.id)
+        #expect(entry.folder == nil)
+        #expect(entry.projectPath == nil)
+    }
 }

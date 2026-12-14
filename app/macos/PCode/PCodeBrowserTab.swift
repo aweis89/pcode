@@ -622,6 +622,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Loads a URL the user picked (an address-bar suggestion).
     func open(_ url: URL) {
         guard !isClosed else { return }
+        markUsed()
         addressBarText = url.absoluteString
         pendingUserLoad = .load(url)
         _ = webView.load(URLRequest(url: url))

@@ -4,15 +4,17 @@ import SwiftUI
 @MainActor
 extension PCodeBrowserRegistry {
     /// Copy the browsing context, not the session connection or pin. In the Browser window
-    /// the active space's profile and project win over the opener's.
+    /// the active space's profile and project win over the opener's, and tabs from another
+    /// space never leak their folder or project into this space.
     @discardableResult
     func newTab(in destination: PCodeInspectorBrowserStore, inheritingFrom source: PCodeInspectorBrowserStore)
         -> PCodeBrowserTab {
         let opener = source.activeTab
         let entry = entries.first { $0.id == opener.id }
+        let sameSpace = !isGlobal(destination) || entry?.belongs(to: activeSpaceID) == true
         // A newly opened tab may not be indexed yet. An explicit nil assignment,
         // on the other hand, must stay unrelated even inside a session.
-        var project = entry.map { $0.projectPath } ?? source.projectPath
+        var project = sameSpace ? (entry.map { $0.projectPath } ?? source.projectPath) : nil
         var profile = source.profile(for: opener).id
         if isGlobal(destination) {
             profile = activeSpaceProfileID ?? profile
@@ -21,7 +23,8 @@ extension PCodeBrowserRegistry {
         let tab = destination.newTab(profileID: profile)
         assign(tab.id, projectPath: project)
         // A favourite's tab is no folder's member, and neither are its children.
-        move(tab.id, toFolder: entry?.favoriteID == nil ? entry?.folder : nil)
+        let folder = sameSpace && entry?.favoriteID == nil ? entry?.folder : nil
+        move(tab.id, toFolder: folder)
         return tab
     }
 
@@ -95,8 +98,8 @@ extension PCodeWorkspace {
         showBrowserTab(tab.id)
     }
 
-    func openBrowserFavorite(_ id: UUID) {
-        guard let entry = browserRegistry.open(favorite: id) else { return }
+    func openBrowserFavorite(_ id: UUID, newTab: Bool = false) {
+        guard let entry = browserRegistry.open(favorite: id, newTab: newTab) else { return }
         showBrowserTab(entry.id)
     }
 
@@ -147,14 +150,35 @@ extension PCodeWorkspace {
         browserPalette = PCodeBrowserPaletteRequest(mode: mode, poppedOut: isPoppedOutBrowserKey)
     }
 
-    /// Closes tabs from the Browser's sidebar. When that leaves the Browser on its blank
-    /// replacement tab, the palette takes the place of an empty page.
+    /// Closes tabs from the Browser's sidebar. Stays in the active space (never jumping to
+    /// another space's tab) and opens the palette when the space or Browser has no tabs left.
     func closeBrowserTabs(_ ids: [UUID]) {
         let wanted = Set(ids)
         let shown = displayedBrowserStore
         let closedShown = shown.tabs.contains { wanted.contains($0.id) }
+        let closedInGlobal = browserRegistry.entries.contains { wanted.contains($0.id) && $0.store === globalBrowserStore }
+        let spaceID = browserRegistry.activeSpaceID
         for entry in browserRegistry.entries where wanted.contains(entry.id) { entry.store.closeTab(entry.id) }
+        browserRegistry.refresh()
         let browserVisible = isGlobalBrowserFullWidth || isGlobalBrowserPoppedOut
+        if closedInGlobal && shown === globalBrowserStore {
+            let active = globalBrowserStore.activeTab
+            let activeEntry = browserRegistry.entries.first { $0.id == active.id }
+            let driftedToOtherSpace = activeEntry.map {
+                $0.sessionID == nil && $0.favoriteID == nil && !$0.belongs(to: spaceID)
+            } ?? false
+            if driftedToOtherSpace {
+                if let stay = browserRegistry.mostRecentTab(inSpace: spaceID) {
+                    globalBrowserStore.selectTab(stay.id)
+                    browserRegistry.touch(stay.id)
+                } else {
+                    let blank = browserRegistry.newTab(in: globalBrowserStore, inheritingFrom: globalBrowserStore)
+                    globalBrowserStore.selectTab(blank.id)
+                    if browserVisible { showBrowserPalette() }
+                }
+                return
+            }
+        }
         if closedShown, browserVisible, Self.isEmptyBrowser(displayedBrowserStore) { showBrowserPalette() }
     }
 

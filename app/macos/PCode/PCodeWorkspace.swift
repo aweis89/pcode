@@ -3509,6 +3509,7 @@ final class PCodeWorkspace: ObservableObject {
             controller.closeProgrammatically()
         }
         clearGlobalBrowserSplit()
+        if browserPalette?.poppedOut == true { browserPalette = nil }
         isGlobalBrowserPoppedOut = false
         showingBoard = false
         showingDirectoryPicker = false
@@ -3520,6 +3521,7 @@ final class PCodeWorkspace: ObservableObject {
     private func globalBrowserWindowDidClose() {
         globalBrowserWindowController = nil
         clearGlobalBrowserSplit()
+        if browserPalette?.poppedOut == true { browserPalette = nil }
         isGlobalBrowserPoppedOut = false
     }
 
@@ -3530,6 +3532,7 @@ final class PCodeWorkspace: ObservableObject {
             controller.closeProgrammatically()
         }
         clearGlobalBrowserSplit()
+        browserPalette = nil
         isGlobalBrowserPoppedOut = false
         showingGlobalBrowser = false
         _globalBrowserStore?.teardown()

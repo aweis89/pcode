@@ -147,7 +147,7 @@ struct PCodeBrowserPaletteTests {
         let searched = Palette(query: "wiki", mode: .all, tabs: [docs], favorites: [wiki], history: [dupHistory], engine: engine)
         #expect(searched.items.first == .favorite(wiki))
         #expect(!searched.items.contains(.history(dupHistory)))
-        #expect(searched.action([]) == .openFavorite(wiki.id))
-        #expect(searched.action(.command) == .load(URL(string: wiki.url)!, newTab: true))
+        #expect(searched.action([]) == .openFavorite(wiki.id, newTab: false))
+        #expect(searched.action(.command) == .openFavorite(wiki.id, newTab: true))
     }
 }
