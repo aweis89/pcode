@@ -1,0 +1,249 @@
+import AppKit
+import Combine
+import Foundation
+import WebKit
+
+extension PCodeBrowserTab {
+    // MARK: - Content Blocking
+
+    /// Current page URL used for content-blocking allowlist and loopback checks.
+    var contentBlockingURL: URL? {
+        committedURL ?? _webView?.url ?? URL(string: currentURLString)
+    }
+
+    /// The toggleable site host for the page currently shown in this tab, or nil for blank,
+    /// non-http(s), or loopback pages.
+    var contentBlockingSiteHost: String? {
+        guard !isClosed else { return nil }
+        return PCodeBrowserContentBlocking.siteHost(for: contentBlockingURL)
+    }
+
+    /// True when the current page's site is on the per-site content-blocking allowlist.
+    var isContentBlockingDisabledForCurrentSite: Bool {
+        guard contentBlockingSiteHost != nil else { return false }
+        return settings.contentBlocking.isAllowlisted(url: contentBlockingURL)
+    }
+
+    /// Toggles per-site content blocking for the current page (adds/removes its site on the
+    /// allowlist, which updates and reloads any affected tabs).
+    @discardableResult
+    func toggleContentBlockingForCurrentSite() -> Bool {
+        guard !isClosed, let url = contentBlockingURL, PCodeBrowserContentBlocking.siteHost(for: url) != nil else {
+            return false
+        }
+        return settings.setContentBlockingDisabled(!isContentBlockingDisabledForCurrentSite, forSite: url)
+    }
+
+    func setupContentBlocking() {
+        syncContentBlocking(for: contentBlockingURL, policy: settings.contentBlocking, reloadIfChanged: false)
+        contentBlockingSubscription = settings.$settings
+            .map(\.contentBlocking)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] next in
+                MainActor.assumeIsolated {
+                    guard let self, !self.isClosed else { return }
+                    self.syncContentBlocking(for: self.contentBlockingURL, policy: next, reloadIfChanged: true)
+                    for popup in self.popups {
+                        self.syncPopupContentBlocking(popup, for: popup.webView.url, policy: next, reloadIfChanged: true)
+                    }
+                }
+            }
+    }
+
+    /// Attaches or detaches the compiled content-blocker rule list on this tab's
+    /// `WKUserContentController` to match `policy` (defaulting to `settings.contentBlocking`)
+    /// and `url`. When `reloadIfChanged` is true (settings/allowlist toggle) and the tab's
+    /// effective blocking state changed while showing a loaded page, reloads the tab.
+    func syncContentBlocking(
+        for url: URL?,
+        policy: PCodeBrowserContentBlocking? = nil,
+        reloadIfChanged: Bool
+    ) {
+        guard !isClosed, let view = _webView else { return }
+        let effectivePolicy = policy ?? settings.contentBlocking
+        let desired = effectivePolicy.shouldBlock(url: url)
+        let changed = desired != lastDesiredContentBlocking
+        lastDesiredContentBlocking = desired
+
+        if desired {
+            if let ruleList = contentBlocker.compiledRuleList {
+                pendingContentBlockingReload = false
+                if attachedContentRuleList !== ruleList {
+                    if let previous = attachedContentRuleList {
+                        view.configuration.userContentController.remove(previous)
+                    }
+                    view.configuration.userContentController.add(ruleList)
+                    attachedContentRuleList = ruleList
+                    isContentBlockingActive = true
+                }
+                if changed && reloadIfChanged {
+                    reloadForContentBlockingChange(view)
+                }
+            } else {
+                if changed && reloadIfChanged {
+                    pendingContentBlockingReload = true
+                }
+                contentBlocker.register(owner: self) { [weak self] _ in
+                    self?.applyContentBlockingAfterCompile()
+                }
+            }
+        } else {
+            pendingContentBlockingReload = false
+            contentBlocker.unregister(owner: self)
+            let wasAttached = attachedContentRuleList != nil
+            if let ruleList = attachedContentRuleList {
+                view.configuration.userContentController.remove(ruleList)
+                attachedContentRuleList = nil
+            }
+            if isContentBlockingActive {
+                isContentBlockingActive = false
+            }
+            if wasAttached && changed && reloadIfChanged {
+                reloadForContentBlockingChange(view)
+            }
+        }
+    }
+
+    private func applyContentBlockingAfterCompile() {
+        guard !isClosed, let view = _webView, let ruleList = contentBlocker.compiledRuleList else { return }
+        let targetURL = (view.isLoading ? view.url : nil) ?? contentBlockingURL
+        let desired = settings.contentBlocking.shouldBlock(url: targetURL)
+        lastDesiredContentBlocking = desired
+        let shouldReload = pendingContentBlockingReload
+        pendingContentBlockingReload = false
+
+        if desired {
+            if attachedContentRuleList !== ruleList {
+                if let previous = attachedContentRuleList {
+                    view.configuration.userContentController.remove(previous)
+                }
+                view.configuration.userContentController.add(ruleList)
+                attachedContentRuleList = ruleList
+                isContentBlockingActive = true
+            }
+            if shouldReload {
+                reloadForContentBlockingChange(view)
+            }
+        } else if let previous = attachedContentRuleList {
+            view.configuration.userContentController.remove(previous)
+            attachedContentRuleList = nil
+            isContentBlockingActive = false
+        }
+        for popup in popups {
+            syncPopupContentBlocking(popup, for: popup.webView.url, reloadIfChanged: false)
+        }
+    }
+
+    /// Keeps a popup window's isolated `WKUserContentController` in sync with content-blocking rules.
+    func syncPopupContentBlocking(
+        _ popup: PCodeBrowserPopupWindow,
+        for url: URL?,
+        policy: PCodeBrowserContentBlocking? = nil,
+        reloadIfChanged: Bool
+    ) {
+        guard !isClosed else { return }
+        let effectivePolicy = policy ?? settings.contentBlocking
+        let desired = effectivePolicy.shouldBlock(url: url)
+        let key = ObjectIdentifier(popup.webView)
+        let controller = popup.webView.configuration.userContentController
+        let previous = popupAttachedRuleLists[key]
+
+        if desired {
+            if let ruleList = contentBlocker.compiledRuleList {
+                if previous !== ruleList {
+                    if let previous { controller.remove(previous) }
+                    controller.add(ruleList)
+                    popupAttachedRuleLists[key] = ruleList
+                    if reloadIfChanged, let loaded = popup.webView.url, loaded.scheme?.lowercased() != "about" {
+                        popup.webView.reload()
+                    }
+                }
+            } else {
+                contentBlocker.register(owner: self) { [weak self] _ in
+                    self?.applyContentBlockingAfterCompile()
+                }
+            }
+        } else if let previous {
+            controller.remove(previous)
+            popupAttachedRuleLists.removeValue(forKey: key)
+            if reloadIfChanged, let loaded = popup.webView.url, loaded.scheme?.lowercased() != "about" {
+                popup.webView.reload()
+            }
+        }
+    }
+
+    private func reloadForContentBlockingChange(_ view: WKWebView) {
+        let loadedURL = committedURL ?? view.url
+        guard let loadedURL, loadedURL.scheme?.lowercased() != "about" else { return }
+        contentBlockingReloadCount += 1
+        pendingUserLoad = .reload
+        view.reload()
+    }
+
+    /// The address bar's dropdown for typed `text`: history matches in this tab's profile,
+    /// then a search (or open) row.
+    func addressSuggestions(for text: String) -> PCodeBrowserAddressSuggestions {
+        PCodeBrowserAddressSuggestions(
+            query: text,
+            history: history.suggestions(
+                for: text, profileID: historyProfileID, limit: PCodeBrowserAddressSuggestions.historyLimit),
+            engine: settings.searchEngine
+        )
+    }
+
+    func goBack() {
+        guard !isClosed, webView.canGoBack else { return }
+        pendingUserLoad = .backForward
+        webView.goBack()
+    }
+
+    func goForward() {
+        guard !isClosed, webView.canGoForward else { return }
+        pendingUserLoad = .backForward
+        webView.goForward()
+    }
+
+    func reloadOrStop() {
+        guard !isClosed else { return }
+        if deferredURL != nil { return hydrate() }
+        if isLoading {
+            userLoadInFlight = false
+            webView.stopLoading()
+            resolveNavigation(.failure(BrowserError.cancelled))
+        } else {
+            pendingUserLoad = .reload
+            webView.reload()
+        }
+    }
+
+    /// Whether WebKit's main-frame `navigationAction` is the load the user just started from
+    /// the pane's chrome. Consumes the mark only when it matches, so an unrelated in-flight
+    /// agent navigation can't steal it.
+    func takeUserLoad(_ navigationAction: WKNavigationAction) -> Bool {
+        guard let pending = pendingUserLoad else { return false }
+        let matched: Bool
+        switch (pending, navigationAction.navigationType) {
+        case (.backForward, .backForward), (.reload, .reload):
+            matched = true
+        case (.load(let url), .other):
+            // WebKit canonicalizes the URL (a trailing slash, case), so match on the site.
+            if let requested = navigationAction.request.url {
+                matched = PCodeInspectorBrowserStore.trustKey(for: requested)
+                    == PCodeInspectorBrowserStore.trustKey(for: url)
+            } else {
+                matched = false
+            }
+        default:
+            matched = false
+        }
+        if matched {
+            pendingUserLoad = nil
+        }
+        return matched
+    }
+
+    func clearConsole() {
+        consoleEntries.removeAll()
+    }
+}
