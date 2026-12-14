@@ -1,8 +1,7 @@
 import asyncio
 import json
-import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -599,26 +598,9 @@ def test_explicit_worker_policy_wins_over_manager_fallbacks(api, tmp_path, monke
     session_agents.write_text(json.dumps({"usage": "off", "token_budget": 0}))
     assert "model" not in call(api, "delegate_task", BRIEF, ctx)
 
-    # Stubbed pcode.agent_policy.load_policy module: unset defaults preserve legacy fallback,
-    # while explicit concrete model / token_budget / usage="off" take precedence.
     session_agents.unlink()
-    fake_mod = ModuleType("pcode.agent_policy")
-    fake_mod.load_policy = lambda _dir=None: SimpleNamespace(
-        usage="auto", model="same", max_concurrent=3, token_budget=0, allowed_models=[]
-    )
-    monkeypatch.setitem(sys.modules, "pcode.agent_policy", fake_mod)
-    # With no agents.json and budget=0 default, legacy manager_token_budget still enforces.
     with pytest.raises(ModelRetry, match="manager token budget"):
         call(api, "delegate_task", BRIEF, ctx)
-
-    fake_mod.load_policy = lambda _dir=None: SimpleNamespace(
-        usage="auto",
-        model="openai:gpt-5.4",
-        max_concurrent=3,
-        token_budget=500_000,
-        allowed_models=[],
-    )
-    assert "model" not in call(api, "delegate_task", BRIEF, ctx)
 
 
 def test_budget_refuses_new_delegations(api, monkeypatch):

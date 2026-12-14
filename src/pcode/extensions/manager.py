@@ -128,90 +128,17 @@ def _session_directory(hub: worker_channel.WorkerHub | None) -> Path | None:
     return workers_dir.parent if isinstance(workers_dir, Path) else None
 
 
-def _read_agents_json(path: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _explicit_policy_keys(session_directory: Path | None) -> dict[str, Any]:
-    """Explicit keys from global and session `agents.json` (session wins; None inherits)."""
-    from pcode.preferences import config_dir
-
-    merged: dict[str, Any] = {}
-    paths = [config_dir() / "agents.json"]
-    if session_directory is not None:
-        paths.append(session_directory / "agents.json")
-    for path in paths:
-        for key, value in _read_agents_json(path).items():
-            if value is not None:
-                merged[key] = value
-    return merged
-
-
-def _load_agent_policy(session_directory: Path | None) -> Any:
-    """Call `pcode.agent_policy.load_policy` when available; None if absent or broken."""
-    try:
-        from pcode import agent_policy
-    except ImportError:
-        return None
-    loader = getattr(agent_policy, "load_policy", None)
-    if not callable(loader):
-        return None
-    try:
-        return loader(session_directory)
-    except Exception:  # noqa: BLE001 - optional policy must never break a turn.
-        return None
-
-
 def _policy_snapshot(session_directory: Path | None) -> _PolicySnapshot:
-    """Determine explicit worker policy settings that take precedence over manager fallbacks."""
-    explicit = _explicit_policy_keys(session_directory)
-    loaded = _load_agent_policy(session_directory)
+    from pcode.agent_policy import load_policy
 
-    raw_usage = getattr(loaded, "usage", None) if loaded is not None else None
-    if not isinstance(raw_usage, str) or not raw_usage.strip():
-        raw_usage = explicit.get("usage")
-    usage = raw_usage.strip() if isinstance(raw_usage, str) and raw_usage.strip() else None
-
-    explicit_model: str | None = None
-    raw_explicit_model = explicit.get("model")
-    if isinstance(raw_explicit_model, str) and raw_explicit_model.strip():
-        explicit_model = raw_explicit_model.strip()
-    elif loaded is not None:
-        raw_loaded_model = getattr(loaded, "model", None)
-        if (
-            isinstance(raw_loaded_model, str)
-            and raw_loaded_model.strip()
-            and raw_loaded_model.strip() not in ("same", "auto")
-        ):
-            explicit_model = raw_loaded_model.strip()
-
-    explicit_budget: int | None = None
-    raw_explicit_budget = explicit.get("token_budget")
-    if type(raw_explicit_budget) is int and raw_explicit_budget >= 0:
-        explicit_budget = raw_explicit_budget
-    elif loaded is not None:
-        raw_loaded_budget = getattr(loaded, "token_budget", None)
-        if type(raw_loaded_budget) is int and raw_loaded_budget > 0:
-            explicit_budget = raw_loaded_budget
-
-    raw_allowed = getattr(loaded, "allowed_models", None) if loaded is not None else None
-    if not raw_allowed:
-        raw_allowed = explicit.get("allowed_models")
-    allowed_models = (
-        tuple(m.strip() for m in raw_allowed if isinstance(m, str) and m.strip())
-        if isinstance(raw_allowed, list | tuple | set | frozenset)
-        else ()
-    )
-
+    policy = load_policy(session_directory)
     return _PolicySnapshot(
-        usage=usage,
-        explicit_model=explicit_model,
-        explicit_budget=explicit_budget,
-        allowed_models=allowed_models,
+        usage=policy.usage,
+        explicit_model=policy.model if policy.sources["model"] != "default" else None,
+        explicit_budget=policy.token_budget
+        if policy.sources["token_budget"] != "default"
+        else None,
+        allowed_models=policy.allowed_models,
     )
 
 
