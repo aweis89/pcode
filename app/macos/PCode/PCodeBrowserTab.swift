@@ -350,6 +350,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var viewport: PCodeBrowserViewport? {
         didSet { if viewport != oldValue, let view = _webView { applyViewportUserAgent(to: view) } }
     }
+    /// The web view's page zoom, mirrored so the viewport frame (sized in points) can grow
+    /// with it and keep the page's CSS size at the override. Set through `setPageZoom`.
+    @Published var pageZoom: CGFloat = 1
 
     /// Sidebar title: the page title, else the host, else "New Tab".
     var displayTitle: String {
@@ -1004,6 +1007,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             Task { @MainActor [weak self] in self?.dismissPasskeyFallbackIfRouteChanged() }
         }
         self._webView = view
+        setPageZoom(view.pageZoom, on: view) // a fresh view starts at 100%
         applyViewportUserAgent(to: view)
         if find.isVisible { find.webView = view }
         startAudioTracking(view)

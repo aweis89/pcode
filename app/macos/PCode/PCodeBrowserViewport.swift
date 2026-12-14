@@ -74,8 +74,8 @@ struct PCodeBrowserViewport: Equatable, Sendable {
     }
 
     /// Parses `preset` ("mobile", "tablet", "desktop", or "reset") or `width` and `height`
-    /// from an agent's params. A preset wins over a size given alongside it only when they
-    /// agree; mixing a preset with a different size is refused rather than guessed at.
+    /// from an agent's params. The two are mutually exclusive: any mix of `preset` with
+    /// `width` or `height` is refused rather than guessed at.
     static func parse(_ params: [String: Any]) -> Request {
         let rawPreset = params["preset"]
         let hasSize = params["width"] != nil || params["height"] != nil

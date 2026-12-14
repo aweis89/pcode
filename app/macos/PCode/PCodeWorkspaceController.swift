@@ -222,6 +222,8 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         }
         workspace.peek.dismiss(restoreFocus: false)
         MainActor.assumeIsolated {
+            // Before `stop()` saves the registry, so their tabs are kept.
+            workspace.closeBrowserWindows()
             workspace.browserRegistry.stop()
             workspace.browserFocusStore = nil
             // The controller can reopen with these same panes. Their RPC handlers

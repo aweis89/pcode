@@ -406,6 +406,11 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             Button { workspace.popOutGlobalBrowser() } label: {
                 Label("Pop Out into Separate Window", systemImage: "macwindow")
             }
+            if workspace.canMoveBrowserTabToNewWindow(tab.id) {
+                Button { workspace.openBrowserWindow(movingTab: tab.id) } label: {
+                    Label("Move Tab to New Window", systemImage: "macwindow.badge.plus")
+                }
+            }
             Button { workspace.dismissGlobalBrowser() } label: {
                 Label("Close Browser", systemImage: "xmark")
             }

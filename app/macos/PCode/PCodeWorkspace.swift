@@ -81,6 +81,10 @@ final class PCodeWorkspace: ObservableObject {
     }
     /// The Browser's ⌘T palette (⌃⌘G starts it in tab mode), and which window shows it.
     @Published var browserPalette: PCodeBrowserPaletteRequest?
+    /// The app-wide ⌘K palette, while it is up.
+    @Published var commandPalette: PCodeCommandPaletteRequest?
+    /// The palette's choice, run once its sheet has finished closing.
+    var pendingCommandPaletteAction: PCodeCommandPalette.Action?
     private var _globalBrowserStore: PCodeInspectorBrowserStore?
     /// The projectless browser assistant (`BrowserAssistantPanel`); its process starts on first use.
     @MainActor lazy var browserAssistant = PCodeBrowserAssistant(source: .init(
@@ -88,6 +92,9 @@ final class PCodeWorkspace: ObservableObject {
         currentTabID: { [weak self] in self?.displayedBrowserStore.activeTab.id }
     ))
     private var globalBrowserWindowController: PCodeGlobalBrowserWindowController?
+    /// File > New Browser Window windows, each with its own tabs (`PCodeBrowserWindows.swift`).
+    @MainActor var browserWindowControllers: [PCodeBrowserWindowController] = []
+    var browserWindowTerminateObserver: NSObjectProtocol?
     /// Persistent global Conductor pane (kept outside `panes` so it never lists in the sidebar).
     @Published private(set) var conductorPane: PCodeSessionPane? {
         didSet { syncKeepAwake() }
@@ -6827,7 +6834,7 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// The conversation tree popup (`/tree`, ⌥⌘3) for the selected session.
+    /// The conversation tree popup (`/tree`, ⌥⌘T) for the selected session.
     func showConversationTree() {
         guard !showingDirectoryPicker, !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
@@ -7208,7 +7215,10 @@ final class PCodeWorkspace: ObservableObject {
     /// The sessions are marked as restarting, for the relaunched app to
     /// wait for their hosts (`PCodeSessionInfo.awaitRestarted`).
     func beginRestart() {
-        MainActor.assumeIsolated { browserRegistry.flush() }
+        MainActor.assumeIsolated {
+            closeBrowserWindows()
+            browserRegistry.flush()
+        }
         saveOpen()
         saveSelected()
         let defaults = UserDefaults.standard

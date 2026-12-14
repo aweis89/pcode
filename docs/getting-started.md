@@ -103,7 +103,7 @@ Four habits worth picking up on day one:
   prompt inline with `$provider:model+effort`, or ask the agent to delegate a
   review to another provider.
 - Watch work live in Pcode.app's Inspector (`⌘I`, including the built-in
-  Browser `⌥⌘4`), jump to sessions waiting on you with Peek & Unread (`⌃⌘U`),
+  Browser `⌥⌘3`), jump to sessions waiting on you with Peek & Unread (`⌃⌘U`),
   or triage across projects in [Conductor](app/conductor.md) (`⌥⌘K`). In the
   terminal, use `/tools`, `/diffs`, and `Ctrl+G`
   ([scrollback and transparency](guide/scrollback.md)).

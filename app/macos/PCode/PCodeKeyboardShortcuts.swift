@@ -116,6 +116,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
     case togglePlan
     case insertFile
     // Panels
+    case commandPalette
     case toggleShell
     case toggleSidebarAutoHide
     case toggleInspector
@@ -152,7 +153,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
             .sessions
         case .modelPicker, .effortUp, .effortDown, .togglePlan, .insertFile:
             .composer
-        case .toggleShell, .toggleSidebarAutoHide, .toggleInspector, .expandInspector, .inspectorFiles,
+        case .commandPalette, .toggleShell, .toggleSidebarAutoHide, .toggleInspector, .expandInspector, .inspectorFiles,
              .inspectorActivity, .conversationTree, .inspectorBrowser, .toggleBoard, .toggleGlobalBrowser,
              .findBrowserTab, .browserHistory, .toggleConductor, .usage:
             .panels
@@ -176,6 +177,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .effortDown: "Less thinking effort"
         case .togglePlan: "Show or hide plan"
         case .insertFile: "Insert file"
+        case .commandPalette: "Command palette"
         case .toggleShell: "Toggle shell"
         case .toggleSidebarAutoHide: "Auto-hide sidebar"
         case .toggleInspector: "Toggle inspector"
@@ -211,14 +213,15 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .effortDown: PCodeShortcut("p", [.command, .option])
         case .togglePlan: PCodeShortcut("k", [.command, .shift])
         case .insertFile: PCodeShortcut("a", [.command, .shift])
+        case .commandPalette: PCodeShortcut("k", .command)
         case .toggleShell: PCodeShortcut("j", .command)
         case .toggleSidebarAutoHide: PCodeShortcut("s", [.command, .option])
         case .toggleInspector: PCodeShortcut("i", .command)
         case .expandInspector: PCodeShortcut("f", [.command, .shift])
         case .inspectorFiles: PCodeShortcut("1", [.command, .option])
         case .inspectorActivity: PCodeShortcut("2", [.command, .option])
-        case .conversationTree: PCodeShortcut("3", [.command, .option])
-        case .inspectorBrowser: PCodeShortcut("4", [.command, .option])
+        case .conversationTree: PCodeShortcut("t", [.command, .option])
+        case .inspectorBrowser: PCodeShortcut("3", [.command, .option])
         case .toggleBoard: PCodeShortcut("b", [.command, .option])
         case .toggleGlobalBrowser: PCodeShortcut("g", [.command, .option])
         case .findBrowserTab: PCodeShortcut("g", [.command, .control])

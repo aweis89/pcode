@@ -67,15 +67,18 @@ struct PCodeBrowserExtensionArchiveTests {
 
     /// A stored (uncompressed) ZIP built by hand, so it can hold names `zip` would never write.
     /// The CRCs are wrong on purpose: these archives must be refused before extraction.
-    static func handmadeZip(_ names: [String]) -> Data {
+    /// `localNames` (default: the same as `names`) lets the local headers disagree with the
+    /// central directory, the way a crafted archive might.
+    static func handmadeZip(_ names: [String], localNames: [String]? = nil) -> Data {
         var local: [UInt8] = []
         var central: [UInt8] = []
-        for name in names {
+        for (index, name) in names.enumerated() {
             let nameBytes = Array(name.utf8)
+            let localBytes = Array((localNames?[index] ?? name).utf8)
             let offset = UInt32(local.count)
             local += littleEndian(0x0403_4B50) + littleEndian16(20) + littleEndian16(0) + littleEndian16(0)
                 + littleEndian(0) + littleEndian(0) + littleEndian(0) + littleEndian(0)
-                + littleEndian16(UInt16(nameBytes.count)) + littleEndian16(0) + nameBytes
+                + littleEndian16(UInt16(localBytes.count)) + littleEndian16(0) + localBytes
             central += littleEndian(0x0201_4B50) + littleEndian16(0x0314) + littleEndian16(20)
                 + littleEndian16(0) + littleEndian16(0) + littleEndian(0) + littleEndian(0)
                 + littleEndian(0) + littleEndian(0) + littleEndian16(UInt16(nameBytes.count))
@@ -116,6 +119,34 @@ struct PCodeBrowserExtensionArchiveTests {
         #expect(Set(names) == ["Probe/", "Probe/manifest.json", "Probe/background.js"])
         #expect(try Archive.entries(inZIP: Self.handmadeZip(["a.txt", "../b"])).map(\.name) == ["a.txt", "../b"])
         #expect(throws: Archive.Failure.notZIP) { try Archive.entries(inZIP: Data("plain text".utf8)) }
+    }
+
+    static func littleEndian64(_ value: UInt64) -> [UInt8] {
+        (0..<8).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) }
+    }
+
+    /// A classic end record that defers to ZIP64, preceded by a ZIP64 locator.
+    static func zip64Tail(recordOffset: UInt64) -> [UInt8] {
+        let locator = littleEndian(0x0706_4B50) + littleEndian(0) + littleEndian64(recordOffset) + littleEndian(1)
+        let end = littleEndian(0x0605_4B50) + littleEndian16(0) + littleEndian16(0)
+            + littleEndian16(0xFFFF) + littleEndian16(0xFFFF) + littleEndian(0xFFFF_FFFF) + littleEndian(0xFFFF_FFFF)
+            + littleEndian16(0)
+        return locator + end
+    }
+
+    @Test func hugeZip64OffsetsAreRefusedNotTrapped() {
+        let header: [UInt8] = [0x50, 0x4B, 0x03, 0x04]
+        // The locator points at an offset near Int.max: adding a field offset must not overflow.
+        #expect(throws: Archive.Failure.truncated) {
+            try Archive.entries(inZIP: Data(header + Self.zip64Tail(recordOffset: 0x7FFF_FFFF_FFFF_FFF0)))
+        }
+        // A real ZIP64 record whose central-directory offset is near Int.max.
+        let record = Self.littleEndian(0x0606_4B50) + Self.littleEndian64(44) + Self.littleEndian16(45)
+            + Self.littleEndian16(45) + Self.littleEndian(0) + Self.littleEndian(0)
+            + Self.littleEndian64(1) + Self.littleEndian64(1) + Self.littleEndian64(46)
+            + Self.littleEndian64(0x7FFF_FFFF_FFFF_FFF0)
+        let bytes = header + record + Self.zip64Tail(recordOffset: UInt64(header.count))
+        #expect(throws: Archive.Failure.truncated) { try Archive.entries(inZIP: Data(bytes)) }
     }
 
     @Test func unsafeNamesAreRecognised() {
@@ -166,6 +197,55 @@ struct PCodeBrowserExtensionArchiveTests {
         let archive = try Self.makeTemp("linkzip").appendingPathComponent("link.zip")
         try Self.zip(["manifest.json", "etc"], in: dir, to: archive)
         #expect(throws: Archive.Failure.unsafeEntry("etc")) { try Archive.unpack(archive, in: dir.appendingPathComponent("work")) }
+    }
+
+    @Test func extractionCheckRefusesStraysAndSymlinks() throws {
+        let work = try Self.makeTemp("verify")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let contents = work.appendingPathComponent("contents")
+        try Self.writeManifest(in: contents.appendingPathComponent("Probe"))
+        try Archive.verifyExtraction(contents: contents, work: work, expected: ["contents"])
+
+        let stray = work.appendingPathComponent("escaped.txt")
+        try "x".write(to: stray, atomically: true, encoding: .utf8)
+        #expect(throws: Archive.Failure.unsafeEntry("escaped.txt")) {
+            try Archive.verifyExtraction(contents: contents, work: work, expected: ["contents"])
+        }
+        try FileManager.default.removeItem(at: stray)
+
+        try FileManager.default.createSymbolicLink(
+            atPath: contents.appendingPathComponent("Probe/etc").path, withDestinationPath: "/etc")
+        #expect(throws: Archive.Failure.unsafeEntry("etc")) {
+            try Archive.verifyExtraction(contents: contents, work: work, expected: ["contents"])
+        }
+        try FileManager.default.removeItem(at: contents.appendingPathComponent("Probe/etc"))
+
+        // A folder the check can't look into could hide a symlink: refused.
+        let locked = contents.appendingPathComponent("Probe/locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(atPath: locked.appendingPathComponent("etc").path, withDestinationPath: "/etc")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+        #expect(throws: Archive.Failure.unsafeEntry("locked")) {
+            try Archive.verifyExtraction(contents: contents, work: work, expected: ["contents"])
+        }
+    }
+
+    @Test func localHeaderThatDisagreesWithTheCentralDirectoryCannotEscape() throws {
+        let parent = try Self.makeTemp("mismatch")
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let work = parent.appendingPathComponent("work")
+        let archive = parent.appendingPathComponent("mismatch.zip")
+        try Self.handmadeZip(
+            ["manifest.json", "a.txt", "b.txt"], localNames: ["manifest.json", "../escaped.txt", "../../escaped2.txt"]
+        ).write(to: archive)
+        // Whichever header `ditto` trusts, nothing may end up outside `contents`: either it
+        // extracts the central names, or the post-extraction check refuses and cleans up.
+        _ = try? Archive.unpack(archive, in: work)
+        #expect(!FileManager.default.fileExists(atPath: parent.appendingPathComponent("escaped.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: work.appendingPathComponent("escaped.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: parent.appendingPathComponent("escaped2.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: parent.deletingLastPathComponent().appendingPathComponent("escaped2.txt").path))
     }
 
     @Test func archiveWithoutAManifestIsRefused() throws {

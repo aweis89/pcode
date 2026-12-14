@@ -94,9 +94,25 @@ struct PCodeBrowserViewportTests {
 
     @Test
     func bigViewportsAreCapturedScaledDown() {
-        #expect(PCodeBrowserTab.snapshotWidth(for: CGSize(width: 820, height: 1180)) == nil)
-        #expect(PCodeBrowserTab.snapshotWidth(for: CGSize(width: 4000, height: 2000)) == 2000)
-        #expect(PCodeBrowserTab.snapshotWidth(for: CGSize(width: 1000, height: 4000)) == 500)
+        // The cap is in output pixels, so a 2x display halves the point width.
+        #expect(PCodeBrowserTab.snapshotWidth(for: CGSize(width: 820, height: 1180), scale: 1) == nil)
+        #expect(PCodeBrowserTab.snapshotWidth(for: CGSize(width: 820, height: 1000), scale: 2) == nil)
+        #expect(PCodeBrowserTab.snapshotWidth(for: CGSize(width: 820, height: 1180), scale: 2) == 694)
+        #expect(PCodeBrowserTab.snapshotWidth(for: CGSize(width: 4000, height: 2000), scale: 1) == 2000)
+        #expect(PCodeBrowserTab.snapshotWidth(for: CGSize(width: 4000, height: 2000), scale: 2) == 1000)
+        #expect(PCodeBrowserTab.snapshotWidth(for: CGSize(width: 1000, height: 4000), scale: 2) == 250)
+        // No usable scale (no window): assume 2x.
+        #expect(PCodeBrowserTab.snapshotWidth(for: CGSize(width: 4000, height: 2000), scale: 0) == 1000)
+    }
+
+    @Test
+    func pageZoomGrowsTheFrameSoCSSSizeMatches() {
+        let mobile = PCodeBrowserViewport.Preset.mobile.viewport!
+        #expect(PCodeBrowserTab.viewportFrameSize(mobile, pageZoom: 1) == CGSize(width: 390, height: 844))
+        #expect(PCodeBrowserTab.viewportFrameSize(mobile, pageZoom: 1.5) == CGSize(width: 585, height: 1266))
+        #expect(PCodeBrowserTab.viewportFrameSize(mobile, pageZoom: 0) == CGSize(width: 390, height: 844))
+        // 390 × 1.15 = 448.5: rounded up so the page is never narrower than 390 CSS px.
+        #expect(PCodeBrowserTab.viewportFrameSize(mobile, pageZoom: 1.15) == CGSize(width: 449, height: 971))
     }
 
     @Test

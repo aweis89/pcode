@@ -385,6 +385,9 @@ struct PCodeBrowserNavigator: View {
                     if let pane = workspace.selectedPane {
                         Button("Open Beside Session") { workspace.showBrowserTab(entry.id, beside: pane) }
                     }
+                    if workspace.canMoveBrowserTabToNewWindow(entry.id) {
+                        Button("Move to New Window") { workspace.openBrowserWindow(movingTab: entry.id) }
+                    }
                     Button("Ask Agent About Tab") { workspace.askBrowserAgent(tabIDs: [entry.id]) }
                     Divider()
                     Button("Rename Tab…") { askRename(entry.id, current: entry.title) }

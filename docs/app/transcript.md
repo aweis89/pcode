@@ -46,9 +46,9 @@ Selection tracks the transcript content rather than individual views, so draggin
 
 For formatted copies, use the answer copy button (raw Markdown), **Copy** on blockquotes, code blocks, diffs, and tool cards, or `/copy` for a searchable picker of recent responses, quotes, and code blocks.
 
-## Conversation tree (`⌥⌘3`)
+## Conversation tree (`⌥⌘T`)
 
-Press `⌥⌘3`, run `/tree`, or choose **Show in Tree** on any turn to open the **Conversation Tree**. It maps every turn, branch, `/btw` side thread, and **Compacted** checkpoint in the session as a visual rail graph, marking **HEAD**, **IN VIEW**, branch origins (`from #2`), tool counts, and failed or cancelled turns. Filter turns by text or toggle inactive branches, `/btw` rows, and compactions.
+Press `⌥⌘T`, run `/tree`, or choose **Show in Tree** on any turn to open the **Conversation Tree**. It maps every turn, branch, `/btw` side thread, and **Compacted** checkpoint in the session as a visual rail graph, marking **HEAD**, **IN VIEW**, branch origins (`from #2`), tool counts, and failed or cancelled turns. Filter turns by text or toggle inactive branches, `/btw` rows, and compactions.
 
 Selecting any turn (with a full prompt and response preview for inactive branches) offers four actions:
 

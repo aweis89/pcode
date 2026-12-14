@@ -78,13 +78,15 @@ enum PCodeBrowserExtensionArchive {
             // ZIP64: the locator sits just before the classic record and points at the real one.
             guard end >= 20, uint32(bytes, end - 20) == 0x0706_4B50,
                   let record = uint64(bytes, end - 12).flatMap(Int.init(exactly:)),
+                  record >= 0, record <= bytes.count - 56,
                   uint32(bytes, record) == 0x0606_4B50,
                   let count64 = uint64(bytes, record + 32), let offset64 = uint64(bytes, record + 48)
             else { throw Failure.truncated }
             count = count64
             offset = offset64
         }
-        guard var cursor = Int(exactly: offset), count <= UInt64(bytes.count / 46) else { throw Failure.truncated }
+        guard var cursor = Int(exactly: offset), cursor <= bytes.count, count <= UInt64(bytes.count / 46)
+        else { throw Failure.truncated }
         var result: [Entry] = []
         for _ in 0..<count {
             guard uint32(bytes, cursor) == 0x0201_4B50,
@@ -93,7 +95,7 @@ enum PCodeBrowserExtensionArchive {
                   let extraLength = uint16(bytes, cursor + 30).map(Int.init),
                   let commentLength = uint16(bytes, cursor + 32).map(Int.init),
                   let attributes = uint32(bytes, cursor + 38),
-                  cursor + 46 + nameLength <= bytes.count
+                  nameLength <= bytes.count - 46 - cursor
             else { throw Failure.truncated }
             let name = String(decoding: bytes[(cursor + 46)..<(cursor + 46 + nameLength)], as: UTF8.self)
             // Unix-made entries keep their mode in the high half of the external attributes.
@@ -117,20 +119,26 @@ enum PCodeBrowserExtensionArchive {
     static func unpack(_ archive: URL, in work: URL) throws -> URL {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: work, withIntermediateDirectories: true)
-        var zip = archive
-        var data = try Data(contentsOf: archive, options: .mappedIfSafe)
-        if archive.pathExtension.lowercased() == "crx" {
-            data = try zipPayload(ofCRX: data)
-            zip = work.appendingPathComponent("payload.zip")
-            try data.write(to: zip)
-        }
+        // Read once, unmapped, and extract that same copy: the bytes checked below are the
+        // bytes `ditto` sees, even if the original changes meanwhile.
+        var data = try Data(contentsOf: archive)
+        if archive.pathExtension.lowercased() == "crx" { data = try zipPayload(ofCRX: data) }
+        let zip = work.appendingPathComponent("payload.zip")
+        try data.write(to: zip)
         for entry in try entries(inZIP: data) {
             guard isSafe(entry.name), !entry.isSymlink else { throw Failure.unsafeEntry(entry.name) }
         }
         let contents = work.appendingPathComponent("contents", isDirectory: true)
         try fileManager.createDirectory(at: contents, withIntermediateDirectories: false)
         try extract(zip, into: contents)
-        try rejectSymlinks(in: contents)
+        do {
+            try verifyExtraction(contents: contents, work: work, expected: ["contents", "payload.zip"])
+        } catch {
+            for item in (try? fileManager.contentsOfDirectory(at: work, includingPropertiesForKeys: nil)) ?? [] {
+                try? fileManager.removeItem(at: item)
+            }
+            throw error
+        }
         return try manifestRoot(in: contents)
     }
 
@@ -165,28 +173,52 @@ enum PCodeBrowserExtensionArchive {
         }
     }
 
-    /// Belt and braces after the central-directory check: an extension never needs a symlink.
-    private static func rejectSymlinks(in folder: URL) throws {
-        let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey])
-        while let url = enumerator?.nextObject() as? URL {
-            if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+    /// Belt and braces after the central-directory check, in case `ditto` reads the local
+    /// headers differently from the central directory: no extracted item may be a symlink
+    /// (an extension never needs one) or resolve outside `contents`, every folder must be
+    /// readable so nothing hides, and the scratch `work` folder must hold nothing beyond the
+    /// `expected` names (catching a one-level `../` escape). It detects after the fact; the
+    /// central-directory check is what keeps entries from being written anywhere else.
+    static func verifyExtraction(contents: URL, work: URL, expected: Set<String>) throws {
+        let fileManager = FileManager.default
+        let stray = try fileManager.contentsOfDirectory(atPath: work.path).filter { !expected.contains($0) }
+        if let first = stray.sorted().first { throw Failure.unsafeEntry(first) }
+        let root = contents.resolvingSymlinksInPath().standardizedFileURL.path
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        // Fail closed: a folder the enumerator can't open (say, mode 000) would hide its contents.
+        var unreadable: URL?
+        let enumerator = fileManager.enumerator(at: contents, includingPropertiesForKeys: [.isSymbolicLinkKey]) { url, _ in
+            unreadable = url
+            return false
+        }
+        guard let enumerator else { throw Failure.extractFailed("Couldn't read the unpacked files.") }
+        while let url = enumerator.nextObject() as? URL {
+            if (try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
                 throw Failure.unsafeEntry(url.lastPathComponent)
             }
+            // Root and child get the same symlink resolution (e.g. /private stripped), so the
+            // prefix test compares like with like.
+            let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+            guard path.hasPrefix(prefix) else { throw Failure.unsafeEntry(url.lastPathComponent) }
         }
+        if let unreadable { throw Failure.unsafeEntry(unreadable.lastPathComponent) }
     }
 
     private static func uint16(_ bytes: [UInt8], _ offset: Int) -> UInt16? {
-        guard offset >= 0, offset + 2 <= bytes.count else { return nil }
+        // Overflow-safe: offsets come from untrusted 64-bit fields.
+        guard offset >= 0, offset <= bytes.count - 2 else { return nil }
         return UInt16(bytes[offset]) | UInt16(bytes[offset + 1]) << 8
     }
 
     private static func uint32(_ bytes: [UInt8], _ offset: Int) -> UInt32? {
-        guard offset >= 0, offset + 4 <= bytes.count else { return nil }
+        // Overflow-safe: offsets come from untrusted 64-bit fields.
+        guard offset >= 0, offset <= bytes.count - 4 else { return nil }
         return (0..<4).reduce(UInt32(0)) { $0 | UInt32(bytes[offset + $1]) << (8 * $1) }
     }
 
     private static func uint64(_ bytes: [UInt8], _ offset: Int) -> UInt64? {
-        guard offset >= 0, offset + 8 <= bytes.count else { return nil }
+        // Overflow-safe: offsets come from untrusted 64-bit fields.
+        guard offset >= 0, offset <= bytes.count - 8 else { return nil }
         return (0..<8).reduce(UInt64(0)) { $0 | UInt64(bytes[offset + $1]) << (8 * $1) }
     }
 }
