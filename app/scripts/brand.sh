@@ -39,6 +39,13 @@ pb "Set :SUEnableAutomaticChecks false" 2>/dev/null || pb "Add :SUEnableAutomati
 # Upstream's "New Ghostty Tab/Window Here" Finder services open stock Ghostty windows.
 pb "Delete :NSServices" 2>/dev/null || true
 
+# macOS shows these in its camera/microphone consent prompt. Upstream's text blames
+# "a program running within Ghostty"; in Pcode the usual asker is a Browser page (Meet, Zoom).
+camera_usage="$name or a page in its browser would like to use your camera."
+mic_usage="$name or a page in its browser would like to use your microphone."
+pb "Set :NSCameraUsageDescription $camera_usage" 2>/dev/null || pb "Add :NSCameraUsageDescription string $camera_usage"
+pb "Set :NSMicrophoneUsageDescription $mic_usage" 2>/dev/null || pb "Add :NSMicrophoneUsageDescription string $mic_usage"
+
 # Icon. CFBundleIconName selects Ghostty's Icon Composer asset in Assets.car,
 # which beats any .icns, so drop it. The dock tile plugin repaints Ghostty's
 # icon on pre-Tahoe macOS (and only serves the `macos-icon` option), so drop

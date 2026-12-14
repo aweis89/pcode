@@ -591,6 +591,8 @@ struct PCodeBrowserPageMenuItems: View {
         }
         .disabled(tab.defaultBrowserURL == nil)
 
+        PCodeBrowserSitePermissionItems(tab: tab)
+
         Button {
             if !tab.isConsoleOpen { tab.consoleErrorsOnly = false }
             tab.isConsoleOpen.toggle()
