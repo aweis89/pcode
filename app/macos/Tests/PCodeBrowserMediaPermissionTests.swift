@@ -208,6 +208,32 @@ struct PCodeBrowserMediaPermissionTests {
     }
 
     @Test @MainActor
+    func rememberedGrantDoesNotCoverTheSiteEmbedded() async throws {
+        let tab = makeTab()
+        defer { tab.teardown() }
+        tab.settings.mediaPermissions.grant([.camera, .microphone], origin: Self.meet, profileID: tab.historyProfileID)
+        var prompts = 0
+        tab.mediaPermissionPrompt = { _, _, _ in
+            prompts += 1
+            return .deny
+        }
+        let decisions = Decisions()
+        tab.handleMediaCaptureRequest(
+            origin: Self.meet, request: Self.mic, isMainFrame: true,
+            in: tab.webView, decisionHandler: decisions.handler())
+        #expect(decisions.values == [.grant])
+        #expect(prompts == 0)
+
+        // Another page iframing the same origin is asked about, not granted silently.
+        tab.handleMediaCaptureRequest(
+            origin: Self.meet, request: Self.mic, isMainFrame: false,
+            in: tab.webView, decisionHandler: decisions.handler())
+        try await waitUntil { decisions.values.count == 2 }
+        #expect(decisions.values == [.grant, .deny])
+        #expect(prompts == 1)
+    }
+
+    @Test @MainActor
     func opaqueOriginIsDeniedWithoutPrompting() async throws {
         let tab = makeTab()
         defer { tab.teardown() }

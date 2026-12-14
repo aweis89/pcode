@@ -41,7 +41,7 @@ pb "Delete :NSServices" 2>/dev/null || true
 
 # macOS shows these in its camera/microphone consent prompt. Upstream's text blames
 # "a program running within Ghostty"; in Pcode the usual asker is a Browser page (Meet, Zoom).
-camera_usage="$name or a page in its browser would like to use the camera."
+camera_usage="$name or a page in its browser would like to use your camera."
 mic_usage="$name or a page in its browser would like to use your microphone."
 pb "Set :NSCameraUsageDescription $camera_usage" 2>/dev/null || pb "Add :NSCameraUsageDescription string $camera_usage"
 pb "Set :NSMicrophoneUsageDescription $mic_usage" 2>/dev/null || pb "Add :NSMicrophoneUsageDescription string $mic_usage"

@@ -1,8 +1,9 @@
 # Passkeys / WebAuthn in the Pcode browser
 
-**Status: doesn't work, and can't be turned on without a restricted Apple entitlement.**
-`navigator.credentials.create/get` in a Browser tab fails with `NotAllowedError` for
-ordinary sites. The way out is "Open in Default Browser" in the page menu. Nothing in the
+**Status: expected not to work, and can't be turned on without a restricted Apple
+entitlement.** Without it, `navigator.credentials.create/get` in a Browser tab is expected to
+fail (`NotAllowedError`) for ordinary sites; this hasn't been run in Pcode yet, so check on
+https://webauthn.io before relying on it either way. The way out is "Open in Default Browser" in the page menu. Nothing in the
 app works around this, and nothing should try: a fake WebAuthn shim would be a phishing
 vector.
 
@@ -41,8 +42,8 @@ release signing uses a bare entitlements file. If you add either key to
 the app ("code signature invalid" / "No matching profile found"). That's why it isn't in
 this repo.
 
-Hardware security keys go through the same gate. There's no separate "USB/NFC key" path
-for a WKWebView app that skips the entitlement.
+Hardware security keys are assumed to go through the same gate (WebKit routes both through
+AuthenticationServices on recent macOS); not verified.
 
 ## What it would take
 

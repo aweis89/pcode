@@ -323,7 +323,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var lastExternalAppTask: Task<Void, Never>?
     /// Camera/microphone prompts queued or showing, each with every WebKit decision handler
     /// waiting on it, so a page asking repeatedly gets one sheet and one answer.
-    private var pendingMediaPrompts: [PendingMediaPrompt: [@MainActor @Sendable (WKPermissionDecision) -> Void]] = [:]
+    private var pendingMediaPrompts: [PendingMediaPrompt: MediaPromptWaiters] = [:]
+    /// Whether the agent brought the tab's committed page up. Remembered grants don't apply
+    /// there (the page asks the human instead), so the agent can't reach the camera by
+    /// navigating to an always-allowed site and letting the page ask after its action ends.
+    private var committedPageByAgent = false
     /// `origin|devices` the user said Don't Allow to, per web view, until its next page commits.
     private var deniedMediaRequests: [ObjectIdentifier: Set<String>] = [:]
     /// Optional test hook overriding the native camera/microphone sheet.
@@ -332,6 +336,20 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private struct PendingMediaPrompt: Hashable {
         let view: ObjectIdentifier
         let key: String
+    }
+
+    /// WebKit decision handlers waiting on one prompt. A reference the prompt's task holds,
+    /// so they're answered even if the tab goes away without `teardown()`; `answer` runs
+    /// each at most once.
+    @MainActor private final class MediaPromptWaiters {
+        private var handlers: [@MainActor @Sendable (WKPermissionDecision) -> Void]
+        init(_ first: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) { handlers = [first] }
+        func add(_ handler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) { handlers.append(handler) }
+        func answer(_ decision: WKPermissionDecision) {
+            let waiting = handlers
+            handlers.removeAll()
+            for handler in waiting { handler(decision) }
+        }
     }
 
     /// Choice returned by an external-app confirmation prompt.
@@ -649,10 +667,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         lastExternalAppTask = nil
         allowedExternalApps.removeAll()
         pendingExternalAppKeys.removeAll()
-        let mediaHandlers = pendingMediaPrompts.values.flatMap { $0 }
+        let mediaWaiters = Array(pendingMediaPrompts.values)
         pendingMediaPrompts.removeAll()
         deniedMediaRequests.removeAll()
-        for handler in mediaHandlers { handler(.deny) }
+        for waiters in mediaWaiters { waiters.answer(.deny) }
         titleObservation?.invalidate()
         titleObservation = nil
         if let view = _webView {
@@ -2842,6 +2860,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             let byAgent = self.mainFrameNavigationByAgent
                 || (self.agentIsActing && !self.mainFrameNavigationByUser)
             if !self.isAuthBlocked { self.activity.navigation(byAgent: byAgent) }
+            self.committedPageByAgent = byAgent
             return (webView.url, byAgent)
         }
         Task { @MainActor in
@@ -3256,16 +3275,24 @@ extension PCodeBrowserTab: WKUIDelegate {
         decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
     ) {
         let viewID = ObjectIdentifier(webView)
-        let key = "\(origin ?? "")|\(request?.key ?? "")"
+        let key = "\(isMainFrame ? "main" : "sub")|\(origin ?? "")|\(request?.key ?? "")"
         let permissions = settings.mediaPermissions
         let profile = historyProfileID
         let isAgentView = webView === _webView
+        // A grant is for the site as the page the user is on. Embedded, the same origin asks
+        // again (otherwise any page could iframe an always-allowed site and get the camera),
+        // and so does a page the agent navigated to.
+        let usesGrants = isMainFrame && !(isAgentView && committedPageByAgent)
+        let granted: @MainActor () -> Set<PCodeBrowserMediaDevice> = {
+            guard usesGrants, let origin else { return [] }
+            return permissions.granted(origin: origin, profileID: profile)
+        }
         let decision = PCodeBrowserMediaDecision.decide(
             origin: origin,
             request: request,
             isClosed: isClosed,
             agentActing: isAgentView && agentIsActing,
-            granted: origin.map { permissions.granted(origin: $0, profileID: profile) } ?? [],
+            granted: granted(),
             deniedOnPage: deniedMediaRequests[viewID]?.contains(key) ?? false
         )
         switch decision {
@@ -3285,34 +3312,36 @@ extension PCodeBrowserTab: WKUIDelegate {
         guard let origin, let request else { decisionHandler(.deny); return }
 
         let pending = PendingMediaPrompt(view: viewID, key: key)
-        if pendingMediaPrompts[pending] != nil {
-            pendingMediaPrompts[pending]?.append(decisionHandler)
+        if let waiters = pendingMediaPrompts[pending] {
+            waiters.add(decisionHandler)
             return
         }
-        pendingMediaPrompts[pending] = [decisionHandler]
+        let waiters = MediaPromptWaiters(decisionHandler)
+        pendingMediaPrompts[pending] = waiters
         // Remembering a grant for an embedded frame would let any page that embeds it use the
         // camera silently, so subframes only get a one-time Allow.
         let canAlwaysAllow = isMainFrame
 
         let previous = lastExternalAppTask
         lastExternalAppTask = Task { @MainActor [weak self, weak webView] in
-            if let previous { _ = await previous.value }
-            guard let self else { return }
             var choice = PCodeBrowserMediaChoice.deny
             /// Only an explicit Don't Allow sticks for the page; a dismissed sheet asks again.
             var userAnswered = false
             defer {
-                // Every waiting handler runs exactly once (teardown answers and clears them first).
-                for handler in self.pendingMediaPrompts.removeValue(forKey: pending) ?? [] {
-                    handler(choice.allows ? .grant : .deny)
+                // Every waiting handler runs exactly once: `answer` empties the list, and
+                // teardown or a closing popup may already have answered them.
+                if let self, self.pendingMediaPrompts[pending] === waiters {
+                    self.pendingMediaPrompts[pending] = nil
                 }
+                waiters.answer(choice.allows ? .grant : .deny)
             }
-            guard !self.isClosed, !Task.isCancelled, let webView else { return }
-            if request.devices.isSubset(of: permissions.granted(origin: origin, profileID: profile)) {
+            if let previous { _ = await previous.value }
+            guard let self, !self.isClosed, !Task.isCancelled, let webView else { return }
+            if webView === self._webView, self.agentIsActing { return }
+            if request.devices.isSubset(of: granted()) {
                 choice = .allow // An earlier queued prompt chose Always Allow.
                 return
             }
-            if webView === self._webView, self.agentIsActing { return }
 
             let promptBlock = self.beginAgentBlock(.permissionPrompt)
             defer { self.endAgentBlock(promptBlock) }
@@ -3357,7 +3386,7 @@ extension PCodeBrowserTab: WKUIDelegate {
                 alert.messageText = "\(source), embedded in \(top), wants to use your \(request.label)"
             }
             alert.informativeText = canAlwaysAllow
-                ? "Always Allow remembers this for the site in this profile. Revoke it from the browser's More menu."
+                ? "Always Allow remembers this for the site in this profile. Revoke it from the page menu while you're on the site."
                 : "Embedded pages can only be allowed once."
             // Don't Allow is the default (Return), so a stray keypress never turns on the camera.
             alert.addButton(withTitle: "Don't Allow")
@@ -3390,12 +3419,17 @@ extension PCodeBrowserTab: WKUIDelegate {
     }
 
     /// Forgets the site's remembered camera/microphone grant in this tab's profile and stops
-    /// any capture this tab's page has running.
+    /// any capture running on that site in this tab or its popups.
     func revokeMediaPermissions(origin: String) {
         settings.mediaPermissions.revoke(origin: origin, profileID: historyProfileID)
-        guard let view = _webView, mediaPermissionOrigin == origin else { return }
-        if view.cameraCaptureState != .none { view.setCameraCaptureState(.none, completionHandler: nil) }
-        if view.microphoneCaptureState != .none { view.setMicrophoneCaptureState(.none, completionHandler: nil) }
+        let views = ([_webView].compactMap { $0 } + popups.map(\.webView)).filter { view in
+            guard let url = view.url, let scheme = url.scheme, let host = url.host else { return false }
+            return Self.originString(scheme: scheme, host: host, port: url.port ?? 0) == origin
+        }
+        for view in views {
+            if view.cameraCaptureState != .none { view.setCameraCaptureState(.none, completionHandler: nil) }
+            if view.microphoneCaptureState != .none { view.setMicrophoneCaptureState(.none, completionHandler: nil) }
+        }
     }
 
     // MARK: JavaScript dialogs and file uploads
@@ -3669,7 +3703,12 @@ extension PCodeBrowserTab: WKUIDelegate {
     private func removePopup(_ popup: PCodeBrowserPopupWindow, closeWindow: Bool) {
         dismissDialogs(from: popup.webView)
         suppressedDialogViews.remove(ObjectIdentifier(popup.webView))
-        deniedMediaRequests[ObjectIdentifier(popup.webView)] = nil
+        let popupID = ObjectIdentifier(popup.webView)
+        deniedMediaRequests[popupID] = nil
+        for (pending, waiters) in pendingMediaPrompts where pending.view == popupID {
+            pendingMediaPrompts[pending] = nil
+            waiters.answer(.deny)
+        }
         popups.removeAll(where: { $0 === popup })
         popup.teardown(closeWindow: closeWindow)
     }
