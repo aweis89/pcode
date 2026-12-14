@@ -259,7 +259,14 @@ struct PCodeBrowserNavigator: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { spaceBar.padding(.top, 6) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 4) {
+                PCodeBrowserAgentActivityView(
+                    workspace: workspace, registry: registry, assistant: workspace.browserAssistant,
+                    selectedID: selectedID)
+                spaceBar.padding(.top, 2)
+            }
+        }
         .padding(9)
         .background(registry.activeSpace.tint.opacity(0.05))
         .background(.bar)

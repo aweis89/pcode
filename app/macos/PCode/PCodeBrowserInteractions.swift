@@ -127,6 +127,8 @@ extension PCodeWorkspace {
             let tab = globalBrowserStore.newTab(url: url, profileID: profile)
             browserRegistry.assign(tab.id, projectPath: closed.projectPath)
             browserRegistry.move(tab.id, toFolder: closed.folder)
+            if let spaceID = closed.spaceID { browserRegistry.move([tab.id], toSpace: spaceID) }
+            if let customTitle = closed.customTitle { browserRegistry.rename(tab.id, to: customTitle) }
             if closed.pinned { browserRegistry.setPinned([tab.id], true) }
             browserFocusStore = nil
             openGlobalBrowser()
@@ -157,6 +159,8 @@ struct PCodeBrowserClosedTab: Equatable {
     let projectPath: String?
     let folder: String?
     let pinned: Bool
+    let spaceID: UUID?
+    let customTitle: String?
 
     /// Bounded, in memory only.
     static let limit = 25
@@ -169,6 +173,8 @@ struct PCodeBrowserClosedTab: Equatable {
         projectPath = entry.projectPath
         folder = entry.folder
         pinned = entry.pinned
+        spaceID = entry.spaceID
+        customTitle = entry.customTitle
     }
 }
 

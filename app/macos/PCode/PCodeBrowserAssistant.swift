@@ -680,6 +680,7 @@ final class PCodeBrowserAssistant: ObservableObject {
 
     /// What the hidden panel is doing, for the toolbar toggle; `nil` when idle.
     var activityStatus: String? {
+        if !humanWaits.isEmpty && isBusy { return "Waiting for sign-in" }
         if pendingApproval != nil { return "Waiting for approval" }
         if isPaused && isBusy { return "Paused" }
         return isBusy ? "Working" : nil

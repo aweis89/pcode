@@ -101,7 +101,7 @@ struct PCodeBrowserFavoritesGrid: View {
         if let entry {
             Button("Go Back to Saved Address") { registry.resetFavorite(favorite.id) }
                 .disabled(PCodeBrowserRegistry.safeURL(entry.url) == favorite.url)
-            Button("Close Tab") { entry.store.closeTab(entry.id) }
+            Button("Close Tab") { workspace.closeBrowserTabs([entry.id]) }
         }
         Divider()
         Button("Rename…") {

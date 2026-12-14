@@ -19,8 +19,17 @@ struct PCodeBrowserPalette: Equatable {
         var pinned = false
     }
 
+    /// A saved favourite as the palette searches it.
+    struct Favorite: Equatable {
+        let id: UUID
+        let title: String
+        let url: String
+        var details: [String] = []
+    }
+
     enum Item: Equatable {
         case tab(Tab)
+        case favorite(Favorite)
         case history(PCodeBrowserHistoryEntry)
         /// The typed text names a URL.
         case open(URL)
@@ -33,6 +42,7 @@ struct PCodeBrowserPalette: Equatable {
         var url: URL? {
             switch self {
             case .tab(let tab): return URL(string: tab.url).flatMap { $0.scheme == nil ? nil : $0 }
+            case .favorite(let fav): return URL(string: fav.url).flatMap { $0.scheme == nil ? nil : $0 }
             case .history(let entry): return URL(string: entry.url)
             case .open(let url), .search(_, _, let url): return url
             case .ask, .newBlankTab: return nil
@@ -42,6 +52,7 @@ struct PCodeBrowserPalette: Equatable {
         var section: String? {
             switch self {
             case .tab(let tab): return tab.pinned ? "Pinned" : "Open Tabs"
+            case .favorite: return "Favourites"
             case .history: return "History"
             case .open, .search, .ask, .newBlankTab: return nil
             }
@@ -52,6 +63,8 @@ struct PCodeBrowserPalette: Equatable {
     enum Action: Equatable {
         /// Show an open tab; `beside` puts it next to the session (Option-Return).
         case switchTo(UUID, beside: Bool)
+        /// Open or switch to a saved favourite in its profile.
+        case openFavorite(UUID)
         /// Load in the current tab, or a new one.
         case load(URL, newTab: Bool)
         /// Open the browser agent on the current tab with this prompt prefilled.
@@ -86,8 +99,8 @@ struct PCodeBrowserPalette: Equatable {
 
     /// `tabs` in their display priority (the registry's recency, session first beside a
     /// pane); `history` already filtered for `query` (`PCodeBrowserHistory.suggestions`).
-    init(query: String, mode: Mode, tabs: [Tab], history: [PCodeBrowserHistoryEntry],
-         engine: PCodeBrowserSearchEngine) {
+    init(query: String, mode: Mode, tabs: [Tab], favorites: [Favorite] = [],
+         history: [PCodeBrowserHistoryEntry], engine: PCodeBrowserSearchEngine) {
         self.query = query
         self.mode = mode
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -97,7 +110,7 @@ struct PCodeBrowserPalette: Equatable {
         guard !terms.isEmpty else {
             let listed = pinnedFirst.map(Item.tab)
             // The old ⌘T is one Return away; ⌃⌘G leads with the tabs.
-            items = mode == .tabs ? listed + [.newBlankTab] : [.newBlankTab] + listed
+            items = mode == .tabs ? listed + [.newBlankTab] : [.newBlankTab] + favorites.map(Item.favorite) + listed
             selection = items.isEmpty ? nil : 0
             return
         }
@@ -120,8 +133,24 @@ struct PCodeBrowserPalette: Equatable {
             return
         }
 
+        let scoredFavorites = favorites.compactMap { fav in
+            Self.score(terms: terms, url: fav.url, title: fav.title, details: fav.details).map { (fav, $0) }
+        }
+            .enumerated()
+            .sorted { ($0.element.1, $0.offset) < ($1.element.1, $1.offset) }
+            .map(\.element)
+            .prefix(Self.tabLimit)
+        let strongFav = { (fav: Favorite) in
+            Self.isStrong(terms: terms, texts: [PCodeBrowserHistory.displayURL(fav.url), fav.title] + fav.details)
+        }
+        let strongFavorites = scoredFavorites.filter { strongFav($0.0) }.map { Item.favorite($0.0) }
+        let weakFavorites = scoredFavorites.filter { !strongFav($0.0) }.map { Item.favorite($0.0) }
+
         // The address bar's own rows: history matches, then one open-or-search row.
-        let open = Set(tabs.compactMap { URL(string: $0.url).flatMap(PCodeBrowserHistory.key(for:)) })
+        let open = Set(
+            (tabs.map(\.url) + favorites.map(\.url))
+                .compactMap { URL(string: $0).flatMap(PCodeBrowserHistory.key(for:)) }
+        )
         let address = PCodeBrowserAddressSuggestions(
             query: trimmed, history: history.filter { !open.contains($0.url) }, engine: engine)
         var strongHistory: [Item] = []
@@ -141,8 +170,10 @@ struct PCodeBrowserPalette: Equatable {
         }
         // A typed URL is what the user meant, even if a tab mentions it.
         let isURL = web.contains { if case .open = $0 { return true } else { return false } }
-        let leading = isURL ? web + strongTabs + strongHistory : strongTabs + strongHistory + web
-        items = leading + weakTabs + weakHistory + [.ask(prompt: trimmed), .newBlankTab]
+        let leading = isURL
+            ? web + strongTabs + strongFavorites + strongHistory
+            : strongTabs + strongFavorites + strongHistory + web
+        items = leading + weakTabs + weakFavorites + weakHistory + [.ask(prompt: trimmed), .newBlankTab]
         selection = 0
     }
 
@@ -175,6 +206,9 @@ struct PCodeBrowserPalette: Equatable {
         case .tab(let tab):
             if modifiers.contains(.command), let url = item.url { return .load(url, newTab: true) }
             return .switchTo(tab.id, beside: modifiers.contains(.option))
+        case .favorite(let fav):
+            if modifiers.contains(.command), let url = item.url { return .load(url, newTab: true) }
+            return .openFavorite(fav.id)
         case .history, .open, .search:
             guard let url = item.url else { return nil }
             return .load(url, newTab: modifiers.contains(.command))
@@ -189,8 +223,12 @@ struct PCodeBrowserPalette: Equatable {
     /// and `www.` aside), 1 for a substring of any field, 2 for word prefixes only
     /// (`PCodePickMatch.fuzzy`), as history ranks its suggestions.
     static func score(terms: [String], tab: Tab) -> Int? {
-        let url = PCodePickMatch.casefold(PCodeBrowserHistory.displayURL(tab.url))
-        let texts = ([url, tab.title] + tab.details).map(PCodePickMatch.casefold)
+        score(terms: terms, url: tab.url, title: tab.title, details: tab.details)
+    }
+
+    static func score(terms: [String], url rawURL: String, title: String, details: [String]) -> Int? {
+        let url = PCodePickMatch.casefold(PCodeBrowserHistory.displayURL(rawURL))
+        let texts = ([url, title] + details).map(PCodePickMatch.casefold)
         var total = 0
         for term in terms {
             if url.hasPrefix(term) {
@@ -261,11 +299,24 @@ struct PCodeBrowserPaletteView: View {
             }.map(\.element)
         }
         let tab = store.activeTab
+        let openFavorites = Dictionary(
+            entries.compactMap { entry in entry.favoriteID.map { ($0, entry) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let visibleEntries = current == .all ? entries.filter { $0.favoriteID == nil } : entries
+        let favorites: [PCodeBrowserPalette.Favorite] = current == .all ? registry.favorites.map { fav in
+            let live = openFavorites[fav.id]
+            let profile = store.settings.profile(id: fav.profileID)?.name
+            let details = [profile, live?.title, live?.url].compactMap { $0 }.filter { !$0.isEmpty }
+            return PCodeBrowserPalette.Favorite(
+                id: fav.id, title: live?.title.isEmpty == false ? live!.title : fav.title,
+                url: fav.url, details: details)
+        } : []
         let history = current == .all ? store.history.suggestions(
             for: query, profileID: tab.historyProfileID, limit: PCodeBrowserAddressSuggestions.historyLimit) : []
         var palette = PCodeBrowserPalette(
-            query: query, mode: current, tabs: entries.map { PCodeBrowserPalette.Tab($0) },
-            history: history, engine: store.settings.searchEngine)
+            query: query, mode: current, tabs: visibleEntries.map { PCodeBrowserPalette.Tab($0) },
+            favorites: favorites, history: history, engine: store.settings.searchEngine)
         if let selection { palette.select(selection) }
         return palette
     }
@@ -374,6 +425,8 @@ struct PCodeBrowserPaletteView: View {
         switch action {
         case .switchTo(let id, let beside):
             workspace.showBrowserTab(id, beside: beside ? (pane ?? workspace.selectedPane) : pane)
+        case .openFavorite(let id):
+            workspace.openBrowserFavorite(id)
         case .load(let url, newTab: false):
             current.open(url)
             workspace.showBrowserTab(current.id, beside: pane)
@@ -427,6 +480,7 @@ private struct PaletteRow: View {
     private var icon: String {
         switch item {
         case .tab(let tab): return tab.pinned ? "pin.fill" : "square.on.square"
+        case .favorite: return "star.fill"
         case .history: return "clock.arrow.circlepath"
         case .open: return "globe"
         case .search: return "magnifyingglass"
@@ -438,6 +492,7 @@ private struct PaletteRow: View {
     private var title: String {
         switch item {
         case .tab(let tab): return tab.title.isEmpty ? "New Tab" : tab.title
+        case .favorite(let fav): return fav.title.isEmpty ? PCodeBrowserHistory.displayURL(fav.url) : fav.title
         case .history(let entry): return PCodeBrowserAddressSuggestions.Row.history(entry).title
         case .open(let url): return PCodeBrowserAddressSuggestions.Row.open(url).title
         case .search(let query, let engine, let url):
@@ -453,6 +508,8 @@ private struct PaletteRow: View {
             let url = tab.url.isEmpty ? [] : [PCodeBrowserHistory.displayURL(tab.url)]
             let text = (url + tab.details.prefix(1)).joined(separator: " · ")
             return text.isEmpty ? nil : text
+        case .favorite(let fav):
+            return PCodeBrowserHistory.displayURL(fav.url)
         case .history(let entry): return PCodeBrowserHistory.displayURL(entry.url)
         case .ask: return "About the current tab"
         case .open, .search, .newBlankTab: return nil
@@ -462,6 +519,7 @@ private struct PaletteRow: View {
     private var actionLabel: String {
         switch item {
         case .tab: return "Switch to Tab"
+        case .favorite: return "Favourite"
         case .history, .open: return "Open"
         case .search: return "Search"
         case .ask: return "Ask  ⇧↩"

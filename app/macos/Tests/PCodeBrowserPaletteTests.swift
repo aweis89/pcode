@@ -133,4 +133,21 @@ struct PCodeBrowserPaletteTests {
         #expect(store.tabs.count == 1)
         #expect(PCodeWorkspace.isEmptyBrowser(store))
     }
+
+    @Test
+    func favoritesAppearInAllModeDeduplicateHistoryAndOpenByID() {
+        let wiki = Palette.Favorite(id: UUID(), title: "Engineering Wiki", url: "https://wiki.example.com/")
+        let empty = Palette(query: "", mode: .all, tabs: [docs], favorites: [wiki], history: [], engine: engine)
+        #expect(empty.items == [.newBlankTab, .favorite(wiki), .tab(docs)])
+
+        let tabsOnly = Palette(query: "", mode: .tabs, tabs: [docs], favorites: [wiki], history: [], engine: engine)
+        #expect(tabsOnly.items == [.tab(docs), .newBlankTab])
+
+        let dupHistory = history("https://wiki.example.com/", "Engineering Wiki")
+        let searched = Palette(query: "wiki", mode: .all, tabs: [docs], favorites: [wiki], history: [dupHistory], engine: engine)
+        #expect(searched.items.first == .favorite(wiki))
+        #expect(!searched.items.contains(.history(dupHistory)))
+        #expect(searched.action([]) == .openFavorite(wiki.id))
+        #expect(searched.action(.command) == .load(URL(string: wiki.url)!, newTab: true))
+    }
 }
