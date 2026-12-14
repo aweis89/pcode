@@ -57,7 +57,8 @@ struct PCodeBrowserDiagnostics {
                   let status = data["status"] as? Int, status == 0 || (100...599).contains(status),
                   let elapsed = data["ms"] as? Int, (0...3_600_000).contains(elapsed) else { return nil }
             let opaque = kind == "fetch" && status == 0 && data["opaque"] as? Bool == true
-            let outcome = opaque ? "opaque" : String(status)
+            let aborted = status == 0 && !opaque && data["aborted"] as? Bool == true
+            let outcome = opaque ? "opaque" : (aborted ? "aborted" : String(status))
             var summary = "\(kind) \(method) \(outcome) \(elapsed)ms"
             if let route = data["route"] as? String, !route.isEmpty, route.utf8.count <= 80 {
                 let safe: Set<Substring> = ["api", "v1", "v2", "v3", "graphql", "auth", "login", "users",
@@ -68,7 +69,7 @@ struct PCodeBrowserDiagnostics {
             if data["redirected"] as? Bool == true { summary += " (redirected)" }
             let hint: String?
             switch status {
-            case 0: hint = opaque ? nil : "request aborted or failed"
+            case 0: hint = (opaque || aborted) ? nil : "request failed"
             case 400, 422: hint = "check request validation"
             case 401, 403: hint = "check authentication or permissions"
             case 429: hint = "rate limited"
@@ -127,5 +128,34 @@ struct PCodeBrowserDiagnostics {
         let title = requests ? "Network (main-frame fetch/XHR)" : "Activity timeline"
         let header = "\(title): \(lines.count) events (Unix ms; action links are approximate)"
         return ["ok": true, "message": ([header] + lines).joined(separator: "\n")]
+    }
+
+    /// Human-facing summary for the local Console drawer using a scrubbed `origin + path` URL
+    /// (no userinfo, query, or fragment). Never stored in `network`/`timeline` or returned to agents.
+    static func consoleDisplaySummary(for data: [String: Any]) -> String? {
+        guard let kind = data["kind"] as? String, kind == "fetch" || kind == "xhr",
+              let method = data["method"] as? String,
+              ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "OTHER"].contains(method),
+              let status = data["status"] as? Int, status == 0 || (100...599).contains(status),
+              let elapsed = data["ms"] as? Int, (0...3_600_000).contains(elapsed),
+              let rawURL = data["url"] as? String,
+              let displayURL = scrubbedDisplayURL(rawURL) else { return nil }
+        var summary = "\(kind) \(method) \(status) \(elapsed)ms \(displayURL)"
+        if data["redirected"] as? Bool == true { summary += " (redirected)" }
+        return summary
+    }
+
+    static func scrubbedDisplayURL(_ raw: String) -> String? {
+        guard !raw.isEmpty, raw.utf8.count <= 2_048,
+              var comps = URLComponents(string: raw),
+              let scheme = comps.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = comps.host, !host.isEmpty else { return nil }
+        comps.scheme = scheme
+        comps.user = nil
+        comps.password = nil
+        comps.query = nil
+        comps.fragment = nil
+        guard let clean = comps.string, !clean.isEmpty else { return nil }
+        return clean
     }
 }

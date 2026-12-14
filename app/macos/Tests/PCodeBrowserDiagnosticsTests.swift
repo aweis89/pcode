@@ -64,6 +64,48 @@ struct PCodeBrowserDiagnosticsTests {
             #expect(result.contains("#101 "))
         }
     }
+
+    @Test
+    func abortedRequestsAreNonErrorsAndRealFailuresKeepFailedHint() {
+        var log = PCodeBrowserDiagnostics()
+        let abortedFetch = log.receive([
+            "kind": "fetch", "method": "POST", "ms": 3, "status": 0, "aborted": true, "route": "v1/*",
+        ])
+        let abortedXHR = log.receive([
+            "kind": "xhr", "method": "GET", "ms": 1, "status": 0, "aborted": true, "route": "*",
+        ])
+        let failedFetch = log.receive([
+            "kind": "fetch", "method": "POST", "ms": 12, "status": 0, "aborted": false, "route": "api/*",
+        ])
+        #expect(abortedFetch == nil)
+        #expect(abortedXHR == nil)
+        #expect(failedFetch == "fetch POST 0 12ms /api/*")
+
+        let failedOnly = log.read("network", params: ["failed_only": true, "preview": true])["message"] as? String ?? ""
+        #expect(failedOnly.contains("fetch POST 0 12ms /api/*"))
+        #expect(failedOnly.contains("request failed"))
+        #expect(!failedOnly.contains("aborted"))
+
+        let all = log.read("network", params: [:])["message"] as? String ?? ""
+        #expect(all.contains("fetch POST aborted 3ms /v1/*"))
+        #expect(all.contains("xhr GET aborted 1ms /*"))
+    }
+
+    @Test
+    func consoleDisplaySummaryScrubsURLAndRejectsUnsafeSchemes() {
+        let scrubbed = PCodeBrowserDiagnostics.consoleDisplaySummary(for: [
+            "kind": "fetch", "method": "GET", "status": 401, "ms": 42, "redirected": true,
+            "url": "https://user:pass@api.example.com:8443/v1/session?token=secret#frag",
+        ])
+        #expect(scrubbed == "fetch GET 401 42ms https://api.example.com:8443/v1/session (redirected)")
+
+        for bad in ["data:text/plain,secret", "javascript:alert(1)", "file:///etc/hosts", "not a url", ""] {
+            let result = PCodeBrowserDiagnostics.consoleDisplaySummary(for: [
+                "kind": "fetch", "method": "GET", "status": 500, "ms": 5, "url": bad,
+            ])
+            #expect(result == nil, "unexpected display summary for \(bad)")
+        }
+    }
 }
 
 extension PCodeBrowserTabTests {
@@ -91,5 +133,82 @@ extension PCodeBrowserTabTests {
         #expect(output.contains("fetch GET 200"))
         #expect(output.contains("valueMissing"))
         #expect(!output.contains("secret"))
+    }
+
+    @Test @MainActor
+    func abortedRequestsStayOutOfConsoleAndNavigationClearsEntries() async throws {
+        let server = try await LocalHTTPServer(pages: [
+            "/": "<title>First</title>",
+            "/next": "<title>Next</title><script>console.log('second-page-log');</script>",
+        ])
+        server.setPage("/private-endpoint", "unauthorized", status: "401 Unauthorized")
+        defer { server.stop() }
+
+        let store = Self.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let firstURL = URL(string: "http://localhost:\(server.port)/")!
+        tab.webView.load(URLRequest(url: firstURL))
+        for _ in 0..<100 where tab.webView.isLoading || tab.webView.url != firstURL {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        // Aborted fetch and XHR should not be logged as console errors.
+        _ = try await tab.webView.callAsyncJavaScript("""
+            const controller = new AbortController();
+            controller.abort();
+            try { await fetch('/private-endpoint?token=abc', { method: 'POST', signal: controller.signal }); } catch (_) {}
+            await new Promise(resolve => {
+                const xhr = new XMLHttpRequest();
+                xhr.open('GET', '/private-endpoint?token=def');
+                xhr.addEventListener('loadend', resolve, { once: true });
+                xhr.send();
+                xhr.abort();
+            });
+            await fetch('/private-endpoint?token=leak#frag');
+            """, contentWorld: .page)
+
+        var timeline = ""
+        for _ in 0..<100 {
+            timeline = tab.diagnostics("timeline", params: [:])["message"] as? String ?? ""
+            if tab.consoleEntries.contains(where: { $0.level == "network" })
+                && timeline.contains("fetch POST aborted")
+                && timeline.contains("xhr GET aborted") {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        #expect(timeline.contains("fetch POST aborted"))
+        #expect(timeline.contains("xhr GET aborted"))
+        #expect(!timeline.contains("private-endpoint"))
+        #expect(!timeline.contains("leak"))
+
+        // Only the real 401 fetch enters consoleEntries; UI shows scrubbed URL while agent gets route shape.
+        let networkEntries = tab.consoleEntries.filter { $0.level == "network" }
+        #expect(networkEntries.count == 1)
+        let entry = try #require(networkEntries.first)
+        #expect(entry.message.contains("fetch GET 401"))
+        #expect(entry.message.contains("/*"))
+        #expect(!entry.message.contains("private-endpoint"))
+        #expect(entry.uiMessage.contains("http://localhost:\(server.port)/private-endpoint"))
+        #expect(!entry.uiMessage.contains("leak"))
+        #expect(!entry.uiMessage.contains("frag"))
+
+        let rpcLogs = await store.performRPCAction("console_logs", params: [:])
+        let rpcEntries = (rpcLogs["entries"] as? [[String: Any]]) ?? []
+        let rpcJoined = rpcEntries.compactMap { $0["message"] as? String }.joined(separator: "\n")
+        #expect(rpcJoined.contains("fetch GET 401"))
+        #expect(!rpcJoined.contains("private-endpoint"))
+
+        // Navigating to a new page clears old console entries and captures the new page's logs.
+        let nextURL = URL(string: "http://localhost:\(server.port)/next")!
+        tab.webView.load(URLRequest(url: nextURL))
+        for _ in 0..<100 where tab.webView.isLoading || !tab.consoleEntries.contains(where: { $0.message == "second-page-log" }) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(tab.consoleEntries.contains(where: { $0.message == "second-page-log" }))
+        #expect(!tab.consoleEntries.contains(where: { $0.level == "network" }))
     }
 }

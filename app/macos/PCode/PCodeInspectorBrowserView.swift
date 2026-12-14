@@ -73,7 +73,7 @@ extension PCodeInspectorBrowserView where TrailingControls == EmptyView {
     }
 }
 
-/// Toolbar, auto-hiding horizontal tab strip, per-tab handoff banner, page, and console footer.
+/// Toolbar, auto-hiding horizontal tab strip, per-tab handoff banner, page, and console drawer.
 private struct PCodeBrowserPageView<TrailingControls: View>: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var tab: PCodeBrowserTab
@@ -193,9 +193,6 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                     errorsOnly: $tab.consoleErrorsOnly,
                     close: { tab.isConsoleOpen = false }
                 )
-            } else if tab.errorCount > 0 {
-                Divider()
-                consoleFooter
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -456,37 +453,6 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         .multilineTextAlignment(.center)
         .padding(20)
     }
-
-    /// Collapsed summary while the console is hidden; clicking it opens the console on errors.
-    private var consoleFooter: some View {
-        HStack(spacing: 8) {
-            Button {
-                tab.consoleErrorsOnly = true
-                tab.isConsoleOpen = true
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.red)
-                    Text("\(tab.errorCount) console / network \(tab.errorCount == 1 ? "error" : "errors")")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Show console")
-            Button("Clear") {
-                tab.clearConsole()
-            }
-            .buttonStyle(.plain)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-    }
 }
 
 /// Lets a responsive bar report a compact minimum width to `NSHostingController(sizingOptions: [.minSize])`
@@ -637,14 +603,14 @@ struct PCodeBrowserPageMenuItems: View {
     }
 }
 
-/// The ⋯ glyph; red while console errors wait unseen, tinted while the console is open.
+/// The ⋯ glyph; tinted while the console is open.
 struct PCodeBrowserOverflowLabel: View {
     @ObservedObject var tab: PCodeBrowserTab
 
     var body: some View {
         Image(systemName: "ellipsis")
             .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(tab.errorCount > 0 && !tab.isConsoleOpen ? AnyShapeStyle(Color.red) : AnyShapeStyle(.primary))
+            .foregroundStyle(.primary)
             .frame(width: 22, height: 22)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -1065,7 +1031,7 @@ private struct PCodeBrowserConsoleDrawer: View {
                 .frame(width: 12)
             Text(Self.timeFormatter.string(from: entry.timestamp))
                 .foregroundStyle(.tertiary)
-            Text(entry.message)
+            Text(entry.uiMessage)
                 .foregroundStyle(entry.isError ? AnyShapeStyle(Color.red) : AnyShapeStyle(.primary))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1096,7 +1062,7 @@ private struct PCodeBrowserConsoleDrawer: View {
     }
 
     private static func line(_ entry: PCodeBrowserConsoleEntry) -> String {
-        "\(timeFormatter.string(from: entry.timestamp)) [\(entry.level)] \(entry.message)"
+        "\(timeFormatter.string(from: entry.timestamp)) [\(entry.level)] \(entry.uiMessage)"
     }
 }
 

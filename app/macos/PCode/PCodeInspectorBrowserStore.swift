@@ -8,7 +8,21 @@ struct PCodeBrowserConsoleEntry: Identifiable, Equatable, Sendable {
     let id = UUID()
     let timestamp: Date
     let level: String
+    /// Agent-safe message returned by `browser_console_logs` and Fix-in-Project briefs.
     let message: String
+    /// Optional richer message for the local Console drawer (e.g. scrubbed origin + path
+    /// instead of the agent's `/*/*/*` route shape). Never returned to agent tools.
+    let displayMessage: String?
+
+    init(timestamp: Date, level: String, message: String, displayMessage: String? = nil) {
+        self.timestamp = timestamp
+        self.level = level
+        self.message = message
+        self.displayMessage = displayMessage
+    }
+
+    /// Text shown and copied in the local Console drawer.
+    var uiMessage: String { displayMessage ?? message }
 
     /// Uncaught JS errors, `console.error`, and failed fetch/XHR requests.
     var isError: Bool { level == "error" || level == "network" }
@@ -2317,6 +2331,9 @@ extension PCodeInspectorBrowserStore {
           .find(function(key) { return validity[key]; });
         if (reason) diagnostic({kind: 'validation', reason: reason});
       }, true);
+      var unloading = false;
+      window.addEventListener('pagehide', function() { unloading = true; });
+      window.addEventListener('pageshow', function() { unloading = false; });
       function methodName(method) {
         if (typeof method !== 'string' || method.length > 7) return 'OTHER';
         var name = method.toUpperCase();
@@ -2332,8 +2349,17 @@ extension PCodeInspectorBrowserStore {
           ).join('/');
         } catch (_) { return ''; }
       }
-      function completed(kind, method, status, start, opaque, path, redirected) {
-        diagnostic({kind: kind, method: method, status: status, opaque: !!opaque, route: path || '', redirected: !!redirected,
+      // Scrubbed origin + pathname for the local Console drawer (never passed to agent tools).
+      function requestUrl(input) {
+        try {
+          var url = new URL(input instanceof Request ? input.url : input, document.baseURI);
+          if (!/^https?:$/.test(url.protocol)) return '';
+          return url.origin + url.pathname;
+        } catch (_) { return ''; }
+      }
+      function completed(kind, method, status, start, opaque, path, redirected, aborted, url) {
+        diagnostic({kind: kind, method: method, status: status, opaque: !!opaque, aborted: !!aborted,
+                    route: path || '', url: url || '', redirected: !!redirected,
                     ms: Math.min(3600000, Math.max(0, Math.round(performance.now() - start)))});
       }
       if (typeof window.fetch === 'function') {
@@ -2341,15 +2367,17 @@ extension PCodeInspectorBrowserStore {
         window.fetch = function(input, init) {
           var start = performance.now();
           var result = origFetch.apply(this, arguments);
-          var method = 'OTHER', path = route(input);
+          var method = 'OTHER', path = route(input), url = requestUrl(input), signal = null;
           try {
             method = methodName((init && init.method) || (input instanceof Request && input.method) || 'GET');
+            signal = (init && init.signal) || (input instanceof Request ? input.signal : null);
           } catch (_) {}
           return result.then(function(resp) {
-            completed('fetch', method, resp.status, start, resp.status === 0, path, resp.redirected);
+            completed('fetch', method, resp.status, start, resp.status === 0, path, resp.redirected, false, url);
             return resp;
           }, function(err) {
-            completed('fetch', method, 0, start, false, path);
+            var aborted = unloading || (err && err.name === 'AbortError') || !!(signal && signal.aborted);
+            completed('fetch', method, 0, start, false, path, false, aborted, url);
             throw err;
           });
         };
@@ -2360,17 +2388,23 @@ extension PCodeInspectorBrowserStore {
         var origSend = XMLHttpRequest.prototype.send;
         XMLHttpRequest.prototype.open = function(method) {
           var result = origOpen.apply(this, arguments);
-          methods.set(this, {method:methodName(method), path:route(arguments[1])});
+          methods.set(this, {method:methodName(method), path:route(arguments[1]), url:requestUrl(arguments[1])});
           return result;
         };
         XMLHttpRequest.prototype.send = function() {
-          var xhr = this, meta = methods.get(xhr) || {method:'OTHER'}, start = performance.now();
-          function done() { completed('xhr', meta.method, xhr.status, start, false, meta.path); }
+          var xhr = this, meta = methods.get(xhr) || {method:'OTHER'}, start = performance.now(), aborted = false;
+          function onAbort() { aborted = true; }
+          function done() {
+            xhr.removeEventListener('abort', onAbort);
+            completed('xhr', meta.method, xhr.status, start, false, meta.path, false, xhr.status === 0 && (aborted || unloading), meta.url);
+          }
+          xhr.addEventListener('abort', onAbort, {once: true});
           xhr.addEventListener('loadend', done, {once: true});
           try { return origSend.apply(this, arguments); }
           catch (err) {
+            xhr.removeEventListener('abort', onAbort);
             xhr.removeEventListener('loadend', done);
-            completed('xhr', meta.method, 0, start, false, meta.path);
+            completed('xhr', meta.method, 0, start, false, meta.path, false, aborted || unloading, meta.url);
             throw err;
           }
         };
