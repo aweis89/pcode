@@ -5,6 +5,22 @@ import Testing
 @testable import Ghostty
 
 struct PCodeChromeTests {
+    @Test func destinationsOnlyReserveTitleBarSpaceWhenCollapsed() {
+        typealias Layout = PCodeDestinationLayout
+        for autoHide in [false, true] {
+            for revealed in [false, true] {
+                let visible = Layout.sidebarVisible(autoHide: autoHide, revealed: revealed)
+                let collapsed = autoHide && !revealed
+                #expect(visible != collapsed)
+                for board in [false, true] {
+                    let width = Layout.compactWidth(sidebarVisible: visible, boardEnabled: board)
+                    let buttons = Layout.toggleWidth * (board ? 3 : 2)
+                    #expect(width == (collapsed ? buttons + Layout.dividerWidth : 0))
+                }
+            }
+        }
+    }
+
     @Test func usageMeterSplitsOnlyWarningExcess() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         func meter(_ percent: Int) -> PCodeUsageMeter {

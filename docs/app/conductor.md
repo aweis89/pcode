@@ -100,7 +100,7 @@ Creates a recurring [schedule](../schedules.md) in `acme-api` where each run sta
 
 ## Scope, profiles, and guardrails
 
-Press `⌥⌘K` (or the title-bar sparkles button) to toggle Conductor across **All projects**. When idle it also follows the active project's profile, and while a turn is running it keeps its current scope. Click the sparkles button on a project's sidebar header to pin that project, or use the scope chip in Conductor's header to switch.
+Click **Conductor** in the sidebar or press `⌥⌘K` to toggle Conductor across **All projects**. When the sidebar is hidden, use the sparkles button in the title bar. When idle it also follows the active project's profile, and while a turn is running it keeps its current scope. Click the sparkles button on a project's sidebar header to pin that project, or use the scope chip in Conductor's header to switch.
 
 Scope is a focus, not a fence: header counts, quick actions, **Summarize Inbox**, **Mark all unread as read**, and "this project" / "this session" references follow the active scope, while Conductor can still reach any other project you name. Each account profile keeps its own Conductor conversation.
 
