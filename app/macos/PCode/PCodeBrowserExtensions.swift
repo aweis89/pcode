@@ -182,6 +182,7 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
     private var members: [PCodeBrowserTab] = []
     private(set) var active: PCodeBrowserTab?
     private(set) var lastFocus = Date.distantPast
+    private var movedActiveTab = false
     private var observations: [UUID: Set<AnyCancellable>] = [:]
     private var popup: NSPopover?
     private var closeObservation: AnyCancellable?
@@ -209,7 +210,7 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
         if previous !== next, let previous { dismissPopup(for: previous) }
         members = tabs
         active = next
-        if old.isEmpty { controller.didOpenWindow(self) }
+        if old.isEmpty && !tabs.isEmpty { controller.didOpenWindow(self) }
         for tab in old where !tabs.contains(tab) {
             observations[tab.id] = nil
             if tab.extensionWindow === self {
@@ -222,6 +223,12 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
             source?.dismissPopup(for: tab)
             tab.extensionWindow = self
             if let source, let index = source.members.firstIndex(of: tab) {
+                source.members.remove(at: index)
+                source.observations[tab.id] = nil
+                if source.active === tab {
+                    source.active = nil
+                    source.movedActiveTab = true
+                }
                 controller.didMoveTab(tab, from: index, in: source)
             } else {
                 controller.didOpenTab(tab)
@@ -234,12 +241,13 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
         }
         if previous !== next {
             if let next {
-                focus()
-                controller.didActivateTab(next, previousActiveTab: previous)
-            } else if !tabs.isEmpty, controller.extensionContexts.contains(where: { $0.focusedWindow === self }) {
-                controller.didFocusWindow(nil)
+                // Moving the active tab already focused the destination. Selecting a
+                // replacement in the source must not take that focus back.
+                if !movedActiveTab { focus() }
+                controller.didActivateTab(next, previousActiveTab: previous.flatMap { tabs.contains($0) ? $0 : nil })
             }
         }
+        movedActiveTab = false
         if tabs.isEmpty { controller.didCloseWindow(self) }
     }
 
@@ -302,17 +310,31 @@ extension PCodeBrowserExtensionHost {
             groups[key, default: []].append(tab)
         }
         for (key, value) in owned {
-            (value as? PCodeBrowserExtensionWindow)?.update(groups[key] ?? [], activeID: activeID)
-            if groups[key] == nil { owned[key] = nil }
+            guard let window = value as? PCodeBrowserExtensionWindow else { continue }
+            let controller = window.controller
+            let hadFocus = controller.extensionContexts.contains { $0.focusedWindow === window }
+            window.update(groups[key] ?? [], activeID: activeID)
+            if groups[key] == nil {
+                windows.remove(window)
+                owned[key] = nil
+            }
+            if hadFocus && window.active == nil { controller.didFocusWindow(focusedWindow(controller)) }
         }
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, openWindowsFor context: WKWebExtensionContext) -> [any WKWebExtensionWindow] {
         windows.allObjects.filter { $0.controller === controller && !$0.tabs(for: context).isEmpty }
-            .sorted { $0.lastFocus > $1.lastFocus }
+            .sorted {
+                if ($0.active == nil) != ($1.active == nil) { return $0.active != nil }
+                return $0.lastFocus > $1.lastFocus
+            }
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, focusedWindowFor context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? {
+        focusedWindow(controller)
+    }
+
+    private func focusedWindow(_ controller: WKWebExtensionController) -> PCodeBrowserExtensionWindow? {
         windows.allObjects.filter { $0.controller === controller && $0.active != nil }.max { $0.lastFocus < $1.lastFocus }
     }
 
