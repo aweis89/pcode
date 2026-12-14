@@ -300,6 +300,10 @@ class AgentRuntime:
         # The session's model team (`pcode.teams.Team`), set by the controller
         # before each turn; None runs the conversation without one.
         self.team = None
+        # Dynamic concurrency gate shared between WorkspaceSubAgents and TeamCapability.
+        from pcode.agent_policy import DynamicWorkerSlots
+
+        self._worker_slots = DynamicWorkerSlots(self._max_concurrent)
         # A session title reported by a model that names its own sessions (`antigravity:`).
         self.title_notice = lambda title: None
         # Callback invoked when `antigravity:` emits unsolicited post-turn updates.
@@ -380,6 +384,21 @@ class AgentRuntime:
             if isinstance(capability, Planning):
                 capability.store_resolver = lambda ctx: self.plan_store
 
+    def _policy_dir(self) -> Path | None:
+        return self.session.directory if self.session is not None else None
+
+    def _max_concurrent(self) -> int:
+        from pcode.agent_policy import load_policy
+
+        return load_policy(self._policy_dir()).max_concurrent
+
+    def worker_tokens(self) -> int:
+        """Cumulative worker tokens spent in the active session's top-level hub."""
+        for capability in self.agent.root_capability.capabilities:
+            if isinstance(hub := getattr(capability, "hub", None), WorkerHub):
+                return hub.total_tokens()
+        return 0
+
     def _persist_child_runs(self, agent: Agent) -> None:
         """Record delegated runs in the current session's store.
 
@@ -391,23 +410,34 @@ class AgentRuntime:
         shared capability serves every sub-agent, and `parent_run_id` already
         marks a run as delegated.
         """
+        from pcode.teams import NestedPolicyGuard
+
         for capability in agent.root_capability.capabilities:
             if not isinstance(capability, SubAgents):
                 continue
+            hub = getattr(capability, "hub", None)
+            top_hub = hub if isinstance(hub, WorkerHub) else None
+            # Finished workers are saved with the session, for follow-ups after a restart.
+            if top_hub is not None:
+                top_hub.attach(self.session.directory if self.session is not None else None)
             shared = [
                 shared_capability
                 for shared_capability in capability.shared_capabilities
-                if not isinstance(shared_capability, (StepPersistence, TokenAccounting))
+                if not isinstance(
+                    shared_capability, (StepPersistence, TokenAccounting, NestedPolicyGuard)
+                )
             ]
             if self.session is not None:
                 shared.append(StepPersistence(store=self.session.store))
             # Count a delegated request where it happens. Child tokens also
             # aggregate into the parent's run usage, which nothing reads.
             shared.append(TokenAccounting(record=self.totals.add))
+            # Enforce hard sub-agent policy limits (`usage=off`, `token_budget`,
+            # `allowed_models`) on nested workers too.
+            shared.append(NestedPolicyGuard(session_dir=self._policy_dir, top_hub=top_hub))
             capability.shared_capabilities = shared
-            # Finished workers are saved with the session, for follow-ups after a restart.
-            if isinstance(hub := getattr(capability, "hub", None), WorkerHub):
-                hub.attach(self.session.directory if self.session is not None else None)
+            if hasattr(capability, "worker_slots") and not getattr(capability, "nested", False):
+                capability.worker_slots = self._worker_slots
             if hasattr(capability, "record_error"):
                 capability.record_error = (
                     self.session.record_error if self.session is not None else None
@@ -2103,7 +2133,15 @@ class AgentRuntime:
     def _team_capabilities(self, context: TurnContext | None = None) -> list:
         from pcode.teams import TeamCapability
 
-        return [TeamCapability(lambda: self.team, sources=(context or self.context).worker_sources)]
+        return [
+            TeamCapability(
+                lambda: self.team,
+                sources=(context or self.context).worker_sources,
+                session_dir=self._policy_dir,
+                worker_slots=self._worker_slots,
+                warning_notice=lambda text: self.warning_notice(text),
+            )
+        ]
 
     async def _translator(
         self, context: TurnContext, agent: Agent, *, provider_continuation: bool = False

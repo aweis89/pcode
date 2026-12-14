@@ -38,6 +38,7 @@ import json
 import logging
 import math
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -238,7 +239,7 @@ def _select_manual(
 
 
 def _select_auto(
-    ctx, policy: dict, models: list, now: float, path: Path, mtime_ns: int
+    model, policy: dict, models: list, now: float, path: Path, mtime_ns: int
 ) -> RouteDecision | None:
     profiles = policy.get("profiles")
     if not isinstance(profiles, dict):
@@ -283,7 +284,6 @@ def _select_auto(
             SNAPSHOT_FRESHNESS_SECONDS,
         )
         return None
-    model = getattr(ctx, "model", None)
     provider_key = _provider_route_key(model, routes)
     if not provider_key:
         logger.debug(
@@ -296,11 +296,15 @@ def _select_auto(
     return _validate_worker(routes[provider_key], models, "auto", provider_key, path, mtime_ns)
 
 
-def select_route(ctx) -> RouteDecision | None:
-    """Read the app's live overlay without checking credentials.
+def select_route_for_model(
+    model, *, allowed_models: Sequence[str] | None = None
+) -> RouteDecision | None:
+    """Read the app's live overlay for `model` without checking credentials.
 
     The app owns quota sampling. Never reuse a different profile's decision or
-    keep routing on a stale snapshot after the app stops refreshing it.
+    keep routing on a stale snapshot after the app stops refreshing it. When
+    `allowed_models` is non-empty, routes outside the allowlist are skipped so
+    automatic routing never picks a disallowed worker.
     """
     try:
         path = routing_path()
@@ -311,24 +315,38 @@ def select_route(ctx) -> RouteDecision | None:
         models = policy["models"]
         mode = policy.get("mode")
         now = time.time()
+        decision: RouteDecision | None
         if mode == "off":
             logger.debug("Implementation routing is off")
             return None
         if mode == "manual":
-            return _select_manual(policy, models, now, path, mtime_ns)
-        if mode == "auto":
-            return _select_auto(ctx, policy, models, now, path, mtime_ns)
-        _warn_once(
-            path,
-            mtime_ns,
-            "Malformed implementation routing %s: unknown mode %r",
-            path,
-            mode,
-        )
-        return None
+            decision = _select_manual(policy, models, now, path, mtime_ns)
+        elif mode == "auto":
+            decision = _select_auto(model, policy, models, now, path, mtime_ns)
+        else:
+            _warn_once(
+                path,
+                mtime_ns,
+                "Malformed implementation routing %s: unknown mode %r",
+                path,
+                mode,
+            )
+            return None
+        if decision is not None and allowed_models and decision.worker not in allowed_models:
+            logger.debug(
+                "Implementation routing skipping %s: not in allowed_models",
+                decision.worker,
+            )
+            return None
+        return decision
     except Exception as error:  # noqa: BLE001 - an optional setting must never break a turn.
         logger.warning("Implementation routing failed unexpectedly: %s", error)
         return None
+
+
+def select_route(ctx, *, allowed_models: Sequence[str] | None = None) -> RouteDecision | None:
+    """Read the app's live overlay for `ctx.model` without checking credentials."""
+    return select_route_for_model(getattr(ctx, "model", None), allowed_models=allowed_models)
 
 
 def known_unusable(worker: str, session) -> bool:
@@ -371,12 +389,14 @@ async def _is_worker_usable(worker: str, session) -> bool:
     return True
 
 
-async def resolve_worker(ctx) -> RouteDecision | None:
+async def resolve_worker(
+    ctx, *, allowed_models: Sequence[str] | None = None
+) -> RouteDecision | None:
     """Select and verify the routed worker for a delegation, or None on fallback.
 
     Returns the whole decision so callers can record why a worker was chosen.
     """
-    decision = select_route(ctx)
+    decision = select_route(ctx, allowed_models=allowed_models)
     if decision is None:
         return None
     if not await _is_worker_usable(decision.worker, getattr(ctx, "model", None)):

@@ -24,9 +24,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from filelock import FileLock
+from pydantic_ai import ModelRetry
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
 
+from pcode import agent_policy
 from pcode import implementation_routing as routing
 from pcode.fallback_chains import _CHAIN_NAME_RE, validate_model_member
 from pcode.preferences import config_dir
@@ -34,7 +36,7 @@ from pcode.preferences import config_dir
 TEAM_PREFIX = "team:"
 DELEGATE = "delegate_task"
 REMINDER_TAG = "<model-team>"
-_REMINDER_TAGS = (REMINDER_TAG, routing.REMINDER_TAG)
+_REMINDER_TAGS = (REMINDER_TAG, routing.REMINDER_TAG, agent_policy.REMINDER_TAG)
 REMINDER = """\
 <model-team>
 {role}
@@ -244,9 +246,101 @@ def _current_team(team: Team | Callable[[], Team | None]) -> Team | None:
     return team() if callable(team) else team
 
 
+def _resolve_dir(directory: Path | Callable[[], Path | None] | None) -> Path | None:
+    return directory() if callable(directory) else directory
+
+
+def _subagent_default_model(ctx, agent_name: str):
+    """Best-effort lookup of a specialized sub-agent's configured default model."""
+    for capability in (getattr(ctx, "capabilities", None) or {}).values():
+        by_name = getattr(capability, "_by_name", None)
+        sub_agent = by_name.get(agent_name) if isinstance(by_name, dict) else None
+        if sub_agent is None:
+            for item in getattr(capability, "agents", None) or ():
+                if getattr(getattr(item, "agent", None), "name", None) == agent_name:
+                    sub_agent = item
+                    break
+        if sub_agent is None:
+            continue
+        models = getattr(sub_agent, "models", None)
+        if models:
+            return str(models[0])
+        agent = getattr(sub_agent, "agent", None)
+        if agent is not None and getattr(agent, "model", None) is not None:
+            return agent.model
+        return getattr(ctx, "model", None)
+    return getattr(ctx, "model", None)
+
+
+def _spent_tokens(ctx, fallback: Callable[[], int] | None = None, *, top_hub=None) -> int:
+    from pcode import worker_channel
+
+    hub = worker_channel.hub_for(ctx)
+    if top_hub is not None:
+        total = top_hub.total_tokens()
+        if hub is not None and hub is not top_hub:
+            total += hub.total_tokens()
+        return total
+    if hub is not None:
+        return hub.total_tokens()
+    if fallback is not None:
+        return fallback()
+    return 0
+
+
+@dataclass
+class NestedPolicyGuard(AbstractCapability):
+    """Hard sub-agent policy enforcement shared with nested workers.
+
+    Enforces `usage=off`, `token_budget`, and `allowed_models` inside workers
+    that delegate further, without injecting team defaults or reminders.
+    """
+
+    session_dir: Path | Callable[[], Path | None] | None = field(default=None, repr=False)
+    top_hub: object = field(default=None, repr=False)
+    token_spent: Callable[[], int] | None = field(default=None, repr=False)
+
+    async def before_tool_execute(self, ctx, *, call, tool_def, args):
+        if tool_def.name != DELEGATE or not isinstance(args, dict):
+            return args
+        policy = agent_policy.load_policy(_resolve_dir(self.session_dir))
+        if policy.usage == "off":
+            raise ModelRetry(
+                "Sub-agent delegation is disabled for this session (usage=off). "
+                "Complete the work directly without calling delegate_task."
+            )
+        if policy.token_budget > 0:
+            spent = _spent_tokens(ctx, self.token_spent, top_hub=self.top_hub)
+            if spent >= policy.token_budget:
+                raise ModelRetry(
+                    f"Sub-agent token budget ({policy.token_budget:,} worker tokens) is spent "
+                    f"({spent:,} used). Do not delegate more: finish with what the workers "
+                    "produced, or ask the user to raise token_budget."
+                )
+        if policy.is_restricted:
+            session = getattr(ctx, "model", None)
+            agent_name = str(args.get("agent_name") or "worker")
+            explicit_raw = str(args.get("model") or "").strip()
+            candidate = (
+                explicit_raw
+                if explicit_raw
+                else _subagent_default_model(ctx, agent_name)
+                if agent_name != "worker"
+                else session
+            )
+            ok, resolved, error_msg = agent_policy.check_model_allowed(
+                policy, candidate, session=session
+            )
+            if not ok:
+                raise ModelRetry(error_msg)
+            if explicit_raw and resolved and explicit_raw != resolved:
+                return {**args, "model": resolved}
+        return args
+
+
 @dataclass
 class TeamCapability(AbstractCapability):
-    """The main conversation's team: default worker model and the lead's reminder.
+    """The main conversation's sub-agent policy, model team, and lead reminder.
 
     Accepts a `Team` or a live `() -> Team | None` getter so mid-turn switches
     take effect on the next model request or delegation. Adds no tools or
@@ -255,20 +349,98 @@ class TeamCapability(AbstractCapability):
 
     team: Team | Callable[[], Team | None]
     sources: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False)
+    session_dir: Path | Callable[[], Path | None] | None = field(default=None, repr=False)
+    worker_slots: agent_policy.DynamicWorkerSlots | None = field(default=None, repr=False)
+    warning_notice: Callable[[str], None] | None = field(default=None, repr=False)
+    token_spent: Callable[[], int] | None = field(default=None, repr=False)
     # The run that already got this turn's reminder; shared by copies.
     _reminded: dict = field(default_factory=dict, repr=False)
+    _fallback_slots: agent_policy.DynamicWorkerSlots | None = field(
+        default=None, init=False, repr=False
+    )
+
+    def _policy(self) -> agent_policy.AgentPolicy:
+        return agent_policy.load_policy(_resolve_dir(self.session_dir))
+
+    def _slots(self) -> agent_policy.DynamicWorkerSlots:
+        if self.worker_slots is not None:
+            return self.worker_slots
+        if self._fallback_slots is None:
+            self._fallback_slots = agent_policy.DynamicWorkerSlots(
+                lambda: self._policy().max_concurrent
+            )
+        return self._fallback_slots
+
+    def _delegation_owns_slots(self, ctx) -> bool:
+        slots = self._slots()
+        for capability in (getattr(ctx, "capabilities", None) or {}).values():
+            if capability is self:
+                continue
+            if getattr(capability, "worker_slots", None) is slots:
+                return True
+        return False
+
+    async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
+        if tool_def.name != DELEGATE or not isinstance(args, dict) or _side(ctx):
+            return await handler(args)
+        # Skip waiting for a concurrency slot when delegation is disabled.
+        if self._policy().usage == "off":
+            return await handler(args)
+        agent_name = str(args.get("agent_name") or "worker")
+        # Built-in workers already acquire the shared `worker_slots` inside
+        # `WorkspaceSubAgents.delegate_task` (preserving QUEUED status and worktree snapshotting).
+        if agent_name == "worker" and self._delegation_owns_slots(ctx):
+            return await handler(args)
+        async with self._slots():
+            return await handler(args)
 
     async def before_tool_execute(self, ctx, *, call, tool_def, args):
         if tool_def.name != DELEGATE or not isinstance(args, dict) or _side(ctx):
             return args
         from pcode.isolated_delegation import _model_label
 
-        worker = None
-        if _explicit_model(call, args):
+        policy = self._policy()
+        if policy.usage == "off":
+            raise ModelRetry(
+                "Sub-agent delegation is disabled for this session (usage=off). "
+                "Do the work directly without calling delegate_task."
+            )
+
+        if policy.token_budget > 0:
+            spent = _spent_tokens(ctx, self.token_spent)
+            if spent >= policy.token_budget:
+                if self.warning_notice is not None:
+                    self.warning_notice("Sub-agent token budget spent; new delegations refused.")
+                raise ModelRetry(
+                    f"Sub-agent token budget ({policy.token_budget:,} worker tokens) is spent "
+                    f"({spent:,} used). Do not delegate more: finish with what the workers "
+                    "produced, or ask the user to raise token_budget."
+                )
+
+        session = getattr(ctx, "model", None)
+        agent_name = str(args.get("agent_name") or "worker")
+        explicit = _explicit_model(call, args)
+        allowed = policy.allowed_models or None
+
+        worker: str | None = None
+        clear_model = False
+        if explicit:
             reason = "Model specified on this delegation"
-        elif str(args.get("agent_name") or "worker") != "worker":
+        elif agent_name != "worker":
             reason = "Specialized agent"
-        elif route := await routing.resolve_worker(ctx):
+        elif policy.invalid_model is not None:
+            raise ModelRetry(
+                f"Configured sub-agent model {policy.invalid_model!r} is invalid. "
+                "Fix agents.json or reset it with /agents model inherit."
+            )
+        elif policy.model not in agent_policy.MODEL_MODES:
+            worker = policy.model
+            layer = policy.sources.get("model", "global")
+            reason = f"Sub-agent policy ({layer})"
+        elif policy.model == "same":
+            clear_model = True
+            reason = "Session model (policy: same)"
+        elif route := await routing.resolve_worker(ctx, allowed_models=allowed):
             worker = route.worker
             reason = "Automatic routing" if route.mode == "auto" else "Manual routing"
         elif team := _current_team(self.team):
@@ -276,9 +448,34 @@ class TeamCapability(AbstractCapability):
             reason = f"Model team: {team.name}"
         else:
             reason = "Default worker model"
+
+        if worker:
+            updated = {**args, "model": worker}
+        elif clear_model and "model" in args:
+            updated = {k: v for k, v in args.items() if k != "model"}
+        else:
+            updated = args
+
+        if policy.is_restricted:
+            chosen_raw = str(updated.get("model") or "").strip()
+            candidate = (
+                chosen_raw
+                if chosen_raw
+                else _subagent_default_model(ctx, agent_name)
+                if agent_name != "worker"
+                else session
+            )
+            ok, resolved, error_msg = agent_policy.check_model_allowed(
+                policy, candidate, session=session
+            )
+            if not ok:
+                raise ModelRetry(error_msg)
+            if explicit and resolved and chosen_raw != resolved:
+                updated = {**updated, "model": resolved}
+
         if call_id := getattr(call, "tool_call_id", None):
-            self.sources[call_id] = (_model_label(getattr(ctx, "model", None)), reason)
-        return {**args, "model": worker} if worker else args
+            self.sources[call_id] = (_model_label(session), reason)
+        return updated
 
     async def before_model_request(self, ctx, request_context):
         # Once per user turn, persisted in history so the prompt prefix stays
@@ -300,21 +497,126 @@ class TeamCapability(AbstractCapability):
             and not any(isinstance(p, ToolReturnPart) for p in parts)
             and not any(str(p.content).startswith(_REMINDER_TAGS) for p in prompts)
         ):
-            decision = routing.select_route(ctx)
-            routed = decision.worker if decision is not None else None
-            if routed and routing.known_unusable(routed, getattr(ctx, "model", None)):
-                routed = None
-            if team := _current_team(self.team):
-                parts.append(UserPromptPart(reminder(team, worker=routed)))
-            elif routed is not None:
-                parts.append(UserPromptPart(routing.reminder(routed)))
+            policy = self._policy()
+            team = _current_team(self.team)
+            session = getattr(ctx, "model", None)
+            spent = _spent_tokens(ctx, self.token_spent) if policy.token_budget > 0 else 0
+
+            if policy.usage == "off":
+                parts.append(UserPromptPart(agent_policy.reminder(policy)))
+            elif team is not None:
+                effective_worker: str | None = None
+                if policy.model not in agent_policy.MODEL_MODES and policy.invalid_model is None:
+                    effective_worker = policy.model
+                elif policy.model == "auto":
+                    decision = routing.select_route(
+                        ctx, allowed_models=policy.allowed_models or None
+                    )
+                    routed = decision.worker if decision is not None else None
+                    if routed and routing.known_unusable(routed, session):
+                        routed = None
+                    effective_worker = routed
+                parts.append(
+                    UserPromptPart(
+                        reminder(
+                            team,
+                            worker=effective_worker,
+                            policy=policy,
+                            spent_tokens=spent,
+                        )
+                    )
+                )
+            elif policy.usage == "prefer" or policy.has_explicit_settings:
+                eff = agent_policy.effective_worker_model(session, policy=policy)
+                parts.append(
+                    UserPromptPart(
+                        agent_policy.reminder(
+                            policy,
+                            effective_worker=eff.model,
+                            model_source=eff.source,
+                            spent_tokens=spent,
+                        )
+                    )
+                )
+            else:
+                decision = routing.select_route(ctx)
+                routed = decision.worker if decision is not None else None
+                if routed and routing.known_unusable(routed, session):
+                    routed = None
+                if routed is not None:
+                    parts.append(UserPromptPart(routing.reminder(routed)))
         return request_context
 
 
-def reminder(team: Team, *, worker: str | None = None) -> str:
+def reminder(
+    team: Team,
+    *,
+    worker: str | None = None,
+    policy: agent_policy.AgentPolicy | None = None,
+    spent_tokens: int = 0,
+) -> str:
     """The `<model-team>` block the lead gets once per user turn."""
-    effective_worker = worker or team.worker
-    return REMINDER.format(
-        role=f"You lead the model team {team.spec}; workers run on {effective_worker} "
-        "unless you pass another model."
-    )
+    if policy is not None and policy.model == "same":
+        role = (
+            f"You lead the model team {team.spec}; sub-agent policy overrides workers to the "
+            "session's model (`same`) unless you pass another model."
+        )
+    else:
+        effective_worker = worker or team.worker
+        role = (
+            f"You lead the model team {team.spec}; workers run on {effective_worker} "
+            "unless you pass another model."
+        )
+
+    if policy is None or (
+        policy.usage == "auto"
+        and not policy.is_restricted
+        and policy.token_budget == 0
+        and policy.invalid_model is None
+    ):
+        return REMINDER.format(role=role)
+
+    lines = [REMINDER_TAG, role]
+    if policy.usage == "prefer":
+        lines.append(
+            "- Coordinate substantial work through workers (`delegate_task`) with self-contained "
+            "briefs (`context`, `boundaries`, `done_when`), keeping your own context for planning "
+            "and judgement; handle only small or tightly coupled edits yourself."
+        )
+        lines.append(
+            "- Run independent tasks in parallel (`run_in_background=True`), and sequence "
+            "dependent work with explicit dependency handoffs (`include_reports`)."
+        )
+        lines.append(
+            "- Verify each worker's result (read the diff, run focused checks) before reporting "
+            "it done."
+        )
+    else:
+        lines.append(
+            "- Hand implementation and broad exploration to workers (`delegate_task`) with "
+            "self-contained briefs, and keep your own context for planning and judgement. Small "
+            "edits you may make yourself."
+        )
+        lines.append(
+            "- Verify each worker's result (read the diff, run the focused checks) before "
+            "reporting it done."
+        )
+    if policy.invalid_model is not None:
+        lines.append(
+            f"- Configured worker model {policy.invalid_model!r} is invalid; "
+            "default worker delegations will be refused until fixed."
+        )
+    if policy.invalid_allowed_models:
+        lines.append(
+            "- Allowed worker models list is malformed; delegations will be refused until fixed."
+        )
+    elif policy.allowed_models:
+        lines.append(f"- Worker models are restricted to: {', '.join(policy.allowed_models)}.")
+    if policy.token_budget > 0:
+        remaining = max(0, policy.token_budget - spent_tokens)
+        lines.append(
+            f"- Worker token budget: {spent_tokens:,} / {policy.token_budget:,} used "
+            f"({remaining:,} remaining)."
+        )
+    lines.append("</model-team>")
+    return "\n".join(lines)
