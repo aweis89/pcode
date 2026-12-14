@@ -78,10 +78,11 @@ extension PCodeWorkspace {
     /// shows with the keyboard: a sheet, the board, Peek, the Conductor or a text input
     /// outside the page keeps the key.
     func browserKeyTab(in window: NSWindow?) -> PCodeBrowserTab? {
-        guard let window, window.attachedSheet == nil else { return nil }
+        // The ⌘T palette has the keyboard while it's open, in either window.
+        guard let window, window.attachedSheet == nil, browserPalette == nil else { return nil }
         if window === self.window {
             guard isGlobalBrowserFullWidth, !showingBoard, !peek.isShowing, !showingQuickAddTask,
-                  !showingDirectoryPicker, editingTask == nil, !showingBrowserSwitcher,
+                  !showingDirectoryPicker, editingTask == nil,
                   !isConductorFocused, !isConductorSplitOverlay else { return nil }
         } else if !isGlobalBrowserPoppedOut || !(window.windowController is PCodeGlobalBrowserWindowController) {
             return nil
