@@ -52,6 +52,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var canGoForward: Bool = false
     /// True while a video in this tab's main web view is playing in Picture-in-Picture.
     @Published var isPictureInPictureActive: Bool = false
+    /// True while the page plays audio (WebKit's `_isPlayingAudio`); see `PCodeBrowserTab+Audio.swift`.
+    @Published var isPlayingAudio: Bool = false
+    /// The user muted this tab. Kept across web view rebuilds; never saved.
+    @Published var isAudioMuted: Bool = false
+    var audioObserver: PCodeBrowserAudioObserver?
     /// True while an agent action runs on this tab (drives the tab/sidebar dot).
     @Published var isAgentDriving: Bool = false
     /// Independent, overlapping reasons why agent access to this tab is blocked.
@@ -893,6 +898,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             Task { @MainActor [weak self] in self?.titleDidChange() }
         }
         self._webView = view
+        startAudioTracking(view)
         setupContentBlocking()
         if #available(macOS 15.4, *), config.webExtensionController != nil {
             extensionPane?.syncExtensionWindows()
@@ -944,6 +950,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         for waiters in mediaWaiters { waiters.answer(.deny) }
         titleObservation?.invalidate()
         titleObservation = nil
+        stopAudioTracking()
         contentBlockingSubscription?.cancel()
         contentBlockingSubscription = nil
         contentBlocker.unregister(owner: self)

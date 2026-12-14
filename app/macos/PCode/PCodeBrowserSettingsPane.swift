@@ -130,11 +130,43 @@ struct PCodeBrowserSettingsPane: View {
 
             searchSection
 
+            bookmarksSection
+
             Section("Extensions") {
                 PCodeBrowserExtensionsSettingsView(store: store)
             }
         }
         .formStyle(.grouped)
+    }
+
+    // MARK: Bookmarks
+
+    private var bookmarksSection: some View {
+        let locations = PCodeBrowserBookmarkLocation.detected()
+        return Section("Bookmarks") {
+            LabeledContent {
+                Menu("Import From") {
+                    ForEach(Array(locations.enumerated()), id: \.offset) { _, location in
+                        Button(location.displayName) { PCodeBrowserBookmarksController.importBookmarks(from: location) }
+                    }
+                    if !locations.isEmpty { Divider() }
+                    Button("Bookmarks HTML File\u{2026}") { PCodeBrowserBookmarksController.importHTMLFile() }
+                }
+                .fixedSize()
+            } label: {
+                PCodeSettingLabel(
+                    "Import bookmarks",
+                    detail: "Bookmarks become pinned tabs in a new \u{201C}Imported from\u{201D} space, filed by their "
+                        + "folders; Arc\u{2019}s favourites join your favourites. Pages you already pinned are skipped.")
+            }
+            LabeledContent {
+                Button("Export\u{2026}") { PCodeBrowserBookmarksController.exportBookmarks() }
+            } label: {
+                PCodeSettingLabel(
+                    "Export bookmarks",
+                    detail: "Saves favourites and every space\u{2019}s pinned tabs as a bookmarks HTML file any browser can import.")
+            }
+        }
     }
 
     // MARK: Trusted sites

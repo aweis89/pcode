@@ -413,6 +413,17 @@ final class PCodeGlobalBrowserMenu: NSObject, NSMenuItemValidation {
         PCodeShortcutStore.shared.bind(find, to: .findBrowserTab)
         find.target = self
         viewMenu.insertItem(find, at: viewMenu.index(of: item) + 1)
+        let history = NSMenuItem(title: "Browser History", action: #selector(showBrowserHistory(_:)), keyEquivalent: "y")
+        history.keyEquivalentModifierMask = [.command]
+        history.target = self
+        viewMenu.insertItem(history, at: viewMenu.index(of: find) + 1)
+    }
+
+    @objc private func showBrowserHistory(_ sender: Any?) {
+        MainActor.assumeIsolated {
+            guard let workspace = PCodeWorkspaceController.existing?.workspace else { return }
+            PCodeBrowserHistoryWindow.show(workspace: workspace)
+        }
     }
 
     @objc private func findBrowserTab(_ sender: Any?) {
@@ -429,7 +440,9 @@ final class PCodeGlobalBrowserMenu: NSObject, NSMenuItemValidation {
                 menuItem.state = .off
                 return false
             }
-            if menuItem.action == #selector(findBrowserTab(_:)) { return true }
+            if menuItem.action == #selector(findBrowserTab(_:)) || menuItem.action == #selector(showBrowserHistory(_:)) {
+                return true
+            }
             menuItem.state = (workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut) ? .on : .off
             return true
         }

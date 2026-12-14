@@ -269,7 +269,20 @@ final class PCodeBrowserHistory {
         // On the write queue, so a write already queued can't bring the file back.
         let file = fileURL(for: profileID)
         Self.writeQueue.sync { try? FileManager.default.removeItem(at: file) }
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self, userInfo: ["profileID": profileID])
     }
+
+    /// Forgets the given entries (by their stored `url`) from a profile's history.
+    func remove(urls: [String], profileID: UUID) {
+        var entries = load(profileID)
+        let before = entries.count
+        for url in urls { entries[url] = nil }
+        guard entries.count != before else { return }
+        store(entries, for: profileID)
+    }
+
+    /// Posted on the main thread after a profile's history changes; `userInfo["profileID"]` names it.
+    static let didChangeNotification = Notification.Name("PCodeBrowserHistoryDidChange")
 
     // MARK: Suggestions
 
@@ -371,6 +384,7 @@ final class PCodeBrowserHistory {
 
     private func store(_ entries: [String: PCodeBrowserHistoryEntry], for profileID: UUID) {
         profiles[profileID] = entries
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self, userInfo: ["profileID": profileID])
         dirty.insert(profileID)
         let started = dirtySince ?? Date()
         dirtySince = started
