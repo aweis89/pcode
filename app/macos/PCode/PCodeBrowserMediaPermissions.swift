@@ -2,16 +2,30 @@ import Combine
 import SwiftUI
 import WebKit
 
-// Camera and microphone access for pages in the Browser (getUserMedia: Meet, Zoom, Loom).
-// WebKit asks `PCodeBrowserTab`'s UI delegate; the decision rules live here so they can be
-// tested without a real WKSecurityOrigin, and "Always Allow" grants persist per profile and
-// origin beside the browser settings.
+// Site permissions for pages in the Browser: camera and microphone (getUserMedia: Meet,
+// Zoom, Loom), screen sharing (getDisplayMedia), geolocation and web notifications.
+// WebKit (or the notification shim) asks `PCodeBrowserTab`; the decision rules live here so
+// they can be tested without a real WKSecurityOrigin, and "Always Allow" grants persist per
+// profile and origin beside the browser settings.
 
 enum PCodeBrowserMediaDevice: String, Codable, CaseIterable, Comparable, Sendable {
     case camera
     case microphone
+    case screen
+    case location
+    case notifications
 
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+
+    var title: String {
+        switch self {
+        case .camera: return "Camera"
+        case .microphone: return "Microphone"
+        case .screen: return "Screen Sharing"
+        case .location: return "Location"
+        case .notifications: return "Notifications"
+        }
+    }
 }
 
 /// The devices one capture request wants.
@@ -32,18 +46,33 @@ struct PCodeBrowserMediaRequest: Equatable, Hashable, Sendable {
         }
     }
 
-    /// "camera", "microphone" or "camera and microphone".
+    static let screen = PCodeBrowserMediaRequest(devices: [.screen])
+    static let location = PCodeBrowserMediaRequest(devices: [.location])
+    static let notifications = PCodeBrowserMediaRequest(devices: [.notifications])
+
+    /// "camera", "microphone" or "camera and microphone" (or "screen", "location", ...).
     var label: String { Self.label(for: devices) }
 
     var key: String { devices.sorted().map(\.rawValue).joined(separator: "+") }
 
+    /// What the page wants, for the prompt: "<site> wants to <action>".
+    var action: String {
+        if devices == [.screen] { return "share your screen" }
+        if devices == [.location] { return "know your location" }
+        if devices == [.notifications] { return "show notifications" }
+        return "use your \(label)"
+    }
+
     static func label(for devices: Set<PCodeBrowserMediaDevice>) -> String {
-        switch (devices.contains(.camera), devices.contains(.microphone)) {
-        case (true, true): return "camera and microphone"
-        case (true, false): return "camera"
-        case (false, true): return "microphone"
-        case (false, false): return "nothing"
+        let av: String? = switch (devices.contains(.camera), devices.contains(.microphone)) {
+        case (true, true): "camera and microphone"
+        case (true, false): "camera"
+        case (false, true): "microphone"
+        case (false, false): nil
         }
+        let others = devices.subtracting([.camera, .microphone]).sorted().map(\.rawValue)
+        let parts = (av.map { [$0] } ?? []) + others
+        return parts.isEmpty ? "nothing" : parts.joined(separator: " and ")
     }
 }
 
@@ -149,7 +178,7 @@ final class PCodeBrowserMediaPermissionStore: ObservableObject {
 }
 
 /// Site permission items for the browser's page menu: shows the current site's remembered
-/// camera/microphone grant and revokes it. Nothing shows when the site has none.
+/// grants and revokes them. Nothing shows when the site has none.
 struct PCodeBrowserSitePermissionItems: View {
     @ObservedObject var tab: PCodeBrowserTab
     @ObservedObject var permissions: PCodeBrowserMediaPermissionStore
@@ -168,15 +197,29 @@ struct PCodeBrowserSitePermissionItems: View {
                 } label: {
                     Label(
                         "Revoke \(Self.title(devices)) Access for \(Self.display(origin))",
-                        systemImage: devices.contains(.camera) ? "video.slash" : "mic.slash"
+                        systemImage: Self.symbol(devices)
                     )
                 }
             }
         }
     }
 
+    /// "Camera & Microphone", "Location", "Camera, Location & Notifications".
     static func title(_ devices: Set<PCodeBrowserMediaDevice>) -> String {
-        devices == [.camera, .microphone] ? "Camera & Microphone" : devices.contains(.camera) ? "Camera" : "Microphone"
+        let titles = devices.sorted { lhs, rhs in
+            PCodeBrowserMediaDevice.allCases.firstIndex(of: lhs)! < PCodeBrowserMediaDevice.allCases.firstIndex(of: rhs)!
+        }.map(\.title)
+        guard let last = titles.last else { return "" }
+        if titles.count == 1 { return last }
+        return titles.dropLast().joined(separator: ", ") + " & " + last
+    }
+
+    static func symbol(_ devices: Set<PCodeBrowserMediaDevice>) -> String {
+        if devices.contains(.camera) { return "video.slash" }
+        if devices.contains(.microphone) { return "mic.slash" }
+        if devices.contains(.location) { return "location.slash" }
+        if devices.contains(.notifications) { return "bell.slash" }
+        return "hand.raised.slash"
     }
 
     static func display(_ origin: String) -> String {

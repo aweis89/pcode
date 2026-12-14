@@ -349,7 +349,7 @@ extension PCodeBrowserTab: WKUIDelegate {
         decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
     ) {
         let viewID = ObjectIdentifier(webView)
-        let key = "\(isMainFrame ? "main" : "sub")|\(origin ?? "")|\(request?.key ?? "")"
+        let key = Self.mediaRequestKey(origin: origin, request: request, isMainFrame: isMainFrame)
         let permissions = settings.mediaPermissions
         let profile = historyProfileID
         let isAgentView = webView === _webView
@@ -472,10 +472,10 @@ extension PCodeBrowserTab: WKUIDelegate {
             let source = PCodeBrowserSitePermissionItems.display(origin)
             let alert = NSAlert()
             if isMainFrame {
-                alert.messageText = "\(source) wants to use your \(request.label)"
+                alert.messageText = "\(source) wants to \(request.action)"
             } else {
                 let top = webView.url?.host ?? "this page"
-                alert.messageText = "\(source), embedded in \(top), wants to use your \(request.label)"
+                alert.messageText = "\(source), embedded in \(top), wants to \(request.action)"
             }
             alert.informativeText = canAlwaysAllow
                 ? "Always Allow remembers this for the site in this profile. Revoke it from the page menu while you're on the site."
@@ -521,6 +521,7 @@ extension PCodeBrowserTab: WKUIDelegate {
         for view in views {
             if view.cameraCaptureState != .none { view.setCameraCaptureState(.none, completionHandler: nil) }
             if view.microphoneCaptureState != .none { view.setMicrophoneCaptureState(.none, completionHandler: nil) }
+            Self.stopDisplayCapture(in: view)
         }
     }
 

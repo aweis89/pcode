@@ -260,6 +260,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             // "Don't allow more dialogs" lasts for that page only, as does Don't Allow for media.
             self.suppressedDialogViews.remove(ObjectIdentifier(webView))
             self.deniedMediaRequests[ObjectIdentifier(webView)] = nil
+            if webView === self._webView { self.notificationsAllowedOnPage = nil }
             self.userLoadInFlight = false
             self.committedURL = webView.url
             self.documentCommittedAt = Date()
