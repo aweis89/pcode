@@ -92,6 +92,7 @@ class _LinkedWorker:
     review: str
     running: bool
     claimed: int
+    supersedes: frozenset[tuple[str, str]] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -232,41 +233,29 @@ def _describe_blocker(worker: _LinkedWorker) -> str:
 
 
 def _linked_workers(hub: worker_channel.WorkerHub, step: str) -> list[_LinkedWorker]:
-    linked: list[_LinkedWorker] = []
-    in_memory: set[str] = set()
-    for handle in hub.handles():
-        in_memory.add(handle.id)
-        if handle.plan_step != step:
-            continue
-        linked.append(
-            _LinkedWorker(
-                id=handle.id,
-                call_id=handle.call_id,
-                status=handle.status,
-                review=handle.review,
-                running=handle.running,
-                claimed=handle.claimed,
-            )
+    linked = [
+        _LinkedWorker(
+            id=handle.id,
+            call_id=handle.call_id,
+            status=handle.status,
+            review=handle.review,
+            running=handle.running,
+            claimed=handle.claimed,
+            supersedes=frozenset(handle.supersedes),
         )
-    if hasattr(hub, "_saved_ids") and hasattr(hub, "saved_summary"):
-        for worker_id in hub._saved_ids():
-            if worker_id in in_memory:
-                continue
-            summary = hub.saved_summary(worker_id)
-            if not summary or summary.get("plan_step") != step:
-                continue
-            linked.append(
-                _LinkedWorker(
-                    id=worker_id,
-                    call_id="",
-                    status=str(summary.get("status") or "done"),
-                    review=str(summary.get("review") or ""),
-                    running=False,
-                    claimed=0,
-                )
-            )
+        for handle in hub.linked_handles(step)
+    ]
     linked.sort(key=_order_key)
     return linked
+
+
+def _is_superseded(target: _LinkedWorker, accepted: list[_LinkedWorker]) -> bool:
+    if target.review != "rejected" and not (
+        not target.review and target.status in ("failed", "stopped")
+    ):
+        return False
+    target_key = (target.id, target.call_id)
+    return any(later.id != target.id and target_key in later.supersedes for later in accepted)
 
 
 class _ManagerCapability(Capability):
@@ -307,13 +296,6 @@ def setup(pcode) -> None:
     # requests in the same run (tool results, background results, questions,
     # steering) do not.
     reminded: dict[str, str] = {}
-    # Highest `claimed` on a step when a worker was rejected, keyed by
-    # `(id(hub), call_id)`, so an already-running parallel sibling cannot
-    # clear that rejection.
-    rejected_at: dict[tuple[int, str], int] = {}
-    # Prior rejected/failed attempts on the same step observed when a new
-    # delegation started, keyed by `(id(hub), call_id)`.
-    supersedes: dict[tuple[int, str], frozenset[tuple[str, str]]] = {}
 
     def reason() -> str | None:
         try:
@@ -379,37 +361,6 @@ def setup(pcode) -> None:
                 files += f"\n\n{heading} ({relative(name)}):\n{text}"
         return REMINDER.format(rules=rules(), files=files)
 
-    def is_superseded(
-        hub: worker_channel.WorkerHub, target: _LinkedWorker, accepted: list[_LinkedWorker]
-    ) -> bool:
-        if target.review == "rejected":
-            watermark = rejected_at.get((id(hub), target.call_id)) if target.call_id else None
-            for later in accepted:
-                if later.id == target.id:
-                    continue
-                later_key = (id(hub), later.call_id)
-                if later.call_id and later_key in supersedes:
-                    prior = supersedes[later_key]
-                    if (target.id, target.call_id) in prior or (target.id, "") in prior:
-                        return True
-                    continue
-                if watermark is not None:
-                    if later.claimed > watermark:
-                        return True
-                    continue
-                if _order_key(later) > _order_key(target):
-                    return True
-            return False
-        if not target.review and target.status in ("failed", "stopped"):
-            for later in accepted:
-                if later.id == target.id or not later.call_id:
-                    continue
-                prior = supersedes.get((id(hub), later.call_id))
-                if prior and ((target.id, target.call_id) in prior or (target.id, "") in prior):
-                    return True
-            return False
-        return False
-
     def blocking_workers(hub: worker_channel.WorkerHub, step: str) -> list[_LinkedWorker]:
         linked = _linked_workers(hub, step)
         if not linked:
@@ -421,7 +372,7 @@ def setup(pcode) -> None:
                 blockers.append(worker)
             elif worker.review == "accepted":
                 continue
-            elif is_superseded(hub, worker, accepted):
+            elif _is_superseded(worker, accepted):
                 continue
             else:
                 blockers.append(worker)
@@ -541,15 +492,6 @@ def setup(pcode) -> None:
             raise ModelRetry(f"Worker {handle.id} is still running; review it once it finishes.")
         handle.review = verdict
         handle.review_note = note.strip()
-        if verdict == "rejected":
-            step_max = max(
-                (h.claimed for h in hub.handles() if h.plan_step == handle.plan_step),
-                default=handle.claimed,
-            )
-            if handle.call_id:
-                rejected_at[(id(hub), handle.call_id)] = step_max
-        elif handle.call_id:
-            rejected_at.pop((id(hub), handle.call_id), None)
         hub.save(handle)
         await worker_channel.notify(handle, ctx, review=verdict)
         if verdict == "accepted":
@@ -581,22 +523,6 @@ def setup(pcode) -> None:
 
     def total(hub) -> int:
         return hub.total_tokens() if hub is not None else 0
-
-    def record_supersedes(hub: worker_channel.WorkerHub | None, call, args: dict) -> None:
-        if hub is None:
-            return
-        step = str(args.get("plan_step") or "").strip()
-        call_id = getattr(call, "tool_call_id", None)
-        if not step or not call_id:
-            return
-        prior = frozenset(
-            (w.id, w.call_id)
-            for w in _linked_workers(hub, step)
-            if w.call_id != call_id
-            and not w.running
-            and (w.review == "rejected" or w.status in ("failed", "stopped"))
-        )
-        supersedes[(id(hub), call_id)] = prior
 
     def check_delegation(hub, args: dict) -> dict:
         policy = _policy_snapshot(_session_directory(hub))
@@ -699,10 +625,8 @@ def setup(pcode) -> None:
         if name in PLAN_TOOLS:
             check_plan(hub, name, args)
             return args
-        if name == DELEGATE:
-            record_supersedes(hub, call, args)
-            if active():
-                return check_delegation(hub, args)
+        if name == DELEGATE and active():
+            return check_delegation(hub, args)
         return args
 
     @pcode.hooks.on.before_model_request
