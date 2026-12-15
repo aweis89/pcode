@@ -207,9 +207,14 @@ def test_coder_allows_all_commands_by_default(tmp_path):
     ]
     # Commands get the whole host environment, minus provider credentials.
     # Plus the profile-secret markers (no profile variables are applied here).
-    from pcode.profile_secrets import APPLIED_ENV, HIDDEN_ENV
+    from pcode.profile_secrets import APPLIED_ENV, HIDDEN_ENV, VAULT_ENV_PATTERNS
 
-    assert list(shell.denied_env_patterns) == [*LLM_API_KEY_ENV_PATTERNS, APPLIED_ENV, HIDDEN_ENV]
+    assert list(shell.denied_env_patterns) == [
+        *LLM_API_KEY_ENV_PATTERNS,
+        *VAULT_ENV_PATTERNS,
+        APPLIED_ENV,
+        HIDDEN_ENV,
+    ]
     assert shell.env["PATH"] == os.environ["PATH"]
     env = {**shell.env, "ANTHROPIC_API_KEY": "synthetic", "KEEP_ME": "1"}
     resolved = replace(shell, env=env).get_toolset()._resolve_env()

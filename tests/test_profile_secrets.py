@@ -134,6 +134,32 @@ def test_shell_and_outside_commands_do_not_see_hidden_variables(monkeypatch, tmp
         profile_secrets.withdraw(os.environ)
 
 
+def test_agent_commands_never_inherit_vault_authorization(monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from pcode.agent import _job_shell
+
+    vault = dict.fromkeys(
+        [
+            "BW_SESSION",
+            "BW_PASSWORD",
+            "BW_CLIENTSECRET",
+            "OP_SESSION_demo",
+            "OP_SERVICE_ACCOUNT_TOKEN",
+            "OP_CONNECT_TOKEN",
+        ],
+        "synthetic",
+    )
+    for name, value in vault.items():
+        monkeypatch.setenv(name, value)
+    shell = _job_shell(tmp_path)
+    assert vault.keys().isdisjoint(shell.env)
+    assert vault.keys().isdisjoint(profile_secrets.command_env())
+    # A later environment overlay still passes through Harness's denied list.
+    tool = replace(shell, env={**vault, "KEEP": "yes"}).get_toolset()
+    assert tool._resolve_env() == {"KEEP": "yes"}
+
+
 def write_servers(servers):
     path = mcp.config_path()
     path.parent.mkdir(parents=True, exist_ok=True)

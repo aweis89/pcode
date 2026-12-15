@@ -289,14 +289,17 @@ def _job_shell(workspace: Path) -> JobShell:
     # Commands inherit the whole host environment (see `JobShell`), so keep
     # provider credentials out of it. The env must be explicit: Harness applies
     # `denied_env_patterns` only to an explicit env, never to `None`.
-    values["env"] = dict(os.environ)
-    from pcode.profile_secrets import denied_names
+    from pcode.profile_secrets import VAULT_ENV_PATTERNS, command_env, denied_names
+
+    # `!command` also uses this environment directly, without Harness's filter.
+    values["env"] = command_env()
 
     # Profile secrets not marked visible to shell commands (names are plain
     # identifiers, so each is an exact pattern).
     values["denied_env_patterns"] = [
         *values["denied_env_patterns"],
         *LLM_API_KEY_ENV_PATTERNS,
+        *VAULT_ENV_PATTERNS,
         *denied_names(),
     ]
     return JobShell(**values, workdir=workspace)

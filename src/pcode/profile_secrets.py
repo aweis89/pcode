@@ -36,6 +36,17 @@ NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
 APPLIED_ENV = "PCODE_PROFILE_ENV_APPLIED"
 # The applied names that commands the agent runs must not see.
 HIDDEN_ENV = "PCODE_PROFILE_ENV_HIDDEN"
+# Browser Fill is user-initiated. Do not hand an already unlocked vault or
+# unattended login to commands started by the model. This is not a sandbox.
+VAULT_ENV_PATTERNS = (
+    "BW_SESSION",
+    "BW_PASSWORD",
+    "BW_CLIENTSECRET",
+    "OP_SESSION",
+    "OP_SESSION_*",
+    "OP_SERVICE_ACCOUNT_TOKEN",
+    "OP_CONNECT_TOKEN",
+)
 # Variables the OS, the shell or pcode itself own; a profile must not replace them.
 RESERVED = frozenset(
     {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "TMPDIR", "TERM", "LANG"}
@@ -248,7 +259,7 @@ def denied_names(env: Mapping[str, str] | None = None) -> list[str]:
 def command_env(
     env: Mapping[str, str] | None = None, *, extra_denied: Iterable[str] = ()
 ) -> dict[str, str]:
-    """`env` (default: this process's) without hidden profile variables or LLM keys.
+    """`env` (default: this process's) without hidden profile variables, vault secrets or LLM keys.
 
     For commands the agent starts outside its shell tool (`run_unsandboxed`,
     `agy`); the shell tool applies the same names through its denied list.
@@ -259,7 +270,7 @@ def command_env(
 
     source = os.environ if env is None else env
     hidden = set(denied_names(source))
-    patterns = [*LLM_API_KEY_ENV_PATTERNS, *extra_denied]
+    patterns = [*LLM_API_KEY_ENV_PATTERNS, *VAULT_ENV_PATTERNS, *extra_denied]
     return {
         name: value
         for name, value in source.items()
