@@ -83,7 +83,9 @@ struct PCodeGlobalBrowserTests {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         #expect(!tab.isPausedByUser && !tab.isWaitingForHuman)
-        #expect(store.fillStatus == "Bitwarden: Retry Fill or sign in manually.")
+        #expect(store.standaloneFillStatus == "Bitwarden: Retry Fill or sign in manually.")
+        tab.beginAuthControl(reason: "Sign in", preserveHandoff: true)
+        #expect(store.standaloneFillStatus == nil)
     }
 
     @Test func grantingConsentDuringCredentialLookupRequiresResume() {

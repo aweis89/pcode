@@ -38,6 +38,11 @@ extension PCodeInspectorBrowserStore {
         }
     }
 
+    /// A handoff already shows the status inline. Unshared tabs need their own banner.
+    var standaloneFillStatus: String? {
+        activeTab.isWaitingForHuman || activeTab.isPausedByUser ? nil : fillStatus
+    }
+
     func clearFillStatus() {
         fillStatus = nil
     }
@@ -440,7 +445,7 @@ extension PCodeInspectorBrowserStore {
         lastFilledItemByHost[Self.fillMemoryKey(host: current.host?.lowercased() ?? "", profileID: tab.historyProfileID)] = item
         let filled = (result["filled"] as? [String]) ?? []
         let what = filled.isEmpty ? "credentials" : filled.joined(separator: ", ")
-        fillStatus = "Filled \(what) for \(target.label) from \(item.provider.displayName). Submit the form, then click Resume Agent."
+        fillStatus = "Filled \(what) for \(target.label) from \(item.provider.displayName). Review before submitting."
     }
 
     /// Current fill generation, so tests can call `fill` directly.
