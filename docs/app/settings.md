@@ -85,7 +85,7 @@ The title-bar pill keeps providers in a fixed order (**Claude**, **Codex**, **AG
 
 *Click the title-bar pill or press ⇧⌘U to open Plan Usage with even-pace ticks and reset countdowns.*
 
-Each window bar in the **Plan Usage** panel carries a vertical tick mark showing where even spending would sit right now: fill to the left means headroom, and fill past it means you are burning ahead of pace. Below each bar sit the pace summary and reset countdown. You can hide individual providers from the title bar per card; switching to a project on a non-default profile automatically switches the panel to that profile's limits and accounts.
+Each window bar in the **Plan Usage** panel carries a vertical tick mark showing where even spending would sit right now: fill to the left means headroom, and fill past it means you are burning ahead of pace. Below each bar sit the pace summary and reset countdown. You can hide individual providers from the title bar per card. In Auto mode, switching projects also switches the drawer to the new project’s profile.
 
 ## General, Browser, and Advanced
 

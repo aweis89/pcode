@@ -926,7 +926,8 @@ final class PCodeUsageStore: ObservableObject {
     static let defaultRecentWindowDays: Int = 14
     static let defaultCacheKey = "PCodeUsageStoreCache"
 
-    fileprivate var routingProfileIDs: Set<UUID> { Set(bucketsByProfile.keys).union([activeProfileID]) }
+    // Viewing a profile in the drawer can populate a bucket without a session.
+    fileprivate var routingProfileIDs: Set<UUID> { Set(directoryByProfile.keys).union([activeProfileID]) }
 
     func displayBucket(for profile: UUID) -> ProfileBucket {
         if profile != activeProfileID {
@@ -1306,16 +1307,16 @@ final class PCodeUsageStore: ObservableObject {
     }
 
     /// A monitoring pin must never switch the title bar's profile or record session activity.
-    func refreshDrawer(profileID: UUID, directory: String, force: Bool = false) {
+    func refreshDrawer(profileID: UUID, directory: String, force: Bool = false, now: Date = Date()) {
         if profileID == profileResolver(directory) {
-            refreshAll(directory: directory, force: force)
+            refreshAll(directory: directory, force: force, now: now)
             return
         }
-        let now = Date()
+        let source = directoryByProfile[profileID] ?? NSHomeDirectory()
         for provider in Self.orderedProviders {
-            refreshProvider(provider, directory: directoryByProfile[profileID] ?? NSHomeDirectory(),
-                            profileID: profileID, force: force, now: now)
+            refreshProvider(provider, directory: source, profileID: profileID, force: force, now: now)
         }
+        updateEstimates(for: profileID, directory: source, syncProviders: Self.supportedProviders, now: now)
     }
 
     /// Refresh all supported providers (used when opening the popover or clicking Refresh).
@@ -1606,10 +1607,11 @@ final class PCodeUsageStore: ObservableObject {
         }
     }
 
-    /// Project the active profile's windows from ledger spend since their last sync. When
+    /// Project a profile's windows from ledger spend since their last sync. When
     /// `directory` is given, an estimate near the limit or far from its sync triggers a real
     /// sync for providers in `syncProviders` once `syncCooldown` has passed.
     private func updateEstimates(
+        for target: UUID? = nil,
         directory: String?,
         syncProviders: Set<String>,
         now: Date
@@ -1618,7 +1620,10 @@ final class PCodeUsageStore: ObservableObject {
         guard let ledger else { return }
         let connection = ledger.open()
         let nowTS = now.timeIntervalSince1970
-        let profileID = activeProfileID
+        let profileID = target ?? activeProfileID
+        let active = profileID == activeProfileID
+        let usageByProvider = active ? self.usageByProvider : bucketsByProfile[profileID]?.usageByProvider ?? [:]
+        let lastUpdatedByProvider = active ? self.lastUpdatedByProvider : bucketsByProfile[profileID]?.lastUpdatedByProvider ?? [:]
         var estimated: [String: PCodeProviderUsage] = [:]
         var needsSync: [String] = []
 
@@ -1679,12 +1684,16 @@ final class PCodeUsageStore: ObservableObject {
             }
         }
 
-        if estimated != estimatedUsageByProvider {
-            estimatedUsageByProvider = estimated
+        if active {
+            if estimated != estimatedUsageByProvider { estimatedUsageByProvider = estimated }
+        } else if bucketsByProfile[profileID]?.projections != estimated {
+            objectWillChange.send()
+            bucketsByProfile[profileID]?.projections = estimated
         }
         if let directory {
             for provider in needsSync {
-                refreshProvider(provider, directory: directory, minAge: syncCooldown, force: false, now: now)
+                refreshProvider(provider, directory: directory, profileID: profileID,
+                                minAge: syncCooldown, force: false, now: now)
             }
         }
     }

@@ -271,6 +271,19 @@ struct PCodeWorkspaceView: View {
                             .modifier(PCodeNavigationTransition(workspace: workspace))
                             .padding(.leading, detailLeadingInset)
                             .padding(.trailing, PCodeChromeStyle.panelOuterInset)
+                            // Outside the navigation clip so the drawer reaches the window edge.
+                            .overlay {
+                                GeometryReader { proxy in
+                                    PCodeUsageCardHost(
+                                        workspace: workspace,
+                                        pane: workspace.selectedPane,
+                                        detailSize: proxy.size,
+                                        conductorVisible: workspace.showingConductor && !workspace.isConductorPoppedOut
+                                    )
+                                }
+                                PCodeInAppNotificationOverlay(watcher: workspace.notificationWatcher)
+                                    .padding(.trailing, PCodeChromeStyle.panelOuterInset)
+                            }
                             .padding(.bottom, PCodeChromeStyle.panelOuterInset)
 
                         ZStack(alignment: .leading) {
@@ -591,15 +604,6 @@ struct PCodeWorkspaceView: View {
                     cardWidth: conductorCardWidth,
                     isOverlay: conductorUseOverlay
                 )
-
-                PCodeUsageCardHost(
-                    workspace: workspace,
-                    pane: workspace.selectedPane,
-                    detailSize: proxy.size,
-                    conductorVisible: conductorVisible
-                )
-
-                PCodeInAppNotificationOverlay(watcher: workspace.notificationWatcher)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onAppear { workspace.detailSize = proxy.size }

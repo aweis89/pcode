@@ -493,17 +493,12 @@ struct PCodeUsagePopoverView: View {
             }
             .pickerStyle(.inline)
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: pinnedProfile == nil ? "arrow.triangle.2.circlepath" : "pin.fill")
-                Text(pinnedProfile == nil ? "Auto · \(profile.name)" : profile.name).lineLimit(1)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.down").font(.system(size: 9))
-            }
-            .font(.system(size: 11, weight: .medium))
-            .contentShape(Rectangle())
+            Label(pinnedProfile == nil ? "Auto · \(profile.name)" : profile.name,
+                  systemImage: pinnedProfile == nil ? "arrow.triangle.2.circlepath" : "pin.fill")
         }
         .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .menuIndicator(.visible)
+        .controlSize(.small)
         .help("Usage for \(profile.name). Selecting a profile pins only this drawer.")
     }
 
@@ -522,8 +517,8 @@ struct PCodeUsagePopoverView: View {
                 header
                 profilePicker
             }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
 
             Rectangle()
                 .fill(hairlineColor)

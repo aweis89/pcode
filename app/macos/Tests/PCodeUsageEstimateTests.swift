@@ -469,6 +469,16 @@ struct PCodeUsageEstimateTests {
         store.refreshIfNeeded(forModel: "anthropic:claude-sonnet", directory: "/default", now: t0.addingTimeInterval(31))
         #expect(store.windows(forModel: model).first?.usedPercent == 22)
 
+        // Monitoring an inactive profile projects its own spend, not the title bar's.
+        scratch.add(ts: t0.timeIntervalSince1970 + 32, cost: 2, profile: workProfile)
+        store.refreshDrawer(profileID: workProfile, directory: "/default", now: t0.addingTimeInterval(35))
+        #expect(store.displayBucket(for: workProfile).usageByProvider["claude"]?.windows.first?.usedPercent == 32)
+        #expect(store.windows(forModel: model).first?.usedPercent == 22)
+        // Crossing the drift threshold syncs the pinned profile after cooldown.
+        store.refreshDrawer(profileID: workProfile, directory: "/default", now: t0.addingTimeInterval(65))
+        #expect(store.displayBucket(for: workProfile).usageByProvider["claude"]?.windows.first?.usedPercent == 20)
+        #expect(store.activeProfileID == PCodeProfile.defaultID)
+
         // Logout / empty limits clears baselines and estimates.
         loggedOut = true
         store.refreshAll(directory: "/default", force: true, now: t0.addingTimeInterval(40))
@@ -859,6 +869,11 @@ struct PCodeImplementationRoutingTests {
         )
 
         let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+        // A drawer-only profile must not acquire routes, even with an exhausted lead.
+        let earlier = t0.addingTimeInterval(-600)
+        store.refreshDrawer(profileID: other, directory: "/default", now: earlier)
+        #expect(routing.workerRoute(for: "openai-codex:a", profileID: other, now: earlier) == nil)
+
         // Use claude in default, openai-codex in other, then focus back on default.
         store.refreshIfNeeded(forModel: "claude:a", directory: "/default", now: t0)
         store.refreshIfNeeded(forModel: "openai-codex:c", directory: "/other", now: t0)
