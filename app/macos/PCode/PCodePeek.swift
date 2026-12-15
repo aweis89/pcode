@@ -147,7 +147,8 @@ struct PCodeWorkerActivity: Equatable {
             names.append(worker.identity.shortName)
         }
         let models = names.prefix(2).joined(separator: " + ") + (names.count > 2 ? " + …" : "")
-        let route = source.isEmpty ? models : "\(PCodeWorkerIdentity.shortName(source)) → \(models)"
+        let leadName = PCodeWorkerIdentity.shortName(source)
+        let route = leadName.isEmpty || leadName == models ? models : "\(leadName) → \(models)"
         let detail = workers.count > 1 ? "\(workers.count) workers active" : first.purpose
         return detail.isEmpty ? route : "\(route) · \(detail)"
     }

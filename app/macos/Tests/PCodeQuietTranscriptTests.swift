@@ -330,6 +330,13 @@ extension PCodeTranscriptTests {
         #expect(doc.indexOfItem(id: "call-c2") != nil)
     }
 
+    @Test func sameModelActivityShowsOneName() {
+        let model = "openai-codex:gpt-6.3-astra"
+        let worker = PCodeWorkerActivity(identity: .init(model: model, lead: model), purpose: "Editing tests")
+        #expect(PCodeWorkerActivity.label([worker], lead: "") == "Astra 6.3 · Editing tests")
+        #expect(PCodeWorkerActivity.label([worker, worker], lead: "") == "Astra 6.3 · 2 workers active")
+    }
+
     @Test @MainActor func delegateModelsSurviveReplayWithoutRestartingActivity() throws {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot,
             theme: .make(background: .black, foreground: .white))

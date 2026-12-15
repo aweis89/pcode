@@ -1231,7 +1231,7 @@ struct PCodeSessionAgentsPopover: View {
             }
             return routing.mode == "off"
                 ? "Workers use the session model. Subscription routing is off."
-                : "No active route. Workers use the session model."
+                : "No active subscription route for this session."
         case .fixed(let spec):
             return policy.sessionModelOverride == nil
                 ? "Inheriting fixed worker model \(spec)."
