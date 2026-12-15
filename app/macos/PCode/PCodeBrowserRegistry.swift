@@ -51,7 +51,10 @@ final class PCodeBrowserRegistry: ObservableObject {
     @Published private(set) var state = PCodeBrowserSpacesState()
 
     var spaces: [PCodeBrowserSpace] { state.spaces }
-    var favorites: [PCodeBrowserFavorite] { state.favorites }
+    /// The favourites the active space shows: its own plus the shared ones.
+    var favorites: [PCodeBrowserFavorite] { state.favorites.filter { $0.isVisible(in: activeSpaceID) } }
+    /// Every space's favourites.
+    var allFavorites: [PCodeBrowserFavorite] { state.favorites }
     var archive: [PCodeBrowserArchivedTab] { state.archive }
     var activeSpaceID: UUID { state.activeSpaceID ?? state.spaces[0].id }
     var activeSpace: PCodeBrowserSpace { state.spaces.first { $0.id == activeSpaceID } ?? state.spaces[0] }
@@ -614,7 +617,8 @@ final class PCodeBrowserRegistry: ObservableObject {
         }
     }
 
-    /// The last space can't go. Its tabs, closed pins and Archive move to the neighbouring space.
+    /// The last space can't go. Its tabs, closed pins, favourites and Archive move to the
+    /// neighbouring space.
     func deleteSpace(_ id: UUID) {
         guard state.spaces.count > 1, let index = state.spaces.firstIndex(where: { $0.id == id }) else { return }
         if refreshPending { refresh() }
@@ -625,6 +629,9 @@ final class PCodeBrowserRegistry: ObservableObject {
             state.spaces.remove(at: index)
             for item in state.archive.indices where state.archive[item].spaceID == id {
                 state.archive[item].spaceID = heir
+            }
+            for item in state.favorites.indices where state.favorites[item].spaceID == id {
+                state.favorites[item].spaceID = heir
             }
             if state.activeSpaceID == id { state.activeSpaceID = heir }
         }
@@ -730,7 +737,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         if refreshPending { refresh() }
         let pinnedKeys = Set(entries.filter(\.pinned).compactMap { Self.safeURL($0.url) } + dormant.map(\.url))
         let fresh = PCodeBrowserBookmarkDedupe.newItems(
-            imported, existingPinned: pinnedKeys, existingFavorites: Set(favorites.map(\.url)))
+            imported, existingPinned: pinnedKeys, existingFavorites: Set(allFavorites.map(\.url)))
         var summary = ImportSummary(pinned: fresh.bookmarks.count, favorites: fresh.favorites.count,
                                     duplicates: fresh.duplicates)
         if !fresh.favorites.isEmpty {
@@ -771,14 +778,15 @@ final class PCodeBrowserRegistry: ObservableObject {
 
     // MARK: - Favourites
 
-    /// Favourites keep the tab's scrubbed address and profile; the tab joins the grid.
+    /// Favourites keep the tab's scrubbed address and profile; the tab joins the active
+    /// space's grid.
     @discardableResult
     func addFavorite(from id: UUID) -> PCodeBrowserFavorite? {
         if refreshPending { refresh() }
         guard let entry = entries.first(where: { $0.id == id }), entry.favoriteID == nil,
               let url = Self.safeURL(entry.url) else { return nil }
         let favorite = PCodeBrowserFavorite(url: url, profileID: entry.tab.historyProfileID,
-                                            customTitle: entry.customTitle)
+                                            customTitle: entry.customTitle, spaceID: activeSpaceID)
         metadata[id]?.favoriteID = favorite.id
         metadata[id]?.pinned = false
         updateState { $0.favorites.append(favorite) }
@@ -789,9 +797,18 @@ final class PCodeBrowserRegistry: ObservableObject {
     @discardableResult
     func addFavorite(url: URL, profileID: UUID) -> PCodeBrowserFavorite? {
         guard let key = Self.safeURL(url.absoluteString) else { return nil }
-        let favorite = PCodeBrowserFavorite(url: key, profileID: profileID)
+        let favorite = PCodeBrowserFavorite(url: key, profileID: profileID, spaceID: activeSpaceID)
         updateState { $0.favorites.append(favorite) }
         return favorite
+    }
+
+    /// Shared, every space shows it; unshared, it belongs to the active space.
+    func setFavoriteShared(_ id: UUID, _ shared: Bool) {
+        let space = activeSpaceID
+        updateState { state in
+            guard let index = state.favorites.firstIndex(where: { $0.id == id }) else { return }
+            state.favorites[index].spaceID = shared ? nil : space
+        }
     }
 
     /// Its open tab, if any, drops back into the active space's tab list.

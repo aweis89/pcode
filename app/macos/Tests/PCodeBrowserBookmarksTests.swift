@@ -401,7 +401,10 @@ struct PCodeBrowserBookmarkTests {
         }
         #expect(titles == ["First", "Second"])
         #expect(registry.dormant.first { $0.title == "Second" }?.folder == "Bar / Work")
-        #expect(registry.favorites.map(\.title) == ["fav.example.com", "Mail"])
+        #expect(registry.allFavorites.map(\.title) == ["fav.example.com", "Mail"])
+        // Imported favourites are shared, like the source browser's; the one added in
+        // Personal stays there while the imported space is active.
+        #expect(registry.favorites.map(\.title) == ["Mail"])
 
         // Importing again adds nothing and reuses the space.
         let again = registry.importBookmarks(imported, sourceName: "Arc", profileID: profile)

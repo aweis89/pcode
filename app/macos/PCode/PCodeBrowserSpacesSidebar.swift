@@ -239,6 +239,11 @@ struct PCodeBrowserFavoritesGrid: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(favorite.url, forType: .string)
         }
+        if registry.spaces.count > 1 {
+            Toggle("Show in All Spaces", isOn: Binding(
+                get: { favorite.isShared },
+                set: { registry.setFavoriteShared(favorite.id, $0) }))
+        }
         Divider()
         Button("Remove from Favourites") { registry.removeFavorite(favorite.id) }
     }
