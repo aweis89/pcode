@@ -26,9 +26,9 @@ enum PCodeToolRowHeader {
     static let allCorners: CACornerMask = [
         .layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner,
     ]
-    /// Gap between the header text and an inline trailing badge (e.g. a delegate's model badge).
-    static let badgeGap: CGFloat = 8
-    /// Gap between the text (or trailing badge) and the inline duration.
+    /// Gap between a leading badge (a delegate's model badge) and the header text.
+    static let badgeGap: CGFloat = 6
+    /// Gap between the text and the inline duration.
     static let durationGap: CGFloat = 8
     static let durationHeight: CGFloat = 15
     /// Hover-only controls (copy, open in inspector) right after the highlight.
@@ -106,22 +106,18 @@ enum PCodeToolRowHeader {
     }
 
     /// The most room a row's header text gets: whatever is left of `rowWidth` once the
-    /// optional inline badge, the duration, the highlight's padding and the controls fit
-    /// after it. Text truncates only at this edge.
+    /// duration, the highlight's padding and the controls fit after it. Text truncates only
+    /// at this edge.
     static func maxTextWidth(
         rowWidth: CGFloat,
-        badgeWidth: CGFloat? = nil,
         durationWidth: CGFloat?,
         controlsWidth: CGFloat
     ) -> CGFloat {
-        let badge = badgeWidth.map { $0 + badgeGap } ?? 0
         let duration = durationWidth.map { $0 + durationGap } ?? 0
-        return max(1, rowWidth - textX - trailingInset - controlsWidth - hugTrailingPad - badge - duration)
+        return max(1, rowWidth - textX - trailingInset - controlsWidth - hugTrailingPad - duration)
     }
 
     struct Layout: Equatable {
-        /// The inline badge's frame, when the row shows one (ahead of any duration).
-        var badgeFrame: CGRect? = nil
         /// The inline duration's frame, when the row shows one.
         var durationFrame: CGRect?
         /// The hover highlight and click target: chevron through duration, and through
@@ -171,7 +167,6 @@ enum PCodeToolRowHeader {
     /// block's bottom `blockMaxY`, so the highlight covers all of it.
     @MainActor static func layout(
         usedTextWidth: CGFloat,
-        badgeSize: CGSize? = nil,
         durationWidth: CGFloat?,
         baseline: CGFloat? = nil,
         headerHeight: CGFloat,
@@ -179,17 +174,6 @@ enum PCodeToolRowHeader {
         blockMaxY: CGFloat? = nil
     ) -> Layout {
         var contentMaxX = textX + max(0, ceil(usedTextWidth))
-        var badgeFrame: CGRect?
-        if let badgeSize, badgeSize.width > 0, badgeSize.height > 0 {
-            let y = floor((headerHeight - badgeSize.height) * 0.5)
-            let frame = CGRect(
-                x: contentMaxX + badgeGap,
-                y: y,
-                width: badgeSize.width,
-                height: badgeSize.height)
-            badgeFrame = frame
-            contentMaxX = frame.maxX
-        }
         var durationFrame: CGRect?
         if let durationWidth {
             let y = baseline.map { round($0 - durationBaselineOffset) }
@@ -212,7 +196,6 @@ enum PCodeToolRowHeader {
             width: contentMaxX + hugTrailingPad - hugMinX,
             height: max(1, bottom - 1))
         return Layout(
-            badgeFrame: badgeFrame,
             durationFrame: durationFrame,
             hugRect: hug,
             controlsX: hug.maxX + controlGap,

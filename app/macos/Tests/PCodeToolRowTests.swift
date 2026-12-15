@@ -670,7 +670,11 @@ extension PCodeTranscriptTests {
         #expect(card.modelBadgeView.toolTip == identity.help)
         #expect(card.modelBadgeView.frame.height == PCodeDelegateModelBadgeView.height)
         #expect(card.hugRect.contains(card.modelBadgeView.frame))
-        #expect(card.modelBadgeView.frame.minX > card.textView.frame.maxX)
+        // The badge leads the header line, right after the glyph, and the title starts after it.
+        #expect(card.modelBadgeView.frame.minX > card.glyphView.frame.maxX)
+        #expect(card.modelBadgeView.frame.minX == card.textView.frame.minX)
+        let titleX = card.textView.frame.minX + (card.textView.lineFrames(limit: 1).frames.first?.minX ?? 0)
+        #expect(card.modelBadgeView.frame.maxX < titleX)
         #expect(card.modelBadgeView.frame.maxX < card.elapsedLabel.frame.minX)
         card.frame = CGRect(x: 0, y: 0, width: 480, height: runningH)
         let badgeCenter = CGPoint(x: card.modelBadgeView.frame.midX, y: card.modelBadgeView.frame.midY)
@@ -700,6 +704,11 @@ extension PCodeTranscriptTests {
         #expect(!card.modelBadgeView.isHidden)
         #expect(card.modelBadgeView.frame.maxY <= PCodeToolRowHeader.height)
         #expect(card.modelBadgeView.frame.maxX < card.elapsedLabel.frame.minX)
+        // Only the header line is indented for the badge; the body keeps the full width.
+        let expandedLines = card.textView.lineFrames(limit: 2).frames
+        #expect(expandedLines.count == 2)
+        #expect(card.textView.frame.minX + expandedLines[0].minX > card.modelBadgeView.frame.maxX)
+        #expect(expandedLines[1].minX < expandedLines[0].minX)
         #expect(card.hugRect.contains(card.modelBadgeView.frame))
         #expect(card.modelBadgeView.toolTip == identity.help)
 
