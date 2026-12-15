@@ -1037,36 +1037,58 @@ struct PCodeBrowserExtensionTests {
                     """, in: popup))")
             }
             if checkSignIn {
-                var lastState = ""
-                for _ in 0..<30 {
-                    let state = await Self.evaluate("""
-                        const visible = e => e.getClientRects().length && !e.disabled;
-                        const fields = document.querySelectorAll('input[type=email], input[formcontrolname=email], input[autocomplete=email], input[name=email]');
-                        if ([...fields].some(e => visible(e) && !e.readOnly)) return 'ready';
-                        const login = [...document.querySelectorAll('button, a')].find(e =>
-                            visible(e) && /^(log ?in|sign ?in)( to (bitwarden|your vault))?$/i.test(e.innerText.trim()));
-                        if (login) { login.click(); return 'open login'; }
-                        const visibleCount = selector => [...document.querySelectorAll(selector)].filter(visible).length;
-                        const skip = [...document.querySelectorAll('button, a')].find(e =>
-                            visible(e) && /^(skip|not now|skip tutorial|skip for now)$/i.test(e.innerText.trim()));
-                        if (skip) { skip.click(); return 'skip onboarding'; }
-                        const hints = ['log in', 'sign in', 'unlock', 'error', 'extension', 'email', 'account', 'unsupported',
-                            'browser', 'autofill', 'pin', 'webassembly', 'next', 'get started', 'continue', 'default', 'biometric']
-                          .filter(word => document.body?.innerText.toLowerCase().includes(word));
-                        return `inputs=${visibleCount('input')} buttons=${visibleCount('button,a')} hints=${hints.join(',')}`;
-                        """, in: popup, timeout: 2)
-                    if state != lastState {
-                        log("sign-in UI: \(state)")
-                        lastState = state
+                func checkPopup(_ popup: WKWebView) async throws -> Bool {
+                    try #require(tab.isAgentBlocked(for: .extensionPopover))
+                    #expect(popup.configuration.userContentController !== tab.webView.configuration.userContentController)
+                    #expect(!popup.configuration.userContentController.userScripts.contains { $0.source == PCodeInspectorBrowserStore.agentBridgeJS })
+                    for operation in ["snapshot", "screenshot", "click"] {
+                        let result = await tab.performAgentAction(operation, params: [:])
+                        #expect(result["blocked"] as? Bool == true)
+                        #expect(result["ok"] as? Bool == false)
                     }
-                    if state == "ready" {
-                        reachedSignIn = true
-                        break
+                    var lastState = ""
+                    for _ in 0..<30 {
+                        let state = await Self.evaluate("""
+                            const visible = e => e.getClientRects().length && !e.disabled;
+                            const fields = document.querySelectorAll('input[type=email], input[formcontrolname=email], input[autocomplete=email], input[name=email]');
+                            if ([...fields].some(e => visible(e) && !e.readOnly)) return 'ready';
+                            const login = [...document.querySelectorAll('button, a')].find(e =>
+                                visible(e) && /^(log ?in|sign ?in)( to (bitwarden|your vault))?$/i.test(e.innerText.trim()));
+                            if (login) { login.click(); return 'open login'; }
+                            const visibleCount = selector => [...document.querySelectorAll(selector)].filter(visible).length;
+                            const skip = [...document.querySelectorAll('button, a')].find(e =>
+                                visible(e) && /^(skip|not now|skip tutorial|skip for now)$/i.test(e.innerText.trim()));
+                            if (skip) { skip.click(); return 'skip onboarding'; }
+                            const hints = ['log in', 'sign in', 'unlock', 'error', 'extension', 'email', 'account', 'unsupported',
+                                'browser', 'autofill', 'pin', 'webassembly', 'next', 'get started', 'continue', 'default', 'biometric']
+                              .filter(word => document.body?.innerText.toLowerCase().includes(word));
+                            return `inputs=${visibleCount('input')} buttons=${visibleCount('button,a')} hints=${hints.join(',')}`;
+                            """, in: popup, timeout: 2)
+                        if state != lastState {
+                            log("sign-in UI: \(state)")
+                            lastState = state
+                        }
+                        if state == "ready" { return true }
+                        try await Task.sleep(nanoseconds: 500_000_000)
                     }
-                    try await Task.sleep(nanoseconds: 500_000_000)
+                    return false
                 }
+                reachedSignIn = try await checkPopup(popup)
                 log("sign-in field ready=\(reachedSignIn)")
                 #expect(tab.isAgentBlocked(for: .extensionPopover))
+                if let raw = env["PCODE_EXTENSION_PROBE_IDLE_SECONDS"], let seconds = Int(raw), (0...600).contains(seconds) {
+                    // Exercise the real close and re-open path, not a retained offscreen web view.
+                    window(for: tab)?.dismissPopup(for: tab)
+                    try #require(!tab.isAgentBlocked(for: .extensionPopover))
+                    try await Task.sleep(for: .seconds(seconds))
+                    try #require(store.activeTab === tab && context.isLoaded)
+                    tab.performExtensionAction(context)
+                    try await waitUntil { tab.isAgentBlocked(for: .extensionPopover) }
+                    let reopened = try #require(context.action(for: tab)?.popupWebView)
+                    let ready = try await checkPopup(reopened)
+                    log("reopen after \(seconds)s ready=\(ready) gated=\(tab.isAgentBlocked(for: .extensionPopover))")
+                    #expect(ready && tab.isAgentBlocked(for: .extensionPopover))
+                }
             } else if let email = env["PCODE_EXTENSION_PROBE_LOGIN"], !email.isEmpty {
                 try await Self.probeLogin(popup, email: email, log: log)
             }
