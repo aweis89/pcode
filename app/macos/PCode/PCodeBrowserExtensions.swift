@@ -122,6 +122,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     /// that was already up isn't written back.
     private var epochs: [UUID: Int] = [:]
     let windows = NSHashTable<PCodeBrowserExtensionWindow>.weakObjects()
+    private var errorObservers: [ObjectIdentifier: AnyCancellable] = [:]
 
     init(directory: URL?, persistent: Bool, decisions: PCodeBrowserExtensionDecisions,
          prompter: @escaping PCodeBrowserExtensionPrompter) {
@@ -221,8 +222,44 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         context.uniqueIdentifier = id
         Self.apply(record, to: context)
         try controller.load(context)
+        if persistent { logErrors(of: context) }
         refreshWindows(for: controller)
         return context
+    }
+
+    /// Appends an extension's WebKit-reported errors (script exceptions and unsupported-API
+    /// messages, never page content) to ~/Library/Logs/<bundle id>/browser-extensions.log, so a
+    /// blank or stuck popup can be diagnosed without the system log.
+    private func logErrors(of context: WKWebExtensionContext) {
+        let id = context.uniqueIdentifier
+        var seen = Set<String>()
+        errorObservers[ObjectIdentifier(context)] = NotificationCenter.default
+            .publisher(for: WKWebExtensionContext.errorsDidUpdateNotification, object: context)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak context] _ in
+                guard let context else { return }
+                let fresh = context.errors.map(\.localizedDescription).filter { seen.insert($0).inserted }
+                guard !fresh.isEmpty else { return }
+                Self.appendLog(fresh.map { "\(id): \($0)" })
+            }
+    }
+
+    nonisolated static func appendLog(_ lines: [String]) {
+        guard let logs = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Logs/\(Bundle.main.bundleIdentifier ?? "Pcode")", isDirectory: true)
+        else { return }
+        try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        let file = logs.appendingPathComponent("browser-extensions.log")
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let text = lines.map { "\(stamp) \($0)\n" }.joined()
+        guard let data = text.data(using: .utf8) else { return }
+        if let handle = try? FileHandle(forWritingTo: file) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        } else {
+            try? data.write(to: file)
+        }
     }
 
     /// What the user was shown when they answered: a different extension under the same
@@ -673,6 +710,11 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
     private weak var pendingPopupTab: PCodeBrowserTab?
     private var closeObservation: AnyCancellable?
     private var block: PCodeBrowserTab.AgentBlockToken?
+    /// The context's default action when the popup opened. `chrome.runtime.reload()` keeps the
+    /// context but replaces every action, orphaning the open popup page from its reloaded
+    /// background; Chrome closes the popup then, and so do we (see `dismissIfReloaded`).
+    private var popupDefaultAction: WKWebExtension.Action?
+    private var reloadCheck: Timer?
 
     init(controller: WKWebExtensionController) { self.controller = controller }
 
@@ -815,16 +857,32 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
         popup = popover
         popupTab = tab
         popupContext = context
+        popupDefaultAction = context?.action(for: nil)
         popover.show(relativeTo: anchor, of: view, preferredEdge: edge)
         guard popover.isShown else {
             dismissPopup()
             return false
+        }
+        // WebKit reports no reload, so check while the popup is up (and on action updates).
+        reloadCheck = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dismissIfReloaded() }
         }
         closeObservation = NotificationCenter.default.publisher(for: NSPopover.didCloseNotification, object: popover)
             .sink { [weak self, weak tab] _ in
                 if let tab { self?.dismissPopup(for: tab) }
             }
         return true
+    }
+
+    /// Closes the popup if its extension reloaded (or unloaded) since it opened: the page left
+    /// on screen is cut off from the new background and would sit blank with the agent locked out.
+    func dismissIfReloaded() {
+        guard popup != nil, let opened = popupDefaultAction else { return }
+        guard let context = popupContext, context.isLoaded, context.action(for: nil) === opened else {
+            PCodeBrowserExtensionHost.appendLog(["\(popupContext?.uniqueIdentifier ?? "?"): popup closed, extension reloaded or unloaded"])
+            dismissPopup()
+            return
+        }
     }
 
     func dismissPopup(for tab: PCodeBrowserTab) {
@@ -848,6 +906,9 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
         let existingPopup = popup
         block = nil
         closeObservation = nil
+        reloadCheck?.invalidate()
+        reloadCheck = nil
+        popupDefaultAction = nil
         popup = nil
         popupTab = nil
         popupContext = nil
@@ -907,6 +968,13 @@ extension PCodeBrowserExtensionHost {
               let window = tab.window(for: context) as? PCodeBrowserExtensionWindow,
               let popup = action.popupPopover, window.present(popup, for: tab, context: context) else {
             throw CocoaError(.userCancelled)
+        }
+    }
+
+    func webExtensionController(_ controller: WKWebExtensionController, didUpdate action: WKWebExtension.Action,
+                                forExtensionContext context: WKWebExtensionContext) {
+        for window in windows.allObjects where window.controller === controller {
+            window.dismissIfReloaded()
         }
     }
 }

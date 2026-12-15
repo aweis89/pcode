@@ -250,6 +250,43 @@ struct PCodeBrowserExtensionTests {
         #expect(window.activeTab(for: context) === first)
     }
 
+    /// `chrome.runtime.reload()` keeps the context but orphans the open popup page; Pcode must close
+    /// it and lift the agent block rather than leave a blank, locked popover (Bitwarden after login).
+    @Test func extensionReloadClosesItsOpenPopup() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let host = PCodeBrowserExtensionTests.makeHost()
+        settings.extensionHost = host
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let panel = NSPanel(contentRect: NSRect(x: screen.minX + 100, y: max(screen.minY, screen.maxY - 560),
+                                                width: min(700, screen.width - 120), height: min(500, screen.height - 60)),
+                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = tab.webView
+        panel.orderFront(nil)
+        defer { panel.orderOut(nil) }
+        let controller = try #require(tab.webView.configuration.webExtensionController)
+        let context = try await host.load(try Self.makeFakeVault(), into: controller, identifier: "reloader")
+        let window = try #require(tab.window(for: context) as? PCodeBrowserExtensionWindow)
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<p>Host</p>")
+
+        tab.performExtensionAction(context)
+        try await waitUntil { window.isPresentingPopup(for: context) }
+        let popup = try #require(context.action(for: tab)?.popupWebView)
+        _ = try await popup.callAsyncJavaScript("chrome.runtime.reload();", contentWorld: .page)
+        try await waitUntil { !window.isPresentingPopup }
+        #expect(!window.isPresentingPopup)
+        #expect(!tab.isAgentBlocked(for: .extensionPopover))
+
+        // The reloaded extension's popup opens again normally.
+        tab.performExtensionAction(context)
+        try await waitUntil { window.isPresentingPopup(for: context) }
+        #expect(tab.isAgentBlocked(for: .extensionPopover))
+        window.dismissPopup(for: tab)
+    }
+
     @Test func extensionPopoverLifecycleSizingReplacementAndUnload() async throws {
         guard #available(macOS 15.4, *) else { return }
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
@@ -693,7 +730,14 @@ struct PCodeBrowserExtensionTests {
             .appendingPathComponent("pcode-extension-probe-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: copy) }
         try FileManager.default.copyItem(at: URL(fileURLWithPath: source), to: copy)
-        let host = PCodeBrowserExtensionTests.makeHost()
+        let env = ProcessInfo.processInfo.environment
+        // PCODE_EXTENSION_PROBE_PERSISTENT=1 uses a persistent controller, as real profiles do.
+        let host = env["PCODE_EXTENSION_PROBE_PERSISTENT"] == "1"
+            ? PCodeBrowserExtensionHost(
+                directory: nil, persistent: true,
+                decisions: PCodeBrowserExtensionDecisions(defaults: Self.makeDefaults()),
+                prompter: PromptCounter(answer: true).prompter)
+            : PCodeBrowserExtensionTests.makeHost()
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         settings.extensionHost = host
         let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
@@ -807,6 +851,20 @@ struct PCodeBrowserExtensionTests {
                     }
                     """, in: popup))")
             }
+            if let email = env["PCODE_EXTENSION_PROBE_LOGIN"], !email.isEmpty {
+                try await Self.probeLogin(popup, email: email, log: log)
+            }
+            if env["PCODE_EXTENSION_PROBE_RELOAD"] == "1" {
+                // Password managers reload themselves (chrome.runtime.reload) after login or lock,
+                // sometimes with their popup still open.
+                log("reload call=\(await Self.evaluate("chrome.runtime.reload(); return 'called';", in: popup, timeout: 2))")
+                for second in 1...6 {
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    let current = controller.extensionContexts.first
+                    let newPopup = current.flatMap { $0.action(for: tab)?.popupWebView }
+                    log("reload +\(second)s contexts=\(controller.extensionContexts.count) same=\(current === context) loaded=\(context.isLoaded) gated=\(tab.isAgentBlocked(for: .extensionPopover)) shown=\(window(for: tab)?.isPresentingPopup ?? false) oldPopupURL=\(popup.url?.path ?? "nil") oldAlive=\(await Self.evaluate("return 'yes';", in: popup, timeout: 1)) newPopup=\(newPopup.map { $0 === popup ? "same" : "different" } ?? "nil")")
+                }
+            }
             log("popup errors=\(context.errors.map(\.localizedDescription))")
             window(for: tab)?.dismissPopup(for: tab)
         }
@@ -843,6 +901,75 @@ struct PCodeBrowserExtensionTests {
             if path.hasPrefix(prefix) { return String(path.dropFirst(prefix.count)) }
         }
         return nil
+    }
+
+    /// Drives a Bitwarden-style login in the popup with a made-up email and a wrong password,
+    /// logging only UI structure (paths, button labels, alert text), never field values.
+    @available(macOS 15.4, *)
+    private static func probeLogin(_ popup: WKWebView, email: String, log: (String) -> Void) async throws {
+        let state = """
+            const vis = e => e.offsetParent !== null;
+            const inputs = [...document.querySelectorAll('input')].filter(vis)
+              .map(i => (i.getAttribute('formcontrolname') || i.name || i.id || '?') + ':' + i.type);
+            const buttons = [...document.querySelectorAll('button')].filter(vis)
+              .map(b => b.innerText.trim().slice(0, 30)).filter(Boolean);
+            const alerts = [...document.querySelectorAll('[role=alert], bit-toast, .toast, bit-callout')]
+              .map(a => a.innerText.trim().slice(0, 80)).filter(Boolean);
+            return JSON.stringify({hash: location.hash, len: document.body?.innerText.length,
+              spin: !!document.querySelector('.bwi-spin, [class*=spinner], .loading'), inputs, buttons, alerts});
+            """
+        func setValue(_ selector: String, _ value: String) -> String {
+            """
+            const el = document.querySelector(\(selector.debugDescription));
+            if (!el) return 'missing';
+            el.focus();
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, \(value.debugDescription));
+            el.dispatchEvent(new Event('input', {bubbles: true}));
+            el.dispatchEvent(new Event('change', {bubbles: true}));
+            return 'set';
+            """
+        }
+        func click(_ pattern: String) -> String {
+            """
+            const re = new RegExp(\(pattern.debugDescription), 'i');
+            const b = [...document.querySelectorAll('button, a')].find(b => b.offsetParent !== null && re.test(b.innerText.trim()));
+            if (!b) return 'no button';
+            b.click();
+            return 'clicked ' + b.innerText.trim().slice(0, 30);
+            """
+        }
+        func waitFor(_ selector: String, seconds: Int) async -> Bool {
+            for _ in 0..<(seconds * 2) {
+                if await evaluate("return document.querySelector(\(selector.debugDescription)) ? 'found' : 'no';", in: popup, timeout: 2) == "found" {
+                    return true
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            return false
+        }
+        let emailField = "input[type=email], input[formcontrolname=email]"
+        log("login start=\(await evaluate(state, in: popup))")
+        if !(await waitFor(emailField, seconds: 3)) {
+            log("login open-form=\(await evaluate(click("^log ?in$"), in: popup))")
+        }
+        guard await waitFor(emailField, seconds: 20) else {
+            log("login no email field: \(await evaluate(state, in: popup))")
+            return
+        }
+        log("login email=\(await evaluate(setValue(emailField, email), in: popup))")
+        log("login continue=\(await evaluate(click("^continue$"), in: popup))")
+        let passwordField = "input[type=password]"
+        guard await waitFor(passwordField, seconds: 20) else {
+            log("login no password field: \(await evaluate(state, in: popup))")
+            return
+        }
+        log("login password-page=\(await evaluate(state, in: popup))")
+        log("login password=\(await evaluate(setValue(passwordField, "not-the-real-password-1"), in: popup))")
+        log("login submit=\(await evaluate(click("log in|master password|unlock"), in: popup))")
+        for second in stride(from: 2, through: 40, by: 2) {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            log("login +\(second)s alive=\(await evaluate("return 'yes';", in: popup, timeout: 3)) \(await evaluate(state, in: popup, timeout: 3))")
+        }
     }
 
     /// Runs `script` in a page's main world, giving up after `timeout` seconds.
