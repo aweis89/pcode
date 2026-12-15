@@ -14,7 +14,9 @@ struct PCodeChromeTests {
                 #expect(visible != collapsed)
                 for board in [false, true] {
                     let width = Layout.compactWidth(sidebarVisible: visible, boardEnabled: board)
-                    let buttons = Layout.toggleWidth * (board ? 3 : 2)
+                    let spaces = PCodeSpace.available(boardEnabled: board)
+                    #expect(spaces == (board ? [.sessions, .browser, .board] : [.sessions, .browser]))
+                    let buttons = Layout.toggleWidth * CGFloat(spaces.count)
                     #expect(width == (collapsed ? buttons + Layout.dividerWidth : 0))
                 }
             }

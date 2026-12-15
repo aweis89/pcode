@@ -2307,10 +2307,8 @@ struct PCodeConductorSidePanel: View {
     }
 
     private var resizeStrip: some View {
-        Color.clear
+        PCodeResizeStrip(dragging: dragStart != nil)
             .frame(width: 10)
-            .contentShape(Rectangle())
-            .backport.pointerStyle(.resizeLeftRight)
             .onHover { inside in
                 if #available(macOS 15, *) { return }
                 if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }

@@ -4,13 +4,14 @@ import SwiftUI
 struct PCodeSpacePanes<Content: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ViewBuilder let content: (PCodeSpace) -> Content
+    @State private var hovered = false
     @State private var dragStart: CGFloat?
     @State private var dropLeft: Bool?
 
     var body: some View {
         GeometryReader { proxy in
             let layout = workspace.spaceLayout
-            let width = max(0, proxy.size.width - (layout.isSplit ? 8 : 0))
+            let width = max(0, proxy.size.width - (layout.isSplit ? PCodeChromeStyle.panelChannelWidth : 0))
             let left = PCodeSpaceLayout.leftWidth(width, fraction: workspace.spaceFraction)
             HStack(spacing: 0) {
                 ForEach(layout.visible, id: \.self) { space in
@@ -56,16 +57,23 @@ struct PCodeSpacePanes<Content: View>: View {
     }
 
     private func divider(width: CGFloat, left: CGFloat) -> some View {
-        Divider().frame(width: 8).contentShape(Rectangle())
-            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-            .onTapGesture(count: 2) { workspace.equalizeSpaces() }
-            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                .onChanged { drag in
-                    if dragStart == nil { dragStart = left }
-                    let proposed = ((dragStart ?? left) + drag.translation.width) / max(width, 1)
-                    workspace.spaceFraction = PCodeSpaceLayout.leftWidth(width, fraction: proposed) / max(width, 1)
-                }.onEnded { _ in dragStart = nil })
-            .accessibilityLabel("Workspace divider")
+        PCodeResizeHandle(
+            orientation: .horizontal,
+            onHover: { hovered = $0 },
+            onDoubleClick: { workspace.equalizeSpaces() },
+            onDragStart: { dragStart = left },
+            onDragChanged: { delta in
+                guard width > 0 else { return }
+                let proposed = ((dragStart ?? left) + delta) / width
+                workspace.spaceFraction = PCodeSpaceLayout.leftWidth(width, fraction: proposed) / width
+            },
+            onDragEnded: { dragStart = nil }
+        )
+        .frame(width: 12)
+        .frame(width: PCodeChromeStyle.panelChannelWidth)
+        .overlay { PCodeResizeGrip(hovered: hovered, dragging: dragStart != nil) }
+        .zIndex(1)
+        .accessibilityLabel("Workspace divider")
     }
 }
 

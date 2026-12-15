@@ -568,18 +568,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                         .accessibilityHidden(isExpanded)
 
                     if isSplit {
-                        ZStack {
-                            Color.clear
-                            if dividerHovered || dragStartFraction != nil {
-                                Capsule(style: .continuous)
-                                    .fill(PCodeChromeStyle.activeResizeIndicatorColor())
-                                    .frame(width: 2)
-                                    .padding(.vertical, 12)
-                            }
-                        }
-                        .frame(width: PCodeChromeStyle.panelChannelWidth)
-                        .frame(maxHeight: .infinity)
-                        .allowsHitTesting(false)
+                        Color.clear.frame(width: PCodeChromeStyle.panelChannelWidth)
 
                         // Reserves the split's space; the panel draws on top of it below.
                         Color.clear
@@ -635,6 +624,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                         isOverlay: isOverlay
                     )
                     .frame(width: 11)
+                    .overlay { PCodeResizeGrip(hovered: dividerHovered, dragging: dragStartFraction != nil) }
                     .offset(x: -(panelWidth + (isSplit ? PCodeChromeStyle.panelChannelWidth * 0.5 : 0) - 5.5))
                     .zIndex(5)
                 }

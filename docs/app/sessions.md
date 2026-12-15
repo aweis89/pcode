@@ -9,9 +9,9 @@ Pcode.app tracks sessions across every repository in one sidebar, grouped by wha
 
 ## Work side by side
 
-Choose **Sessions**, **Browser**, or **Board** in the title bar (`⌃⌘1`, `⌃⌘2`, `⌃⌘3`). Option-click another space to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a space that’s already visible focuses it; choosing a third replaces the focused pane.
+Choose **Sessions**, **Browser**, or **Board** at the top of the sidebar (`⌃⌘1`, `⌃⌘2`, `⌃⌘3`). When the sidebar is hidden, the same icons appear beside the window controls. Option-click another space to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a space that’s already visible focuses it; choosing a third replaces the focused pane.
 
-Drag the divider to resize the panes or double-click it for equal widths. The layout menu next to the notification bell lets you swap sides, maximize one pane, or restore the split. Press `⌃⌘\` to keep just the focused space and again to reopen the pair. The split shortcuts are `⌃⌥⌘1`, `⌃⌥⌘2`, and `⌃⌥⌘3`.
+Hover in the gap between panes to reveal the resize handle. Drag to resize or double-click for equal widths. The layout menu next to the notification bell lets you swap sides, maximize one pane, or restore the split. Press `⌃⌘\` to keep just the focused space and again to reopen the pair. The split shortcuts are `⌃⌥⌘1`, `⌃⌥⌘2`, and `⌃⌥⌘3`.
 
 ## Sidebar views
 

@@ -119,15 +119,8 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     }
 
     private func assistantDivider(totalWidth: CGFloat, currentWidth: CGFloat) -> some View {
-        ZStack {
-            Color.clear
-            Rectangle()
-                .fill(Color.primary.opacity(assistantDragWidth == nil ? 0.12 : 0.3))
-                .frame(width: 1)
-        }
+        PCodeResizeStrip(dragging: assistantDragWidth != nil)
         .frame(width: PCodeBrowserAssistantLayout.dividerWidth)
-        .contentShape(Rectangle())
-        .backport.pointerStyle(.resizeLeftRight)
         .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { gesture in
@@ -560,7 +553,7 @@ private struct PCodeBrowserSplitPanes<Pane: View>: View {
     @State private var dragFraction: CGFloat?
     @State private var dragStart: CGFloat?
 
-    private static var dividerWidth: CGFloat { 7 }
+    private static var dividerWidth: CGFloat { PCodeChromeStyle.panelChannelWidth }
 
     var body: some View {
         GeometryReader { geometry in
@@ -579,15 +572,8 @@ private struct PCodeBrowserSplitPanes<Pane: View>: View {
     }
 
     private func divider(width: CGFloat, fraction: CGFloat) -> some View {
-        ZStack {
-            Color.clear
-            Rectangle()
-                .fill(Color.primary.opacity(dragFraction == nil ? 0.12 : 0.3))
-                .frame(width: 1)
-        }
+        PCodeResizeStrip(dragging: dragFraction != nil)
         .frame(width: Self.dividerWidth)
-        .contentShape(Rectangle())
-        .backport.pointerStyle(.resizeLeftRight)
         .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { gesture in

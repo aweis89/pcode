@@ -291,23 +291,12 @@ struct PCodeWorkspaceView: View {
 
                         ZStack(alignment: .leading) {
                             if sidebarVisible {
-                                ZStack(alignment: .trailing) {
-                                    PCodeSidebarHost(
-                                        workspace: workspace,
-                                        ghostty: ghostty,
-                                        folderDrag: folderDrag,
-                                        onEditProjectSettings: { projectSettingsGroup = $0 }
-                                    )
-                                    .frame(width: panelWidth)
-
-                                    if sidebarHandleHovered || sidebarDragStart != nil {
-                                        Capsule(style: .continuous)
-                                            .fill(PCodeChromeStyle.activeResizeIndicatorColor())
-                                            .frame(width: 2)
-                                            .padding(.vertical, 12)
-                                            .allowsHitTesting(false)
-                                    }
-                                }
+                                PCodeSidebarHost(
+                                    workspace: workspace,
+                                    ghostty: ghostty,
+                                    folderDrag: folderDrag,
+                                    onEditProjectSettings: { projectSettingsGroup = $0 }
+                                )
                                 .frame(width: panelWidth, height: geometry.size.height)
                                 .transition(reduceMotion ? .opacity : .move(edge: .leading))
                             }
@@ -359,6 +348,7 @@ struct PCodeWorkspaceView: View {
                                 }
                             )
                             .frame(width: 11)
+                            .overlay { PCodeResizeGrip(hovered: sidebarHandleHovered, dragging: sidebarDragStart != nil) }
                             .offset(x: sidebarWidth - 5)
                             .zIndex(5)
                         }

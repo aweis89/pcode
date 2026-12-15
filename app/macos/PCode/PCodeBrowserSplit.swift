@@ -196,7 +196,7 @@ enum PCodeBrowserAssistantLayout {
     static let minimumWidth: CGFloat = 200
     static let maximumWidth: CGFloat = 560
     static let minimumBrowserWidth: CGFloat = 240
-    static let dividerWidth: CGFloat = 7
+    static let dividerWidth = PCodeChromeStyle.panelChannelWidth
     static let storageKey = "browser.assistantWidth"
 
     /// Clamps the assistant width so both the browser and assistant stay usable at narrow

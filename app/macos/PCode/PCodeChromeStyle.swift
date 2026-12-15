@@ -59,6 +59,37 @@ enum PCodeChromeStyle {
     static let titleBarDividerWidth: CGFloat = 13
 }
 
+/// The gutter stays clear until the pointer reaches the resize target.
+struct PCodeResizeGrip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let hovered: Bool
+    let dragging: Bool
+
+    var body: some View {
+        Capsule(style: .continuous)
+            .fill(dragging ? PCodeChromeStyle.activeResizeIndicatorColor() : Color.primary.opacity(0.28))
+            .frame(width: 3, height: 36)
+            .opacity(hovered || dragging ? 1 : 0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered || dragging)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// SwiftUI drag targets track hover here; AppKit handles supply it directly.
+struct PCodeResizeStrip: View {
+    let dragging: Bool
+    @State private var hovered = false
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .overlay { PCodeResizeGrip(hovered: hovered, dragging: dragging) }
+            .onHover { hovered = $0 }
+            .backport.pointerStyle(.resizeLeftRight)
+    }
+}
+
 /// Hairline separator dividing logical zones in the window title bar.
 struct PCodeTitleBarDivider: View {
     var body: some View {

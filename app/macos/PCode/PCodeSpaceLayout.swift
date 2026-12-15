@@ -2,6 +2,10 @@ import SwiftUI
 
 enum PCodeSpace: String, CaseIterable {
     case sessions, browser, board
+    static func available(boardEnabled: Bool) -> [Self] {
+        allCases.filter { boardEnabled || $0 != .board }
+    }
+
     static let dragType = "app.pcode.workspace-space"
 }
 

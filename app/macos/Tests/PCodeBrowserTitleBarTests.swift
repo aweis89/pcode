@@ -237,14 +237,11 @@ struct PCodeBrowserTitleBarTests {
     }
 
     @Test
-    func windowTitleBarReservesTabsOnLeftAndLayoutMenuOnRight() {
+    func windowTitleBarReservesLayoutMenuAndBellOnRight() {
         typealias Metrics = PCodeWindowTitleBarMetrics
         let toggle = Metrics.toggleWidth
         let divider = Metrics.dividerWidth
         let rightPad = Metrics.trailingInset - 4
-
-        #expect(Metrics.switcherClearance(count: 3, compact: false) == 3 * 84 + Metrics.switcherGap)
-        #expect(Metrics.switcherClearance(count: 2, compact: true) == 2 * toggle + Metrics.switcherGap)
 
         let persistent = rightPad + 2 * toggle // Layout and notifications
         #expect(Metrics.trailingClearance(sessionVisible: true, showingBrowserToolbar: false) == persistent + 2 * toggle + 4)
