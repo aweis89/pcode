@@ -213,6 +213,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                 }
             )
             if !addressFocused {
+                PCodeBrowserPictureInPictureButton(tab: tab)
                 if PCodeBrowserFill.showsInline(store) {
                     PCodeBrowserFillButton(store: store, embedded: true)
                 }
