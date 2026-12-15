@@ -4,7 +4,13 @@ import Testing
 @testable import Ghostty
 
 @MainActor
-struct PCodeSidebarAutoHideTests {
+final class PCodeSidebarAutoHideTests {
+    nonisolated(unsafe) private var suites: [String] = []
+
+    deinit {
+        for suite in suites { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    }
+
     private final class Host: PCodeSidebarAutoHideHost {
         var window: NSWindow?
         var showingDirectoryPicker = false
@@ -17,7 +23,9 @@ struct PCodeSidebarAutoHideTests {
     }
 
     private func make(autoHide: Bool = false) -> (PCodeSidebarAutoHide, Host, UserDefaults) {
-        let defaults = UserDefaults(suiteName: "pcode-sidebar-autohide-\(UUID().uuidString)")!
+        let suite = "pcode-sidebar-autohide-\(UUID().uuidString)"
+        suites.append(suite)
+        let defaults = UserDefaults(suiteName: suite)!
         defaults.set(autoHide, forKey: PCodeSidebarAutoHide.defaultsKey)
         let sidebar = PCodeSidebarAutoHide(defaults: defaults)
         let host = Host()
