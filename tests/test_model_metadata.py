@@ -17,6 +17,7 @@ from pydantic_ai.providers.openai_codex import OpenAICodexCredentials, OpenAICod
 from pcode.model_metadata import (
     CATALOG_TTL,
     CODEX_CATALOG_VERSION,
+    CODEX_LATEST_VERSION,
     NATIVE_TTL,
     ContextCatalog,
     ModelLimits,
@@ -641,7 +642,7 @@ def test_deferred_runtime_retains_model_for_native_cache(monkeypatch):
         (None, CODEX_CATALOG_VERSION),
         ("0.99.0", CODEX_CATALOG_VERSION),
         ("0.154.0", CODEX_CATALOG_VERSION),
-        ("0.155.0", "0.155.0"),
+        ("0.171.0", "0.171.0"),
         ("1.0.0", "1.0.0"),
         ("0.1.2505171619", CODEX_CATALOG_VERSION),
         ("999.9.9&bad=query", CODEX_CATALOG_VERSION),
@@ -668,13 +669,13 @@ def test_codex_catalog_version_uses_cache_only_as_a_version_hint(
 
 def test_astra_catalog_version_filter_regression(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    (tmp_path / "models_cache.json").write_text(json.dumps({"client_version": "0.155.0"}))
+    (tmp_path / "models_cache.json").write_text(json.dumps({"client_version": "0.171.0"}))
 
     async def run():
         def handler(request):
             # Real backend behavior: old versions silently omit newer models.
             models = []
-            if request.url.params.get("client_version") == "0.155.0":
+            if request.url.params.get("client_version") == "0.171.0":
                 models = [
                     {
                         "slug": "gpt-6-astra",
@@ -693,3 +694,26 @@ def test_astra_catalog_version_filter_regression(tmp_path, monkeypatch):
             assert service.window(model) == 872_000
 
     asyncio.run(run())
+
+
+def test_codex_model_newer_than_the_pin_is_found_as_a_latest_client():
+    versions = []
+
+    async def run():
+        def handler(request):
+            version = request.url.params["client_version"]
+            versions.append(version)
+            # A model launched after the pinned version is hidden from it.
+            models = []
+            if version == CODEX_LATEST_VERSION:
+                models = [{"slug": "example", "context_window": 272_000}]
+            return httpx2.Response(200, json={"models": models})
+
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+            model = codex(client)
+            service = ContextCatalog()
+            await service.refresh_native(model)
+            assert service.window(model) == 272_000
+
+    asyncio.run(run())
+    assert versions == [CODEX_CATALOG_VERSION, CODEX_LATEST_VERSION]

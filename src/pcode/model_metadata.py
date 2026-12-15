@@ -27,7 +27,11 @@ RETRY_DELAY = 60
 REQUEST_TIMEOUT = 3
 # Protocol version verified against OpenAI's models endpoint implementation.
 # This is NOT the pcode version; the backend uses it to select its catalog schema.
-CODEX_CATALOG_VERSION = "0.154.0"
+CODEX_CATALOG_VERSION = "0.170.0"
+# The backend hides models newer than the client asking, so every new model
+# launch would leave its window unknown until the pin above is bumped. When the
+# pinned version omits a model, ask once more as a far-future client.
+CODEX_LATEST_VERSION = "999.0.0"
 
 
 def codex_catalog_version() -> str:
@@ -455,16 +459,20 @@ class ContextCatalog:
                     client = provider.client
                     options = {"max_retries": 0, "timeout": REQUEST_TIMEOUT}
                     if provider.name == "openai-codex":
-                        version = await asyncio.to_thread(codex_catalog_version)
-                        data = await client.get(
-                            "/models",
-                            cast_to=dict[str, Any],
-                            options={
-                                **options,
-                                "params": {"client_version": version},
-                            },
-                        )
-                        limits = parse_codex(data, model.model_name, now)
+                        pinned = await asyncio.to_thread(codex_catalog_version)
+                        limits = None
+                        for version in dict.fromkeys((pinned, CODEX_LATEST_VERSION)):
+                            data = await client.get(
+                                "/models",
+                                cast_to=dict[str, Any],
+                                options={
+                                    **options,
+                                    "params": {"client_version": version},
+                                },
+                            )
+                            limits = parse_codex(data, model.model_name, now)
+                            if limits is not None:
+                                break
                     else:
                         # Raw JSON works with installed SDKs predating these fields.
                         data = await client.get(
