@@ -65,7 +65,9 @@ struct PCodeBrowserLibraryBookmark: Identifiable, Equatable, Codable, Sendable {
         result.url = address
         // A page without a title may have the original, unsanitized address as its title.
         let label = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        result.title = PCodeBrowserArchivedTab.sanitizedTitle(label == url ? address : label)
+        // A copied pin may already have a scrubbed address but still show the raw URL.
+        let safeLabel = PCodeBrowserRegistry.safeURL(label) ?? label
+        result.title = PCodeBrowserArchivedTab.sanitizedTitle(safeLabel)
             ?? PCodeBrowserRegistry.siteFolder(address) ?? address
         result.folder = PCodeBrowserArchivedTab.sanitizedTitle(folder)
         var seen = Set<String>()

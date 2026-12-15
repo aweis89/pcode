@@ -124,9 +124,10 @@ final class PCodeBrowserHistoryWindow: NSObject, NSWindowDelegate {
 
     /// Opens (or brings forward) the History window on `profileID`'s history.
     static func show(workspace: PCodeWorkspace, profileID: UUID? = nil,
-                     section: PCodeBrowserLibrarySection = .history) {
+                     section: PCodeBrowserLibrarySection = .history, source: PCodeInspectorBrowserStore? = nil) {
         let profile = profileID ?? workspace.displayedBrowserStore.activeTab.historyProfileID
         if let current {
+            current.model.source = source
             current.model.profileID = profile
             current.model.section = section
             current.model.query = ""
@@ -134,6 +135,7 @@ final class PCodeBrowserHistoryWindow: NSObject, NSWindowDelegate {
             return
         }
         let controller = PCodeBrowserHistoryWindow(workspace: workspace, profileID: profile)
+        controller.model.source = source
         controller.model.section = section
         current = controller
         let isTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -177,6 +179,7 @@ final class PCodeBrowserHistoryModel: ObservableObject {
     @Published private(set) var profiles: [PCodeBrowserProfile] = []
 
     private(set) weak var workspace: PCodeWorkspace?
+    weak var source: PCodeInspectorBrowserStore?
     private let userHistory: PCodeBrowserHistory
     private var history: PCodeBrowserHistory { section == .agent ? userHistory.agentHistory : userHistory }
     private nonisolated(unsafe) var observer: NSObjectProtocol?
@@ -311,7 +314,8 @@ struct PCodeBrowserHistoryView: View {
             if model.section == .history || model.section == .agent {
                 timeline
             } else if let workspace = model.workspace {
-                PCodeBrowserLibraryList(model: model, workspace: workspace, registry: workspace.browserRegistry)
+                PCodeBrowserLibraryList(model: model, workspace: workspace, registry: workspace.browserRegistry,
+                                        source: model.source ?? workspace.displayedBrowserStore)
                     .id(model.section.rawValue + model.profileID.uuidString)
             }
         }

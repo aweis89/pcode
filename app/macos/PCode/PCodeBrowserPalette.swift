@@ -618,7 +618,7 @@ struct PCodeBrowserPaletteView: View {
         case .toggleMute:
             tab.toggleAudioMuted()
         case .library:
-            PCodeBrowserHistoryWindow.show(workspace: workspace, profileID: tab.historyProfileID, section: .bookmarks)
+            PCodeBrowserHistoryWindow.show(workspace: workspace, profileID: tab.historyProfileID, section: .bookmarks, source: pane?.browserStore)
         case .bookmark(let local):
             let project = pane?.projectPath ?? newTabProject ?? workspace.browserBookmarkProject
             guard !local || project != nil, let url = URL(string: tab.currentURLString),
@@ -626,7 +626,7 @@ struct PCodeBrowserPaletteView: View {
                                         projectPath: local ? project : nil) != nil else { NSSound.beep(); return }
             PCodeBrowserToast.shared.show(local ? "Bookmarked for this project" : "Bookmarked for all projects")
         case .showHistory:
-            PCodeBrowserHistoryWindow.show(workspace: workspace, profileID: tab.historyProfileID)
+            PCodeBrowserHistoryWindow.show(workspace: workspace, profileID: tab.historyProfileID, source: pane?.browserStore)
         case .importBookmarks(let location):
             // After the sheet closes, so the alert isn't stacked on a dismissing sheet.
             DispatchQueue.main.async { PCodeBrowserBookmarksController.importBookmarks(from: location) }

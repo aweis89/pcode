@@ -471,6 +471,14 @@ struct PCodeBrowserSpacesTests {
         _ = keep
     }
 
+    @Test func copiedPinScrubsURLTitleEvenWhenAddressIsAlreadyClean() throws {
+        let registry = PCodeBrowserRegistry(file: nil)
+        let url = URL(string: "https://example.org/docs")!
+        let saved = try #require(registry.saveBookmark(url: url, title: "https://example.org/docs?token=test#top",
+                                                       profileID: UUID(), projectPath: nil))
+        #expect(saved.title == url.absoluteString)
+    }
+
     @Test func libraryBookmarksAreScopedAndSurviveRestart() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
         defer {

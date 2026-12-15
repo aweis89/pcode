@@ -7,6 +7,8 @@ struct PCodeBrowserLibraryList: View {
     @ObservedObject var model: PCodeBrowserHistoryModel
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var registry: PCodeBrowserRegistry
+    @ObservedObject var source: PCodeInspectorBrowserStore
+    @State private var creating = false
     @State private var selection: Set<UUID> = []
     @State private var allProjects = false
     @State private var pendingRemoval: [Row] = []
@@ -27,7 +29,7 @@ struct PCodeBrowserLibraryList: View {
         let details: String
     }
 
-    private var project: String? { workspace.browserBookmarkProject }
+    private var project: String? { source.projectPath ?? workspace.browserCurrentProjectPath }
 
     private var rows: [Row] {
         let profile = model.profileID
@@ -112,6 +114,7 @@ struct PCodeBrowserLibraryList: View {
                 if model.section == .bookmarks {
                     Button("Edit…") {
                         let ids = Set(selected.map(\.id))
+                        creating = false
                         editing = registry.libraryBookmarks.filter { ids.contains($0.id) }
                     }.disabled(selected.isEmpty)
                 } else {
@@ -134,6 +137,14 @@ struct PCodeBrowserLibraryList: View {
         .sheet(isPresented: Binding(get: { !editing.isEmpty }, set: { if !$0 { editing = [] } })) {
             if let first = editing.first {
                 PCodeBrowserBookmarkEditor(first: first, multiple: editing.count > 1) { title, folder, tags in
+                    if creating, let url = URL(string: first.url) {
+                        if let saved = registry.saveBookmark(url: url, title: title ?? first.title, profileID: first.profileID,
+                                                             projectPath: first.projectPath, folder: folder, tags: tags ?? []) {
+                            model.query = ""
+                            selection = [saved.id]
+                        }
+                        return
+                    }
                     registry.updateBookmarks(Set(editing.map(\.id))) { item in
                         if let title { item.title = title }
                         if let folder { item.folder = folder }
@@ -145,18 +156,20 @@ struct PCodeBrowserLibraryList: View {
     }
 
     private var canSaveCurrent: Bool {
-        let tab = workspace.displayedBrowserStore.activeTab
+        let tab = source.activeTab
         return !tab.isClosed && tab.historyProfileID == model.profileID && PCodeBrowserRegistry.safeURL(tab.currentURLString) != nil
     }
 
     private func saveCurrent(project: String?) {
-        let tab = workspace.displayedBrowserStore.activeTab
-        guard canSaveCurrent, let url = URL(string: tab.currentURLString),
-              let item = registry.saveBookmark(url: url, title: tab.pageTitle, profileID: model.profileID, projectPath: project)
-        else { NSSound.beep(); return }
-        model.query = ""
-        selection = [item.id]
-        editing = [item]
+        let tab = source.activeTab
+        guard canSaveCurrent, let draft = PCodeBrowserLibraryBookmark(
+            id: UUID(), url: tab.currentURLString, title: tab.pageTitle, profileID: model.profileID,
+            projectPath: project, folder: nil, tags: []).sanitized else { NSSound.beep(); return }
+        let existing = registry.libraryBookmarks.first {
+            $0.url == draft.url && $0.profileID == draft.profileID && $0.projectPath == project
+        }
+        creating = existing == nil
+        editing = [existing ?? draft]
     }
 
     private func open(_ row: Row) {
