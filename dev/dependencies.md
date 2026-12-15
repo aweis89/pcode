@@ -471,10 +471,13 @@ point.
 - Codex: [first-party models endpoint implementation](https://github.com/openai/codex/blob/f1affbac/codex-rs/codex-api/src/endpoint/models.rs),
   `GET /models?client_version=…` relative to the provider's Codex base URL.
   The live backend filters model availability by version: 0.99.0 omitted
-  `gpt-6-astra`, whereas 0.154.0 returned its 272k default / 872k maximum.
-  Use verified fallback 0.154.0 or a newer semantic `client_version` from
+  `gpt-6-astra`, whereas 0.154.0 returned its 272k default / 872k maximum;
+  0.162.0 omitted `gpt-6.3-astra`, which 0.170.0 returns.
+  Use verified fallback 0.170.0 or a newer semantic `client_version` from
   `$CODEX_HOME/models_cache.json` (default `~/.codex/`); read only the version hint,
   never reuse cached limits/availability from a potentially different account.
+  When that version omits the model, retry once as `999.0.0` so a newly
+  launched model gets its window without waiting for a pin bump.
   This is a versioned backend protocol, not a stable public API. Reverify on
   upgrades. Use `context_window` as the default and `max_context_window` only for
   explicit overrides. Never map `openai-codex` to `openai`.
