@@ -948,6 +948,12 @@ struct PCodeBrowserExtensionTests {
         try await Task.sleep(nanoseconds: 3_000_000_000)
         log("context errors=\(context.errors.map(\.localizedDescription))")
         #expect(context.openTabs.contains(tab))
+        // A working background can open an onboarding tab. The extension action would
+        // otherwise be a no-op on our inactive tab, leaving the test probing a hidden view.
+        if store.activeTab !== tab {
+            log("restoring test tab after onboarding")
+            store.selectTab(tab.id)
+        }
         log("registered=\(context.openTabs.contains(tab)) active=\(context.focusedWindow?.activeTab?(for: context) === tab)")
         let action = context.action(for: tab)
         log("action=\(action?.label ?? "none") popup=\(action?.presentsPopup ?? false)")
@@ -1031,16 +1037,28 @@ struct PCodeBrowserExtensionTests {
                     """, in: popup))")
             }
             if checkSignIn {
+                var lastState = ""
                 for _ in 0..<30 {
                     let state = await Self.evaluate("""
                         const visible = e => e.getClientRects().length && !e.disabled;
-                        const fields = document.querySelectorAll('input[type=email], input[formcontrolname=email]');
+                        const fields = document.querySelectorAll('input[type=email], input[formcontrolname=email], input[autocomplete=email], input[name=email]');
                         if ([...fields].some(e => visible(e) && !e.readOnly)) return 'ready';
                         const login = [...document.querySelectorAll('button, a')].find(e =>
-                            visible(e) && /^log ?in$/i.test(e.innerText.trim()));
-                        if (login) login.click();
-                        return 'waiting';
+                            visible(e) && /^(log ?in|sign ?in)( to (bitwarden|your vault))?$/i.test(e.innerText.trim()));
+                        if (login) { login.click(); return 'open login'; }
+                        const visibleCount = selector => [...document.querySelectorAll(selector)].filter(visible).length;
+                        const skip = [...document.querySelectorAll('button, a')].find(e =>
+                            visible(e) && /^(skip|not now|skip tutorial|skip for now)$/i.test(e.innerText.trim()));
+                        if (skip) { skip.click(); return 'skip onboarding'; }
+                        const hints = ['log in', 'sign in', 'unlock', 'error', 'extension', 'email', 'account', 'unsupported',
+                            'browser', 'autofill', 'pin', 'webassembly', 'next', 'get started', 'continue', 'default', 'biometric']
+                          .filter(word => document.body?.innerText.toLowerCase().includes(word));
+                        return `inputs=${visibleCount('input')} buttons=${visibleCount('button,a')} hints=${hints.join(',')}`;
                         """, in: popup, timeout: 2)
+                    if state != lastState {
+                        log("sign-in UI: \(state)")
+                        lastState = state
+                    }
                     if state == "ready" {
                         reachedSignIn = true
                         break

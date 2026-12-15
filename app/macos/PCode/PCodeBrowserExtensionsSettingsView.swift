@@ -249,7 +249,7 @@ private struct PCodeBrowserExtensionPick: Identifiable {
         Self(name: "Bitwarden", symbol: "key", purpose: "Password manager",
              archive: "bit-dist-chrome-<version>.zip",
              releases: URL(string: "https://github.com/bitwarden/clients/releases?q=browser-v")!,
-             result: "Issues in 2026.11.1: the popup reported a lost connection. Sign-in and autofill are unverified."),
+             result: "Not supported in 2026.11.1: sign-in failed to load. Use Settings → Browser → Passwords & Login instead."),
         Self(name: "SponsorBlock", symbol: "forward.end", purpose: "Skip sponsored video segments",
              archive: "ChromeExtension.zip",
              releases: URL(string: "https://github.com/ajayyy/SponsorBlock/releases/latest")!),

@@ -76,8 +76,8 @@ and require login evidence before treating a contact email as username-first.
 ## After grouping by form and excluding payment and registration inputs
 
 Same corpus, WebKit and machine as above. The classifier picked both login fields
-on 229/264 (86.7%). Username: 238/280 correct, 40 missed, 2 wrong. Password:
-240/266 correct, 26 missed, 0 wrong, 2 picks without annotations. The test has
+on 229/264 (86.7%). Username: 238/280 correct, 41 missed, 1 wrong. Password:
+239/266 correct, 27 missed, 0 wrong, 2 picks without annotations. The test has
 no focused input, so ties between two equally likely forms count as misses.
 
 | Context | Any target | Username | Password | Both |
@@ -91,3 +91,28 @@ is annotated `password`. One signup pick marked `password.new` has an explicit
 proof that every page is safe to fill. Do not use the scores to enable page-load
 fill. For a follow-up, compare a classifier-only upstream implementation against
 these same inert fixtures before adopting its vault messaging or UI.
+
+## Separate Bitwarden extension experiment
+
+This is **not** the classifier benchmark. In a fresh test profile the optional
+`PCodeBrowserExtensionTests/probeRealExtension()` sign-in check only looks for
+an editable email input with agent access blocked. It never needs account data.
+Use the unpacked publisher Chrome build in a temporary directory, not a real profile:
+
+```sh
+TEST_RUNNER_PCODE_EXTENSION_PROBE="$unpacked" \
+TEST_RUNNER_PCODE_EXTENSION_PROBE_PERSISTENT=1 \
+TEST_RUNNER_PCODE_EXTENSION_PROBE_SIGNIN=1 \
+make app-test ONLY='PCodeBrowserExtensionTests/probeRealExtension\(\)'
+```
+
+On macOS 27.2.1 the normal host reached that field 0/3 times with Bitwarden
+2026.11.1. A disposable copy using an MV3 background page instead of a worker
+failed SDK startup without `importScripts`. A second copy preloaded the two
+numbered Webpack chunks, replayed the requested chunk through the bundle's
+registration array, and kept the background active with a periodic platform
+info request. That reached the gated email field 3/3 times. The workaround
+couples to the publisher's bundle internals, so it is not shipped. Neither
+successful authentication nor 2FA, idle recovery, desktop pairing, biometric
+unlock, extension updates or autofill has been established. Keep the extension
+unsupported until those work with a maintainable integration and test accounts.
