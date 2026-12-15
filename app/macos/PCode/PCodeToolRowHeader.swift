@@ -49,15 +49,14 @@ enum PCodeToolRowHeader {
         NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
     }
 
-    /// Scale of `labelFont`, the collapsed notes' own, so neighbouring rows match.
-    static let labelScale: CGFloat = 0.84
     static let literalScale: CGFloat = 0.80
-    /// Line height every collapsible row's header clamps to, whichever fonts it mixes.
+    /// Scale of the line height every collapsible row's header clamps to, whichever fonts
+    /// it mixes, and of `labelFont`: a step under prose.
     static let lineScale: CGFloat = 0.84
 
     /// Descriptive words: tool names, counts, purposes, a sub-agent's task.
     static func labelFont(_ typography: PCodeTypographySnapshot, weight: NSFont.Weight? = nil) -> NSFont {
-        typography.proseNSFont(scale: labelScale, weight: weight)
+        typography.proseNSFont(scale: lineScale, weight: weight)
     }
 
     /// Text quoted from the machine: commands, paths, patterns, output.
@@ -157,11 +156,12 @@ enum PCodeToolRowHeader {
         guard let actual = textView.firstLineBaseline() else { return 0 }
         let lineHeight = typography.lineHeight(scale: lineScale)
         let shared = (lineHeight - headerDescent(typography)).rounded(.down)
-        return min(2, max(-2, actual - shared))
+        // A whole point, so the text never lands between pixels.
+        return min(2, max(-2, (actual - shared).rounded()))
     }
 
     /// How far above its baseline `font`'s text centres for the eye.
-    private static func opticalRise(_ font: NSFont) -> CGFloat {
+    static func opticalRise(_ font: NSFont) -> CGFloat {
         (font.capHeight + font.xHeight) * 0.25
     }
 
@@ -178,8 +178,13 @@ enum PCodeToolRowHeader {
     /// The gutter glyph's frame in a row whose header line is `headerHeight` tall, centred
     /// on the header text (`textMidY`) and never outside the header.
     static func glyphFrame(headerHeight: CGFloat, typography: PCodeTypographySnapshot) -> CGRect {
-        let centred = (textMidY(headerHeight: headerHeight, typography: typography) - glyphSize * 0.5).rounded()
-        let y = min(max(0, centred), max(0, headerHeight - glyphSize))
+        glyphFrame(midY: textMidY(headerHeight: headerHeight, typography: typography), within: headerHeight)
+    }
+
+    /// The gutter glyph's frame centred on `midY`, on a whole point and inside `height`.
+    /// Every row that hangs a glyph goes through here, so they all round the same way.
+    static func glyphFrame(midY: CGFloat, within height: CGFloat) -> CGRect {
+        let y = min(max(0, (midY - glyphSize * 0.5).rounded()), max(0, height - glyphSize))
         return CGRect(x: glyphX, y: y, width: glyphSize, height: glyphSize)
     }
 

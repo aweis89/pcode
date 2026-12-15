@@ -1022,10 +1022,9 @@ extension PCodeTranscriptTests {
             #expect(abs(try #require(Self.screenY("answer", doc, view)) - originalY) < 0.5)
             let idx = try #require(doc.indexOfItem(id: "job-\(id)"))
             #expect(doc.layoutEngine.entries[idx].height == PCodeToolRowHeader.height)
-            if let card = doc.mountedRow(forItemID: "job-\(id)") as? PCodeToolCardView {
-                #expect(card.metaLabel.stringValue == "j\(id) · 40 lines")
-                #expect(card.elapsedLabel.stringValue == "12m34s")
-            }
+            let card = try #require(doc.mountedRow(forItemID: "job-\(id)") as? PCodeToolCardView)
+            #expect(card.metaLabel.stringValue == "j\(id) · 40 lines")
+            #expect(card.elapsedLabel.stringValue == "12m34s")
         }
     }
 }

@@ -161,7 +161,9 @@ final class PCodeNarrationRowView: NSView, PCodeTranscriptRowHosting {
                 y: floor((totalHeight - headerLabel.frame.height) * 0.5),
                 width: min(headerLabel.frame.width, max(1, width - textX)),
                 height: headerLabel.frame.height)
-            firstLineMidY = totalHeight * 0.5
+            // On the letters, as when collapsed, so toggling doesn't nudge the chevron.
+            firstLineMidY = headerLabel.frame.minY + headerLabel.firstBaselineOffsetFromTop
+                - (headerLabel.font.map(header.opticalRise) ?? 0)
             contentMaxX = headerLabel.frame.maxX
             tapButton.toolTip = "Collapse this note"
         } else {
@@ -185,11 +187,7 @@ final class PCodeNarrationRowView: NSView, PCodeTranscriptRowHosting {
         }
 
         // The chevron hangs in the gutter beside the first line, where tool rows put theirs.
-        glyphView.frame = CGRect(
-            x: header.glyphX,
-            y: floor(firstLineMidY - header.glyphSize * 0.5),
-            width: header.glyphSize,
-            height: header.glyphSize)
+        glyphView.frame = header.glyphFrame(midY: firstLineMidY, within: totalHeight)
         glyphView.configure(
             status: .none,
             canExpand: isExpandable,

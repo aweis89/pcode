@@ -285,7 +285,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let gapBelow = isQuoted(index + 1)
             ? max(0, entries[index + 1].yOffset - frame.maxY) + rowInset : 0
         // Prose rows draw their bars from their text view's edge, inset inside the row.
-        let columnEdge = column.originX + CGFloat(items[index].depth) * 16 + PCodeProseRowView.textInsetX
+        let columnEdge = column.originX + CGFloat(items[index].depth) * PCodeTranscriptItem.depthIndent
+            + PCodeProseRowView.textInsetX
         view.setQuoteBars(
             depth: quoteDepth,
             columnOffset: frame.minX - columnEdge,
@@ -4237,7 +4238,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func updateNestingGuides() {
         let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
         let range = lastMountedRange.clamped(to: 0..<items.count)
-        let guides = isReloadingHistory || layoutEngine.entries.count != items.count
+        let guides = layoutEngine.entries.count != items.count
             ? []
             : nestingGuides(around: range, column: columnMetrics(forAvailableWidth: availableWidth))
         guard guides != shownNestingGuides || nestingGuideAppearance != appearanceGeneration else { return }

@@ -903,6 +903,12 @@ extension PCodeTranscriptTests {
         // The glyph centres on the letters, which sit below the row's own centre.
         let glyphMidY = header.glyphFrame(headerHeight: header.height, typography: snap).midY
         let baseline = try #require(baselines.first)
+        // That baseline is the one the glyph's placement assumes: a whole point, resting on
+        // the deeper of the two header fonts' descents.
+        let lineHeight = snap.lineHeight(scale: header.lineScale)
+        #expect(baseline == baseline.rounded())
+        #expect(baseline == header.textY(headerHeight: header.height, lineHeight: lineHeight)
+            + (lineHeight - header.headerDescent(snap)).rounded(.down))
         #expect(glyphMidY < baseline)
         #expect(glyphMidY > baseline - header.labelFont(snap).capHeight)
         #expect(glyphMidY >= header.height * 0.5)
@@ -1008,6 +1014,8 @@ extension PCodeTranscriptTests {
 
         // Nothing nested, nothing drawn; a run with no parent in the stretch starts at its top.
         #expect(guides([row(0, 0), row(0, 1)]).isEmpty)
+        // Rows two levels under the row before them have no glyph above to hang a spine from.
+        #expect(guides([row(0, 0), row(2, 1), row(2, 2)]).isEmpty)
         let orphan = guides([row(1, 0), row(1, 1)])
         #expect(orphan.count == 1)
         #expect(orphan[0].top == 0)

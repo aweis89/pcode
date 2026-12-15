@@ -65,6 +65,9 @@ enum PCodeNestingGuides {
                     index += 1
                 }
                 guard let last = lastDirect else { continue }
+                // A spine hangs from the row one level out. Rows that arrive deeper than
+                // that (their own parent not shown) have no glyph above to hang from.
+                if start > 0, rows[start - 1].depth != level - 1 { continue }
                 let x = spineX(level)
                 let child = rows[last]
                 // A run with no parent in the stretch starts at its own first row.
