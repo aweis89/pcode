@@ -1,0 +1,97 @@
+# Browser password management roadmap
+
+**Direction: extension first, Bitwarden first.** Recommend the official Bitwarden
+extension for new setups once the release criteria below pass. Keep native Fill
+as a fallback. Recommended does not mean installed, enabled, paired with Desktop,
+or shared with an agent without the user's consent.
+
+**Next milestone:** a persistent Bitwarden profile for human-only browsing. Ship
+that separately from any decision to let agents use tabs in the same profile.
+
+## What we know
+
+- The [current trial](../docs/app/browser.md#try-the-bitwarden-extension-in-a-temporary-window)
+  runs a verified Firefox package adapted for WebKit. It uses temporary storage,
+  excludes agents and native Fill, and ends when the window closes or Model Access
+  is enabled. It is not a persistent profile.
+- A user confirmed username and password autofill in the isolated lab, then
+  confirmed biometric unlock in the integrated trial. That is stronger evidence
+  than opening a popup or seeing “Desktop connected,” but does not establish
+  restart behavior, upgrade safety, or agent isolation in everyday use.
+- Native Bitwarden Fill also worked with Touch ID on Gmail. The
+  [WebKit benchmark](login-benchmark.md) measures native field selection, not
+  successful sign-ins. Rebuilding the extension's broader features would leave
+  Pcode maintaining a second password manager UI and autofill engine.
+
+The provider owns vault storage, sync, unlock, generation, saving, and field
+matching. Pcode owns the browser integration, permission prompts, profile
+boundaries, and handoff between the user and the agent. Do not build a Pcode
+vault, collect master passwords, or pass CLI session keys to extensions.
+
+## 1. Persist one human-only profile
+
+- [ ] Offer setup under **Settings → Browser → Passwords & Login**. Show the
+  verified package version, installation state, and desktop connection separately.
+  Add a toolbar action to open the extension. Don't infer vault state from a port.
+- [ ] Give the profile its own WebKit website data, extension storage and grants.
+  Persist the installation, not an unlocked session. Respect Bitwarden's lock
+  policy across idle, sleep, browser restart, and Desktop restart.
+- [ ] Keep desktop pairing optional and specific to the verified extension.
+  Test approval, refusal, Touch ID cancellation, Desktop unavailable, revocation,
+  and reconnect. Initial login and 2FA remain Bitwarden's responsibility.
+- [ ] Provide disable, sign-out, and removal flows with clear local versus synced
+  effects. Prove cleanup by reopening and recreating the profile. Do not promise
+  deletion merely because an extension folder or controller was removed.
+
+**Exit:** an opted-in user can quit, reopen, unlock and fill again without
+reinstalling. Another profile cannot see the vault, site sessions, or permissions.
+If storage cleanup or relocking is unreliable, keep the temporary trial.
+
+## 2. Make provider choice and updates safe
+
+- [ ] Allow one fill provider per profile: Bitwarden extension, native Bitwarden
+  or 1Password, or none. Preserve existing choices. Never silently switch vaults
+  or enable both fill paths. Start automation profiles with no vault.
+- [ ] Verify updates before loading, explain permission changes, require approval
+  for expanded access, and test rollback with compatible storage. A failed update
+  must not widen access or discard the user's vault configuration.
+- [ ] Use disposable accounts to test username-first and multi-account logins,
+  embedded identity providers, dynamic forms, TOTP, save/update, generation,
+  and unrelated domains. Test a release upgrade, not just clean installs.
+
+**Exit:** no wrong-origin fills, unexpected submissions, cross-profile data or
+unapproved permission changes. Keep native Fill available if an update breaks.
+
+## 3. Prove agent-safe authentication before sharing tabs
+
+- [ ] Pause before authentication. Block agent input, snapshots, screenshots,
+  diagnostics and tab switching while the user controls login or vault UI.
+  Require explicit resume. Check inline menus, popups, nested frames and tabs
+  opened by the extension, including after navigation or reload.
+- [ ] Keep page-load autofill off. Prove agent navigation, focus, clicks and form
+  submission cannot trigger or use a fill without the user's intent. A masked
+  password alone does not prevent an agent from submitting it.
+- [ ] Verify no secrets reach logs, history, downloads metadata, transcripts,
+  clipboard tools or Model Access. Test shell authorization separately with a
+  synthetic provider and isolated OS account. Environment filtering is not an
+  OS security boundary.
+- [ ] Treat access to an authenticated site as a separate grant from permission
+  to sign in. Require confirmation for consequential actions after login.
+
+**Exit:** if any of these boundaries cannot be enforced, keep vault-enabled
+profiles human-only. Do not require agent sharing to ship the human-only feature.
+
+## 4. Evaluate 1Password and maintain the fallback
+
+- [ ] Evaluate official 1Password extension builds, supported desktop pairing,
+  biometric unlock and the same isolation tests. Don't assume Bitwarden's desktop
+  connector works for another provider. Retain `op` for existing users.
+- [ ] Maintain `bw` and `op` for security, compatibility and regressions. Defer
+  native vault UI, password generation, saving and major classifier expansion
+  unless measured gaps justify them.
+- [ ] Track [website passkeys](browser-passkeys.md) separately. Touch ID unlocking
+  a vault is not WebAuthn authentication to a site.
+
+For each milestone record the macOS, extension and Desktop versions, scenario,
+result and failure category. Never record account identifiers, credentials,
+vault contents, authentication screenshots or raw connector messages.

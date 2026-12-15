@@ -1,5 +1,7 @@
 # Login target benchmark
 
+For the extension-first strategy and release criteria, see the [browser password management roadmap](browser-password-roadmap.md).
+
 Compare `findLoginFields()` changes on a fixed corpus. Run from the checkout to test,
 on a Mac set up for `make app-test`. The only fixture download is the pinned GitHub
 archive; reuse it for offline runs. The runner verifies its SHA-256, reads members

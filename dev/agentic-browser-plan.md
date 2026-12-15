@@ -62,6 +62,8 @@ Reply JSON (snapshot text, PNG base64, console logs, etc.)
 
 ## Zero-Knowledge Credential & Auth-Wall Design
 
+For current priorities, see the [browser password management roadmap](browser-password-roadmap.md). The design below is historical.
+
 The core security invariant: **credentials never enter the model context—not via DOM snapshots, not via screenshots, not via console/network logs, and not via JS evaluation.**
 
 ### Layers of Protection
