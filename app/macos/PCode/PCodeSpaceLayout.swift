@@ -1,0 +1,121 @@
+import SwiftUI
+
+enum PCodeSpace: String, CaseIterable {
+    case sessions, browser, board
+    static let dragType = "app.pcode.workspace-space"
+}
+
+/// Focus drives command routing. Visibility drives mounting, so a click in the
+/// other pane never tears down the current transcript or browser.
+struct PCodeSpaceLayout: Equatable {
+    private(set) var left: PCodeSpace = .sessions
+    private(set) var right: PCodeSpace?
+    private(set) var focused: PCodeSpace = .sessions
+    private(set) var maximized = false
+    private var previous: (PCodeSpace, PCodeSpace)?
+    var isSplit: Bool { right != nil && !maximized }
+    var visible: [PCodeSpace] { if let right, !maximized { [left, right] } else { [focused] } }
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.left == b.left && a.right == b.right && a.focused == b.focused && a.maximized == b.maximized
+            && a.previous?.0 == b.previous?.0 && a.previous?.1 == b.previous?.1
+    }
+
+    mutating func activate(_ space: PCodeSpace) {
+        guard space != focused else { return }
+        if space == left || space == right {
+            maximized = false
+        } else if focused == left {
+            left = space
+        } else {
+            right = space
+        }
+        focused = space
+    }
+
+    mutating func split(with space: PCodeSpace, onLeft: Bool? = nil) {
+        guard space != focused || right != nil else { return }
+        maximized = false
+        if let right, space == left || space == right {
+            if let onLeft, (space == left) != onLeft { swapSides() }
+        } else if onLeft ?? (right != nil && focused == left) {
+            if right == nil { right = left }
+            left = space
+        } else {
+            right = space
+        }
+        focused = space
+    }
+
+    mutating func swapSides() {
+        guard let right else { return }
+        self.right = left
+        left = right
+    }
+
+    mutating func maximize() {
+        if right != nil { maximized.toggle() }
+    }
+
+    mutating func keep(_ space: PCodeSpace) {
+        if let right { previous = (left, right) }
+        self.right = nil
+        left = space
+        focused = space
+        maximized = false
+    }
+
+    mutating func remove(_ space: PCodeSpace) {
+        guard space == left || space == right else { return }
+        keep(space == left ? right ?? .sessions : left)
+    }
+
+    var reopen: PCodeSpace {
+        if let previous {
+            if previous.0 == focused { return previous.1 }
+            if previous.1 == focused { return previous.0 }
+        }
+        return focused == .sessions ? .browser : .sessions
+    }
+    var reopenOnLeft: Bool { previous?.1 == focused }
+
+    var fractionKey: String { "pcode.workspace.width.\(left.rawValue).\(right?.rawValue ?? "single")" }
+    static func leftWidth(_ width: CGFloat, fraction: CGFloat) -> CGFloat {
+        let minimum = min(340, width / 2)
+        return max(minimum, min(width - minimum, (width * fraction).rounded()))
+    }
+}
+
+extension PCodeWorkspace {
+    @MainActor func activateSpace(_ space: PCodeSpace) {
+        guard space != spaceLayout.focused else { return }
+        switch space {
+        case .board: openBoard(for: effectiveBoardProjectPath)
+        case .browser: openGlobalBrowser()
+        case .sessions:
+            if showingBoard { leaveNavigationLocation() }
+            spaceLayout.activate(.sessions)
+            selectedPane?.focusInput()
+        }
+    }
+
+    @MainActor func splitWith(_ space: PCodeSpace, onLeft: Bool? = nil) {
+        guard space != .board || PCodeTaskBoardVisibility.shared.enabled else { return }
+        var next = spaceLayout
+        next.split(with: space, onLeft: onLeft)
+        guard next != spaceLayout else { return }
+        if space == .browser && isGlobalBrowserPoppedOut { dockGlobalBrowser() }
+        else if !spaceLayout.visible.contains(space) { activateSpace(space) }
+        spaceLayout = next
+    }
+
+    func swapSpaces() { spaceLayout.swapSides() }
+    func equalizeSpaces() { spaceFraction = 0.5 }
+    func toggleSpaceMaximize() { spaceLayout.maximize() }
+    func closeOtherSpace() { spaceLayout.keep(spaceLayout.focused) }
+    @MainActor func toggleSpaceSplit() {
+        if spaceLayout.maximized { toggleSpaceMaximize() }
+        else if spaceLayout.isSplit { closeOtherSpace() }
+        else { splitWith(spaceLayout.reopen, onLeft: spaceLayout.reopenOnLeft) }
+    }
+}

@@ -97,6 +97,8 @@ struct PCodeCommandPalette: Equatable {
                 case .inspectorActivity: return "bolt.horizontal"
                 case .conversationTree: return "point.3.connected.trianglepath.dotted"
                 case .inspectorBrowser, .toggleGlobalBrowser: return "globe"
+                case .showSessions, .showBrowser, .showBoard, .splitSessions,
+                     .splitBrowser, .splitBoard, .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace: return "rectangle.split.2x1"
                 case .toggleBoard: return "rectangle.split.3x1"
                 case .findBrowserTab: return "square.on.square"
                 case .browserHistory: return "clock"
@@ -384,7 +386,7 @@ extension PCodeWorkspace {
     @MainActor
     func canPerform(_ action: PCodeShortcutAction) -> Bool {
         switch action {
-        case .toggleBoard, .quickAddTask: return PCodeTaskBoardVisibility.shared.enabled
+        case .toggleBoard, .showBoard, .splitBoard, .quickAddTask: return PCodeTaskBoardVisibility.shared.enabled
         case .navigateBack: return canNavigateBack
         case .navigateForward: return canNavigateForward
         case .conversationTree, .quickOpenFile:
@@ -423,6 +425,15 @@ extension PCodeWorkspace {
         case .inspectorActivity: selectInspectorTab(.activity)
         case .conversationTree: showConversationTree()
         case .inspectorBrowser: selectInspectorTab(.browser)
+        case .showSessions: activateSpace(.sessions)
+        case .showBrowser: activateSpace(.browser)
+        case .showBoard: activateSpace(.board)
+        case .splitSessions: splitWith(.sessions)
+        case .splitBrowser: splitWith(.browser)
+        case .splitBoard: splitWith(.board)
+        case .toggleSpaceSplit: toggleSpaceSplit()
+        case .focusLeftSpace: if spaceLayout.isSplit { activateSpace(spaceLayout.left) }
+        case .focusRightSpace: if spaceLayout.isSplit, let right = spaceLayout.right { activateSpace(right) }
         case .toggleBoard: toggleBoard()
         case .toggleGlobalBrowser: toggleGlobalBrowser()
         case .findBrowserTab: showBrowserPalette(.tabs)

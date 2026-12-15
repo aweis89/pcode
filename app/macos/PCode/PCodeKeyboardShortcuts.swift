@@ -125,6 +125,15 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
     case inspectorActivity
     case conversationTree
     case inspectorBrowser
+    case showSessions
+    case showBrowser
+    case showBoard
+    case splitSessions
+    case splitBrowser
+    case splitBoard
+    case toggleSpaceSplit
+    case focusLeftSpace
+    case focusRightSpace
     case toggleBoard
     case toggleGlobalBrowser
     case findBrowserTab
@@ -155,6 +164,8 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
             .composer
         case .commandPalette, .toggleShell, .toggleSidebarAutoHide, .toggleInspector, .expandInspector, .inspectorFiles,
              .inspectorActivity, .conversationTree, .inspectorBrowser, .toggleBoard, .toggleGlobalBrowser,
+             .showSessions, .showBrowser, .showBoard, .splitSessions, .splitBrowser,
+             .splitBoard, .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
              .findBrowserTab, .browserHistory, .toggleConductor, .usage:
             .panels
         case .nextUnread, .previousUnread, .toggleUnread:
@@ -186,6 +197,15 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .inspectorActivity: "Inspector: Activity"
         case .conversationTree: "Conversation tree"
         case .inspectorBrowser: "Inspector: Browser"
+        case .showSessions: "Show Sessions"
+        case .showBrowser: "Show Browser"
+        case .showBoard: "Show Board"
+        case .splitSessions: "Split with Sessions"
+        case .splitBrowser: "Split with Browser"
+        case .splitBoard: "Split with Board"
+        case .toggleSpaceSplit: "Toggle workspace split"
+        case .focusLeftSpace: "Focus left workspace"
+        case .focusRightSpace: "Focus right workspace"
         case .toggleBoard: "Task board"
         case .toggleGlobalBrowser: "Browser"
         case .findBrowserTab: "Find browser tab"
@@ -222,6 +242,15 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .inspectorActivity: PCodeShortcut("2", [.command, .option])
         case .conversationTree: PCodeShortcut("t", [.command, .option])
         case .inspectorBrowser: PCodeShortcut("3", [.command, .option])
+        case .showSessions: PCodeShortcut("1", [.command, .control])
+        case .showBrowser: PCodeShortcut("2", [.command, .control])
+        case .showBoard: PCodeShortcut("3", [.command, .control])
+        case .splitSessions: PCodeShortcut("1", [.command, .control, .option])
+        case .splitBrowser: PCodeShortcut("2", [.command, .control, .option])
+        case .splitBoard: PCodeShortcut("3", [.command, .control, .option])
+        case .toggleSpaceSplit: PCodeShortcut("\\", [.command, .control])
+        case .focusLeftSpace: PCodeShortcut("[", [.command, .control])
+        case .focusRightSpace: PCodeShortcut("]", [.command, .control])
         case .toggleBoard: PCodeShortcut("b", [.command, .option])
         case .toggleGlobalBrowser: PCodeShortcut("g", [.command, .option])
         case .findBrowserTab: PCodeShortcut("g", [.command, .control])

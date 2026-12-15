@@ -1,0 +1,40 @@
+import Testing
+@testable import Ghostty
+
+struct PCodeSpaceLayoutTests {
+    @Test func allPairsFocusAndReplaceWithoutDuplicates() {
+        for first in PCodeSpace.allCases {
+            for second in PCodeSpace.allCases where second != first {
+                var layout = PCodeSpaceLayout()
+                layout.activate(first)
+                layout.split(with: second)
+                #expect(layout.visible == [first, second])
+                layout.activate(first)
+                #expect(layout.visible == [first, second])
+                let third = PCodeSpace.allCases.first { !layout.visible.contains($0) }!
+                layout.activate(third)
+                #expect(layout.visible == [third, second])
+                layout.maximize()
+                #expect(layout.visible == [third])
+                layout.maximize()
+                #expect(layout.visible == [third, second])
+                layout.remove(third)
+                #expect(layout.visible == [second])
+                #expect(layout.reopen == third && layout.reopenOnLeft)
+            }
+        }
+    }
+
+    @Test func draggingEitherEdgeAndResizing() {
+        var layout = PCodeSpaceLayout()
+        layout.split(with: .browser, onLeft: true)
+        #expect(layout.visible == [.browser, .sessions])
+        layout.split(with: .sessions, onLeft: true)
+        #expect(layout.visible == [.sessions, .browser])
+        layout.split(with: .board, onLeft: false)
+        #expect(layout.visible == [.sessions, .board])
+        #expect(PCodeSpaceLayout.leftWidth(500, fraction: 0.8) == 250)
+        #expect(PCodeSpaceLayout.leftWidth(1200, fraction: 0.6) == 720)
+        #expect(PCodeSpaceLayout.leftWidth(1200, fraction: 1) == 860)
+    }
+}

@@ -181,6 +181,7 @@ private struct PCodeWorkspaceShortcutKeys: View {
     /// Back/Forward, Next/Previous Unread, Browser History and Insert File are caught by
     /// the navigation monitor, their menu items, or the composer instead.
     static let actions: [PCodeShortcutAction] = [
+        .showSessions, .showBrowser, .splitSessions, .splitBrowser, .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
         .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession,
         .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .conversationTree,
         .inspectorBrowser, .findBrowserTab, .toggleGlobalBrowser, .toggleConductor, .quickOpenFile,
@@ -190,6 +191,8 @@ private struct PCodeWorkspaceShortcutKeys: View {
     var body: some View {
         ForEach(Self.actions, id: \.self) { key($0) }
         if boardEnabled {
+            key(.showBoard)
+            key(.splitBoard)
             key(.toggleBoard)
             key(.quickAddTask)
         }
@@ -460,6 +463,22 @@ struct PCodeWorkspaceView: View {
     }
 
     private var detailPane: some View {
+        PCodeSpacePanes(workspace: workspace) { space in
+            switch space {
+            case .sessions: sessionsPane
+            case .board:
+                PCodeBoardView(workspace: workspace)
+                    .pcodeInsetPanel(background: ghostty.config.backgroundColor,
+                                     isDark: !NSColor(ghostty.config.backgroundColor).isLightColor)
+            case .browser:
+                PCodeGlobalBrowserView(workspace: workspace, sidebar: sidebar, store: workspace.displayedBrowserStore)
+                    .pcodeInsetPanel(background: ghostty.config.backgroundColor,
+                                     isDark: !NSColor(ghostty.config.backgroundColor).isLightColor)
+            }
+        }
+    }
+
+    private var sessionsPane: some View {
         GeometryReader { proxy in
             let totalWidth = proxy.size.width
             let conductorVisible = workspace.showingConductor && !workspace.isConductorPoppedOut
@@ -479,30 +498,12 @@ struct PCodeWorkspaceView: View {
             ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
                     ZStack {
-                        if workspace.showingBoard {
-                            PCodeBoardView(workspace: workspace)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .pcodeInsetPanel(
-                                    background: ghostty.config.backgroundColor,
-                                    isDark: panelIsDark
-                                )
-                        } else if workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut {
-                            PCodeGlobalBrowserView(
-                                workspace: workspace,
-                                sidebar: sidebar,
-                                store: workspace.displayedBrowserStore
-                            )
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .pcodeInsetPanel(
-                                background: ghostty.config.backgroundColor,
-                                isDark: panelIsDark
-                            )
-                        } else if let pane = workspace.selectedPane {
+                        if let pane = workspace.selectedPane {
                             // Keep `PCodeInspectorSplit` outside `.id(pane.id)` and completely unwrapped at
                             // rest so Metal surfaces, transcript scroll views, and WKWebView pay zero mask/
                             // shadow compositor overhead. Scope the transient Peek -> Active reveal strictly
                             // to the main session pane so it never sweeps across the right inspector/activity panel.
-                            PCodeInspectorSplit(pane: pane, suppressInspector: conductorVisible) {
+                            PCodeInspectorSplit(pane: pane, suppressInspector: conductorVisible || (workspace.spaceLayout.isSplit && totalWidth < 700)) {
                                 ZStack {
                                     PCodeSessionPaneView(pane: pane, showInspector: false, canOpenInspector: true)
                                         .environment(\.pcodeWorkspace, workspace)
@@ -567,8 +568,7 @@ struct PCodeWorkspaceView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    if !workspace.showingBoard, !workspace.isGlobalBrowserFullWidth,
-                       let side = workspace.alongsidePane {
+                    if !workspace.spaceLayout.isSplit, let side = workspace.alongsidePane {
                         Divider()
                         VStack(spacing: 0) {
                             HStack {
@@ -707,96 +707,6 @@ private struct PCodeChromeHighlight: ViewModifier {
             }
             .opacity(enabled ? 1 : 0.4)
             .onHover { hovering = $0 }
-    }
-}
-
-struct PCodeWorkspaceDestinations: View {
-    @ObservedObject var workspace: PCodeWorkspace
-    @ObservedObject var registry: PCodeBrowserRegistry
-    let boardEnabled: Bool
-    let compact: Bool
-
-    var body: some View {
-        let count = registry.entries.count
-        let running = workspace.isConductorRunning
-        let unread = workspace.unreadCount
-        let status = [running ? "Running" : nil, unread > 0 ? PCodeUnread.countDescription(unread) : nil]
-            .compactMap { $0 }.joined(separator: ", ")
-        HStack(spacing: compact ? 0 : 2) {
-            destination("Browser", symbol: "globe", active: workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut,
-                        help: PCodeShortcutAction.toggleGlobalBrowser.help("Browse all tabs") + " · " + PCodeShortcutAction.findBrowserTab.help("Find a tab"),
-                        value: count == 0 ? "" : count == 1 ? "1 tab" : "\(count) tabs", count: count) {
-                workspace.toggleGlobalBrowser()
-            }
-            if boardEnabled {
-                destination("Board", symbol: "rectangle.split.3x1", active: workspace.showingBoard,
-                            help: PCodeShortcutAction.toggleBoard.help("Toggle Task Board")) { workspace.toggleBoard() }
-            }
-            destination("Conductor", symbol: PCodeConductor.systemImage,
-                        active: workspace.showingConductor || workspace.isConductorPoppedOut,
-                        help: PCodeShortcutAction.toggleConductor.help("Conductor") + ": \(PCodeConductor.shortSummary)",
-                        value: status, running: running, unread: unread > 0) { workspace.toggleConductor() }
-        }
-    }
-
-    private func destination(_ title: String, symbol: String, active: Bool, help: String,
-                             value: String = "", count: Int = 0, running: Bool = false, unread: Bool = false,
-                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: symbol)
-                    .font(compact ? PCodeChromeStyle.titleBarIconFont : .system(size: 13, weight: .medium))
-                    .frame(width: compact ? PCodeDestinationLayout.toggleWidth : nil,
-                           height: compact ? PCodeChromeStyle.titleBarControlHeight : 16)
-                    .overlay(alignment: .topTrailing) {
-                        if unread && !active {
-                            Circle().fill(Color.accentColor)
-                                .frame(width: 5, height: 5)
-                                .offset(x: compact ? -3 : 6, y: compact ? 3 : 0)
-                        }
-                    }
-                    .overlay(alignment: compact ? .bottomTrailing : .leading) {
-                        if count > 0 {
-                            let badge = Text(count > 99 ? "99+" : "\(count)")
-                                .font(.system(size: compact ? 8 : 9, weight: .medium).monospacedDigit())
-                                .fixedSize()
-                            if compact {
-                                badge.padding(.horizontal, 2).background(.regularMaterial, in: Capsule())
-                            } else {
-                                badge.offset(x: 18)
-                            }
-                        }
-                    }
-                if !compact {
-                    Text(title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
-                }
-            }
-            .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? nil : 40)
-            .contentShape(Rectangle())
-        }
-        .modifier(DestinationStyle(compact: compact, active: active, running: running))
-        .help(value.isEmpty ? help : "\(help) — \(value)")
-        .accessibilityLabel(title)
-        .accessibilityValue(value)
-        .accessibilityAddTraits(active ? .isSelected : [])
-    }
-
-    /// Compact copies sit beside the title bar's own buttons, so they share its style;
-    /// the labelled sidebar copies keep the sidebar's.
-    private struct DestinationStyle: ViewModifier {
-        let compact: Bool
-        let active: Bool
-        let running: Bool
-
-        func body(content: Content) -> some View {
-            if compact {
-                content.buttonStyle(PCodeTitleBarButtonStyle(active: active, accented: running))
-            } else {
-                content
-                    .foregroundStyle(active || running ? Color.accentColor : Color.primary.opacity(0.78))
-                    .buttonStyle(PCodeChromeToggleStyle(active: active))
-            }
-        }
     }
 }
 

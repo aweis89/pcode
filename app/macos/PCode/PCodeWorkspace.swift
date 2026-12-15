@@ -61,11 +61,22 @@ final class PCodeWorkspace: ObservableObject {
         selectedPane?.focusInput()
     }
 
-    /// When true (and not popped out), shows the Browser full-width in the main window.
-    @Published var showingGlobalBrowser = false {
+    @Published var spaceLayout = PCodeSpaceLayout() {
         didSet {
-            if showingGlobalBrowser { peekPromotion = nil }
+            if spaceLayout.focused != .sessions { peekPromotion = nil }
+            if oldValue.fractionKey != spaceLayout.fractionKey, spaceLayout.right != nil {
+                spaceFraction = UserDefaults.standard.object(forKey: spaceLayout.fractionKey) as? Double ?? 0.5
+            }
         }
+    }
+    @Published var spaceFraction: CGFloat = 0.5 {
+        didSet { UserDefaults.standard.set(Double(spaceFraction), forKey: spaceLayout.fractionKey) }
+    }
+    // Commands target the focused space; mounting uses the visible pair.
+    var showingGlobalBrowser: Bool { spaceLayout.focused == .browser }
+    var showingBoard: Bool { spaceLayout.focused == .board }
+    var browserOwnsSidebar: Bool {
+        spaceLayout.visible.contains(.browser) && !spaceLayout.visible.contains(.sessions)
     }
     /// When true, `globalBrowserStore` is hosted in its own detached macOS window.
     @Published var isGlobalBrowserPoppedOut = false
@@ -191,11 +202,6 @@ final class PCodeWorkspace: ObservableObject {
             let dir = FileManager.default.fileExists(atPath: project) ? project : NSHomeDirectory()
             _ = PCodeNativeCommands.runPcode(["schedules", "run-due", "-C", project], directory: dir, timeout: 60)
             DispatchQueue.main.async(execute: done)
-        }
-    }
-    @Published var showingBoard = false {
-        didSet {
-            if showingBoard { peekPromotion = nil }
         }
     }
     @Published var boardProjectPath: String?
@@ -999,7 +1005,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     /// Called by explicit navigation commands, not by observers of selected or activeFilePath.
-    private func leaveNavigationLocation() {
+    func leaveNavigationLocation() {
         guard !restoring, !replayingNavigation else { return }
         MainActor.assumeIsolated {
             navigationGeneration &+= 1
@@ -1076,7 +1082,7 @@ final class PCodeWorkspace: ObservableObject {
             openBoard(for: board)
             boardSearch = location.boardSearch
         } else {
-            showingBoard = false
+            if showingBoard { spaceLayout.activate(.sessions) }
         }
         if let conductor = location.conductor {
             setConductorProfile(conductor.profile)
@@ -1182,7 +1188,6 @@ final class PCodeWorkspace: ObservableObject {
             controller.present()
             return
         }
-        showingBoard = false
         if displayedBrowserStore.activeTab.isPlaceholder, displayedBrowserStore.canAutomaticallySwitchTabs {
             if let last = browserRegistry.entries.first(where: { $0.canAutomaticallySelect }) {
                 browserFocusStore = last.store
@@ -1195,7 +1200,7 @@ final class PCodeWorkspace: ObservableObject {
                 }
             }
         }
-        showingGlobalBrowser = true
+        spaceLayout.activate(.browser)
         window?.makeKeyAndOrderFront(nil)
     }
 
@@ -1241,7 +1246,8 @@ final class PCodeWorkspace: ObservableObject {
     func dismissGlobalBrowser() {
         guard showingGlobalBrowser else { return }
         clearGlobalBrowserSplit()
-        showingGlobalBrowser = false
+        spaceLayout.remove(.browser)
+        guard spaceLayout.focused == .sessions else { return }
         if let pane = selectedPane {
             DispatchQueue.main.async { [weak pane] in
                 pane?.focusInput()
@@ -1259,7 +1265,7 @@ final class PCodeWorkspace: ObservableObject {
         let store = displayedBrowserStore
         // Unmount from the main window before mounting in the pop-out window so `WKWebView`
         // never fights over two superviews.
-        showingGlobalBrowser = false
+        spaceLayout.remove(.browser)
         isGlobalBrowserPoppedOut = true
         if let existing = globalBrowserWindowController {
             existing.present()
@@ -1287,9 +1293,8 @@ final class PCodeWorkspace: ObservableObject {
         clearGlobalBrowserSplit()
         if browserPalette?.poppedOut == true { browserPalette = nil }
         isGlobalBrowserPoppedOut = false
-        showingBoard = false
         showingDirectoryPicker = false
-        showingGlobalBrowser = true
+        spaceLayout.activate(.browser)
         window?.makeKeyAndOrderFront(nil)
     }
 
@@ -1310,7 +1315,7 @@ final class PCodeWorkspace: ObservableObject {
         clearGlobalBrowserSplit()
         browserPalette = nil
         isGlobalBrowserPoppedOut = false
-        showingGlobalBrowser = false
+        spaceLayout.remove(.browser)
         _globalBrowserStore?.teardown()
         _globalBrowserStore = nil
     }
@@ -1673,7 +1678,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             return
         }
-        if showingConductor {
+        if showingConductor && spaceLayout.visible.contains(.sessions) {
             dismissConductor()
         } else {
             showConductor(followActiveProject: true)
@@ -1686,6 +1691,7 @@ final class PCodeWorkspace: ObservableObject {
             controller.present()
             return
         }
+        spaceLayout.activate(.sessions)
         if !showingConductor {
             leaveNavigationLocation()
             conductorPreviousResponder = window?.firstResponder
@@ -1752,7 +1758,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// True while Conductor is visible as a floating overlay covering the main pane (narrow window).
     var isConductorSplitOverlay: Bool {
-        showingConductor && !isConductorPoppedOut
+        spaceLayout.visible.contains(.sessions) && showingConductor && !isConductorPoppedOut
             && detailSize.width > 0
             && PCodeConductorLayout.shouldUseOverlay(totalWidth: detailSize.width)
     }
@@ -3329,7 +3335,7 @@ final class PCodeWorkspace: ObservableObject {
 
     func openDirectoryPicker() {
         peek.dismiss(restoreFocus: false)
-        showingGlobalBrowser = false
+        spaceLayout.activate(.sessions)
         if selectedPane == nil {
             launcherFocusTrigger += 1
             return
@@ -3755,8 +3761,7 @@ final class PCodeWorkspace: ObservableObject {
         guard selectedPane != nil else { choose(row); return }
         navigationGeneration &+= 1
         peek.dismiss(restoreFocus: false)
-        showingGlobalBrowser = false
-        showingBoard = false
+        spaceLayout.activate(.sessions)
         pendingSplit = row.sessionID
         func show(_ pane: PCodeSessionPane) {
             pendingSplit = nil
@@ -4308,24 +4313,23 @@ final class PCodeWorkspace: ObservableObject {
         let normalized = Self.normalizePath(projectPath)
         if !showingBoard || normalized != effectiveBoardProjectPath {
             leaveNavigationLocation()
-            if !showingBoard { boardSearch = "" }
+            if normalized != effectiveBoardProjectPath { boardSearch = "" }
         }
         peek.dismiss(restoreFocus: false)
         showingDirectoryPicker = false
-        showingGlobalBrowser = false
         if !normalized.isEmpty {
             boardProjectPath = normalized
             taskWatcher.reload(projectPath: normalized)
         }
         syncWatchedTaskProjects()
-        showingBoard = true
+        spaceLayout.activate(.board)
     }
 
     func closeBoard() {
         if showingBoard && MainActor.assumeIsolated({ PCodeTaskBoardVisibility.shared.enabled }) {
             leaveNavigationLocation()
         }
-        showingBoard = false
+        spaceLayout.remove(.board)
     }
 
     func openQuickAddTask(for projectPath: String? = nil) {
@@ -6239,8 +6243,7 @@ final class PCodeWorkspace: ObservableObject {
                 isTerminalPane: pane.surface != nil
             )
         }
-        showingGlobalBrowser = false
-        showingBoard = false
+        spaceLayout.activate(.sessions)
         let previous = selectedPane
         let changing = selected != pane.id
         if changing, let leaving = previous {
