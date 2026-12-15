@@ -9,6 +9,7 @@ import WebKit
 @MainActor
 enum PCodeBitwardenLab {
     private static var window: NSWindow?
+    private static var screenObservation: NSObjectProtocol?
 
     static func show() {
         let testing = ProcessInfo.processInfo.environment["PCODE_BACKGROUND_LAUNCH"] != nil
@@ -40,6 +41,19 @@ enum PCodeBitwardenLab {
         if let testScreen {
             let bounds = testScreen.visibleFrame
             panel.setFrameOrigin(NSPoint(x: bounds.midX - panel.frame.width / 2, y: bounds.midY - panel.frame.height / 2))
+            guard let displayID = PCodeVirtualDisplay.shared.displayID,
+                  testScreen.frame.contains(panel.frame), panel.screen == testScreen else { return }
+            screenObservation = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeScreenNotification, object: panel, queue: .main
+            ) { [weak panel] _ in
+                MainActor.assumeIsolated {
+                    guard let panel, panel.isVisible else { return }
+                    if panel.screen.flatMap(PCodeVirtualDisplay.displayID(of:)) != displayID {
+                        panel.orderOut(nil)
+                    }
+                }
+            }
+            PCodeVirtualDisplay.shared.addRescuer("vault-lab") { [weak panel] _ in panel?.orderOut(nil) }
             panel.orderFront(nil)
         } else {
             panel.center()
@@ -55,6 +69,7 @@ private struct BitwardenLabView: View {
     @State private var installed = false
     @State private var busy = false
     @State private var error: String?
+    @State private var otherTabID: UUID?
 
     private var host: PCodeBrowserExtensionHost? { store.settings.extensionHost as? PCodeBrowserExtensionHost }
     private let archive = "bit-dist-firefox-2026.11.1.zip"
@@ -67,6 +82,7 @@ private struct BitwardenLabView: View {
                 Text("Native Fill and agents off").foregroundStyle(.secondary)
                 Spacer()
                 Button("Reset test page") { loadTestPage() }
+                Button("Unrelated site") { openUnrelatedSite() }
                 Button(installed ? "Open Bitwarden" : "Install Bitwarden…") {
                     if installed { openPopup() } else { Task { await install() } }
                 }
@@ -98,6 +114,14 @@ private struct BitwardenLabView: View {
     private func loadTestPage() {
         store.selectTab(fixture.id)
         fixture.webView.loadHTMLString(Self.testForm, baseURL: URL(string: "https://login.example.test/"))
+    }
+
+    private func openUnrelatedSite() {
+        let tab = otherTabID.flatMap { store.tab(withID: $0) } ?? store.newTab(profileID: fixture.historyProfileID)
+        otherTabID = tab.id
+        store.selectTab(tab.id)
+        let html = Self.testForm.replacingOccurrences(of: "Test extension autofill", with: "Unrelated site: expect no match")
+        tab.webView.loadHTMLString(html, baseURL: URL(string: "https://unrelated.test/"))
     }
 
     private func openPopup() {

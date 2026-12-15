@@ -15,7 +15,7 @@ The build script downloads [Bitwarden's Firefox 2026.11.1 ZIP](https://github.co
 1. Start with a disposable Bitwarden account containing nothing but a dummy login for `https://login.example.test/`. Use a unique throwaway password and no personal recovery material. Don't put account details in chat, scripts, command arguments, screenshots or logs.
 2. In the lab, choose **Install Bitwarden…**. Read the permission sheet before deciding. The extension can request broad site access and clipboard access. Decline if the environment isn't suitable. Use a dedicated macOS account if needed.
 3. Choose **Open Bitwarden** and sign in inside the popup, never on the fixture. If needed, skip onboarding. Check sign-in, 2FA and cancellation. The local HTML page has a reserved test origin, no submit button and a policy forbidding submission. It is not a live website.
-4. Reset the test page. Check whether the extension recognizes the origin and fills the two dummy fields on explicit request. Record only yes/no, timing and the error category. Leave automatic fill on page load off. Do not infer that content scripts injected just because the popup opened.
+4. Reset the test page. Check whether the extension recognizes the origin and fills the two dummy fields on explicit request. Choose **Unrelated site** to open a different local test origin in a second tab. The first login should not be offered as a match there. Record only yes/no, timing and the error category. Leave automatic fill on page load off. Do not infer that content scripts injected just because the popup opened.
 5. Lock the test vault, reopen, wait ten minutes, change tabs and restart the same lab. Verify locking, session persistence, correct page targeting, manual fill and failures after cancellation. Check for unexpected background filling. Stop if the wrong account or site receives a fill.
 6. Sign out of the test account, remove its test data and quit the lab. Deleting the launcher directory alone does **not** wipe macOS WebKit or application support data. Never delete the normal Pcode profile when cleaning up a lab.
 
@@ -33,5 +33,14 @@ make app-test ONLY='PCodeBrowserExtensionTests/probeRealExtension\(\)'
 ```
 
 Verify a nonzero pass count in the `.xcresult`. The test installs a copy, starts the background, opens the real popup, waits for an editable email field, checks that snapshot, screenshot and click actions are refused, closes the popup, waits, reopens and repeats the checks. This does not test a logged-in vault. A separate simulated extension exercises redaction of silent writes. Neither test proves that an agent can safely drive an authenticated site: page-load fill and submission remain separate risks.
+
+## Observations on macOS 27.2.1
+
+| Official Firefox ZIP | Result with the standard Pcode compatibility layer |
+| --- | --- |
+| 2026.11.1 | Installed from the verified archive. Email field reachable at startup and on reopen after 600 seconds. A second run verified a different popup web view after 45 seconds. |
+| 2026.11.0 | Verified archive, email field reachable at startup and in a different popup web view after five seconds. |
+
+The ten-minute run retained a Swift reference to the first popup, so it measures **reopen**, not destruction or a browser restart. The shorter runs used a weak reference and checked the reopened popover was actually shown. The probes found the agent block active, rejected snapshot/screenshot/click, and reported no WebKit extension errors. The signed-in content script and vault are untested. This is encouraging compared with the Chrome-specific workaround, but is not an end-to-end sign-in result.
 
 Keep any future extension option off by default and scoped to an explicitly selected profile. Require actual disposable-account results, an upgrade test, and agent isolation during and after filling before proposing a merge. Keep native Fill independently selectable; never enable two simultaneous providers by default.

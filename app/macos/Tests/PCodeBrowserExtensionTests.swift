@@ -1025,102 +1025,111 @@ struct PCodeBrowserExtensionTests {
                 try await Task.sleep(nanoseconds: 50_000_000)
             }
             log("popover gated=\(tab.isAgentBlocked(for: .extensionPopover))")
-            guard let popup = action.popupWebView else { log("popup unavailable"); return }
-            try await Task.sleep(nanoseconds: 1_000_000_000)
-            // Capability flags only, never page text or an extension's account data. Separate
-            // calls tell a hung page (nothing answers) from a hung API (only that call stalls).
-            log("popup responsive=\(await Self.evaluate("return 'yes';", in: popup))")
-            log("popup page=\(await Self.evaluate("""
-                return [document.readyState, document.body?.childElementCount, navigator.userAgent,
-                        typeof browser, typeof chrome, typeof chrome?.notifications,
-                        typeof chrome?.webNavigation?.onCreatedNavigationTarget,
-                        typeof chrome?.offscreen, typeof chrome?.sidePanel].join('|');
-                """, in: popup))")
-            log("popup tabs.query=\(await Self.evaluate("""
-                const tabs = await browser.tabs.query({active: true, currentWindow: true});
-                return 'found test tab=' + tabs.some(t => t.url === 'https://example.com/login');
-                """, in: popup))")
-            // Check whether a bundled .wasm file can be fetched/instantiated under the extension's CSP.
-            if let wasmPath = Self.firstWasmRelativePath(in: copy) {
-                log("popup wasm-probe (\(wasmPath))=\(await Self.evaluate("""
-                    try {
-                      const res = await fetch('/\(wasmPath)');
-                      const ct = res.headers.get('Content-Type');
-                      const buf = await res.arrayBuffer();
-                      let compiled = 'no';
-                      try { await WebAssembly.compile(buf); compiled = 'ok'; } catch (e) { compiled = 'compile-err:' + e; }
-                      return 'status=' + res.status + ' type=' + res.type + ' ct=' + ct + ' bytes=' + buf.byteLength + ' compile=' + compiled;
-                    } catch (e) {
-                      return 'fetch-err:' + e;
+            func checkPopup(_ popup: WKWebView) async throws -> Bool {
+                try #require(tab.isAgentBlocked(for: .extensionPopover))
+                #expect(popup.configuration.userContentController !== tab.webView.configuration.userContentController)
+                #expect(!popup.configuration.userContentController.userScripts.contains { $0.source == PCodeInspectorBrowserStore.agentBridgeJS })
+                for operation in ["snapshot", "screenshot", "click"] {
+                    let result = await tab.performAgentAction(operation, params: [:])
+                    #expect(result["blocked"] as? Bool == true)
+                    #expect(result["ok"] as? Bool == false)
+                }
+                var lastState = ""
+                for _ in 0..<30 {
+                    let state = await Self.evaluate("""
+                        const visible = e => e.getClientRects().length && !e.disabled;
+                        const fields = document.querySelectorAll('input[type=email], input[formcontrolname=email], input[autocomplete=email], input[name=email]');
+                        if ([...fields].some(e => visible(e) && !e.readOnly)) return 'ready';
+                        const login = [...document.querySelectorAll('button, a')].find(e =>
+                            visible(e) && /^(log ?in|sign ?in)( to (bitwarden|your vault))?$/i.test(e.innerText.trim()));
+                        if (login) { login.click(); return 'open login'; }
+                        const visibleCount = selector => [...document.querySelectorAll(selector)].filter(visible).length;
+                        const skip = [...document.querySelectorAll('button, a')].find(e =>
+                            visible(e) && /^(skip|not now|skip tutorial|skip for now)$/i.test(e.innerText.trim()));
+                        if (skip) { skip.click(); return 'skip onboarding'; }
+                        const hints = ['log in', 'sign in', 'unlock', 'error', 'extension', 'email', 'account', 'unsupported',
+                            'browser', 'autofill', 'pin', 'webassembly', 'next', 'get started', 'continue', 'default', 'biometric']
+                          .filter(word => document.body?.innerText.toLowerCase().includes(word));
+                        return `inputs=${visibleCount('input')} buttons=${visibleCount('button,a')} hints=${hints.join(',')}`;
+                        """, in: popup, timeout: 2)
+                    if state != lastState {
+                        log("sign-in UI: \(state)")
+                        lastState = state
                     }
+                    if state == "ready" { return true }
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                }
+                return false
+            }
+
+            // Do not retain the first web view across the idle interval. WebKit may
+            // reuse it; distinguish that from a fresh view when reporting results.
+            weak var initialPopup: WKWebView?
+            do {
+                guard let popup = action.popupWebView else { log("popup unavailable"); return }
+                initialPopup = popup
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                // Capability flags only, never page text or an extension's account data. Separate
+                // calls tell a hung page (nothing answers) from a hung API (only that call stalls).
+                log("popup responsive=\(await Self.evaluate("return 'yes';", in: popup))")
+                log("popup page=\(await Self.evaluate("""
+                    return [document.readyState, document.body?.childElementCount, navigator.userAgent,
+                            typeof browser, typeof chrome, typeof chrome?.notifications,
+                            typeof chrome?.webNavigation?.onCreatedNavigationTarget,
+                            typeof chrome?.offscreen, typeof chrome?.sidePanel].join('|');
                     """, in: popup))")
-            }
-            if checkSignIn {
-                func checkPopup(_ popup: WKWebView) async throws -> Bool {
-                    try #require(tab.isAgentBlocked(for: .extensionPopover))
-                    #expect(popup.configuration.userContentController !== tab.webView.configuration.userContentController)
-                    #expect(!popup.configuration.userContentController.userScripts.contains { $0.source == PCodeInspectorBrowserStore.agentBridgeJS })
-                    for operation in ["snapshot", "screenshot", "click"] {
-                        let result = await tab.performAgentAction(operation, params: [:])
-                        #expect(result["blocked"] as? Bool == true)
-                        #expect(result["ok"] as? Bool == false)
-                    }
-                    var lastState = ""
-                    for _ in 0..<30 {
-                        let state = await Self.evaluate("""
-                            const visible = e => e.getClientRects().length && !e.disabled;
-                            const fields = document.querySelectorAll('input[type=email], input[formcontrolname=email], input[autocomplete=email], input[name=email]');
-                            if ([...fields].some(e => visible(e) && !e.readOnly)) return 'ready';
-                            const login = [...document.querySelectorAll('button, a')].find(e =>
-                                visible(e) && /^(log ?in|sign ?in)( to (bitwarden|your vault))?$/i.test(e.innerText.trim()));
-                            if (login) { login.click(); return 'open login'; }
-                            const visibleCount = selector => [...document.querySelectorAll(selector)].filter(visible).length;
-                            const skip = [...document.querySelectorAll('button, a')].find(e =>
-                                visible(e) && /^(skip|not now|skip tutorial|skip for now)$/i.test(e.innerText.trim()));
-                            if (skip) { skip.click(); return 'skip onboarding'; }
-                            const hints = ['log in', 'sign in', 'unlock', 'error', 'extension', 'email', 'account', 'unsupported',
-                                'browser', 'autofill', 'pin', 'webassembly', 'next', 'get started', 'continue', 'default', 'biometric']
-                              .filter(word => document.body?.innerText.toLowerCase().includes(word));
-                            return `inputs=${visibleCount('input')} buttons=${visibleCount('button,a')} hints=${hints.join(',')}`;
-                            """, in: popup, timeout: 2)
-                        if state != lastState {
-                            log("sign-in UI: \(state)")
-                            lastState = state
+                log("popup tabs.query=\(await Self.evaluate("""
+                    const tabs = await browser.tabs.query({active: true, currentWindow: true});
+                    return 'found test tab=' + tabs.some(t => t.url === 'https://example.com/login');
+                    """, in: popup))")
+                // Check whether a bundled .wasm file can be fetched/instantiated under the extension's CSP.
+                if let wasmPath = Self.firstWasmRelativePath(in: copy) {
+                    log("popup wasm-probe (\(wasmPath))=\(await Self.evaluate("""
+                        try {
+                          const res = await fetch('/\(wasmPath)');
+                          const ct = res.headers.get('Content-Type');
+                          const buf = await res.arrayBuffer();
+                          let compiled = 'no';
+                          try { await WebAssembly.compile(buf); compiled = 'ok'; } catch (e) { compiled = 'compile-err:' + e; }
+                          return 'status=' + res.status + ' type=' + res.type + ' ct=' + ct + ' bytes=' + buf.byteLength + ' compile=' + compiled;
+                        } catch (e) {
+                          return 'fetch-err:' + e;
                         }
-                        if state == "ready" { return true }
-                        try await Task.sleep(nanoseconds: 500_000_000)
+                        """, in: popup))")
+                }
+                if checkSignIn {
+                    reachedSignIn = try await checkPopup(popup)
+                    log("sign-in field ready=\(reachedSignIn)")
+                    #expect(tab.isAgentBlocked(for: .extensionPopover))
+                } else if let email = env["PCODE_EXTENSION_PROBE_LOGIN"], !email.isEmpty {
+                    try await Self.probeLogin(popup, email: email, log: log)
+                }
+                if env["PCODE_EXTENSION_PROBE_RELOAD"] == "1" {
+                    // Password managers reload themselves (chrome.runtime.reload) after login or lock,
+                    // sometimes with their popup still open.
+                    log("reload call=\(await Self.evaluate("chrome.runtime.reload(); return 'called';", in: popup, timeout: 2))")
+                    for second in 1...6 {
+                        try await Task.sleep(nanoseconds: 1_000_000_000)
+                        let current = controller.extensionContexts.first
+                        let newPopup = current.flatMap { $0.action(for: tab)?.popupWebView }
+                        log("reload +\(second)s contexts=\(controller.extensionContexts.count) same=\(current === context) loaded=\(context.isLoaded) gated=\(tab.isAgentBlocked(for: .extensionPopover)) shown=\(window(for: tab)?.isPresentingPopup ?? false) oldPopupURL=\(popup.url?.path ?? "nil") oldAlive=\(await Self.evaluate("return 'yes';", in: popup, timeout: 1)) newPopup=\(newPopup.map { $0 === popup ? "same" : "different" } ?? "nil")")
                     }
-                    return false
                 }
-                reachedSignIn = try await checkPopup(popup)
-                log("sign-in field ready=\(reachedSignIn)")
-                #expect(tab.isAgentBlocked(for: .extensionPopover))
-                if let raw = env["PCODE_EXTENSION_PROBE_IDLE_SECONDS"], let seconds = Int(raw), (0...600).contains(seconds) {
-                    // Exercise the real close and re-open path, not a retained offscreen web view.
-                    window(for: tab)?.dismissPopup(for: tab)
-                    try #require(!tab.isAgentBlocked(for: .extensionPopover))
-                    try await Task.sleep(for: .seconds(seconds))
-                    try #require(store.activeTab === tab && context.isLoaded)
-                    tab.performExtensionAction(context)
-                    try await waitUntil { tab.isAgentBlocked(for: .extensionPopover) }
-                    let reopened = try #require(context.action(for: tab)?.popupWebView)
-                    let ready = try await checkPopup(reopened)
-                    log("reopen after \(seconds)s ready=\(ready) gated=\(tab.isAgentBlocked(for: .extensionPopover))")
-                    #expect(ready && tab.isAgentBlocked(for: .extensionPopover))
-                }
-            } else if let email = env["PCODE_EXTENSION_PROBE_LOGIN"], !email.isEmpty {
-                try await Self.probeLogin(popup, email: email, log: log)
             }
-            if env["PCODE_EXTENSION_PROBE_RELOAD"] == "1" {
-                // Password managers reload themselves (chrome.runtime.reload) after login or lock,
-                // sometimes with their popup still open.
-                log("reload call=\(await Self.evaluate("chrome.runtime.reload(); return 'called';", in: popup, timeout: 2))")
-                for second in 1...6 {
-                    try await Task.sleep(nanoseconds: 1_000_000_000)
-                    let current = controller.extensionContexts.first
-                    let newPopup = current.flatMap { $0.action(for: tab)?.popupWebView }
-                    log("reload +\(second)s contexts=\(controller.extensionContexts.count) same=\(current === context) loaded=\(context.isLoaded) gated=\(tab.isAgentBlocked(for: .extensionPopover)) shown=\(window(for: tab)?.isPresentingPopup ?? false) oldPopupURL=\(popup.url?.path ?? "nil") oldAlive=\(await Self.evaluate("return 'yes';", in: popup, timeout: 1)) newPopup=\(newPopup.map { $0 === popup ? "same" : "different" } ?? "nil")")
+            if checkSignIn, let raw = env["PCODE_EXTENSION_PROBE_IDLE_SECONDS"], let seconds = Int(raw), (0...600).contains(seconds) {
+                window(for: tab)?.dismissPopup(for: tab)
+                try #require(!tab.isAgentBlocked(for: .extensionPopover))
+                try await Task.sleep(for: .seconds(seconds))
+                try #require(store.activeTab === tab && context.isLoaded)
+                tab.performExtensionAction(context)
+                try await waitUntil {
+                    tab.isAgentBlocked(for: .extensionPopover) && context.action(for: tab)?.popupPopover?.isShown == true
                 }
+                let reopened = try #require(context.action(for: tab)?.popupWebView)
+                try #require(context.action(for: tab)?.popupPopover?.isShown == true)
+                let ready = try await checkPopup(reopened)
+                log("reopen after \(seconds)s ready=\(ready) gated=\(tab.isAgentBlocked(for: .extensionPopover)) fresh=\(reopened !== initialPopup)")
+                #expect(ready && tab.isAgentBlocked(for: .extensionPopover))
             }
             log("popup errors=\(context.errors.map(\.localizedDescription))")
             window(for: tab)?.dismissPopup(for: tab)
