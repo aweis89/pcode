@@ -88,5 +88,5 @@ to show them on your main screen instead, for example to watch a failing test:
 PCODE_TESTS_VISIBLE=1 make app-test ONLY=PCodeBrowserTabTests
 ```
 
-New UI tests should show windows with `PCodeTestDisplay.show(window)` rather
-than `orderFrontRegardless()`.
+Windows opened during a test run go there automatically, whether the test or the
+app opened them.
