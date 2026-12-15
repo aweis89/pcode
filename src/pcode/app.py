@@ -3320,6 +3320,7 @@ class PreviewApp:
         `end` stops at that journal offset: a host sends the rest as it happened.
         """
         from pcode.diagnostics import strip_controls
+        from pcode.job_notices import WAKE_SOURCE
 
         saved = saved or self.runtime.session
         self.activity.plan = saved.latest_plan()
@@ -3333,7 +3334,9 @@ class PreviewApp:
             for record in saved.transcript_records(end):
                 kind = record["kind"]
                 if kind in ("turn_started", "steering"):
-                    if record["prompt"]:
+                    # A job wake-up's notice stays out, as it does live: the
+                    # job's own `JobFinished` row already says what it holds.
+                    if record["prompt"] and record.get("source") != WAKE_SOURCE:
                         self.transcript.user(
                             strip_controls(record["prompt"]),
                             source=record.get("source") or "",
