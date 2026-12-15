@@ -18,6 +18,119 @@ struct PCodeBrowserSidebar: View {
     }
 }
 
+@MainActor
+extension PCodeWorkspace {
+    func usesBrowserSidebarAddress(_ settings: PCodeBrowserSettingsStore, sidebarVisible: Bool) -> Bool {
+        settings.settings.addressPlacement.usesSidebar(
+            sidebarVisible: sidebarVisible && !sessionSearchActive,
+            workspaceSplit: spaceLayout.isSplit, browserSplit: !globalBrowserSplitTabIDs.isEmpty)
+    }
+
+    var browserAddressShortcutEnabled: Bool {
+        isGlobalBrowserFullWidth && !showingBoard && !peek.isShowing && !isConductorFocused
+            && !isConductorSplitOverlay && browserPalette == nil
+    }
+}
+
+/// Keep the site and page actions in the sidebar, but edit above the page so long URLs
+/// and the suggestion panel aren't constrained to the width of the tab list.
+struct PCodeBrowserSidebarAddress: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var store: PCodeInspectorBrowserStore
+
+    var body: some View {
+        PCodeObserved(store.settings) { settings in
+            if workspace.usesBrowserSidebarAddress(settings, sidebarVisible: true) {
+                PCodeObserved(store.activeTab) { tab in
+                    HStack(spacing: 3) {
+                        Button {
+                            NotificationCenter.default.post(name: BrowserOmnibox.open, object: workspace)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                                Text(tab.currentURLString.isEmpty ? "Search or enter URL" : PCodeBrowserAddressDisplay.compact(tab.currentURLString))
+                                    .lineLimit(1).truncationMode(.tail)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(tab.currentURLString.isEmpty ? "Search or enter URL (⌘L)" : "\(tab.currentURLString) (⌘L)")
+                        PCodeBrowserPictureInPictureButton(tab: tab)
+                        if PCodeBrowserFill.showsInline(store) {
+                            PCodeBrowserFillButton(store: store, embedded: true)
+                        }
+                        Button(action: tab.reloadOrStop) {
+                            Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
+                                .frame(width: 20, height: 20)
+                        }
+                        .buttonStyle(PCodeAddressAccessoryButtonStyle())
+                        .help(tab.isLoading ? "Stop loading" : "Reload")
+                    }
+                    .font(.system(size: 12))
+                    .padding(.leading, 9).padding(.trailing, 4)
+                    .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                    .floatingCard(isPresented: Binding(
+                        get: { !store.credentialChoices.isEmpty },
+                        set: { if !$0 { store.dismissCredentialChoices() } }
+                    ), edge: .below) { PCodeBrowserCredentialPicker(store: store) }
+                }
+            }
+        }
+    }
+}
+
+private struct BrowserOmnibox: View {
+    static let open = Notification.Name("PCodeBrowserOpenOmnibox")
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var tab: PCodeBrowserTab
+    @State private var editing = false
+    @State private var monitor: Any?
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .overlay(alignment: .top) {
+                if editing {
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        PCodeBrowserAddressField(
+                            tab: tab, workspace: workspace,
+                            askAgent: { tab, prompt in workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) },
+                            onFocusChange: { if !$0 { editing = false } },
+                            commandLEnabled: { [weak workspace] in workspace?.browserAddressShortcutEnabled == true },
+                            focusOnAppear: true)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: 600)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .shadow(color: .black.opacity(0.22), radius: 14, y: 4)
+                    .padding(24)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: Self.open)) { note in
+                if note.object as AnyObject? === workspace { editing = true }
+            }
+            .onAppear {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                    let handled = MainActor.assumeIsolated {
+                        guard !editing, PCodeBrowserAddressField.Coordinator.isCommandL(event),
+                              let window = workspace.window, event.windowNumber == window.windowNumber,
+                              window.attachedSheet == nil, workspace.browserAddressShortcutEnabled else { return false }
+                        editing = true
+                        return true
+                    }
+                    return handled ? nil : event
+                }
+            }
+            .onDisappear {
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                monitor = nil
+                editing = false
+            }
+    }
+}
+
 /// Compact clickable globe icon shown on a session sidebar row when the session's browser
 /// is active, driving, waiting for human input, or enabled for agent control.
 struct PCodeSidebarBrowserIndicator: View {
@@ -117,6 +230,7 @@ private struct PCodeSidebarBrowserIndicatorButton: View {
 /// The full workspace and pop-out share the same tab selection and navigation.
 struct PCodeGlobalBrowserView: View {
     static let inlineSidebarWidth: CGFloat = 224
+    @State private var paneWidth: CGFloat = 0
 
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
@@ -136,13 +250,14 @@ struct PCodeGlobalBrowserView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if sidebar.autoHide && !sidebar.revealed {
+            if (!sidebar.visible || workspace.spaceLayout.visible.contains(.sessions))
+                && (!workspace.spaceLayout.isSplit || paneWidth > 700) {
                 PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: Self.inlineSidebarWidth)
                 Divider()
             }
             // Unsplit, the toolbar lives in the window's title bar (`PCodeBrowserTitleBarChrome`);
             // these controls serve the split header.
-            PCodeGlobalBrowserContent(workspace: workspace, store: store, toolbarInTitleBar: true) {
+            PCodeGlobalBrowserContent(workspace: workspace, store: store, toolbarInTitleBar: !workspace.spaceLayout.isSplit) {
                 HStack(spacing: 4) {
                     Button {
                         workspace.popOutGlobalBrowser()
@@ -169,6 +284,14 @@ struct PCodeGlobalBrowserView: View {
                     .buttonStyle(.plain)
                     .help("Close Browser (Esc)")
                     .accessibilityLabel("Close Browser")
+                }
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+        .overlay {
+            PCodeObserved(store.settings) { settings in
+                if workspace.usesBrowserSidebarAddress(settings, sidebarVisible: sidebar.visible) {
+                    BrowserOmnibox(workspace: workspace, tab: store.activeTab)
                 }
             }
         }

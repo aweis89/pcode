@@ -80,6 +80,18 @@ struct PCodeBrowserSettingsPane: View {
                 }
             }
 
+            Section("Appearance") {
+                Picker(selection: Binding(get: { store.settings.addressPlacement }, set: { store.setAddressPlacement($0) })) {
+                    Text("Sidebar").tag(PCodeBrowserAddressPlacement.sidebar)
+                    Text("Integrated Toolbar").tag(PCodeBrowserAddressPlacement.toolbar)
+                } label: {
+                    PCodeSettingLabel(
+                        "Address bar",
+                        detail: "Click the site or press ⌘L to edit the full address. Split views and hidden sidebars use the toolbar.")
+                }
+                .pickerStyle(.menu)
+            }
+
             Section("Links") {
                 Picker(selection: Binding(get: { store.openLinksIn }, set: { store.setOpenLinksIn($0) })) {
                     ForEach(PCodeBrowserLinkTarget.allCases) { Text($0.label).tag($0) }

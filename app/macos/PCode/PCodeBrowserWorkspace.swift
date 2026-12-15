@@ -190,7 +190,7 @@ extension PCodeWorkspace {
         let spaceID = browserRegistry.activeSpaceID
         for entry in browserRegistry.entries where wanted.contains(entry.id) { entry.store.closeTab(entry.id) }
         browserRegistry.refresh()
-        let browserVisible = isGlobalBrowserFullWidth || isGlobalBrowserPoppedOut
+        let browserVisible = spaceLayout.visible.contains(.browser) || isGlobalBrowserPoppedOut
         if closedInGlobal && shown === globalBrowserStore {
             let active = globalBrowserStore.activeTab
             let activeEntry = browserRegistry.entries.first { $0.id == active.id }
@@ -333,7 +333,7 @@ extension PCodeWorkspace {
         guard paneID == nil || target != nil else { return }
         let destination = target?.browserStore ?? globalBrowserStore
         guard destination !== entry.store else { return }
-        let full = isGlobalBrowserFullWidth || (isGlobalBrowserPoppedOut && displayedBrowserStore === entry.store)
+        let full = spaceLayout.visible.contains(.browser) || (isGlobalBrowserPoppedOut && displayedBrowserStore === entry.store)
         guard entry.store.transferTab(id, to: destination, clearPauseState: true) != nil else {
             NSSound.beep()
             return

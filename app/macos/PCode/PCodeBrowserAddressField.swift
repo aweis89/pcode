@@ -192,6 +192,7 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
     /// When set, ⌘L in the field's window focuses the field whenever this returns true. A
     /// local monitor, so it runs before menu and SwiftUI shortcuts that also use ⌘L.
     var commandLEnabled: (() -> Bool)? = nil
+    var focusOnAppear = false
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -214,6 +215,14 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         context.coordinator.commandLEnabled = commandLEnabled
         context.coordinator.workspace = workspace
         context.coordinator.attach(field, tab: tab)
+        if focusOnAppear {
+            field.font = .systemFont(ofSize: 15)
+            DispatchQueue.main.async { [weak field] in
+                guard let field, let window = field.window else { return }
+                window.makeFirstResponder(field)
+                field.currentEditor()?.selectAll(nil)
+            }
+        }
         return field
     }
 
