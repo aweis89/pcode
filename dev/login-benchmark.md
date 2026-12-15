@@ -1,0 +1,74 @@
+# Login target benchmark
+
+Compare `findLoginFields()` changes on a fixed corpus. Run from the checkout to test,
+on a Mac set up for `make app-test`. The only fixture download is the pinned GitHub
+archive; reuse it for offline runs. The runner verifies its SHA-256, reads members
+without extracting them, and cleans up the temporary inputs and results.
+
+```sh
+(
+  set -eu
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  rev=323ae2a1668c6bb74f1a23b9bf9f4893adc94e1b
+  curl -fsSL "https://codeload.github.com/duckduckgo/duckduckgo-autofill/tar.gz/$rev" -o "$tmp/forms.tar.gz"
+  uv run python scripts/login_benchmark.py "$tmp/forms.tar.gz"
+)
+```
+
+The script invokes `make app-test ONLY=PCodeLoginBenchmark`. Check the aggregate
+scores after the build and verify one passed test (457 fixtures) with
+`xcrun xcresulttool get test-results summary --path <path printed by xcodebuild>`.
+This measures changes, not a pass threshold. A missing or skipped test won't write
+scores and the runner will fail.
+
+[DuckDuckGo Autofill](https://github.com/duckduckgo/duckduckgo-autofill/tree/323ae2a1668c6bb74f1a23b9bf9f4893adc94e1b/test-forms)
+has a root `LICENSE.md` (Apache 2.0). The forms include copied website fragments;
+don't assume the repository license grants rights to redistribute those. Don't
+check in the archive or generated inputs. No upstream code runs.
+
+## Method
+
+- Use every immediate `test-forms` filename ending `_login.html`, `_signup.html`
+  or `_checkout.html`, not the upstream test index or its expected failures.
+- Rebuild markup from a short allowlist of form structure, input attributes and
+  `data-manual-scoring`. No values, event handlers, URLs for loading resources,
+  scripts, text nodes or CSS. Pass markup as data to a nonpersistent blank
+  WKWebView with page scripts disabled, navigation denied and a deny-all CSP.
+  Replace the body per fixture; call the production bridge's classifier in an
+  isolated world and compare its DOM element indices. Never fill or submit.
+- Score once per login fixture per role with a corresponding annotated input.
+  Accept `username` or `emailAddress` for username, `password` or `password.current`
+  for password. Split ` OR ` alternatives. Any matching input counts; both hits
+  need not belong to the same subform. `missed` means no pick, `wrong` a different
+  input. Count picks without gold separately. Multiple-password counts include
+  all password inputs, not only visible candidates.
+- For signup and checkout, count any login pick as a potential false positive and
+  break down the selected annotations (`-` means unlabeled). This is a risk proxy:
+  a fragment may also contain a real login. One checkout has no retained labels.
+  These are not actual fills or leaks. Static structure can expose normally hidden
+  controls and omit dynamic ones. No site behavior, frame routing, OTP or credential
+  retrieval is tested. The results are not population estimates.
+
+## Baseline
+
+`cf0f70d3` classifier, macOS 27.2.1, Xcode 27.3. Of 282 login fixtures:
+
+| Role | Correct / annotated | No pick | Wrong input | Pick without gold |
+| --- | ---: | ---: | ---: | ---: |
+| Username | 237/280 (84.6%) | 38 | 5 | 0 |
+| Password | 237/266 (89.1%) | 29 | 0 | 2 |
+
+Both matched on 224/264 (84.8%) with both labels. Of the misses, 23/38 username
+and 21/29 password misses had multiple password inputs. Investigate form-scoped
+selection rather than relaxing the global password-confirmation guard outright.
+
+| Context | Any target | Username | Password | Both |
+| --- | ---: | ---: | ---: | ---: |
+| Signup | 56/150 (37.3%) | 56 | 45 | 45 |
+| Checkout | 15/25 (60%) | 14 | 3 | 2 |
+
+Two checkout password picks were labeled `cardSecurityCode`. Prioritize excluding
+card fields even when masked. Six signup password picks were `password.new`;
+13 checkout username picks were `emailAddress`. Test stronger registration cues
+and require login evidence before treating a contact email as username-first.
