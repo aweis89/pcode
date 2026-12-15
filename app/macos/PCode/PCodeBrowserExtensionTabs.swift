@@ -217,9 +217,7 @@ extension PCodeBrowserExtensionHost {
 
 @available(macOS 15.4, *)
 extension PCodeBrowserExtensionHost {
-    /// Pcode doesn't bridge extensions to desktop apps. Answering like Chrome does when the
-    /// host isn't installed lets an extension fall back to signing in on its own, where an
-    /// unanswered call would leave it reporting native messaging as unsupported.
+    /// No one-shot messaging. The opted-in Bitwarden trial uses a dedicated port.
     func webExtensionController(
         _ controller: WKWebExtensionController, sendMessage message: Any,
         toApplicationWithIdentifier applicationIdentifier: String?, for context: WKWebExtensionContext
@@ -231,7 +229,9 @@ extension PCodeBrowserExtensionHost {
         _ controller: WKWebExtensionController, connectUsing port: WKWebExtension.MessagePort,
         for context: WKWebExtensionContext
     ) async throws {
-        throw PCodeBrowserExtensions.error(PCodeBrowserExtensions.nativeHostMissing)
+        guard isActive, controller.delegate === self, context.webExtensionController === controller,
+              let desktopLink else { throw PCodeBrowserExtensions.error(PCodeBrowserExtensions.nativeHostMissing) }
+        try await desktopLink.connect(port, from: context)
     }
 }
 

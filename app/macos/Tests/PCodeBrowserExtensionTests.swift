@@ -695,6 +695,79 @@ struct PCodeBrowserExtensionTests {
         #expect(trial.host.decisions.records.isEmpty)
     }
 
+    @Test func desktopRegistrationIsScopedToTheActualAddOnAndBundledProxy() throws {
+        typealias Desktop = PCodeBitwardenDesktop
+        func allows(_ name: String, _ executable: String, _ addon: String) throws -> Bool {
+            let manifest: [String: Any] = ["name": name, "type": "stdio", "path": executable, "allowed_extensions": [addon]]
+            return Desktop.authorizesAddon(try JSONSerialization.data(withJSONObject: manifest))
+        }
+        #expect(try allows(Desktop.name, Desktop.executable.path, Desktop.addonID))
+        #expect(try !allows("unrelated", Desktop.executable.path, Desktop.addonID))
+        #expect(try !allows(Desktop.name, "/tmp/other", Desktop.addonID))
+        #expect(try !allows(Desktop.name, Desktop.executable.path, "untrusted"))
+    }
+
+    @Test func desktopFramesHandleFragmentationAndRejectOtherCommands() throws {
+        typealias Desktop = PCodeBitwardenDesktop
+        var reader = Desktop.Reader()
+        let message: [String: Any] = ["type": "bitwarden-ipc-message", "message": ["destination": "DesktopRenderer", "payload": [1, 2] as [UInt8]] as [String: Any]]
+        let frame = try #require(Desktop.frame(message))
+        #expect(try reader.receive(frame.prefix(2)).isEmpty)
+        let frames = try reader.receive(frame.dropFirst(2) + frame)
+        #expect(frames.count == 2)
+        #expect(Desktop.frame(["command": "unrelated"]) == nil)
+        #expect(throws: CocoaError.self) { try reader.receive(Data([255, 255, 255, 255])) }
+    }
+
+    /// Only the publisher build runs here. The other end is an in-memory stand-in:
+    /// this test never launches Desktop, sends an unlock request or opens a vault.
+    @Test func bitwardenTrialDesktopTransportOnVirtualDisplay() async throws {
+        guard #available(macOS 15.4, *), let path = ProcessInfo.processInfo.environment["PCODE_BITWARDEN_TRIAL_ZIP"] else { return }
+        let screen = try #require(PCodeTestDisplay.screen)
+        let prompts = PromptCounter(answer: true)
+        let trial = try PCodeBitwardenSession(prompter: prompts.prompter)
+        defer { trial.close() }
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        let tab = trial.store.activeTab
+        panel.contentView = tab.webView
+        PCodeTestDisplay.show(panel)
+        defer { panel.orderOut(nil) }
+        try #require(panel.screen == screen)
+        let toExtension = Pipe(), fromExtension = Pipe()
+        let response = Data(#"{"command":"connected"}"#.utf8)
+        var length = UInt32(response.count)
+        let hello = withUnsafeBytes(of: &length) { Data($0) } + response
+        var launched = false, stopped = false
+        let link = PCodeBitwardenDesktopLink(verify: { true }) {
+            launched = true
+            try toExtension.fileHandleForWriting.write(contentsOf: hello)
+            return .init(input: fromExtension.fileHandleForWriting, output: toExtension.fileHandleForReading, stop: { stopped = true })
+        }
+        try await trial.load(Data(contentsOf: URL(fileURLWithPath: path)), desktop: link)
+        let controller = try #require(tab.webView.configuration.webExtensionController)
+        let context = try #require(controller.extensionContexts.first)
+        #expect(prompts.requests.first?.items.contains { $0.contains("Bitwarden Desktop") } == true)
+        #expect(context.hasPermission(.nativeMessaging))
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<input type=password>", base: "https://example.test/login")
+        for _ in 0..<150 where link.state != .connected { try await Task.sleep(for: .milliseconds(100)) }
+        try #require(launched)
+        try #require(link.state == .connected)
+        // The SDK answers the connector's hello with its discovery frame. Only
+        // check framing, never print or decode its private payload.
+        var fd = pollfd(fd: fromExtension.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        for _ in 0..<50 {
+            if Darwin.poll(&fd, 1, 0) > 0 { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try #require(fd.revents & Int16(POLLIN) != 0)
+        let header = try #require(try fromExtension.fileHandleForReading.read(upToCount: 4))
+        try #require(header.count == 4)
+        let size = header.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+        #expect(size > 0 && size <= PCodeBitwardenDesktop.limit)
+        trial.close()
+        #expect(stopped && trial.host.desktopLink == nil)
+    }
+
     /// Opt-in test with the SHA-256 pinned publisher ZIP. No account or user profile.
     @Test func bitwardenTrialReachesSignInOnVirtualDisplay() async throws {
         guard #available(macOS 15.4, *), let path = ProcessInfo.processInfo.environment["PCODE_BITWARDEN_TRIAL_ZIP"] else { return }

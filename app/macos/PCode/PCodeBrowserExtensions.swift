@@ -106,6 +106,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     let directory: URL?
     private let persistent: Bool
     private let trialStore: WKWebsiteDataStore?
+    private(set) var desktopLink: PCodeBitwardenDesktopLink?
     let decisions: PCodeBrowserExtensionDecisions
     /// Asks the user about permissions. Tests answer without UI.
     var prompter: PCodeBrowserExtensionPrompter
@@ -165,6 +166,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     /// profile's data store (WebKit can't remove a store that is still in use). WebKit has no
     /// API to wipe a persistent controller's extension storage, so that is left on disk.
     func removeController(for profileID: UUID) {
+        if controllers[profileID] != nil { stopDesktopLink() }
         epochs[profileID, default: 0] += 1
         decisions.forgetProfile(profileID)
         loading[profileID] = nil
@@ -211,8 +213,14 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     /// extension isn't allowed or is turned off.
     @discardableResult
     func load(
-        _ url: URL, into controller: WKWebExtensionController, identifier: String? = nil
+        _ url: URL, into controller: WKWebExtensionController, identifier: String? = nil,
+        pairing: PCodeBitwardenSession.Pairing? = nil
     ) async throws -> WKWebExtensionContext {
+        if let pairing {
+            guard trialStore != nil, pairing.root == url, identifier == "bitwarden-trial", desktopLink == nil else {
+                throw PCodeBitwardenSession.Failure.unavailable
+            }
+        }
         if trialStore != nil {
             try PCodeBrowserExtensionCompat.patch(url, bitwardenTrial: true)
         } else {
@@ -223,7 +231,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         guard isActive, controller.delegate === self, let profileID = profileID(for: controller) else { throw CancellationError() }
         // A stable identifier keeps the extension's storage (and the user's answers) across launches.
         let id = identifier ?? url.lastPathComponent
-        let record = await consent(to: extensionValue, id: id, profileID: profileID, window: nil)
+        let record = await consent(to: extensionValue, id: id, profileID: profileID, window: nil, pairDesktop: pairing != nil)
         if trialStore != nil { try Task.checkCancellation() }
         guard let record, record.allowed, record.enabled else { throw CocoaError(.userCancelled) }
         // Removed, turned off or its profile deleted while the prompt was up.
@@ -237,11 +245,17 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         context.isInspectable = trialStore == nil
         if trialStore != nil { context.hasAccessToPrivateData = true }
         Self.apply(record, to: context)
+        if let pairing {
+            guard context.hasPermission(.nativeMessaging) else { throw PCodeBitwardenSession.Failure.unavailable }
+            desktopLink = pairing.link
+            pairing.link.bind(context)
+        }
         // Subscribe first: manifest and background-load errors are posted during load.
         if persistent { logErrors(of: context) }
         do {
             try controller.load(context)
         } catch {
+            if pairing != nil { stopDesktopLink() }
             errorObservers[ObjectIdentifier(context)] = nil
             throw error
         }
@@ -306,9 +320,9 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     /// changed since). Nil if nothing was decided: extensions were turned off, or the extension
     /// or its profile was removed while the prompt was up.
     private func consent(
-        to extensionValue: WKWebExtension, id: String, profileID: UUID, window: NSWindow?
+        to extensionValue: WKWebExtension, id: String, profileID: UUID, window: NSWindow?, pairDesktop: Bool = false
     ) async -> PCodeBrowserExtensionDecisions.Record? {
-        let fingerprint = Self.fingerprint(extensionValue)
+        let fingerprint = Self.fingerprint(extensionValue) + (pairDesktop ? "|bitwarden-desktop" : "")
         if let record = decisions.record(id, profileID: profileID), record.consented,
            record.fingerprint == fingerprint {
             return record
@@ -318,9 +332,14 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         if let pending = consents[key] { return await pending.value }
         guard isActive else { return nil }
         let epoch = epochs[profileID, default: 0]
-        let permissions = extensionValue.requestedPermissions
+        var permissions = extensionValue.requestedPermissions
         let patterns = extensionValue.allRequestedMatchPatterns
         var items = PCodeBrowserExtensionPermissionText.describe(permissions: permissions, patterns: patterns)
+        if pairDesktop {
+            guard extensionValue.optionalPermissions.contains(.nativeMessaging) else { return nil }
+            permissions.insert(.nativeMessaging)
+            items.insert("Exchange unlock data with the signed Bitwarden Desktop connector for this trial", at: 0)
+        }
         if trialStore != nil {
             items.insert("Access the private tabs, cookies and site data in this temporary trial window only", at: 0)
         }
@@ -437,8 +456,7 @@ extension PCodeBrowserExtensionHost {
         _ controller: WKWebExtensionController, promptForPermissions permissions: Set<WKWebExtension.Permission>,
         in tab: (any WKWebExtensionTab)?, for extensionContext: WKWebExtensionContext
     ) async -> (Set<WKWebExtension.Permission>, Date?) {
-        // No desktop messaging host is connected to the trial. Do not offer a
-        // permission that suggests approving it would enable desktop unlock.
+        // No runtime escalation: pairing must be explicitly approved at trial startup.
         if trialStore != nil, permissions.contains(.nativeMessaging) { return ([], nil) }
         let allowed = await askRuntime(
             extensionContext, controller, tab,
@@ -643,9 +661,15 @@ extension PCodeBrowserExtensionHost {
         }
     }
 
+    private func stopDesktopLink() {
+        desktopLink?.stop()
+        desktopLink = nil
+    }
+
     /// Settings turned extensions off: unload everything, and give new tabs no controller.
     func deactivate() {
         isActive = false
+        stopDesktopLink()
         loading.removeAll()
         for controller in controllers.values {
             dismissPopups(for: controller)
