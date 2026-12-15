@@ -648,6 +648,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     private var dataStores: [UUID: WKWebsiteDataStore] = [:]
     /// Owned by a separate settings instance, never the global profile registry.
     let bitwardenTrialStore: WKWebsiteDataStore?
+    lazy var downloadList: PCodeBrowserDownloadList = isBitwardenTrial ? PCodeBrowserDownloadList(file: nil) : .shared
     var isBitwardenTrial: Bool { bitwardenTrialStore != nil }
     /// `PCodeBrowserExtensionHost` (macOS 15.4+) when extensions are opted in, else nil.
     /// Type-erased because a stored property can't carry newer availability.

@@ -625,6 +625,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         self.settings = settings ?? .shared
         self.contentBlocker = contentBlocker ?? .shared
         super.init()
+        self.downloads.list = self.settings.downloadList
         self.downloads.autoSaveEnabled = { [weak self] in
             self?.settings.autoSaveDownloads ?? true
         }

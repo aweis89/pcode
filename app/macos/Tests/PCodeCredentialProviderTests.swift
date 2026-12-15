@@ -401,11 +401,16 @@ struct PCodeCredentialProviderTests {
     @MainActor static func loadLoginPage(
         _ store: PCodeInspectorBrowserStore, _ html: String, base: String = "https://example.com/login"
     ) async throws {
+        // didCommit sets the URL before its main-actor callback invalidates the
+        // previous document's fill. Starting a lookup in that gap cancels it.
+        let previous = store.currentFillGeneration
         try await PCodeBrowserProfileTrustTests.loadAsUser(store.activeTab, html, base: base)
         for _ in 0..<100 {
-            if store.activeTab.committedURL?.absoluteString == base, store.canFill, !store.webView.isLoading { return }
+            if store.currentFillGeneration != previous, store.activeTab.committedURL?.absoluteString == base,
+               store.canFill, !store.webView.isLoading { return }
             try await Task.sleep(for: .milliseconds(50))
         }
+        try #require(store.currentFillGeneration != previous)
         try #require(store.activeTab.committedURL?.absoluteString == base && store.canFill && !store.webView.isLoading)
     }
 

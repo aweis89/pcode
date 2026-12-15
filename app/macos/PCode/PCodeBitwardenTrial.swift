@@ -18,8 +18,9 @@ final class PCodeBitwardenSession {
     private let directory: URL
     private let suite: String
     private var closed = false
+    private weak var permissionSheet: NSWindow?
 
-    init(prompter: @escaping PCodeBrowserExtensionPrompter = PCodeBrowserExtensionPrompt.ask) throws {
+    init(prompter: PCodeBrowserExtensionPrompter? = nil) throws {
         let name = "bitwarden-trial-\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: name) else { throw CocoaError(.fileWriteUnknown) }
         suite = name
@@ -30,11 +31,25 @@ final class PCodeBitwardenSession {
         let settings = PCodeBrowserSettingsStore(defaults: defaults, bitwardenTrial: true)
         host = PCodeBrowserExtensionHost(directory: nil, persistent: false,
                                          decisions: PCodeBrowserExtensionDecisions(defaults: defaults),
-                                         trialStore: settings.bitwardenTrialStore, prompter: prompter)
+                                         trialStore: settings.bitwardenTrialStore, prompter: { _ in false })
         settings.extensionHost = host
         store = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings,
                                            history: PCodeBrowserHistory(directory: directory.appendingPathComponent("history")))
         store.installedCredentialProviders = []
+        if let prompter {
+            host.prompter = prompter
+        } else {
+            host.prompter = { [weak self] request in
+                guard let self, self.host.isActive, let window = request.window ?? NSApp.keyWindow,
+                      window.isVisible, window.attachedSheet == nil else { return false }
+                let alert = PCodeBrowserExtensionPrompt.alert(for: request)
+                self.permissionSheet = alert.window
+                defer { self.permissionSheet = nil }
+                return await withCheckedContinuation { done in
+                    alert.beginSheetModal(for: window) { done.resume(returning: $0 == .alertSecondButtonReturn) }
+                }
+            }
+        }
     }
 
     enum Failure: LocalizedError {
@@ -63,10 +78,15 @@ final class PCodeBitwardenSession {
         _ = try await host.load(root, into: controller, identifier: "bitwarden-trial")
     }
 
+    func cancel() {
+        host.deactivate()
+        if let sheet = permissionSheet { sheet.sheetParent?.endSheet(sheet, returnCode: .cancel) }
+    }
+
     func close() {
         guard !closed else { return }
         closed = true
-        host.deactivate()
+        cancel()
         store.teardown()
         host.removeController(for: PCodeBrowserProfile.defaultID)
         UserDefaults.standard.removePersistentDomain(forName: suite)
@@ -82,6 +102,7 @@ final class PCodeBitwardenTrial: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var controller: PCodeBrowserWindowController?
     private var session: PCodeBitwardenSession?
+    private var preparing: PCodeBitwardenSession?
     private var startTask: Task<Void, Never>?
     private var termination: NSObjectProtocol?
 
@@ -111,7 +132,11 @@ final class PCodeBitwardenTrial: ObservableObject {
                 try Task.checkCancellation()
                 guard allowed else { return }
                 let trial = try PCodeBitwardenSession()
-                defer { if session !== trial { trial.close() } }
+                preparing = trial
+                defer {
+                    preparing = nil
+                    if session !== trial { trial.close() }
+                }
                 try await trial.load(data)
                 try Task.checkCancellation()
                 guard allowed, let workspace = PCodeWorkspaceController.existing?.workspace else { throw PCodeBitwardenSession.Failure.unavailable }
@@ -131,9 +156,10 @@ final class PCodeBitwardenTrial: ObservableObject {
 
     func end() {
         startTask?.cancel()
+        preparing?.cancel()
+        session?.close()
         controller?.closeProgrammatically()
         controller = nil
-        session?.close()
         session = nil
     }
 }

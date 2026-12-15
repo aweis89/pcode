@@ -650,6 +650,13 @@ struct PCodeBrowserExtensionTests {
         #expect(store.transferTab(tab.id, to: regular) == nil)
         #expect(regular.transferAllTabs(to: store).isEmpty)
         let second = store.newTab()
+        #expect(tab.downloads.list !== regular.activeTab.downloads.list)
+        #expect(tab.downloads.list === second.downloads.list)
+        let download = UUID().uuidString
+        tab.downloads.list.started(id: download, progress: Progress(totalUnitCount: 1), cancel: {})
+        tab.downloads.list.finished(id: download, state: .completed, destination: URL(fileURLWithPath: "/tmp/trial-example"))
+        #expect(second.downloads.list.items.contains { $0.id == download })
+        #expect(!regular.activeTab.downloads.list.items.contains { $0.id == download })
         #expect(second.dataStore === tab.dataStore)
         #expect(second.webView.configuration.webExtensionController === tab.webView.configuration.webExtensionController)
         try await PCodeBrowserProfileTrustTests.loadAsUser(second, "<input type=password>", base: "https://example.test/login")
@@ -661,6 +668,31 @@ struct PCodeBrowserExtensionTests {
         #expect(store.history.entries(profileID: second.historyProfileID).isEmpty)
         await #expect(throws: PCodeBitwardenSession.Failure.self) { try await trial.load(Data("not the verified archive".utf8)) }
         #expect(prompts.requests.isEmpty)
+    }
+
+    @Test func endingTrialDuringConsentRejectsALateAllow() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        var answer: CheckedContinuation<Bool, Never>?
+        let trial = try PCodeBitwardenSession { _ in
+            await withCheckedContinuation { answer = $0 }
+        }
+        defer { trial.close() }
+        let controller = try #require(trial.store.webView.configuration.webExtensionController)
+        let folder = try Self.makeFakeVault()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let loading = Task { try await trial.host.load(folder, into: controller) }
+        try await waitUntil { answer != nil }
+        let suspended = try #require(answer)
+        loading.cancel()
+        trial.cancel()
+        suspended.resume(returning: true)
+        do {
+            _ = try await loading.value
+            Issue.record("Trial loaded after cancellation")
+        } catch is CancellationError {}
+        #expect(controller.extensionContexts.isEmpty)
+        #expect(!trial.host.isActive)
+        #expect(trial.host.decisions.records.isEmpty)
     }
 
     /// Opt-in test with the SHA-256 pinned publisher ZIP. No account or user profile.

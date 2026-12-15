@@ -219,10 +219,12 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
             PCodeBrowserExtensionCompat.prepare(url)
         }
         let extensionValue = try await WKWebExtension(resourceBaseURL: url)
-        guard controller.delegate === self, let profileID = profileID(for: controller) else { throw CancellationError() }
+        if trialStore != nil { try Task.checkCancellation() }
+        guard isActive, controller.delegate === self, let profileID = profileID(for: controller) else { throw CancellationError() }
         // A stable identifier keeps the extension's storage (and the user's answers) across launches.
         let id = identifier ?? url.lastPathComponent
         let record = await consent(to: extensionValue, id: id, profileID: profileID, window: nil)
+        if trialStore != nil { try Task.checkCancellation() }
         guard let record, record.allowed, record.enabled else { throw CocoaError(.userCancelled) }
         // Removed, turned off or its profile deleted while the prompt was up.
         guard controller.delegate === self, isActive, controllers[profileID] === controller,

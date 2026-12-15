@@ -125,10 +125,9 @@ enum PCodeBrowserExtensionPermissionText {
 }
 
 enum PCodeBrowserExtensionPrompt {
-    /// The default prompter: a sheet on the requesting window (or the key window). The
-    /// default button refuses, so a stray Return never grants anything.
+    /// The default button refuses, so a stray Return never grants anything.
     @MainActor
-    static func ask(_ request: PCodeBrowserExtensionPermissionRequest) async -> Bool {
+    static func alert(for request: PCodeBrowserExtensionPermissionRequest) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .warning
         switch request.kind {
@@ -145,6 +144,12 @@ enum PCodeBrowserExtensionPrompt {
             alert.addButton(withTitle: "Don't Allow")
             alert.addButton(withTitle: "Allow")
         }
+        return alert
+    }
+
+    @MainActor
+    static func ask(_ request: PCodeBrowserExtensionPermissionRequest) async -> Bool {
+        let alert = alert(for: request)
         let window = request.window ?? NSApp.keyWindow ?? NSApp.mainWindow
         guard let window, window.isVisible, window.attachedSheet == nil else {
             return alert.runModal() == .alertSecondButtonReturn
