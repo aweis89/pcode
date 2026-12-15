@@ -242,6 +242,24 @@ struct PCodeCredentialProviderTests {
     }
 
     @Test
+    func desktopUnlockCapturesRawOutputWithoutQuietOrNoninteraction() async throws {
+        let fake = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: fake) }
+        let script = """
+        #!/bin/sh
+        [ "$*" = 'unlock --raw' ] || exit 1
+        [ -z "$BW_QUIET$BW_RESPONSE$BW_NOINTERACTION$BW_SESSION" ] || exit 1
+        printf '%s' 'Unlocking with biometrics...' >&2
+        printf '%s' 'synthetic-session'
+        """
+        try script.write(to: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fake.path)
+        let result = await PCodeCredentialService().unlockWithDesktop(using: fake)
+        #expect(result == .unlocked)
+        #expect(PCodeCredentialParser.bitwardenBiometricFallbackReason(stderr: "Unlocking with biometrics...\n? Master password:") == nil)
+    }
+
+    @Test
     func biometricFailureOffersManualSignInInsteadOfRequestingVaultPassword() throws {
         #expect(PCodeBitwardenBiometricResult.unlocked.failureMessage == nil)
         let upgrade = try #require(PCodeBitwardenBiometricResult.unsupportedVersion("2026.8.0").failureMessage)
@@ -258,6 +276,7 @@ struct PCodeCredentialProviderTests {
     func credentialCommandsStripNodeOverridesAndAmbientVaultSession() {
         let environment = PCodeCredentialService.cliEnvironment([
             "NODE_TLS_REJECT_UNAUTHORIZED": "0", "NODE_OPTIONS": "--inspect", "NODE_PATH": "/tmp/modules",
+            "BW_QUIET": "true", "BW_RESPONSE": "true", "BW_CLEANEXIT": "true", "BW_RAW": "true",
             "BW_SESSION": "dummy", "HOME": "/example", "NODE_EXTRA_CA_CERTS": "/example/ca.pem",
         ])
         #expect(environment == ["HOME": "/example", "NODE_EXTRA_CA_CERTS": "/example/ca.pem"])

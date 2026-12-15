@@ -281,7 +281,7 @@ enum PCodeCredentialParser {
         return object?["status"] as? String
     }
 
-    /// Extracts a user-facing reason from `bw unlock --raw --quiet` stderr when native desktop
+    /// Extracts a user-facing reason from `bw unlock --raw` stderr when native desktop
     /// biometric unlock fails. Returns `nil` when stderr only contains Node runtime warnings or
     /// the `inquirer` / readline crash from falling through to the password prompt with `/dev/null`.
     static func bitwardenBiometricFallbackReason(stderr: String) -> String? {
@@ -297,6 +297,7 @@ enum PCodeCredentialParser {
         for line in lines {
             // Once `bw` falls through to the interactive prompt on `/dev/null`, everything from
             // that line onward is inquirer/Node readline crash noise.
+            if line == "Unlocking with biometrics..." { continue }
             if line.contains("? Master password:")
                 || line.contains("node:internal/readline")
                 || line.contains("ERR_USE_AFTER_CLOSE")
@@ -407,7 +408,7 @@ struct PCodeBitwardenVersion: Comparable, Equatable, Sendable {
     }
 }
 
-/// Outcome of attempting native Bitwarden Desktop biometric unlock via `bw unlock --raw --quiet`.
+/// Outcome of attempting native Bitwarden Desktop biometric unlock via `bw unlock --raw`.
 enum PCodeBitwardenBiometricResult: Equatable, Sendable {
     case unlocked
     case unsupportedVersion(String)
@@ -419,7 +420,7 @@ enum PCodeBitwardenBiometricResult: Equatable, Sendable {
         case .unsupportedVersion(let version):
             return "Update Bitwarden CLI from \(version) to \(PCodeBitwardenVersion.minimumBiometric.raw)+ for Touch ID, or sign in manually."
         case .unavailable(let detail):
-            let reason = detail ?? "Open Bitwarden Desktop 2026.9.0+ and enable Touch ID."
+            let reason = detail ?? "Touch ID didn’t unlock the vault. Check the account and Touch ID settings in Bitwarden Desktop."
             return "\(reason) Retry Fill or sign in manually."
         }
     }
@@ -498,7 +499,7 @@ actor PCodeCredentialService {
         }
     }
 
-    /// Attempts native biometric unlock via Bitwarden Desktop (`bw unlock --raw --quiet`,
+    /// Attempts native biometric unlock via Bitwarden Desktop (`bw unlock --raw`,
     /// available in Bitwarden CLI 2026.10.0+ with Bitwarden Desktop 2026.9.0+).
     /// Don't share a biometric result between panes or leave simultaneous prompts ambiguous.
     @MainActor private static var prompting = false
@@ -525,9 +526,15 @@ actor PCodeCredentialService {
         guard let executable = Self.executableURL(for: .bitwarden) else {
             return .unavailable(nil)
         }
+        return await unlockWithDesktop(using: executable)
+    }
+
+    func unlockWithDesktop(using executable: URL) async -> PCodeBitwardenBiometricResult {
+        // `--quiet` suppresses even a successful --raw session on stdout. The
+        // biometric progress line goes to stderr, which is captured separately.
         let prepared = prepareCommand(
             .bitwarden,
-            ["unlock", "--raw", "--quiet"],
+            ["unlock", "--raw"],
             includeSession: false,
             noInteraction: false
         )
@@ -546,6 +553,9 @@ actor PCodeCredentialService {
             if result.status == 0, !session.isEmpty, !session.contains(where: \.isWhitespace) {
                 bitwardenSession = session
                 return .unlocked
+            }
+            if result.status == 0 {
+                return .unavailable("Bitwarden CLI returned no usable unlock session.")
             }
             return .unavailable(PCodeCredentialParser.bitwardenBiometricFallbackReason(stderr: result.stderr))
         } catch {
@@ -583,7 +593,8 @@ actor PCodeCredentialService {
     nonisolated static func cliEnvironment(_ inherited: [String: String]) -> [String: String] {
         var environment = inherited
         for key in inherited.keys where key.hasPrefix("OP_SESSION_") || [
-            "BW_SESSION", "BW_PASSWORD", "BW_CLIENTSECRET", "OP_SESSION", "OP_SERVICE_ACCOUNT_TOKEN",
+            "BW_SESSION", "BW_PASSWORD", "BW_CLIENTSECRET", "BW_QUIET", "BW_RESPONSE", "BW_CLEANEXIT", "BW_RAW",
+            "OP_SESSION", "OP_SERVICE_ACCOUNT_TOKEN",
             "OP_CONNECT_TOKEN", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_OPTIONS", "NODE_PATH",
         ].contains(key) {
             environment.removeValue(forKey: key)
