@@ -94,6 +94,13 @@ these same inert fixtures before adopting its vault messaging or UI.
 
 ## Extension compatibility checks
 
+Try official builds in this order: Safari if it needs no Safari-only native host,
+Firefox, other cross-browser builds, then Chrome-specific builds. Prefer Firefox
+as a starting point because its MV3 [background scripts](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/background)
+run in event pages, which WebKit also supports, rather than Chrome’s service workers.
+[Mozilla still supports MV2 alongside MV3](https://blog.mozilla.org/en/firefox/firefox-manifest-v3-adblockers/),
+but choose by required APIs and test results, not manifest version alone.
+
 - Compare publisher builds before patching a bundle. On macOS 27.2.1, Bitwarden
   2026.11.1’s Chrome MV3 worker reached sign-in 0/3 times. Its Firefox MV2 build
   already supplied a background page, avoiding a fragile Webpack chunk rewrite.
