@@ -207,7 +207,7 @@ final class PCodeBrowserWebView: WKWebView, NSTextContent {
         super.willOpenMenu(menu, with: event)
         guard let tab = browserTab, !tab.isClosed else { return }
         let ids = menu.items.compactMap { $0.identifier?.rawValue }
-        var added: [NSMenuItem] = []
+        var added = loginMenuItems()
         if tab.canAskAgent, PCodeBrowserSelection.menuHasSelection(ids) {
             added.append(Self.item("Ask Agent About Selection", #selector(askAgentAboutSelection(_:)), self))
         }
@@ -219,6 +219,34 @@ final class PCodeBrowserWebView: WKWebView, NSTextContent {
         guard !added.isEmpty else { return }
         added.append(.separator())
         for (index, item) in added.enumerated() { menu.insertItem(item, at: index) }
+    }
+
+    // Native context menu only. The page gets no icon, account names, message handler
+    // or callable unlock action. Bind the click to the document the user saw.
+    private struct FillRequest {
+        let provider: PCodeCredentialProviderKind
+        let document: Int
+        let url: URL
+    }
+
+    func loginMenuItems() -> [NSMenuItem] {
+        guard let tab = browserTab, !tab.isClosed, tab.pageHasLoginForm, !isLoading,
+              tab.webView === self, let url, let store = tab.extensionPane,
+              store.activeTab === tab, store.canFill else { return [] }
+        return store.credentialProviders.map { provider in
+            let item = Self.item("Fill from \(provider.displayName)", #selector(fillLogin(_:)), self)
+            item.image = NSImage(systemSymbolName: "key.fill", accessibilityDescription: nil)
+            item.representedObject = FillRequest(provider: provider, document: tab.documentSerial, url: url)
+            return item
+        }
+    }
+
+    @objc private func fillLogin(_ sender: NSMenuItem) {
+        guard let request = sender.representedObject as? FillRequest,
+              let tab = browserTab, !tab.isClosed, tab.webView === self, !isLoading,
+              request.document == tab.documentSerial, request.url == url,
+              let store = tab.extensionPane, store.activeTab === tab else { return }
+        store.beginFill(from: request.provider)
     }
 
     // A sidebar tab dragged onto the page's left or right edge opens a split

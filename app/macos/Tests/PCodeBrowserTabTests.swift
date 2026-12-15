@@ -775,7 +775,7 @@ struct PCodeBrowserTabTests {
             fetches += 1
             return PCodeCredentialSecret(username: "octocat", password: "hunter2-cross", totp: "")
         }
-        store.credentialProviders = [.bitwarden, .onePassword]
+        store.installedCredentialProviders = [.bitwarden, .onePassword]
         store.listItems = { provider, _ in
             #expect(provider == .onePassword)
             return [exact]
@@ -825,7 +825,7 @@ struct PCodeBrowserTabTests {
             fetches += 1
             return PCodeCredentialSecret(username: "octocat", password: "hunter2-same", totp: "")
         }
-        store.credentialProviders = [.onePassword]
+        store.installedCredentialProviders = [.onePassword]
         store.listItems = { _, _ in [Self.item(["http://localhost:\(port)"])] }
 
         try await runFill(store)

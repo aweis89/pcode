@@ -26,10 +26,22 @@ struct PCodeBrowserSettingsPane: View {
 
     private var passwordsSection: some View {
         Section {
+            Picker("Fill logins with", selection: Binding(
+                get: { store.settings.loginChoice }, set: { store.setLoginChoice($0) }
+            )) {
+                ForEach(PCodeBrowserLoginChoice.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.menu)
+            if store.settings.loginChoice != .manual && store.settings.loginChoice.providers(available: installedProviders).isEmpty {
+                Label("No matching CLI found. Install a CLI and restart Pcode, or sign in manually.", systemImage: "info.circle")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ForEach(PCodeCredentialProviderKind.allCases, id: \.self) { provider in
                 LabeledContent {
                     VStack(alignment: .trailing, spacing: 3) {
-                        Text(installedProviders.contains(provider) ? "CLI detected" : "CLI not found")
+                        let installed = installedProviders.contains(provider)
+                        Label(installed ? "CLI detected" : "CLI not found", systemImage: installed ? "checkmark.circle" : "minus.circle")
                             .font(.caption).foregroundStyle(.secondary)
                         Link("Setup guide", destination: provider == .bitwarden
                             ? URL(string: "https://bitwarden.com/help/cli/")!
@@ -45,7 +57,7 @@ struct PCodeBrowserSettingsPane: View {
         } header: {
             Text("Passwords & Login")
         } footer: {
-            Text("Sign in manually or use the key on a login page. Fill pauses the agent on that tab and reads matching credentials through the selected CLI. Bitwarden’s session key stays in memory. Never enter your vault password in Pcode. Restart Pcode after installing a CLI.")
+            Text("Use the key or right-click on a sign-in page. Fill pauses the agent on that tab and asks only the selected CLI. Bitwarden unlock lasts for one Fill. Never enter your vault password in Pcode. This setting doesn’t control browser extensions.")
                 .settingsFooter()
         }
     }

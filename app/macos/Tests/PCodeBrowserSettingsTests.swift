@@ -316,6 +316,24 @@ struct PCodeBrowserSettingsTests {
         #expect(PCodeBrowserLinkTarget.isWebLink(try #require(URL(string: url))) == isWeb)
     }
 
+    @Test @MainActor func loginChoicePersistsAndNeverSubstitutesTheOtherVault() {
+        let (settings, defaults) = makeStore()
+        let browser = PCodeInspectorBrowserStore(settings: settings)
+        defer { browser.teardown() }
+        browser.installedCredentialProviders = [.onePassword, .bitwarden]
+        #expect(browser.credentialProviders == [.onePassword, .bitwarden])
+        settings.setLoginChoice(.bitwarden)
+        #expect(browser.credentialProviders == [.bitwarden])
+        let reloaded = PCodeBrowserSettingsStore(defaults: defaults, profileDeleted: { _ in })
+        #expect(reloaded.settings.loginChoice == .bitwarden)
+        browser.installedCredentialProviders = [.onePassword]
+        #expect(browser.credentialProviders.isEmpty)
+        settings.setLoginChoice(.onePassword)
+        #expect(browser.credentialProviders == [.onePassword])
+        settings.setLoginChoice(.manual)
+        #expect(browser.credentialProviders.isEmpty)
+    }
+
     @Test @MainActor func openLinksInPersists() {
         let (store, defaults) = makeStore()
         #expect(store.openLinksIn == .system)

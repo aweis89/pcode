@@ -1481,8 +1481,11 @@ struct PCodeBrowserCredentialPicker: View {
         VStack(alignment: .leading, spacing: 8) {
             PCodeCardHeader(
                 icon: "key.fill",
-                title: store.credentialChoicesLabel.isEmpty
-                    ? "Choose a login" : "Choose a login for \(store.credentialChoicesLabel)")
+                title: choices.first.map { "Fill from \($0.provider.displayName)" } ?? "Choose a login")
+            Text(verbatim: store.credentialChoicesLabel)
+                .cardFont(.body, weight: .medium)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
             if let confirmation = store.credentialConfirmation {
                 // Choosing a login below is the confirmation.
                 Label(confirmation, systemImage: "exclamationmark.shield")
@@ -1492,42 +1495,30 @@ struct PCodeBrowserCredentialPicker: View {
                     .padding(.horizontal, 4)
             }
             PCodeCardDivider()
-            VStack(alignment: .leading, spacing: 1) {
-                ForEach(Array(choices.enumerated()), id: \.element.id) { index, item in
-                    Button {
-                        store.chooseCredential(item)
-                    } label: {
-                        PCodeCardRow(highlighted: focused == index, namespace: highlightNamespace) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(item.title)
-                                    .cardFont(.body, weight: .medium)
-                                    .lineLimit(1)
-                                Text(item.username.isEmpty
-                                    ? item.provider.displayName
-                                    : "\(item.username) · \(item.provider.displayName)")
-                                    .cardFont(.detail)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                if let note = store.credentialChoiceNotes[item.id] {
-                                    Text(note)
-                                        .cardFont(.detail)
-                                        .foregroundStyle(.orange)
-                                        .lineLimit(1)
-                                }
-                            }
-                            Spacer(minLength: 0)
+            let rows = accountRows(choices)
+            if choices.count > 5 {
+                ScrollViewReader { scroll in
+                    ScrollView { rows }
+                        .frame(height: 240)
+                        .onChange(of: focused) { _, index in
+                            if let index { scroll.scrollTo(index) }
                         }
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { inside in
-                        if inside { focused = index } else if focused == index { focused = nil }
-                    }
                 }
+            } else {
+                rows
             }
-            .animation(PCodeMotion.selectionGlide(reduceMotion: reduceMotion), value: focused)
+            PCodeCardDivider()
+            HStack {
+                Text("Selection expires after 1 minute")
+                    .cardFont(.detail)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel") { store.dismissCredentialChoices() }
+                    .controlSize(.small)
+            }
         }
         .padding(PCodeFloatingCard.padding)
-        .frame(width: 280)
+        .frame(width: 320)
         .cardMenuKeyboard(
             count: choices.count,
             focused: $focused,
@@ -1535,5 +1526,42 @@ struct PCodeBrowserCredentialPicker: View {
                 guard choices.indices.contains(index) else { return }
                 store.chooseCredential(choices[index])
             })
+    }
+
+    private func accountRows(_ choices: [PCodeCredentialItem]) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            ForEach(Array(choices.enumerated()), id: \.element.id) { index, item in
+                Button {
+                    store.chooseCredential(item)
+                } label: {
+                    PCodeCardRow(highlighted: focused == index, namespace: highlightNamespace) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.title)
+                                .cardFont(.body, weight: .medium)
+                                .lineLimit(1)
+                            Text(item.username.isEmpty
+                                ? item.provider.displayName
+                                : "\(item.username) · \(item.provider.displayName)")
+                                .cardFont(.detail)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            if let note = store.credentialChoiceNotes[item.id] {
+                                Text(note)
+                                    .cardFont(.detail)
+                                    .foregroundStyle(.orange)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                .buttonStyle(.plain)
+                .id(index)
+                .onHover { inside in
+                    if inside { focused = index } else if focused == index { focused = nil }
+                }
+            }
+        }
+        .animation(PCodeMotion.selectionGlide(reduceMotion: reduceMotion), value: focused)
     }
 }

@@ -83,7 +83,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     @Published var credentialChoiceNotes: [String: String] = [:]
 
     /// Installed password-manager CLIs. Resolved once, on first use. Tests set it.
-    lazy var credentialProviders: [PCodeCredentialProviderKind] = PCodeCredentialService.availableProviders()
+    lazy var installedCredentialProviders: [PCodeCredentialProviderKind] = PCodeCredentialService.availableProviders()
+    var credentialProviders: [PCodeCredentialProviderKind] {
+        settings.settings.loginChoice.providers(available: installedCredentialProviders)
+    }
+    private var loginChoiceSubscription: AnyCancellable?
     var pendingFill: FillTarget?
     /// No shared vault session. A picker has a brief window to finish this one lookup.
     var pickerService: PCodeCredentialService?
@@ -234,6 +238,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 self.objectWillChange.send()
             }
         }
+        loginChoiceSubscription = settings.$settings.map(\.loginChoice).removeDuplicates().dropFirst()
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.invalidateFill() }
+            }
         // A site blocked in Settings takes effect even on a page the user allowed once.
         trustSettingsSubscription = settings.$settings
             .map(\.trust)

@@ -33,6 +33,32 @@ struct PCodeBrowserPageToolsTests {
     }
 
     @Test @MainActor
+    func loginMenuTargetsOnlyTheDocumentAndProviderTheUserChose() async throws {
+        let store = PCodeBrowserTabTests.makeStore()
+        defer { store.teardown() }
+        store.installedCredentialProviders = [.onePassword, .bitwarden]
+        store.settings.setLoginChoice(.bitwarden)
+        var lookedUp: [PCodeCredentialProviderKind] = []
+        store.listItems = { provider, _ in lookedUp.append(provider); return [] }
+        let tab = store.activeTab
+        let web = try #require(tab.webView as? PCodeBrowserWebView)
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<input type=password>", base: "https://example.org/one")
+        await tab.refreshLoginFormState()
+        let stale = try #require(web.loginMenuItems().first)
+        #expect(stale.title == "Fill from Bitwarden")
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<input type=password>", base: "https://example.org/two")
+        await tab.refreshLoginFormState()
+        NSApp.sendAction(try #require(stale.action), to: web, from: stale)
+        #expect(!store.isFetchingCredentials)
+        let fresh = try #require(web.loginMenuItems().first)
+        NSApp.sendAction(try #require(fresh.action), to: web, from: fresh)
+        for _ in 0..<100 where store.isFetchingCredentials { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(lookedUp == [.bitwarden])
+        store.settings.setLoginChoice(.manual)
+        #expect(web.loginMenuItems().isEmpty)
+    }
+
+    @Test @MainActor
     func askAgentNeedsAHandlerAndText() {
         let tab = PCodeBrowserTab(dataStore: .nonPersistent())
         #expect(!tab.canAskAgent)

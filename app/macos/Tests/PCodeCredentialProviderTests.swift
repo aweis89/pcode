@@ -409,7 +409,7 @@ struct PCodeCredentialProviderTests {
     func accountPickerDropsAuthorizationAfterExpiryDismissAndNavigation() async throws {
         let store = try await loadPage("<form><input type=password></form>")
         defer { store.teardown() }
-        store.credentialProviders = [.bitwarden]
+        store.installedCredentialProviders = [.bitwarden]
         store.listItems = { provider, _ in
             ["a", "b"].map { PCodeCredentialItem(provider: provider, itemID: $0, title: $0, username: $0, urls: ["example.com"]) }
         }
@@ -461,7 +461,7 @@ struct PCodeCredentialProviderTests {
     func fillsUnrelatedSitesWithoutDomainRegistration() async throws {
         let store = PCodeBrowserTabTests.makeStore()
         defer { store.teardown() }
-        store.credentialProviders = [.bitwarden]
+        store.installedCredentialProviders = [.bitwarden]
         let sites = ["https://accounts.example.org", "https://shop.example.co.uk", "https://tenant.github.io"]
         store.listItems = { provider, _ in
             sites.map { PCodeCredentialItem(provider: provider, itemID: $0, title: $0, username: "test", urls: [$0]) }
@@ -494,7 +494,7 @@ struct PCodeCredentialProviderTests {
         <form><input id="otp" autocomplete="one-time-code"><button>Verify</button></form>
         """)
         defer { store.teardown() }
-        store.credentialProviders = [.onePassword, .bitwarden]
+        store.installedCredentialProviders = [.onePassword, .bitwarden]
         let key = PCodeInspectorBrowserStore.fillMemoryKey(host: "example.com", profileID: store.activeTab.historyProfileID)
         store.lastFilledItemByHost[key] = PCodeCredentialItem(
             provider: .onePassword, itemID: "other", title: "Other", username: "other", urls: ["https://example.com"])

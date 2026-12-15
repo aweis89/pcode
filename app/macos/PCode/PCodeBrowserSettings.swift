@@ -462,6 +462,28 @@ enum PCodeBrowserLinkTarget: String, Codable, CaseIterable, Identifiable, Sendab
 
 // MARK: - Settings
 
+enum PCodeBrowserLoginChoice: String, Codable, CaseIterable, Sendable {
+    case ask, bitwarden, onePassword, manual
+
+    var label: String {
+        switch self {
+        case .ask: "Choose when filling"
+        case .bitwarden: "Bitwarden"
+        case .onePassword: "1Password"
+        case .manual: "Manual sign-in only"
+        }
+    }
+
+    func providers(available: [PCodeCredentialProviderKind]) -> [PCodeCredentialProviderKind] {
+        switch self {
+        case .ask: available
+        case .bitwarden: available.filter { $0 == .bitwarden }
+        case .onePassword: available.filter { $0 == .onePassword }
+        case .manual: []
+        }
+    }
+}
+
 struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     /// Always starts with the Default profile.
     var profiles: [PCodeBrowserProfile] = [.defaultProfile]
@@ -470,6 +492,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     var trust = PCodeBrowserTrust()
     var searchEngine = PCodeBrowserSearchEngine()
     var openLinksIn: PCodeBrowserLinkTarget = .system
+    var loginChoice: PCodeBrowserLoginChoice = .ask
     /// Route terminal CLI URL openers (`$BROWSER` and an `open` PATH shim) into
     /// Pcode Browser when `openLinksIn == .pcode`.
     var routeTerminalOpen: Bool = false
@@ -524,6 +547,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         searchEngine = try container.decodeIfPresent(PCodeBrowserSearchEngine.self, forKey: .searchEngine)
             ?? PCodeBrowserSearchEngine()
         openLinksIn = (try? container.decodeIfPresent(PCodeBrowserLinkTarget.self, forKey: .openLinksIn)) ?? .system
+        loginChoice = (try? container.decodeIfPresent(PCodeBrowserLoginChoice.self, forKey: .loginChoice)) ?? .ask
         routeTerminalOpen = (try? container.decodeIfPresent(Bool.self, forKey: .routeTerminalOpen)) ?? false
         autoArchive = ((try? container.decodeIfPresent(PCodeBrowserAutoArchive.self, forKey: .autoArchive)) ?? nil)
             ?? .twelveHours
@@ -892,6 +916,10 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     }
 
     // MARK: Links
+
+    func setLoginChoice(_ choice: PCodeBrowserLoginChoice) {
+        update { $0.loginChoice = choice }
+    }
 
     func setOpenLinksIn(_ target: PCodeBrowserLinkTarget) {
         update { $0.openLinksIn = target }

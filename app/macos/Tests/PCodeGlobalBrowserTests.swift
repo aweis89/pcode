@@ -74,7 +74,7 @@ struct PCodeGlobalBrowserTests {
                                                settings: PCodeBrowserProfileTrustTests.makeSettings())
         defer { store.teardown() }
         let tab = store.activeTab
-        store.credentialProviders = [.bitwarden]
+        store.installedCredentialProviders = [.bitwarden]
         store.listItems = { _, _ in throw PCodeCredentialError.commandFailed(.bitwarden, "Retry Fill or sign in manually.") }
         tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<form><input type=password></form>", base: "https://example.com/login")
@@ -94,7 +94,7 @@ struct PCodeGlobalBrowserTests {
         defer { store.teardown() }
         let tab = store.activeTab
         tab.currentURLString = "https://example.org/"
-        store.credentialProviders = [.onePassword]
+        store.installedCredentialProviders = [.onePassword]
         store.beginFill(from: .onePassword)
         #expect(store.isFetchingCredentials)
         #expect(!store.canAutomaticallySwitchTabs)
@@ -384,7 +384,7 @@ struct PCodeGlobalBrowserTests {
         global.listItems = { _, _ in [] }
         let tab = global.activeTab
         tab.currentURLString = "https://example.com/login"
-        global.credentialProviders = [.onePassword]
+        global.installedCredentialProviders = [.onePassword]
         global.beginFill(from: .onePassword)
 
         #expect(!tab.isPausedByUser)
