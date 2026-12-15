@@ -317,6 +317,7 @@ struct PCodeAgentsSettingsPane: View {
             limitsSection
             allowedModelsSection
             subscriptionRoutingSection
+            PCodeGUISandboxSettingsSection()
             legacyTeamsSection
             resetSection
         }

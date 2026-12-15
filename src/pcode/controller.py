@@ -708,6 +708,9 @@ class SessionView(Protocol):
     # Side-pane WKWebView browser actions handled by Pcode.app.
     async def browser_action(self, action: str, params: dict | None = None) -> dict | None: ...
 
+    # GUI Sandbox actions on Pcode.app's virtual display (`dev/gui-sandbox.md`).
+    async def gui_action(self, action: str, params: dict | None = None) -> dict | None: ...
+
     # Global Conductor workspace state queries & mutations handled by Pcode.app.
     async def workspace_action(self, action: str, params: dict | None = None) -> dict | None: ...
 
@@ -4913,6 +4916,7 @@ class SessionController:
             self._extension_notice,
             self.request_extension_reload,
             browser_action=getattr(self.view, "browser_action", None),
+            gui_action=getattr(self.view, "gui_action", None),
             confirm=getattr(self.view, "confirm", None),
             workspace_action=(
                 getattr(self.view, "workspace_action", None) if self.conductor_mode else None

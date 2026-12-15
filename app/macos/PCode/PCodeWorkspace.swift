@@ -798,7 +798,7 @@ final class PCodeWorkspace: ObservableObject {
             // As `close` lets go of a pane, but leaving its host to `release`.
             // Out of `panes` first: a terminal's close notification finds no pane.
             if let surface = pane.surface { PCode.retire(surface) }
-            pane.composer?.onBrowserAction = nil
+            pane.detachAgentHandlers()
             pane.composer?.stop()
             self.saveOpen()
         }
@@ -6451,7 +6451,7 @@ final class PCodeWorkspace: ObservableObject {
         let wasSelected = (selected == pane.id)
         panes[index] = fresh
         if let surface = pane.surface { PCode.retire(surface) }
-        pane.composer?.onBrowserAction = nil
+        pane.detachAgentHandlers()
         pane.composer?.stop()
         schedulePresize()
         if wasSelected {
@@ -6518,7 +6518,7 @@ final class PCodeWorkspace: ObservableObject {
         let sessionID = pane.sessionID
         if let shell = pane.shell { PCode.retire(shell) }
         if let surface = pane.surface { PCode.retire(surface) }
-        pane.composer?.onBrowserAction = nil
+        pane.detachAgentHandlers()
         pane.composer?.stop()
         if shouldStopHost, Self.stopHost(hostID: hostID, sessionID: sessionID).isEmpty,
            let launchHostID = pane.launchHostID {

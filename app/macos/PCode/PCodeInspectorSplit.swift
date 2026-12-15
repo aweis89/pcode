@@ -817,6 +817,9 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     count: 0,
                     running: browserStore.hasAnyTabAgentDriving || browserStore.hasAnyTabWaitingForHuman
                 )
+                PCodeGUISandboxTabButton(paneKey: pane.guiSandboxKey) { count in
+                    tabButton(.gui, count: count, running: count > 0)
+                }
             }
 
             Spacer(minLength: 2)
@@ -966,6 +969,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             return count > 0 ? "Activity, \(count) items" : "Activity"
         case .browser:
             return running ? "Browser, active" : "Browser"
+        case .gui:
+            return count > 0 ? "GUI Sandbox, \(count) apps" : "GUI Sandbox"
         }
     }
 
@@ -1008,6 +1013,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             } else {
                 PCodeInspectorBrowserView(store: browserStore)
             }
+        case .gui:
+            PCodeGUISandboxInspectorView(paneKey: pane.guiSandboxKey)
         }
     }
 }
