@@ -92,6 +92,41 @@ proof that every page is safe to fill. Do not use the scores to enable page-load
 fill. For a follow-up, compare a classifier-only upstream implementation against
 these same inert fixtures before adopting its vault messaging or UI.
 
+## Native Fill: baseline and remaining priorities
+
+Decision open. Keep user-initiated native Fill available while comparing it with
+an isolated extension build. On macOS the user confirmed that Touch ID appeared,
+unlocked Bitwarden and filled the Gmail password on `cf105d17` with `bw` 2026.11.2
+and Desktop 2026.11.0. This was one successful password fill, not a passkey test
+or general proof of site coverage. The previous failure disappeared after the
+CLI update; that timing does not establish the cause.
+
+1. **Setup and versions.** Recommend the known-working CLI 2026.11.2+ in setup,
+   detect the actual running version and give upgrade guidance when older. Do
+   not silently equate binary presence with a working desktop connection or
+   raise the hard minimum without checking older configurations.
+2. **1Password parity.** With a disposable account, test desktop approval, denial,
+   locked vault, multiple accounts and OTP through `op`. Record prompt count and
+   time to picker. Never fall through to another provider on failure.
+3. **Live coverage.** Compare username-first Google and Microsoft, GitHub with
+   TOTP, an embedded Okta login, a dynamically replaced form and two accounts
+   on one origin. Record filled roles, target origin, interruptions, and outcome,
+   never values. Wrong origin or unexpected submission is a release blocker.
+4. **Native UI.** Verify discoverability of the key, banner and page menu, keyboard
+   access and scrolling for long account lists, understandable unlock/expiry
+   states, and recovery after cancel. Keep the unlock action outside page control.
+5. **Security gate before recommending either path.** Verify agent isolation
+   during and after Fill, including screenshots, snapshots, diagnostics, tab
+   changes and whether a page can auto-fill during agent navigation. Separately
+   evaluate same-user command authorization with a synthetic provider and an
+   isolated OS account. Environment filtering alone is not process isolation.
+   Assess a signed, origin-scoped broker if the provider cannot distinguish
+   callers. Do not test prompt sharing with a personal vault.
+
+Use the same matrix for the extension. Compare actual sign-ins, not just field
+selection. Do not enable both providers on one test page: attribute each result
+to exactly one integration. See also [passkey constraints](browser-passkeys.md).
+
 ## Separate Bitwarden extension experiment
 
 This is **not** the classifier benchmark. In a fresh test profile the optional
