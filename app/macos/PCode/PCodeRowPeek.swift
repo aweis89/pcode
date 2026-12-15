@@ -256,7 +256,11 @@ enum PCodeRowPeekContent {
     }
 
     private struct Styles {
+        /// Quoted text (commands, paths); `label` sets the words about it, as rows do
+        /// (`PCodeToolRowHeader`).
         let font: NSFont
+        let label: NSFont
+        let typography: PCodeTypographySnapshot
         let style: NSParagraphStyle
         let lineStyle: NSParagraphStyle
         let primary: NSColor
@@ -265,8 +269,10 @@ enum PCodeRowPeekContent {
         let body: NSColor
 
         init(typography: PCodeTypographySnapshot, theme: PCodeTranscriptTheme) {
-            font = typography.codeNSFont(scale: 0.80)
-            let lineHeight = typography.lineHeight(scale: 0.84)
+            self.typography = typography
+            font = PCodeToolRowHeader.literalFont(typography)
+            label = PCodeToolRowHeader.labelFont(typography)
+            let lineHeight = typography.lineHeight(scale: PCodeToolRowHeader.lineScale)
             let wrap = NSMutableParagraphStyle()
             wrap.minimumLineHeight = lineHeight
             wrap.maximumLineHeight = lineHeight
@@ -283,10 +289,12 @@ enum PCodeRowPeekContent {
             body = theme.foreground.withAlphaComponent(0.80)
         }
 
-        func run(_ text: String, _ color: NSColor, oneLine: Bool = false) -> NSAttributedString {
+        func run(_ text: String, _ color: NSColor, oneLine: Bool = false, font: NSFont? = nil) -> NSAttributedString {
             NSAttributedString(
                 string: text,
-                attributes: [.font: font, .foregroundColor: color, .paragraphStyle: oneLine ? lineStyle : style])
+                attributes: [
+                    .font: font ?? self.font, .foregroundColor: color, .paragraphStyle: oneLine ? lineStyle : style,
+                ])
         }
     }
 
@@ -301,15 +309,15 @@ enum PCodeRowPeekContent {
         }
         let s = Styles(typography: typography, theme: theme)
         let out = NSMutableAttributedString()
-        out.append(s.run(payload.fullSummaryText, s.primary))
+        out.append(s.run(payload.fullSummaryText, s.primary, font: s.label))
         if let total = payload.formattedTotalElapsed {
-            out.append(s.run("  \(total)", s.dim))
+            out.append(s.run("  \(total)", s.dim, font: s.label))
         }
         for entry in payload.entries.prefix(maxEntries) {
             appendEntryLine(entry, to: out, styles: s, theme: theme)
         }
         if payload.entries.count > maxEntries {
-            out.append(s.run("\n+\(payload.entries.count - maxEntries) more", s.dim, oneLine: true))
+            out.append(s.run("\n+\(payload.entries.count - maxEntries) more", s.dim, oneLine: true, font: s.label))
         }
         return out
     }
@@ -324,9 +332,13 @@ enum PCodeRowPeekContent {
         let (glyph, glyphColor) = PCodeToolGroupCardView.windowGlyph(for: entry, theme: theme)
         out.append(s.run("\n", s.secondary, oneLine: true))
         out.append(s.run("\(glyph) ", glyphColor, oneLine: true))
-        out.append(s.run(line.name, s.primary, oneLine: true))
-        if !line.detail.isEmpty { out.append(s.run(" \(line.detail)", s.secondary, oneLine: true)) }
-        if let elapsed = line.elapsed { out.append(s.run("  \(elapsed)", s.dim, oneLine: true)) }
+        out.append(s.run(
+            line.name, s.primary, oneLine: true,
+            font: PCodeToolRowHeader.nameFont(line.name, typography: s.typography)))
+        if !line.detail.isEmpty {
+            out.append(s.run(" \(line.detail)", s.secondary, oneLine: true, font: line.describes ? s.label : s.font))
+        }
+        if let elapsed = line.elapsed { out.append(s.run("  \(elapsed)", s.dim, oneLine: true, font: s.label)) }
     }
 
     private static func groupStepGlyph(
@@ -481,9 +493,9 @@ enum PCodeRowPeekContent {
     ) -> NSAttributedString {
         let s = Styles(typography: typography, theme: theme)
         let out = NSMutableAttributedString()
-        out.append(s.run(payload.fullSummaryText, s.primary))
+        out.append(s.run(payload.fullSummaryText, s.primary, font: s.label))
         if let total = payload.formattedTotalElapsed {
-            out.append(s.run("  \(total)", s.dim))
+            out.append(s.run("  \(total)", s.dim, font: s.label))
         }
         for step in payload.workSteps.prefix(maxEntries) {
             switch step {
@@ -506,16 +518,16 @@ enum PCodeRowPeekContent {
                     theme: theme)
                 out.append(s.run("\n", s.secondary, oneLine: true))
                 out.append(s.run("\(glyph) ", glyphColor, oneLine: true))
-                out.append(s.run(summary, s.primary, oneLine: true))
+                out.append(s.run(summary, s.primary, oneLine: true, font: s.label))
                 if let elapsed {
-                    out.append(s.run("  \(elapsed)", s.dim, oneLine: true))
+                    out.append(s.run("  \(elapsed)", s.dim, oneLine: true, font: s.label))
                 }
             case .entry(let entry):
                 appendEntryLine(entry, to: out, styles: s, theme: theme)
             }
         }
         if payload.workSteps.count > maxEntries {
-            out.append(s.run("\n+\(payload.workSteps.count - maxEntries) more", s.dim, oneLine: true))
+            out.append(s.run("\n+\(payload.workSteps.count - maxEntries) more", s.dim, oneLine: true, font: s.label))
         }
         return out
     }
@@ -528,18 +540,19 @@ enum PCodeRowPeekContent {
     ) -> NSAttributedString {
         let s = Styles(typography: typography, theme: theme)
         let out = NSMutableAttributedString()
-        out.append(s.run(call.isDelegate ? call.displayName : call.spokenDisplayName, s.primary))
+        out.append(s.run(call.isDelegate ? call.displayName : call.spokenDisplayName, s.primary, font: s.label))
         let summary = call.isJobWait ? call.jobSubjectText : call.summaryText
         if !summary.isEmpty {
-            out.append(s.run("  \(summary)", s.secondary))
+            // A sub-agent's summary is its task in words; a tool's quotes what it ran.
+            out.append(s.run("  \(summary)", s.secondary, font: call.isDelegate ? s.label : nil))
         }
         if let nested = call.nestedSummary, nested.totalCount > 0 {
             var counts = nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools"
             if nested.failedCount > 0 { counts += " · \(nested.failedCount) failed" }
-            out.append(s.run("  · \(counts)", s.secondary))
+            out.append(s.run("  · \(counts)", s.secondary, font: s.label))
         }
         if let elapsed = call.formattedElapsed {
-            out.append(s.run("  \(elapsed)", s.dim))
+            out.append(s.run("  \(elapsed)", s.dim, font: s.label))
         }
         // A sub-agent's report arrives wrapped for the model (a spill notice, YAML
         // frontmatter); the peek shows only the report itself.
@@ -560,7 +573,7 @@ enum PCodeRowPeekContent {
             out.append(s.run(shown, s.body))
         }
         if lines.count > maxOutputLines {
-            out.append(s.run("\n… \(lines.count - maxOutputLines) more lines", s.dim))
+            out.append(s.run("\n… \(lines.count - maxOutputLines) more lines", s.dim, font: s.label))
         }
         return out
     }
@@ -575,7 +588,7 @@ enum PCodeRowPeekContent {
         let out = NSMutableAttributedString()
         out.append(s.run(PCodeDiffCardView.summaryLine(for: payload), s.primary))
         if let elapsed = payload.formattedElapsed {
-            out.append(s.run("  \(elapsed)", s.dim))
+            out.append(s.run("  \(elapsed)", s.dim, font: s.label))
         }
         out.append(s.run("\n", s.body))
         out.append(PCodeDiffCardView.attributedPatch(
