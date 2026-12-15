@@ -441,6 +441,22 @@ struct PCodeBrowserTabTests {
     }
 
     @Test @MainActor
+    func embeddedLoginStopsIfUsernameHandlerChangesRoute() async throws {
+        let html = """
+        <form><input id="user" autocomplete="username"><input id="pass" type="password"></form>
+        <script>document.getElementById('user').oninput = () => history.pushState({}, '', '/different');</script>
+        """
+        let (store, server, window) = try await loadEmbeddedLogin(pages: ["/frame": html])
+        defer { window.close(); server.stop(); store.teardown() }
+        let tab = store.activeTab
+        let frame = try #require(try await waitForLoginFrame(tab, host: "127.0.0.1"))
+        let result = await tab.injectCredentials(into: frame, secret: .init(username: "fixture", password: "dummy", totp: ""))
+        #expect(result["ok"] as? Bool == false)
+        #expect(try await frameValue(tab, frame, "user") == "fixture")
+        #expect(try await frameValue(tab, frame, "pass") == "")
+    }
+
+    @Test @MainActor
     func embeddedLoginFrameIsDetectedFilledAndRedacted() async throws {
         let (store, server, window) = try await loadEmbeddedLogin()
         defer { window.close(); server.stop() }

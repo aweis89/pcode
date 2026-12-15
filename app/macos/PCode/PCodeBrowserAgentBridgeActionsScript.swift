@@ -129,7 +129,14 @@ extension PCodeInspectorBrowserStore {
       // A chooser or Touch ID can outlive the form, even on an unchanged URL. Opaque
       // IDs stay stable only for the same DOM nodes in this isolated document.
       var loginNodeIDs = new WeakMap();
+      var loginRoute = '';
       function loginTargetID(f) {
+        // Subframes don't send their full URL across the bridge. Invalidate the
+        // local IDs on same-document route changes without revealing the path.
+        if (loginRoute !== location.href) {
+          loginRoute = location.href;
+          loginNodeIDs = new WeakMap();
+        }
         function id(node) {
           if (!node) return '-';
           if (!loginNodeIDs.has(node)) {
