@@ -320,12 +320,14 @@ private struct PCodeSpaceSwitcher: View {
             Group {
                 Button("Swap Sides") { workspace.swapSpaces() }
                 Button("Equal Widths") { workspace.equalizeSpaces() }
-                Button(layout.maximized ? "Restore Split" : "Maximize Focused Space") {
-                    workspace.toggleSpaceMaximize()
-                }
-                Button("Close Other Space") { workspace.closeOtherSpace() }
             }
             .disabled(!layout.isSplit)
+            Button(layout.maximized ? "Restore Split" : "Maximize Focused Space") {
+                workspace.toggleSpaceMaximize()
+            }
+            .disabled(!layout.isSplit && !layout.maximized)
+            Button("Close Other Space") { workspace.closeOtherSpace() }
+                .disabled(!layout.isSplit && !layout.maximized)
             Divider()
             Button("Pop Out Browser") { workspace.popOutGlobalBrowser() }
                 .disabled(workspace.isGlobalBrowserPoppedOut)
