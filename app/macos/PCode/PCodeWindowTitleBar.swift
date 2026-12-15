@@ -12,19 +12,21 @@ enum PCodeWindowTitleBarMetrics {
     static let trailingInset: CGFloat = 12
     static let dividerWidth = PCodeDestinationLayout.dividerWidth
 
-    /// Width reserved on the trailing edge before centre/browser content must end:
-    /// compact destinations (collapsed sidebar only), the bell, and Shell + Inspector
-    /// while a session is on screen. A hairline divider separates the browser toolbar.
+    static func segmentWidth(compact: Bool) -> CGFloat {
+        compact ? toggleWidth : 84
+    }
+
+    /// The switcher, layout menu and bell stay put when session controls disappear.
     static func trailingClearance(
-        sidebarVisible: Bool,
+        compact: Bool,
         boardEnabled: Bool,
         sessionVisible: Bool,
         showingBrowserToolbar: Bool
     ) -> CGFloat {
-        let toggles = CGFloat(sessionVisible ? 3 : 1) * toggleWidth
-        let destinations = PCodeDestinationLayout.compactWidth(sidebarVisible: sidebarVisible, boardEnabled: boardEnabled)
+        let toggles = CGFloat(sessionVisible ? 4 : 2) * toggleWidth
+        let segments = CGFloat(boardEnabled ? 3 : 2) * segmentWidth(compact: compact)
         let leadingGap = showingBrowserToolbar ? dividerWidth : 4
-        return (trailingInset - 4) + toggles + destinations + leadingGap
+        return (trailingInset - 4) + toggles + segments + leadingGap
     }
 }
 
@@ -56,13 +58,18 @@ struct PCodeWindowTitleBar: View {
     private static let trailingInset: CGFloat = PCodeWindowTitleBarMetrics.trailingInset
 
     private var sessionVisible: Bool {
-        !workspace.isGlobalBrowserFullWidth && !workspace.showingBoard
+        workspace.spaceLayout.visible.contains(.sessions)
+    }
+
+    private var compact: Bool {
+        // Keep the switcher stable across focus changes and sidebar reveals.
+        titleBarWidth < 1000
     }
 
     /// Where the trailing titlebar content ends before the window-level controls.
     private var trailingClearance: CGFloat {
         PCodeWindowTitleBarMetrics.trailingClearance(
-            sidebarVisible: sidebar.visible,
+            compact: compact,
             boardEnabled: taskBoard.enabled,
             sessionVisible: sessionVisible,
             showingBrowserToolbar: showingBrowserToolbar
@@ -70,7 +77,7 @@ struct PCodeWindowTitleBar: View {
     }
 
     private var showingGlobalBrowserTitle: Bool {
-        workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut && !workspace.showingBoard
+        !workspace.spaceLayout.isSplit && workspace.spaceLayout.focused == .browser
     }
 
     private var showingBrowserToolbar: Bool {
@@ -102,7 +109,8 @@ struct PCodeWindowTitleBar: View {
                         workspace: workspace,
                         store: workspace.displayedBrowserStore,
                         leadingClearance: browserLeadingClearance,
-                        trailingClearance: trailing
+                        trailingClearance: trailing,
+                        sidebarVisible: sidebar.visible
                     )
                 } else if showingGlobalBrowserTitle {
                     PCodeGlobalBrowserTitleContent(
@@ -110,7 +118,7 @@ struct PCodeWindowTitleBar: View {
                         leadingClearance: leading,
                         trailingClearance: trailing
                     )
-                } else if let pane = workspace.selectedPane {
+                } else if sessionVisible, let pane = workspace.selectedPane {
                     PCodeActiveSessionTitleContent(
                         pane: pane,
                         workspace: workspace,
@@ -167,13 +175,7 @@ struct PCodeWindowTitleBar: View {
                         trailingToggles(false, false)
                     }
                 }
-                if !sidebar.visible {
-                    PCodeWorkspaceDestinations(
-                        workspace: workspace, registry: workspace.browserRegistry,
-                        boardEnabled: taskBoard.enabled, compact: true
-                    )
-                    PCodeTitleBarDivider()
-                }
+                PCodeSpaceSwitcher(workspace: workspace, boardEnabled: taskBoard.enabled, compact: compact)
                 // Keep Bell outside `if let pane` so its popover identity survives 0 <-> 1+ pane transitions.
                 PCodeNotificationBell(watcher: workspace.notificationWatcher)
                     .onChange(of: showBadge, initial: true) { workspace.updateDockBadge() }
@@ -232,6 +234,110 @@ struct PCodeWindowTitleBar: View {
         .buttonStyle(PCodeTitleBarButtonStyle(active: active))
         .help(help)
         .accessibilityLabel(PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
+    }
+}
+
+private struct PCodeSpaceSwitcher: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let boardEnabled: Bool
+    let compact: Bool
+
+    private var spaces: [PCodeSpace] {
+        PCodeSpace.allCases.filter { boardEnabled || $0 != .board }
+    }
+
+    private func symbol(for space: PCodeSpace) -> String {
+        switch space {
+        case .sessions: return "bubble.left.and.bubble.right"
+        case .browser: return "globe"
+        case .board: return "rectangle.split.3x1"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(spaces, id: \.rawValue) { space in
+                    segment(space)
+                }
+            }
+            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
+            layoutMenu
+        }
+    }
+
+    private func segment(_ space: PCodeSpace) -> some View {
+        let focused = workspace.spaceLayout.focused == space
+        let visible = workspace.spaceLayout.visible.contains(space)
+        let name = space.rawValue.capitalized
+        return Button {
+            if !focused && NSEvent.modifierFlags.contains(.option) {
+                workspace.splitWith(space)
+            } else {
+                workspace.activateSpace(space)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: symbol(for: space))
+                    .font(PCodeChromeStyle.titleBarIconFont)
+                if !compact {
+                    Text(name).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                }
+            }
+            .frame(width: PCodeWindowTitleBarMetrics.segmentWidth(compact: compact),
+                   height: PCodeChromeStyle.titleBarControlHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PCodeTitleBarButtonStyle(active: focused, accented: visible))
+        .overlay(alignment: .bottom) {
+            if visible && !focused {
+                Capsule().fill(Color.accentColor).frame(width: 12, height: 2).padding(.bottom, 2)
+                    .allowsHitTesting(false)
+            }
+        }
+        .accessibilityLabel(name)
+        .accessibilityValue(focused ? "Focused" : visible ? "Visible" : "Hidden")
+        .accessibilityAddTraits(focused ? .isSelected : [])
+        .help(focused ? name : "\(name) · Option-click or drag to split")
+        .onDrag {
+            let provider = NSItemProvider()
+            let data = Data(space.rawValue.utf8)
+            provider.registerDataRepresentation(forTypeIdentifier: PCodeSpace.dragType, visibility: .ownProcess) { completion in
+                completion(data, nil)
+                return nil
+            }
+            return provider
+        }
+    }
+
+    private var layoutMenu: some View {
+        let layout = workspace.spaceLayout
+        return Menu {
+            ForEach(spaces.filter { $0 != layout.focused }, id: \.rawValue) { space in
+                Button("Split with \(space.rawValue.capitalized)") { workspace.splitWith(space) }
+            }
+            Divider()
+            Group {
+                Button("Swap Sides") { workspace.swapSpaces() }
+                Button("Equal Widths") { workspace.equalizeSpaces() }
+                Button(layout.maximized ? "Restore Split" : "Maximize Focused Space") {
+                    workspace.toggleSpaceMaximize()
+                }
+                Button("Close Other Space") { workspace.closeOtherSpace() }
+            }
+            .disabled(!layout.isSplit)
+            Divider()
+            Button("Pop Out Browser") { workspace.popOutGlobalBrowser() }
+                .disabled(workspace.isGlobalBrowserPoppedOut)
+        } label: {
+            Image(systemName: "rectangle.split.2x1")
+                .font(PCodeChromeStyle.titleBarIconFont)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: PCodeWindowTitleBarMetrics.toggleWidth, height: PCodeChromeStyle.titleBarControlHeight)
+        .accessibilityLabel("Space Layout")
+        .help("Space Layout")
     }
 }
 
@@ -394,8 +500,7 @@ struct PCodeUsageCardHost: View {
     }
 
     private var showingFullWidthOverlay: Bool {
-        workspace.showingBoard
-            || (workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut)
+        !workspace.spaceLayout.visible.contains(.sessions)
     }
 
     /// Yield temporarily while Peek is showing so Peek's header controls and hover tracking
