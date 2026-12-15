@@ -183,6 +183,57 @@ struct PCodeBrowserSpacesTests {
         #expect(registry.entries.first { $0.id == reopened.id }?.favoriteID == nil)
     }
 
+    @Test func favouritesBelongToTheirSpaceUnlessShared() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = makeStore(settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [])
+        let personal = registry.activeSpaceID
+        let source = tab(global, "https://example.org/inbox")
+        await settle()
+        let mine = try #require(registry.addFavorite(from: source.id))
+        #expect(mine.spaceID == personal)
+        let link = try #require(URL(string: "https://example.org/read"))
+        let dropped = try #require(registry.addFavorite(url: link, profileID: PCodeBrowserProfile.defaultID))
+        #expect(dropped.spaceID == personal)
+
+        let work = registry.addSpace(name: "Work")
+        #expect(registry.favorites.isEmpty)
+        #expect(registry.allFavorites.count == 2)
+        let workFavorite = try #require(registry.addFavorite(url: link, profileID: PCodeBrowserProfile.defaultID))
+        #expect(registry.favorites.map(\.id) == [workFavorite.id])
+
+        // Sharing shows it everywhere; unsharing files it in the space you're in.
+        registry.setFavoriteShared(mine.id, true)
+        #expect(registry.favorites.map(\.id) == [mine.id, workFavorite.id])
+        registry.setFavoriteShared(mine.id, false)
+        #expect(registry.allFavorites.first { $0.id == mine.id }?.spaceID == work.id)
+        registry.selectSpace(personal)
+        #expect(registry.favorites.map(\.id) == [dropped.id])
+
+        // A deleted space's favourites move to its neighbour, like its tabs.
+        registry.deleteSpace(work.id)
+        #expect(Set(registry.favorites.map(\.id)) == Set([mine.id, dropped.id, workFavorite.id]))
+        #expect(registry.allFavorites.allSatisfy { $0.spaceID == personal })
+    }
+
+    @Test func favouritesSavedBeforeSpacesOwnedThemStayShared() throws {
+        let profile = PCodeBrowserProfile.defaultID
+        let space = UUID()
+        let json = """
+        {"spaces": [{"id": "\(space)", "name": "Personal"}],
+         "favorites": [{"id": "\(UUID())", "url": "https://example.org/", "profileID": "\(profile)"},
+                       {"id": "\(UUID())", "url": "https://example.org/a", "profileID": "\(profile)",
+                        "spaceID": "\(UUID())"}]}
+        """
+        let state = try JSONDecoder().decode(PCodeBrowserSpacesState.self, from: Data(json.utf8))
+        #expect(state.favorites.count == 2)
+        // Old favourites and ones whose space is gone are shared rather than lost.
+        #expect(state.favorites.allSatisfy { $0.isShared })
+        #expect(state.favorites.allSatisfy { $0.isVisible(in: space) })
+    }
+
     @Test func linksDroppedOnTheSidebarOpenInTheBackgroundInTheirFolder() async throws {
         #expect(PCodeBrowserTabDrag.webLink(" https://example.org/read ") == URL(string: "https://example.org/read"))
         #expect(PCodeBrowserTabDrag.webLink(PCodeBrowserTabDrag.payload([UUID()])) == nil)

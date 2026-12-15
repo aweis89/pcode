@@ -61,7 +61,7 @@ Spaces keep separate sets of tabs, so work, research and personal browsing don't
 
 A space can pick a **Profile for New Tabs**, so new tabs there sign in as that profile. Spaces don't change your coding projects or sessions. When you click a link in a coding session with **Open Links In** set to **Pcode Browser**, the tab opens in that session's profile and is filed under the space matched to that profile so it lands in the right space if you later disconnect it or close the session.
 
-Favourites are the icon grid at the top of the sidebar, shared by every space. Choose **Add to Favourites** from a tab's menu. Once the grid is showing, you can also drop tabs or links onto it. Clicking a favourite opens its saved address in its own profile, or jumps to its tab if it's already open. If the tab wanders off, right-click and choose **Go Back to Saved Address**. Favourites are kept across restarts.
+Favourites are the icon grid at the top of the sidebar. Each space has its own: a favourite shows only in the space you added it in, unless you right-click it and turn on **Show in All Spaces**. Favourites saved before per-space favourites existed stay shared. Choose **Add to Favourites** from a tab's menu. Once the grid is showing, you can also drop tabs or links onto it. Clicking a favourite opens its saved address in its own profile, or jumps to its tab if it's already open. If the tab wanders off, right-click and choose **Go Back to Saved Address**. Favourites are kept across restarts.
 
 Pinned tabs stay put. Closing a pinned tab only unloads its page. The row stays in **Pinned**, dimmed, and clicking it reopens the saved address. Pinned tabs, open or closed, come back after a restart.
 

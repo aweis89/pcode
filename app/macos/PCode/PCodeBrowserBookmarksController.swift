@@ -7,7 +7,7 @@ extension PCodeBrowserRegistry {
     /// A pinned tab's folder nests under its space's folder.
     func exportableBookmarks() -> [PCodeBrowserBookmark] {
         refresh()
-        var result = favorites.map { fav in
+        var result = allFavorites.map { fav in
             let live = entries.first { $0.favoriteID == fav.id }
             let title = fav.customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? live?.title ?? fav.host
             return PCodeBrowserBookmark(title: title, url: fav.url, folderPath: ["Favourites"])

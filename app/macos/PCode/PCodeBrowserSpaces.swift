@@ -26,8 +26,9 @@ enum PCodeBrowserSpaceColor: String, Codable, CaseIterable, Identifiable, Sendab
     }
 }
 
-/// A favourite: an icon in the grid above the tabs, shared by every space. It keeps its
-/// saved address even while its live tab wanders off, and reopens there in its profile.
+/// A favourite: an icon in the grid above the tabs. It belongs to the space it was added in
+/// unless shared with every space. It keeps its saved address even while its live tab
+/// wanders off, and reopens there in its profile.
 struct PCodeBrowserFavorite: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     /// Scrubbed with `PCodeBrowserHistory.key(for:)`, like every saved address.
@@ -35,6 +36,14 @@ struct PCodeBrowserFavorite: Codable, Equatable, Identifiable, Sendable {
     var profileID: UUID
     /// Only a name the user typed is saved; page titles never reach disk.
     var customTitle: String?
+    /// The one space that shows it; `nil` shares it with every space (and is what
+    /// favourites saved before per-space favourites decode to).
+    var spaceID: UUID?
+
+    var isShared: Bool { spaceID == nil }
+
+    /// Whether the grid shows it while `space` is active.
+    func isVisible(in space: UUID) -> Bool { spaceID == nil || spaceID == space }
 
     var host: String { PCodeBrowserRegistry.siteFolder(url) ?? url }
     var title: String { customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? host }
@@ -207,12 +216,16 @@ struct PCodeBrowserSpacesState: Codable, Equatable {
         normalize()
     }
 
-    /// At least one space, unique ids, an active space that exists, and sanitized archive titles.
+    /// At least one space, unique ids, an active space that exists, favourites that belong to a
+    /// space that exists (else shared, so none vanish), and sanitized archive titles.
     mutating func normalize() {
         var seen = Set<UUID>()
         spaces = spaces.filter { seen.insert($0.id).inserted }
         if spaces.isEmpty { spaces = [.personal()] }
         if activeSpaceID.map(seen.contains) != true { activeSpaceID = spaces[0].id }
+        for index in favorites.indices where favorites[index].spaceID.map(seen.contains) == false {
+            favorites[index].spaceID = nil
+        }
         if archive.count > Self.archiveCap { archive.removeLast(archive.count - Self.archiveCap) }
         for index in archive.indices {
             archive[index].pageTitle = PCodeBrowserArchivedTab.sanitizedTitle(archive[index].pageTitle)
