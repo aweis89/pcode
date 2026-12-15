@@ -6,11 +6,14 @@ import SwiftUI
 final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     // MARK: App
 
-    var appDisplayName: String { "Pcode" }
+    private static let isVaultLab = Bundle.main.bundleIdentifier?.hasPrefix("com.pcode.terminal.bitwarden-lab-") == true
 
-    var replacesTerminalWindows: Bool { PCodeWorkspaceMode.enabled }
+    var appDisplayName: String { Self.isVaultLab ? "Bitwarden Lab" : "Pcode" }
+
+    var replacesTerminalWindows: Bool { Self.isVaultLab || PCodeWorkspaceMode.enabled }
 
     func applicationWillFinishLaunching() {
+        guard !Self.isVaultLab else { return }
         MainActor.assumeIsolated { PCodeSystemURLHandler.shared.install() }
     }
 
@@ -23,12 +26,29 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     func configureMainMenu(_ menu: NSMenu) {
+        if Self.isVaultLab {
+            menu.removeAllItems()
+            let app = NSMenu()
+            app.addItem(withTitle: "Quit Bitwarden Lab", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            let item = NSMenuItem()
+            item.submenu = app
+            menu.addItem(item)
+            let edit = NSMenu(title: "Edit")
+            edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+            edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+            edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+            let editItem = NSMenuItem()
+            editItem.submenu = edit
+            menu.addItem(editItem)
+            return
+        }
         PCodeMenu.configureMainMenu(menu)
         // Start Keep Awake unconditionally on launch so it restores in non-workspace mode too.
         MainActor.assumeIsolated { PCodeKeepAwake.shared.start() }
     }
 
     func configureDockMenu(_ menu: NSMenu) {
+        guard !Self.isVaultLab else { return }
         PCodeMenu.configureDockMenu(menu)
     }
 
@@ -42,6 +62,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     func showSettings() -> Bool {
+        if Self.isVaultLab { return true }
         if Thread.isMainThread {
             MainActor.assumeIsolated { PCodeSettingsController.shared.show() }
         } else {
@@ -75,6 +96,12 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     func showWorkspace(_ ghostty: Ghostty.App) {
+        if Self.isVaultLab {
+            #if DEBUG
+            if #available(macOS 15.4, *) { MainActor.assumeIsolated { PCodeBitwardenLab.show() } }
+            #endif
+            return
+        }
         // At launch (and harmlessly on reopen): reopen the socket the user left on
         // and restore any Keep Awake sleep assertion.
         MainActor.assumeIsolated {
@@ -88,10 +115,12 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     func newSession(_ ghostty: Ghostty.App) {
+        if Self.isVaultLab { showWorkspace(ghostty); return }
         PCodeWorkspaceController.shared(ghostty).workspace.newSession()
     }
 
     func newWindow(_ ghostty: Ghostty.App) {
+        if Self.isVaultLab { showWorkspace(ghostty); return }
         // Bring the window back; start a session only if it was already up or
         // has sessions, so reopening a closed empty window doesn't add one.
         let controller = PCodeWorkspaceController.shared(ghostty)

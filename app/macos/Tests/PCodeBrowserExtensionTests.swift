@@ -900,26 +900,30 @@ struct PCodeBrowserExtensionTests {
             lines.append(line)
             try? lines.joined(separator: "\n").write(toFile: "/tmp/pcode-extension-probe.out", atomically: true, encoding: .utf8)
         }
-        let copy = FileManager.default.temporaryDirectory
+        let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("pcode-extension-probe-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: copy) }
-        try FileManager.default.copyItem(at: URL(fileURLWithPath: source), to: copy)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sourceURL = URL(fileURLWithPath: source)
+        let isArchive = PCodeBrowserExtensionArchive.isArchive(sourceURL)
         let env = ProcessInfo.processInfo.environment
         // Opt in with TEST_RUNNER_PCODE_EXTENSION_PROBE_SIGNIN=1 for a fresh Bitwarden
         // build. Verify the login UI without entering or submitting any account data.
         let checkSignIn = env["PCODE_EXTENSION_PROBE_SIGNIN"] == "1"
+        if checkSignIn { _ = try #require(PCodeTestDisplay.screen, "Sign-in probes require the virtual test display") }
         var reachedSignIn = false
         defer { #expect(!checkSignIn || reachedSignIn) }
         // PCODE_EXTENSION_PROBE_PERSISTENT=1 uses a persistent controller, as real profiles do.
-        let host = env["PCODE_EXTENSION_PROBE_PERSISTENT"] == "1"
-            ? PCodeBrowserExtensionHost(
-                directory: nil, persistent: true,
-                decisions: PCodeBrowserExtensionDecisions(defaults: Self.makeDefaults()),
-                prompter: PromptCounter(answer: true).prompter)
-            : PCodeBrowserExtensionTests.makeHost()
+        let host = PCodeBrowserExtensionHost(
+            directory: isArchive ? root : nil, persistent: env["PCODE_EXTENSION_PROBE_PERSISTENT"] == "1",
+            decisions: PCodeBrowserExtensionDecisions(defaults: Self.makeDefaults()),
+            prompter: PromptCounter(answer: true).prompter)
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         settings.extensionHost = host
+        let profile = try #require(settings.addProfile(name: "Isolated probe"))
+        defer { PCodeBrowserSettingsStore.removeProfileData(profile.id) }
+        settings.setDefaultProfile(profile.id, forProject: "/proj")
         let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        store.installedCredentialProviders = []
         let tab = store.activeTab
         defer { store.teardown() }
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
@@ -928,8 +932,23 @@ struct PCodeBrowserExtensionTests {
         PCodeTestDisplay.show(panel)
         defer { panel.orderOut(nil) }
         let controller = try #require(tab.webView.configuration.webExtensionController)
-        log("loading \(copy.path)")
-        let context = try await host.load(copy, into: controller)
+        let copy: URL
+        let context: WKWebExtensionContext
+        if isArchive {
+            let installed = try await host.install(from: sourceURL, profileID: profile.id, window: panel)
+            let id = try #require(installed)
+            copy = try #require(host.profileFolder(profile.id)).appendingPathComponent(id)
+            context = try #require(controller.extensionContexts.first { $0.uniqueIdentifier == id })
+        } else {
+            copy = root
+            try FileManager.default.copyItem(at: sourceURL, to: copy)
+            context = try await host.load(copy, into: controller)
+        }
+        if checkSignIn {
+            let screen = try #require(PCodeTestDisplay.screen)
+            try #require(panel.screen == screen)
+            log("isolated test display=true archive=\(isArchive)")
+        }
         let ext = context.webExtension
         log("name=\(ext.displayName ?? "?") version=\(ext.version ?? "?") mv=\(ext.manifestVersion)")
         log("extension errors=\(ext.errors.map(\.localizedDescription))")

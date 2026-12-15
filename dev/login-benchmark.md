@@ -129,6 +129,10 @@ to exactly one integration. See also [passkey constraints](browser-passkeys.md).
 
 ## Separate Bitwarden extension experiment
 
+For the Firefox package and the disposable-account checklist, see the
+[isolated extension lab](bitwarden-extension-lab.md). The results below refer
+to the Chrome package only.
+
 This is **not** the classifier benchmark. In a fresh test profile the optional
 `PCodeBrowserExtensionTests/probeRealExtension()` sign-in check only looks for
 an editable email input with agent access blocked. It never needs account data.
