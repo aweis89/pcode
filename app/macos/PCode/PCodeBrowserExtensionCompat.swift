@@ -301,7 +301,7 @@ enum PCodeBrowserExtensionCompat {
         let browserSettings = manifest["browser_specific_settings"] as? [String: Any]
         let firefox = browserSettings?["gecko"] as? [String: Any]
         let bitwardenFirefox = bitwardenTrial && manifest["manifest_version"] as? Int == 2
-            && firefox?["id"] as? String == "{446900e4-71c2-419f-a6a7-df9c091e268b}"
+            && firefox?["id"] as? String == PCodeBitwardenDesktop.addonID
         let source = shimSource(includeNotifications: required.contains("notifications"), bitwardenFirefox: bitwardenFirefox)
         try source.write(to: folder.appendingPathComponent(shimFile), atomically: true, encoding: .utf8)
         if let background = manifest["background"] as? [String: Any] {

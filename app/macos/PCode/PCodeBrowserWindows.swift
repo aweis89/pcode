@@ -202,8 +202,13 @@ struct PCodeBrowserWindowContent: View {
             Divider()
             if #available(macOS 15.4, *), store.settings.isBitwardenTrial {
                 HStack {
-                    Label("Temporary · Agents and native Fill off", systemImage: "lock.shield")
-                        .font(.callout)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("Temporary · Agents and native Fill off", systemImage: "lock.shield")
+                            .font(.callout)
+                        if let host = store.settings.extensionHost as? PCodeBrowserExtensionHost, let link = host.desktopLink {
+                            PCodeBitwardenDesktopStatus(link: link)
+                        }
+                    }
                     Spacer()
                     Button("Open Bitwarden") {
                         let tab = store.activeTab
