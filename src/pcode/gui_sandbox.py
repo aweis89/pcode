@@ -68,6 +68,9 @@ def format_gui_error(result: dict[str, Any]) -> str:
                 "Never type into password fields; ask the user to enter it themselves."
             ),
             "no_app": "Call `gui_launch` first.",
+            "unanswered": (
+                "Ask the user to answer the GUI Sandbox prompt in Pcode.app, then retry."
+            ),
         }.get(str(code), "")
     return f"Error: {err} {hint}".rstrip()
 

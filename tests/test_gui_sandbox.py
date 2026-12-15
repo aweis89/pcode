@@ -184,6 +184,7 @@ def test_failed_reply_comes_back_as_an_error_string():
         ({"code": "secure_field"}, "password fields"),
         ({"code": "no_app"}, "`gui_launch` first"),
         ({"code": "declined"}, "don't retry"),
+        ({"code": "unanswered"}, "answer the GUI Sandbox prompt"),
     ],
 )
 def test_error_codes_get_actionable_hints(reply, needle):

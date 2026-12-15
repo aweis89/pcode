@@ -31,9 +31,26 @@ struct PCodeGUISandboxInspectorView: View {
     let paneKey: String
 
     var body: some View {
-        if let session = sandbox.sessions[paneKey], !session.apps.isEmpty {
-            PCodeGUISandboxSessionView(session: session, preview: sandbox.preview)
+        if let session = sandbox.sessions[paneKey] {
+            Observed(session: session, preview: sandbox.preview) { empty }
         } else {
+            empty
+        }
+    }
+
+    /// Watches the session itself, so apps coming and going while the tab shows update it.
+    private struct Observed<Empty: View>: View {
+        @ObservedObject var session: PCodeGUISandboxSession
+        let preview: PCodeVirtualDisplayPreview
+        @ViewBuilder let empty: () -> Empty
+
+        var body: some View {
+            if session.apps.isEmpty { empty() } else { PCodeGUISandboxSessionView(session: session, preview: preview) }
+        }
+    }
+
+    private var empty: some View {
+        Group {
             VStack(spacing: 8) {
                 Image(systemName: "macwindow.on.rectangle").font(.title2).foregroundStyle(.secondary)
                 Text("No apps on the GUI Sandbox").font(.callout)

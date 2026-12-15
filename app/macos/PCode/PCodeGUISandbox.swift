@@ -23,7 +23,10 @@ final class PCodeGUISandbox: ObservableObject {
     }
 
     @Published var allowSimulator: Bool {
-        didSet { defaults.set(allowSimulator, forKey: Self.simulatorKey) }
+        didSet {
+            defaults.set(allowSimulator, forKey: Self.simulatorKey)
+            if !allowSimulator { revokeSimulator() }
+        }
     }
 
     @Published private(set) var sessions: [String: PCodeGUISandboxSession] = [:]
@@ -31,6 +34,7 @@ final class PCodeGUISandbox: ObservableObject {
     let display: PCodeVirtualDisplay
     private let defaults: UserDefaults
     private var sweep: Timer?
+    private var terminateObserver: NSObjectProtocol?
 
     init(display: PCodeVirtualDisplay = .shared, defaults: UserDefaults = .standard) {
         self.display = display
@@ -40,6 +44,29 @@ final class PCodeGUISandbox: ObservableObject {
         display.addRescuer("gui-sandbox") { [weak self] _ in
             MainActor.assumeIsolated { self?.rescueAll() }
         }
+        // Quitting Pcode quits what agents launched, as closing their sessions would.
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closeAll() }
+        }
+    }
+
+    /// Whether `session` is still the live one for its pane, with the sandbox on: an
+    /// action that awaited (a launch, the approval prompt) re-checks before acting.
+    func isLive(_ session: PCodeGUISandboxSession) -> Bool {
+        enabled && sessions[session.id] === session
+    }
+
+    /// Simulator was turned off: no session keeps it.
+    private func revokeSimulator() {
+        for session in sessions.values {
+            guard let pid = session.allowlist.simulator else { continue }
+            rescue([pid])
+            session.forget(pid)
+            if session.apps.isEmpty { display.release(session.holderKey) }
+        }
+        updateSweep()
     }
 
     static var hasAccessibility: Bool { AXIsProcessTrusted() }
@@ -78,9 +105,15 @@ final class PCodeGUISandbox: ObservableObject {
     /// and give up the display if nobody else is on it.
     func endSession(_ id: String) {
         guard let session = sessions.removeValue(forKey: id) else { return }
-        let pids = session.runningPIDs()
-        rescue(pids)
-        for pid in session.apps.map(\.pid) where !session.isSimulator(pid) { terminate(pid, session: session) }
+        // Anything still waiting on the approval prompt gets no answer.
+        let waiters = session.activationWaiters
+        session.activationWaiters.removeAll()
+        session.activation = .unasked
+        for waiter in waiters { waiter.resume(returning: nil) }
+        // Drop exited roots first: a reused PID must never be terminated.
+        session.pruneExited()
+        rescue(session.runningPIDs())
+        for pid in session.apps.map(\.pid) where !session.isSimulator(pid) { quit(pid, session: session) }
         display.release(session.holderKey)
         updateSweep()
     }
@@ -114,13 +147,20 @@ final class PCodeGUISandbox: ObservableObject {
         PCodeGUIWindowMover.rescue(pids, from: display.bounds)
     }
 
-    private func terminate(_ pid: pid_t, session: PCodeGUISandboxSession) {
-        if let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated {
-            if !app.terminate() { app.forceTerminate() }
-        } else if let process = session.processes[pid], process.isRunning {
-            process.terminate()
+    /// Quit a root the session launched and the apps it started (Electron under
+    /// `npm start`), which would otherwise outlive it, reparented out of the allowlist.
+    private func quit(_ root: pid_t, session: PCodeGUISandboxSession) {
+        var tree = PCodeGUIAllowlist()
+        tree.admit(root)
+        let children = session.runningPIDs().filter { $0 != root && tree.allows($0) }
+        for pid in children + [root] {
+            if let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated {
+                if !app.terminate() { app.forceTerminate() }
+            } else if pid == root, let process = session.processes[pid], process.isRunning {
+                process.terminate()
+            }
         }
-        session.forget(pid)
+        session.forget(root)
     }
 
     /// Every second while apps are on the display: catch new windows (the agent's apps
@@ -154,16 +194,13 @@ final class PCodeGUISandbox: ObservableObject {
     ) async -> [String: Any] {
         if action == "status" { return status(session) }
         if let refusal = await gate(action, session: session) { return refusal }
-        switch action {
-        case "launch": return await launch(params, session: session)
-        case "close": return close(params, session: session)
-        default: break
-        }
+        if action == "close" { return close(params, session: session) }
         if session.paused {
             return Self.failure(.paused, session.takenOver
                 ? "The user took the app over and is using it themselves."
                 : "The user paused the agent's GUI control.")
         }
+        if action == "launch" { return await launch(params, session: session) }
         session.pruneExited()
         guard !session.apps.isEmpty else {
             return Self.failure(.noApp, "Nothing is running in this session's GUI Sandbox.")
@@ -208,8 +245,16 @@ final class PCodeGUISandbox: ObservableObject {
         case .granted:
             break
         case .unasked, .asking:
-            guard await askActivation(session) else {
+            switch await askActivation(session) {
+            case true?: break
+            case false?:
                 return Self.failure(.declined, "The user declined the GUI Sandbox for this session.")
+            case nil:
+                return Self.failure(.unanswered, "The user hasn't allowed the GUI Sandbox for this session yet.")
+            }
+            // The answer may have come long after the sandbox was turned off or the pane closed.
+            guard isLive(session) else {
+                return Self.failure(.disabled, "The GUI Sandbox is off, or this session closed.")
             }
         }
         if !Self.hasAccessibility {
@@ -221,17 +266,28 @@ final class PCodeGUISandbox: ObservableObject {
         return nil
     }
 
-    private func askActivation(_ session: PCodeGUISandboxSession) async -> Bool {
+    /// Ask once, however many actions arrive while the prompt shows: later callers wait
+    /// for the same answer. Only an explicit "Don't Allow" sticks; a dismissed or
+    /// replaced prompt (nil) asks again next time.
+    private func askActivation(_ session: PCodeGUISandboxSession) async -> Bool? {
         guard let request = session.requestActivation else {
             session.activation = .granted
             return true
         }
+        let first = session.activation != .asking
         session.activation = .asking
-        let granted = await withCheckedContinuation { continuation in
-            request { continuation.resume(returning: $0) }
+        let answer: Bool? = await withCheckedContinuation { continuation in
+            session.activationWaiters.append(continuation)
+            guard first else { return }
+            request { [weak session] answer in
+                guard let session, session.activation == .asking else { return }
+                session.activation = answer.map { $0 ? .granted : .declined } ?? .unasked
+                let waiters = session.activationWaiters
+                session.activationWaiters.removeAll()
+                for waiter in waiters { waiter.resume(returning: answer) }
+            }
         }
-        session.activation = granted ? .granted : .declined
-        return granted
+        return answer
     }
 
     private func close(_ params: [String: Any], session: PCodeGUISandboxSession) -> [String: Any] {
@@ -246,9 +302,14 @@ final class PCodeGUISandbox: ObservableObject {
         guard !pids.isEmpty else {
             return ["ok": true, "closed": [Int](), "message": "Nothing to close."]
         }
-        rescue(pids.filter(session.isSimulator))
         for pid in pids {
-            if session.isSimulator(pid) { session.forget(pid) } else { terminate(pid, session: session) }
+            if session.isSimulator(pid) {
+                // Simulator is shared: leave it where it is while another session has it.
+                if !sessions.values.contains(where: { $0 !== session && $0.isSimulator(pid) }) { rescue([pid]) }
+                session.forget(pid)
+            } else {
+                quit(pid, session: session)
+            }
         }
         if session.apps.isEmpty { display.release(session.holderKey) }
         updateSweep()
@@ -268,7 +329,6 @@ final class PCodeGUISandbox: ObservableObject {
         case .failure(let error): return Self.failure(.noDisplay, error.description)
         case .success: break
         }
-        _ = display.waitForScreen(timeout: 2)
         let launched: PCodeGUILauncher.Launched
         do {
             launched = try await PCodeGUILauncher.launch(resolved, args: args, directory: session.directory)
@@ -278,13 +338,21 @@ final class PCodeGUISandbox: ObservableObject {
         }
         session.admit(launched.pid, name: launched.name, simulator: resolved.isSimulator)
         if let process = launched.process { session.processes[launched.pid] = process }
-        session.takenOver = false
+        // The pane closed or the sandbox went off while the app started: don't leave it
+        // running, unowned.
+        guard isLive(session), !session.paused else {
+            if !resolved.isSimulator { quit(launched.pid, session: session) } else { session.forget(launched.pid) }
+            if session.apps.isEmpty { display.release(session.holderKey) }
+            return Self.failure(.disabled, "The session closed, the sandbox was turned off, or the user paused it while \(target) started.")
+        }
+        // Electron/Chromium build their accessibility tree only when asked.
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(launched.pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
         updateSweep()
         // Give the app a moment to open its first window, then put it on the display.
         var windows = 0
         for _ in 0..<20 {
             try? await Task.sleep(for: .milliseconds(250))
-            guard let bounds = display.bounds else { break }
+            guard isLive(session), !session.takenOver, let bounds = display.bounds else { break }
             windows = PCodeGUIWindowMover.gather(session.runningPIDs(), onto: bounds)
             if windows > 0 { break }
         }
@@ -298,7 +366,7 @@ final class PCodeGUISandbox: ObservableObject {
     // MARK: Replies
 
     enum Code: String {
-        case disabled, declined, permission, paused
+        case disabled, declined, permission, paused, unanswered
         case notAllowed = "not_allowed", staleRef = "stale_ref", secureField = "secure_field"
         case noDisplay = "no_display", noApp = "no_app", badArgs = "bad_args", launchFailed = "launch_failed"
     }

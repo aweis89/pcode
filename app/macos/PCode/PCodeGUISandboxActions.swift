@@ -31,6 +31,16 @@ enum PCodeGUIGuards {
         return .init(.secureField, "The focused field is a password field (AXSecureTextField).")
     }
 
+    /// The focused element must be readable and not secure. When focus can't be read
+    /// (an AX timeout, a Chromium app without its tree) the field could be a password
+    /// one, so text is refused unless the caller already checked a ref's element.
+    @MainActor
+    static func focusRefusal(_ focused: PCodeGUIAXNode?, verifiedRef: Bool) -> PCodeGUIRefusal? {
+        if let focused { return typingRefusal(focused) }
+        if verifiedRef { return nil }
+        return .init(.secureField, "Can't tell which field has focus, so it might be a password field; target a text field by its @gN ref instead.")
+    }
+
     /// Keys that move around or dismiss, safe to press while a password field has focus.
     static let navigationKeys: Set<String> = ["return", "enter", "tab", "escape", "esc", "up", "down", "left", "right"]
 
@@ -96,7 +106,7 @@ struct PCodeGUIActionTarget {
 
     func screenshot() async -> [String: Any] {
         do {
-            let png = try await PCodeVirtualDisplayCapture.png(of: displayID)
+            let png = try await PCodeVirtualDisplayCapture.png(of: displayID, onlyPIDs: Set(session.runningPIDs()))
             let size = PCodeVirtualDisplayGeometry.agentSize
             return [
                 "ok": true, "png_base64": png.base64EncodedString(),
@@ -180,8 +190,12 @@ struct PCodeGUIActionTarget {
             }
             pid = last
         }
+        guard session.allows(pid) else {
+            return PCodeGUISandbox.failure(.notAllowed, "The app to type into isn't one this session launched.")
+        }
         // Whatever has focus now (a ref's focus can move elsewhere) must not be secure.
-        if let refusal = PCodeGUIGuards.typingRefusal(PCodeAXElement.application(pid).focusedElement) {
+        let focused = PCodeAXElement.application(pid).focusedElement
+        if let refusal = PCodeGUIGuards.focusRefusal(focused, verifiedRef: params["ref"] is String) {
             return refusal.reply
         }
         PCodeGUIInput.type(text, pid: pid)
@@ -205,9 +219,14 @@ struct PCodeGUIActionTarget {
         guard let pid = session.lastPID ?? session.apps.last?.pid else {
             return PCodeGUISandbox.failure(.noApp, "No app to send keys to.")
         }
-        let normalized = key.lowercased()
-        if !PCodeGUIGuards.navigationKeys.contains(normalized) || !flags.isEmpty,
-           let refusal = PCodeGUIGuards.typingRefusal(PCodeAXElement.application(pid).focusedElement) {
+        guard session.allows(pid) else {
+            return PCodeGUISandbox.failure(.notAllowed, "The app to send keys to isn't one this session launched.")
+        }
+        // Shortcuts with cmd or control never insert text; anything else might land in a
+        // password field, so it needs a readable, non-secure focus.
+        let shortcut = flags.contains(.maskCommand) || flags.contains(.maskControl)
+        if !PCodeGUIGuards.navigationKeys.contains(key.lowercased()), !shortcut,
+           let refusal = PCodeGUIGuards.focusRefusal(PCodeAXElement.application(pid).focusedElement, verifiedRef: false) {
             return refusal.reply
         }
         PCodeGUIInput.press(code, flags: flags, pid: pid)

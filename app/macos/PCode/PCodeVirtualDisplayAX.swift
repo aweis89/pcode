@@ -41,7 +41,7 @@ struct PCodeGUIAXTree {
     ]
     static let maxDepth = 40
     /// AX round trips are slow; stop walking after this many elements whatever is found.
-    static let visitBudget = 4000
+    static let visitBudget = 1500
     static let maxText = 80
 
     static func build(
@@ -126,7 +126,7 @@ final class PCodeAXElement: PCodeGUIAXNode {
     init(_ element: AXUIElement, pid: pid_t) {
         self.element = element
         self.pid = pid
-        AXUIElementSetMessagingTimeout(element, 0.5)
+        AXUIElementSetMessagingTimeout(element, 0.25)
     }
 
     static func application(_ pid: pid_t) -> PCodeAXElement {

@@ -117,7 +117,7 @@ struct PCodeGUISandboxGeometryTests {
 
     @Test func pointsOutsideTheAgentSpaceAreRefused() {
         for point in [CGPoint(x: -1, y: 10), CGPoint(x: 1440, y: 10), CGPoint(x: 10, y: 810),
-                      CGPoint(x: .nan, y: 0), CGPoint(x: .infinity, y: 0)] {
+                      CGPoint(x: CGFloat.nan, y: 0), CGPoint(x: CGFloat.infinity, y: 0)] {
             #expect(PCodeVirtualDisplayGeometry.global(fromAgent: point, display: display) == nil)
         }
     }
@@ -241,7 +241,7 @@ struct PCodeGUISandboxLifecycleTests {
         let backend = FakeBackend()
         let display = PCodeVirtualDisplay(backend: backend)
         #expect(display.state == .idle)
-        guard case .success(let id) = display.acquire("a") else { return Issue.record("no display") }
+        guard case .success(let id) = display.acquire("a") else { Issue.record("no display"); return }
         #expect(display.acquire("b") == .success(id))
         #expect(backend.created == 1)
         #expect(backend.placedAt == CGPoint(x: 1512, y: 982))
@@ -258,7 +258,7 @@ struct PCodeGUISandboxLifecycleTests {
         let display = PCodeVirtualDisplay(backend: FakeBackend())
         var rescued: [CGDirectDisplayID] = []
         display.addRescuer("x") { rescued.append($0) }
-        guard case .success(let id) = display.acquire("a") else { return Issue.record("no display") }
+        guard case .success(let id) = display.acquire("a") else { Issue.record("no display"); return }
         display.teardown()
         #expect(rescued == [id])
         #expect(display.holders.isEmpty)
@@ -282,7 +282,7 @@ struct PCodeGUISandboxLifecycleTests {
 
     @Test @MainActor func systemTeardownResetsState() {
         let display = PCodeVirtualDisplay(backend: FakeBackend())
-        guard case .success(let id) = display.acquire("a") else { return Issue.record("no display") }
+        guard case .success(let id) = display.acquire("a") else { Issue.record("no display"); return }
         display.displayVanished(id + 1)
         #expect(display.isActive)
         display.displayVanished(id)
@@ -313,6 +313,47 @@ struct PCodeGUISandboxLifecycleTests {
         #expect(first["code"] as? String == "declined")
         #expect(second["code"] as? String == "declined")
         #expect(asked == 1)
+    }
+
+    @Test @MainActor func concurrentActionsShareOnePromptAndADismissalIsNotADecline() async {
+        let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
+        let sandbox = PCodeGUISandbox(display: PCodeVirtualDisplay(backend: FakeBackend()), defaults: suite)
+        sandbox.enabled = true
+        let session = sandbox.session("s", directory: "/tmp")
+        var pending: [(Bool?) -> Void] = []
+        session.requestActivation = { pending.append($0) }
+        async let first = sandbox.perform("tree", params: [:], session: session)
+        async let second = sandbox.perform("tree", params: [:], session: session)
+        // Let both reach the prompt before answering it.
+        for _ in 0..<50 where session.activationWaiters.count < 2 { await Task.yield() }
+        #expect(pending.count == 1)
+        pending.first?(nil)
+        let replies = await [first, second]
+        #expect(replies.allSatisfy { $0["code"] as? String == "unanswered" })
+        #expect(session.activation == .unasked)
+        // Asked again next time; an explicit refusal then sticks.
+        session.requestActivation = { $0(false) }
+        _ = await sandbox.perform("tree", params: [:], session: session)
+        #expect(session.activation == .declined)
+    }
+
+    @Test @MainActor func endingASessionReleasesWaitersOnItsPrompt() async {
+        let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
+        let sandbox = PCodeGUISandbox(display: PCodeVirtualDisplay(backend: FakeBackend()), defaults: suite)
+        sandbox.enabled = true
+        let session = sandbox.session("s", directory: "/tmp")
+        session.requestActivation = { _ in }  // Never answered.
+        async let reply = sandbox.perform("tree", params: [:], session: session)
+        for _ in 0..<50 where session.activationWaiters.isEmpty { await Task.yield() }
+        sandbox.endSession("s")
+        #expect(await reply["code"] as? String == "unanswered")
+    }
+
+    @Test @MainActor func unreadableFocusRefusesTextUnlessARefWasChecked() {
+        #expect(PCodeGUIGuards.focusRefusal(nil, verifiedRef: false)?.code == .secureField)
+        #expect(PCodeGUIGuards.focusRefusal(nil, verifiedRef: true) == nil)
+        #expect(PCodeGUIGuards.focusRefusal(FakeNode(role: "AXTextField"), verifiedRef: false) == nil)
+        #expect(PCodeGUIGuards.focusRefusal(FakeNode(role: "AXSecureTextField"), verifiedRef: true)?.code == .secureField)
     }
 
     @Test @MainActor func closeRefusesPIDsTheSessionDidNotLaunch() async {
@@ -386,6 +427,7 @@ struct PCodeTestDisplayTests {
         PCodeTestDisplay.show(window)
         guard let screen = PCodeTestDisplay.screen else { return }  // CI without a display: as before
         #expect(screen.frame.intersects(window.frame))
-        #expect(!NSScreen.screens.filter { $0 != screen }.contains { $0.frame.intersects(window.frame) })
+        let id = PCodeVirtualDisplay.displayID(of: screen)
+        #expect(!NSScreen.screens.filter { PCodeVirtualDisplay.displayID(of: $0) != id }.contains { $0.frame.intersects(window.frame) })
     }
 }

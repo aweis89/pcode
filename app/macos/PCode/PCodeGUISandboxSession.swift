@@ -29,8 +29,12 @@ final class PCodeGUISandboxSession: ObservableObject, Identifiable {
     var refs: [String: PCodeGUIAXNode] = [:]
     /// The app the last action went to: the default target for typing and keys.
     var lastPID: pid_t?
-    /// Inline approval in the session's composer; nil approves without asking (tests).
-    var requestActivation: ((@escaping (Bool) -> Void) -> Void)?
+    /// Inline approval in the session's composer: answers true (allow), false (don't
+    /// allow) or nil (no answer: dismissed, replaced, or another prompt was showing).
+    /// Nil approves without asking (tests).
+    var requestActivation: ((@escaping (Bool?) -> Void) -> Void)?
+    /// Actions waiting on the approval prompt that's showing; all get its answer.
+    var activationWaiters: [CheckedContinuation<Bool?, Never>] = []
 
     init(id: String, directory: String) {
         self.id = id
@@ -60,7 +64,7 @@ final class PCodeGUISandboxSession: ObservableObject, Identifiable {
 
     /// Running GUI processes this session may drive: its roots and their app children.
     func runningPIDs(process: PCodeGUIProcessInfo = .live) -> [pid_t] {
-        var pids = Set(allowlist.roots.filter { kill($0, 0) == 0 || errno == EPERM })
+        var pids = Set(allowlist.roots.filter(Self.isAlive))
         for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
             let pid = app.processIdentifier
             if !pids.contains(pid), allowlist.allows(pid, process: process) { pids.insert(pid) }
@@ -71,8 +75,13 @@ final class PCodeGUISandboxSession: ObservableObject, Identifiable {
     /// Drop apps whose process has exited. Returns whether any did.
     @discardableResult
     func pruneExited() -> Bool {
-        let dead = apps.map(\.pid).filter { kill($0, 0) != 0 && errno == ESRCH }
+        let dead = apps.map(\.pid).filter { !Self.isAlive($0) }
         for pid in dead { forget(pid) }
+        // A child (Electron under npm) can exit while its root lives on; never keep
+        // sending to its number, which the system may hand to another process.
+        if let last = lastPID, !Self.isAlive(last) { lastPID = apps.last?.pid }
         return !dead.isEmpty
     }
+
+    static func isAlive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 || errno == EPERM }
 }

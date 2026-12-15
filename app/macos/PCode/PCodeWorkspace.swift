@@ -1598,14 +1598,20 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                     }
                     let sandbox = PCodeGUISandbox.shared.session(self.guiSandboxKey, directory: self.directory)
                     sandbox.requestActivation = { [weak composer] decide in
-                        guard let composer else { return decide(false) }
-                        composer.resolveApproval(.cancel)
+                        // Never replace another prompt (a tool confirm): no answer, ask again later.
+                        guard let composer, composer.pendingApproval == nil else { return decide(nil) }
                         composer.pendingApproval = PCodePendingApproval(
                             title: "Let the agent use the GUI Sandbox?",
                             message: "It can launch apps on Pcode's hidden virtual display and click, type and take screenshots in the apps it launches. It can't see or touch anything else.",
                             detail: "Settings > Agents > GUI Sandbox turns this off.",
                             allowLabel: "Allow for This Session", denyLabel: "Don't Allow"
-                        ) { decide($0 == .accept) }
+                        ) { choice in
+                            switch choice {
+                            case .accept: decide(true)
+                            case .decline: decide(false)
+                            case .cancel: decide(nil)  // Dismissed or replaced, not refused.
+                            }
+                        }
                     }
                     completion(await PCodeGUISandbox.shared.perform(action, params: params, session: sandbox))
                 }

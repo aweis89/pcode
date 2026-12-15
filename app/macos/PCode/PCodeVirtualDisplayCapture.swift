@@ -13,9 +13,11 @@ enum PCodeVirtualDisplayCapture {
     /// Screen Recording). Checking never prompts.
     static var hasScreenRecording: Bool { CGPreflightScreenCaptureAccess() }
 
-    /// A PNG of `displayID` at `PCodeVirtualDisplayGeometry.agentSize`.
-    static func png(of displayID: CGDirectDisplayID) async throws -> Data {
-        let image = try await image(of: displayID, size: PCodeVirtualDisplayGeometry.agentSize)
+    /// A PNG of `displayID` at `PCodeVirtualDisplayGeometry.agentSize`, showing only the
+    /// windows of `onlyPIDs`: the display is shared, so one session's screenshot must not
+    /// show another session's apps, or anything else that strays onto it.
+    static func png(of displayID: CGDirectDisplayID, onlyPIDs: Set<pid_t>) async throws -> Data {
+        let image = try await image(of: displayID, size: PCodeVirtualDisplayGeometry.agentSize, onlyPIDs: onlyPIDs)
         let rep = NSBitmapImageRep(cgImage: image)
         guard let data = rep.representation(using: .png, properties: [:]) else {
             throw PCodeVirtualDisplayError(description: "Could not encode the screenshot as PNG.")
@@ -23,8 +25,8 @@ enum PCodeVirtualDisplayCapture {
         return data
     }
 
-    static func image(of displayID: CGDirectDisplayID, size: CGSize) async throws -> CGImage {
-        let (filter, _) = try await filter(for: displayID)
+    static func image(of displayID: CGDirectDisplayID, size: CGSize, onlyPIDs: Set<pid_t>) async throws -> CGImage {
+        let (filter, _) = try await filter(for: displayID, onlyPIDs: onlyPIDs)
         let config = SCStreamConfiguration()
         config.width = Int(size.width)
         config.height = Int(size.height)
@@ -34,10 +36,16 @@ enum PCodeVirtualDisplayCapture {
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     }
 
-    static func filter(for displayID: CGDirectDisplayID) async throws -> (SCContentFilter, SCDisplay) {
+    /// The capture filter: only `onlyPIDs`' windows when given (agents), else the whole
+    /// display minus Pcode (the user's preview).
+    static func filter(for displayID: CGDirectDisplayID, onlyPIDs: Set<pid_t>? = nil) async throws -> (SCContentFilter, SCDisplay) {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw PCodeVirtualDisplayError(description: "The virtual display isn't available to screen capture yet.")
+        }
+        if let onlyPIDs {
+            let apps = content.applications.filter { onlyPIDs.contains($0.processID) && $0.processID != getpid() }
+            return (SCContentFilter(display: display, including: apps, exceptingWindows: []), display)
         }
         // Never show Pcode's own windows, even if one strays onto the display.
         let own = content.applications.filter { $0.processID == getpid() }

@@ -31,7 +31,8 @@ the model) and `code`:
 | code | meaning |
 | --- | --- |
 | `disabled` | Settings > Agents > GUI Sandbox is off |
-| `declined` | the user declined this session's activation |
+| `declined` | the user declined this session's activation (sticks for the session) |
+| `unanswered` | the activation prompt was dismissed, replaced, or another prompt was showing; asked again next time |
 | `permission` | a TCC permission is missing; `permission` is `accessibility` or `screen_recording` |
 | `not_allowed` | the target PID isn't one this session launched (or is refused outright) |
 | `stale_ref` | a `@gN` ref isn't from the latest `tree`, or its element is gone |
@@ -49,7 +50,7 @@ the model) and `code`:
 | --- | --- | --- |
 | `status` | `{}` | `enabled, accessibility, screen_recording, display_active, simulator_allowed, apps: [{pid, name}]` |
 | `launch` | `target: str, args: [str]` | `pid, name, windows: int, message` |
-| `screenshot` | `{}` | `png_base64, width, height, message` |
+| `screenshot` | `{}` (only the session's own windows are captured) | `png_base64, width, height, message` |
 | `tree` | `query?: str, max_nodes: int` | `tree: str, count: int, truncated: bool, message` |
 | `click` | `ref?` or `x, y`; `button: left/right/middle, clicks: 1-3` | `message` |
 | `type` | `text, ref?, submit: bool` | `message` |
