@@ -61,7 +61,7 @@ Open **Settings → Agents** (`⌘,`) to configure global defaults for [sub-agen
 
 ### Quota-aware worker routing (`Model: Auto`)
 
-**Settings → Agents → Subscription Routing** controls routing across sessions. **Off** (the default) keeps Automatic workers on the session model. **Manual** selects the first listed worker until you turn it off or its timer expires. **Auto** balances subscription usage. The composer’s **Agents** control changes only the current session’s delegation and worker model. Selecting **Auto** there does not enable global routing. Open **Plan Usage** to see current routes and follow **Routing Settings…** to change them.
+**Settings → Agents → Subscription Routing** controls routing across sessions. **Off** (the default) keeps Automatic workers on the session model. **Manual** selects the first listed worker until you turn it off or its timer expires. **Auto** balances subscription usage. The composer’s **Agents** control changes only the current session’s delegation and worker model. Selecting **Auto** there does not enable global routing.
 
 With automatic subscription routing and an Automatic worker model, pcode conserves a lead subscription when usage is ahead of pace or remaining quota reaches your reserve. It picks the opted-in worker in your configured list (`implementation-routing.json`) with the most quota to spare, as long as it has more headroom than the lead and is outside its own reserve, even if that worker is a little ahead of pace too. List order breaks ties and ranks models without usage data. Once a route starts, it stays until the lead is comfortably back under the line so it does not flip back and forth.
 
@@ -69,7 +69,9 @@ Each profile uses its own quota data, and the app keeps syncing it while the win
 
 ## Live Plan Usage meters (`⇧⌘U`)
 
-Pcode.app tracks subscription quotas for **Claude**, **Codex**, and **AGY** (Antigravity) side by side in the title bar and in the non-modal **Plan Usage** panel (`⇧⌘U` or bare `/usage`).
+Pcode.app tracks subscription quotas for **Claude**, **Codex**, and **AGY** (Antigravity) side by side in the title bar and in the **Plan Usage** drawer (`⇧⌘U` or bare `/usage`).
+
+Choose **Auto (follow session)** to see the active session’s profile, or pick a profile to pin its usage in the drawer across sessions and app restarts. The title bar still follows the active session. Pinning doesn’t change credentials or routing. Deleting the pinned profile returns the drawer to Auto.
 
 ![Title-bar close-up showing +10 -1 change chip and Claude, Codex, and AGY usage meters side by side](../assets/screenshots/app/usage-light.png#only-light){ .shot-medium }
 ![Title-bar close-up showing +10 -1 change chip and Claude, Codex, and AGY usage meters side by side](../assets/screenshots/app/usage-dark.png#only-dark){ .shot-medium }

@@ -359,10 +359,14 @@ extension View {
 private struct PCodeCardSurfaceModifier: ViewModifier {
     let style: PCodeCardStyle
     let elevation: PCodeCardElevation
+    let flushTrailing: Bool
 
     func body(content: Content) -> some View {
         let palette = style.palette
-        let shape = RoundedRectangle(cornerRadius: PCodeFloatingCard.cornerRadius, style: .continuous)
+        let radius = PCodeFloatingCard.cornerRadius
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: radius, bottomLeadingRadius: radius,
+            bottomTrailingRadius: flushTrailing ? 0 : radius, topTrailingRadius: flushTrailing ? 0 : radius)
         let fill = palette.fill(elevation).color
         let shadow = PCodeFloatingCard.shadow(isLight: palette.isLight, elevation: elevation)
         content
@@ -385,8 +389,10 @@ private struct PCodeCardSurfaceModifier: ViewModifier {
 
 extension View {
     /// The shared card: fill, radius, hairline, shadow, and the style its rows read.
-    func pcodeCardSurface(_ style: PCodeCardStyle, elevation: PCodeCardElevation = .floating) -> some View {
-        modifier(PCodeCardSurfaceModifier(style: style, elevation: elevation))
+    func pcodeCardSurface(
+        _ style: PCodeCardStyle, elevation: PCodeCardElevation = .floating, flushTrailing: Bool = false
+    ) -> some View {
+        modifier(PCodeCardSurfaceModifier(style: style, elevation: elevation, flushTrailing: flushTrailing))
     }
 }
 

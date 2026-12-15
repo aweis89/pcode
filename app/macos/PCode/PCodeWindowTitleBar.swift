@@ -371,10 +371,7 @@ private struct PCodeTitleBarLayout: Layout {
     }
 }
 
-/// Mounts the non-modal right-margin Plan Usage panel inside `detailPane`.
-/// Observes the active pane (and its right-hand panel state + typography) and Peek so the
-/// panel fits cleanly inside empty right-side padding without stealing focus, blocking
-/// hover/clicks on the sidebar or conversation, or colliding with Peek controls.
+/// Overlay the drawer without changing transcript width or interfering with Peek.
 struct PCodeUsageCardHost: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var peek: PCodePeekController
@@ -421,11 +418,8 @@ struct PCodeUsageCardHost: View {
                         )
                     } else {
                         let hasRightPanel = conductorVisible || showingFullWidthOverlay
-                        let launcherRightPadding = hasRightPanel ? nil : max(0, (detailSize.width - 600) * 0.5)
                         let placement = PCodeUsagePanelLayout.resolve(
                             detailSize: detailSize,
-                            proseRightPadding: launcherRightPadding,
-                            hasRightSidePanel: hasRightPanel,
                             hasRightPanelHeader: hasRightPanel
                         )
                         PCodeUsageCard(
@@ -433,11 +427,9 @@ struct PCodeUsageCardHost: View {
                             activeModel: "",
                             directory: NSHomeDirectory(),
                             width: placement.width,
-                            isDockedInMargin: placement.isDockedInMargin,
                             maxBodyHeight: placement.maxBodyHeight,
                             dismiss: { workspace.usagePopoverShown = false })
                             .padding(.top, placement.topInset)
-                            .padding(.trailing, placement.trailingInset)
                     }
                 }
                 .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
@@ -457,7 +449,6 @@ private struct PCodeActivePaneUsageCard: View {
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var inspectorState: PCodeInspectorState
     @ObservedObject var btwDrawer: PCodeDrawer
-    @ObservedObject private var typography = PCodeTypography.shared
     let detailSize: CGSize
     let conductorVisible: Bool
     let showingFullWidthOverlay: Bool
@@ -482,20 +473,8 @@ private struct PCodeActivePaneUsageCard: View {
         let inspectorOpen = inspectorState.isOpen && !conductorVisible
         let btwOpen = (pane.composer != nil || pane.surface != nil) && btwDrawer.isOpen && !conductorVisible
         let hasRightPanel = conductorVisible || showingFullWidthOverlay || inspectorOpen || btwOpen
-        let proseRightPadding: CGFloat?
-        if !hasRightPanel && pane.surface == nil {
-            let column = PCodeTranscriptDocumentView.columnMetrics(
-                forAvailableWidth: detailSize.width,
-                typography: typography.snapshot
-            )
-            proseRightPadding = max(0, detailSize.width - (column.originX + column.proseWidth))
-        } else {
-            proseRightPadding = nil
-        }
         return PCodeUsagePanelLayout.resolve(
             detailSize: detailSize,
-            proseRightPadding: proseRightPadding,
-            hasRightSidePanel: hasRightPanel,
             hasRightPanelHeader: hasRightPanel
         )
     }
@@ -507,11 +486,9 @@ private struct PCodeActivePaneUsageCard: View {
             activeModel: pane.modelName,
             directory: pane.projectPath,
             width: layout.width,
-            isDockedInMargin: layout.isDockedInMargin,
             maxBodyHeight: layout.maxBodyHeight,
             dismiss: { workspace.usagePopoverShown = false })
             .padding(.top, layout.topInset)
-            .padding(.trailing, layout.trailingInset)
     }
 }
 

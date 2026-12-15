@@ -233,7 +233,7 @@ final class PCodeImplementationRouting: ObservableObject {
         profile: UUID? = nil,
         previous: Decision? = nil
     ) -> Decision? {
-        let bucket = usage.routingBucket(for: profile ?? usage.activeProfileID)
+        let bucket = usage.displayBucket(for: profile ?? usage.activeProfileID)
         func freshSync(_ provider: String) -> Date? {
             guard let date = bucket.lastUpdatedByProvider[provider],
                   (0..<Self.freshnessWindow).contains(now.timeIntervalSince(date)) else { return nil }
@@ -928,7 +928,7 @@ final class PCodeUsageStore: ObservableObject {
 
     fileprivate var routingProfileIDs: Set<UUID> { Set(bucketsByProfile.keys).union([activeProfileID]) }
 
-    fileprivate func routingBucket(for profile: UUID) -> ProfileBucket {
+    func displayBucket(for profile: UUID) -> ProfileBucket {
         if profile != activeProfileID {
             var bucket = bucketsByProfile[profile] ?? ProfileBucket()
             for (provider, projected) in bucket.projections where bucket.usageByProvider[provider] != nil {
@@ -938,10 +938,11 @@ final class PCodeUsageStore: ObservableObject {
         }
         return ProfileBucket(
             usageByProvider: usageByProvider.merging(estimatedUsageByProvider) { _, projected in projected },
-            lastUpdatedByProvider: lastUpdatedByProvider, errorByProvider: errorByProvider)
+            emailByProvider: emailByProvider, lastUpdatedByProvider: lastUpdatedByProvider,
+            errorByProvider: errorByProvider)
     }
 
-    fileprivate struct ProfileBucket {
+    struct ProfileBucket {
         var projections: [String: PCodeProviderUsage] = [:]
         var usageByProvider: [String: PCodeProviderUsage] = [:]
         var emailByProvider: [String: String] = [:]
@@ -954,7 +955,7 @@ final class PCodeUsageStore: ObservableObject {
     private var bucketsByProfile: [UUID: ProfileBucket] = [:]
     private var directoryByProfile: [UUID: String] = [:]
     private var lastUsedByProviderByProfile: [UUID: [String: Date]] = [:]
-    private var loadingKeys: Set<String> = []
+    @Published private var loadingKeys: Set<String> = []
 
     private var lastModelByProvider: [String: String]
     private var lastAttempt: [String: Date] = [:]
@@ -1222,8 +1223,10 @@ final class PCodeUsageStore: ObservableObject {
 
     /// True once a sync is overdue: a full `ttl` past when the next one was due, so the pill
     /// dims only when syncing is failing, not while a routine refresh is in flight.
-    func isStale(provider: String, now: Date = Date()) -> Bool {
-        guard let updated = lastUpdatedByProvider[provider] else { return true }
+    func isStale(provider: String, profileID: UUID? = nil, now: Date = Date()) -> Bool {
+        let id = profileID ?? activeProfileID
+        let dates = id == activeProfileID ? lastUpdatedByProvider : bucketsByProfile[id]?.lastUpdatedByProvider
+        guard let updated = dates?[provider] else { return true }
         return now.timeIntervalSince(updated) >= ttl * 2
     }
 
@@ -1259,9 +1262,7 @@ final class PCodeUsageStore: ObservableObject {
         lastUpdatedByProvider = bucket.lastUpdatedByProvider
         errorByProvider = bucket.errorByProvider
         lastAttempt = bucket.lastAttempt
-        loadingProviders = Set(
-            Self.orderedProviders.filter { loadingKeys.contains("\(targetID.uuidString):\($0)") }
-        )
+        loadingProviders = loadingProviders(for: targetID)
     }
 
     /// Refresh the active model's provider in the background when the cache is missing or stale.
@@ -1298,6 +1299,23 @@ final class PCodeUsageStore: ObservableObject {
             refreshProvider(provider, directory: directory, force: false, now: now)
         }
         updateEstimates(directory: directory, syncProviders: Set(recent), now: now)
+    }
+
+    func loadingProviders(for profile: UUID) -> Set<String> {
+        Set(Self.orderedProviders.filter { loadingKeys.contains("\(profile.uuidString):\($0)") })
+    }
+
+    /// A monitoring pin must never switch the title bar's profile or record session activity.
+    func refreshDrawer(profileID: UUID, directory: String, force: Bool = false) {
+        if profileID == profileResolver(directory) {
+            refreshAll(directory: directory, force: force)
+            return
+        }
+        let now = Date()
+        for provider in Self.orderedProviders {
+            refreshProvider(provider, directory: directoryByProfile[profileID] ?? NSHomeDirectory(),
+                            profileID: profileID, force: force, now: now)
+        }
     }
 
     /// Refresh all supported providers (used when opening the popover or clicking Refresh).

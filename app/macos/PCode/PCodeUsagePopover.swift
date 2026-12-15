@@ -349,103 +349,47 @@ struct PCodeTitleBarUsageButton: View {
     }
 }
 
-/// Placement and sizing for the persistent, non-modal right-margin Plan Usage panel.
-///
-/// When the session transcript has enough clear right-side padding beside its centered
-/// reading column, the panel docks quietly inside that margin so it never covers the
-/// conversation. When the window is narrower or another right-hand panel is open
-/// (Inspector, Conductor, `/btw`, Global Browser, Task Board), it floats cleanly near
-/// the top-right without stealing focus or blocking hover/clicks elsewhere.
+/// The drawer overlays the trailing edge, even when prose has a wide margin.
 enum PCodeUsagePanelLayout {
     struct Placement: Equatable {
-        /// Panel width in points.
         let width: CGFloat
-        /// Distance from the top of the detail area.
         let topInset: CGFloat
-        /// Distance from the trailing edge of the detail area.
-        let trailingInset: CGFloat
-        /// Maximum scrollable body height before internal scrolling kicks in.
         let maxBodyHeight: CGFloat
-        /// True when the panel fits cleanly in the empty right padding beside the
-        /// centered reading column (ambient rail chrome); false when it floats over
-        /// content or another right-side panel (elevated card chrome).
-        let isDockedInMargin: Bool
     }
 
-    static let minWidth: CGFloat = 228
-    static let idealWidth: CGFloat = 248
-    static let maxWidth: CGFloat = 256
-    static let trailingInset: CGFloat = 14
+    static let idealWidth: CGFloat = 210
     static let defaultTopInset: CGFloat = 12
     /// Top inset when a right-side panel with its own top header bar (Inspector,
     /// Conductor, `/btw`, Global Browser, Task Board) is visible, keeping its header
     /// actions uncovered and clickable (Conductor and `/btw` headers run to y ≈ 51pt).
     static let clearPanelHeaderTopInset: CGFloat = 58
     static let bottomInset: CGFloat = 14
-    /// Minimum visual breathing space between the transcript column's right edge
-    /// and the usage panel when docked in the right margin.
-    static let columnGap: CGFloat = 14
     /// Approximate combined height of the panel header and status footer outside the
     /// scrollable provider list.
-    static let chromeHeight: CGFloat = 74
+    static let chromeHeight: CGFloat = 102
     static let minBodyHeight: CGFloat = 140
 
     static func resolve(
         detailSize: CGSize,
-        proseRightPadding: CGFloat?,
-        hasRightSidePanel: Bool,
         hasRightPanelHeader: Bool = false
     ) -> Placement {
         let totalWidth = detailSize.width.isFinite && detailSize.width > 0 ? detailSize.width : 0
         let totalHeight = detailSize.height.isFinite && detailSize.height > 0 ? detailSize.height : 0
         let topInset = hasRightPanelHeader ? clearPanelHeaderTopInset : defaultTopInset
-        let maxPanelWidth = totalWidth > 0 ? max(0, totalWidth - trailingInset * 2) : idealWidth
-
-        let width: CGFloat
-        let isDockedInMargin: Bool
-
-        if !hasRightSidePanel,
-           totalWidth > 0,
-           let rawPadding = proseRightPadding,
-           rawPadding.isFinite
-        {
-            let clampedPadding = min(max(0, rawPadding), totalWidth)
-            let availableMargin = clampedPadding - trailingInset - columnGap
-            if min(maxPanelWidth, availableMargin) >= minWidth {
-                width = min(maxPanelWidth, min(maxWidth, availableMargin))
-                isDockedInMargin = true
-            } else {
-                width = min(maxPanelWidth, idealWidth)
-                isDockedInMargin = false
-            }
-        } else {
-            width = min(maxPanelWidth, idealWidth)
-            isDockedInMargin = false
-        }
-
+        let width = totalWidth > 0 ? min(totalWidth, idealWidth) : idealWidth
         let effectiveHeight = totalHeight > 0 ? totalHeight : 600
         let maxBodyHeight = max(minBodyHeight, effectiveHeight - topInset - bottomInset - chromeHeight)
 
-        return Placement(
-            width: width,
-            topInset: topInset,
-            trailingInset: trailingInset,
-            maxBodyHeight: maxBodyHeight,
-            isDockedInMargin: isDockedInMargin
-        )
+        return Placement(width: width, topInset: topInset, maxBodyHeight: maxBodyHeight)
     }
 }
 
-/// Persistent, non-modal Plan Usage panel docked in the right margin (or floating near
-/// the top-right on narrow windows / beside right-side panels). Follows the terminal's
-/// theme and adapts its surface elevation so it stays calm and readable while sessions run.
 struct PCodeUsageCard: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var usageStore: PCodeUsageStore
     let activeModel: String
     let directory: String
     var width: CGFloat = PCodeUsagePanelLayout.idealWidth
-    var isDockedInMargin: Bool = true
     var maxBodyHeight: CGFloat? = nil
     let dismiss: () -> Void
 
@@ -457,7 +401,7 @@ struct PCodeUsageCard: View {
             width: width,
             maxBodyHeight: maxBodyHeight,
             dismiss: dismiss)
-            .pcodeCardSurface(.current(ghostty.config), elevation: isDockedInMargin ? .docked : .floating)
+            .pcodeCardSurface(.current(ghostty.config), flushTrailing: true)
     }
 }
 
@@ -498,32 +442,6 @@ private struct PCodeUsageIconButton: View {
     }
 }
 
-private struct PCodeUsageRoutingStatus: View {
-    let openSettings: () -> Void
-    @ObservedObject private var routing = PCodeImplementationRouting.shared
-    @ObservedObject private var agentSettings = PCodeAgentSettingsStore.shared
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 4) {
-                Text("Subscription Routing").fontWeight(.semibold)
-                Spacer(minLength: 0)
-                Button("Routing Settings…", action: openSettings)
-                    .buttonStyle(.link)
-            }
-            Text(routing.saveError ?? routing.summary)
-                .foregroundStyle(routing.saveError == nil ? Color.secondary : Color.red)
-                .fixedSize(horizontal: false, vertical: true)
-            if routing.mode != "off" && agentSettings.settings.blocksQuotaRouting {
-                Text("Global worker model is pinned to \(agentSettings.settings.model.displayLabel) in Settings → Agents.")
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .font(.system(size: 10.5))
-    }
-}
-
 /// Native view displaying plan usage across all subscription providers.
 struct PCodeUsagePopoverView: View {
     @ObservedObject var usageStore: PCodeUsageStore
@@ -549,12 +467,44 @@ struct PCodeUsagePopoverView: View {
 
     private var isDark: Bool { colorScheme == .dark }
 
-    private var activeProvider: String? {
-        PCodeUsageStore.provider(forModel: activeModel)
+    @AppStorage("PCodeUsagePinnedProfile") private var pin = ""
+
+    private var sessionProfile: PCodeProfile { profileStore.profile(forProject: directory) }
+    private var pinnedProfile: PCodeProfile? { profileStore.profiles.first { $0.id.uuidString == pin } }
+    private var profile: PCodeProfile { pinnedProfile ?? sessionProfile }
+    private var bucket: PCodeUsageStore.ProfileBucket { usageStore.displayBucket(for: profile.id) }
+    private var loading: Set<String> { usageStore.loadingProviders(for: profile.id) }
+    private var profileRefreshKey: String { "\(profile.id):\(directory)" }
+
+    private func refresh(force: Bool = false) {
+        if !pin.isEmpty && pinnedProfile == nil { pin = "" }
+        clock = Date()
+        usageStore.refreshDrawer(profileID: profile.id, directory: directory, force: force)
     }
 
-    private var profileRefreshKey: String {
-        "\(profileStore.profile(forProject: directory).id.uuidString):\(directory)"
+    private var profilePicker: some View {
+        Menu {
+            Picker("Usage profile", selection: $pin) {
+                Label("Auto (follow session)", systemImage: "arrow.triangle.2.circlepath").tag("")
+                Divider()
+                ForEach(profileStore.profiles) { item in
+                    Label(item.name, systemImage: "pin").tag(item.id.uuidString)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: pinnedProfile == nil ? "arrow.triangle.2.circlepath" : "pin.fill")
+                Text(pinnedProfile == nil ? "Auto · \(profile.name)" : profile.name).lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down").font(.system(size: 9))
+            }
+            .font(.system(size: 11, weight: .medium))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .help("Usage for \(profile.name). Selecting a profile pins only this drawer.")
     }
 
     /// Canonical order with hidden providers moved to the bottom (no other reordering).
@@ -568,7 +518,10 @@ struct PCodeUsagePopoverView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            VStack(spacing: 7) {
+                header
+                profilePicker
+            }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
 
@@ -577,16 +530,11 @@ struct PCodeUsagePopoverView: View {
                 .frame(height: 1)
 
             let list = VStack(alignment: .leading, spacing: 8) {
-                PCodeUsageRoutingStatus {
-                    dismiss()
-                    PCodeSettingsController.shared.show(tab: PCodeAgentsSettingsPane.tab)
-                }
-                Divider()
                 ForEach(providers, id: \.self) { provider in
                     providerSection(provider)
                 }
             }
-            .padding(10)
+            .padding(7)
 
             if let maxBodyHeight {
                 ScrollView(.vertical) {
@@ -608,25 +556,16 @@ struct PCodeUsagePopoverView: View {
                 .padding(.vertical, 7)
         }
         .frame(width: width)
-        .onAppear {
-            clock = Date()
-            PCodeAgentSettingsStore.shared.reload()
-            usageStore.refreshAll(directory: directory, force: false)
-        }
-        .onChange(of: profileRefreshKey) {
-            clock = Date()
-            usageStore.refreshAll(directory: directory, force: false)
+        .onAppear { refresh() }
+        .onChange(of: profileRefreshKey) { refresh() }
+        .onChange(of: profileStore.profiles) {
+            if pinnedProfile == nil && !pin.isEmpty { pin = "" }
         }
         .onChange(of: windowOnScreen) { onScreen in
-            if onScreen {
-                clock = Date()
-                usageStore.refreshAll(directory: directory, force: false)
-            }
+            if onScreen { refresh() }
         }
         .onReceive(Self.clockTimer) { _ in
-            guard windowOnScreen else { return }
-            clock = Date()
-            usageStore.refreshAll(directory: directory, force: false)
+            if windowOnScreen { refresh() }
         }
     }
 
@@ -642,20 +581,6 @@ struct PCodeUsagePopoverView: View {
                 .lineLimit(1)
                 .layoutPriority(1)
 
-            let profile = profileStore.profile(forProject: directory)
-            if !profile.isDefault {
-                Text(profile.name)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 1.5)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Color.primary.opacity(0.08))
-                    )
-            }
-
             Spacer(minLength: 4)
 
             PCodeUsageIconButton(
@@ -664,10 +589,9 @@ struct PCodeUsagePopoverView: View {
                 help: "Refresh all providers",
                 iconSize: 10.5,
                 iconWeight: .medium,
-                isDisabled: usageStore.isRefreshingAny
+                isDisabled: !loading.isEmpty
             ) {
-                clock = Date()
-                usageStore.refreshAll(directory: directory, force: true)
+                refresh(force: true)
             }
 
             PCodeUsageIconButton(
@@ -683,7 +607,7 @@ struct PCodeUsagePopoverView: View {
 
     private var footer: some View {
         HStack(spacing: 5) {
-            if usageStore.isRefreshingAny {
+            if !loading.isEmpty {
                 ProgressView()
                     .controlSize(.mini)
                     .scaleEffect(0.6)
@@ -691,7 +615,7 @@ struct PCodeUsagePopoverView: View {
                 Text("Updating…")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary.opacity(0.8))
-            } else if let updated = PCodeUsageStyle.relativeUpdatedText(from: usageStore.latestUpdate, now: clock) {
+            } else if let updated = PCodeUsageStyle.relativeUpdatedText(from: bucket.lastUpdatedByProvider.values.max(), now: clock) {
                 Circle()
                     .fill(Color.secondary.opacity(0.42))
                     .frame(width: 4.5, height: 4.5)
@@ -736,16 +660,17 @@ struct PCodeUsagePopoverView: View {
     }
 
     private func providerSection(_ provider: String) -> some View {
-        let isActive = provider == activeProvider
+        let followsSession = profile.id == sessionProfile.id
+        let isActive = followsSession && provider == PCodeUsageStore.provider(forModel: activeModel)
         let isHidden = usageStore.isHidden(provider)
-        let isLoading = usageStore.loadingProviders.contains(provider)
-        let usage = usageStore.displayUsage(forProvider: provider)
-        let stale = usageStore.isStale(provider: provider, now: clock)
+        let isLoading = loading.contains(provider)
+        let usage = bucket.usageByProvider[provider]
+        let stale = usageStore.isStale(provider: provider, profileID: profile.id, now: clock)
         let summary = PCodeTitleBarCompactSummary.make(
             entries: PCodeTitleBarUsageEntry.recent(store: usageStore, activeModel: activeModel, now: clock),
             now: clock)
-        let selected = summary?.provider == provider ? summary?.window : nil
-        let error = usageStore.errorByProvider[provider]
+        let selected = followsSession && profile.id == usageStore.activeProfileID && summary?.provider == provider ? summary?.window : nil
+        let error = bucket.errorByProvider[provider]
         let cardShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
         let cardFill: Color = isActive
@@ -765,7 +690,7 @@ struct PCodeUsagePopoverView: View {
                     }
 
                     Text(PCodeUsageStore.displayName(for: provider))
-                        .help(usageStore.email(forProvider: provider) ?? PCodeUsageStore.displayName(for: provider))
+                        .help(bucket.emailByProvider[provider] ?? usage?.displayEmail ?? PCodeUsageStore.displayName(for: provider))
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(isHidden ? Color.secondary : Color.primary.opacity(0.92))
                         .lineLimit(1)
