@@ -40,6 +40,8 @@ struct PCodeWindowDragArea: NSViewRepresentable {
     enum DoubleClickAction: Equatable { case zoom, minimize, ignore }
 
     static func performDoubleClickAction(on window: NSWindow) {
+        // A native title bar ignores double-clicks in full screen.
+        guard !window.styleMask.contains(.fullScreen) else { return }
         switch doubleClickAction(UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick")) {
         case .zoom: window.zoom(nil)
         case .minimize: window.miniaturize(nil)
