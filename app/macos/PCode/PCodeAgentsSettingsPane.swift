@@ -2,11 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Shared Subscription Quota Routing controls (`implementation-routing.json`),
-/// used both inside Settings → Agents and the Usage popover sheet. The body is
-/// a flat run of form rows, so place it inside a grouped `Form` section (or a
-/// `DisclosureGroup` in one).
-struct PCodeSubscriptionRoutingControls: View {
+private struct PCodeSubscriptionRoutingControls: View {
     @ObservedObject private var routing = PCodeImplementationRouting.shared
     var choices: [String] = []
     @State private var candidate = ""
@@ -122,35 +118,6 @@ struct PCodeSubscriptionRoutingControls: View {
     }
 }
 
-/// Standalone sheet wrapper for Subscription Quota Routing, presented from the Usage popover.
-struct PCodeImplementationRoutingSettings: View {
-    @ObservedObject private var routing = PCodeImplementationRouting.shared
-    @State private var choices: [String] = []
-
-    var body: some View {
-        Form {
-            Section {
-                PCodeSubscriptionRoutingControls(choices: choices)
-            } header: {
-                Text("Subscription Quota Routing")
-            } footer: {
-                Text(
-                    "Optional cross-provider routing across your signed-in subscriptions. Off by default; "
-                        + "turning it on routes across providers in the pool above.")
-                    .settingsFooter()
-            }
-        }
-        .formStyle(.grouped)
-        .frame(width: 520, height: 480)
-        .onAppear {
-            choices = PCodeCatalogStore().catalog(workspace: NSHomeDirectory()).snapshot.models
-                .filter(PCodeImplementationRouting.validModel)
-        }
-    }
-}
-
-/// Settings → Agents: global sub-agent defaults (`<config_dir>/agents.json`),
-/// with optional Subscription Quota Routing and legacy Model Teams under Advanced.
 struct PCodeAgentsSettingsPane: View {
     nonisolated static let tab = PCodeAgentSettings.settingsTab
 
@@ -164,7 +131,6 @@ struct PCodeAgentsSettingsPane: View {
     @State private var tokenBudgetError: String?
     @State private var allowedCandidate = ""
     @State private var modelChoices: [String] = []
-    @State private var showSubscriptionRouting = false
     @State private var showLegacyTeams = false
     @State private var selectedTeamProfileID: UUID = PCodeProfile.defaultID
 
@@ -268,7 +234,7 @@ struct PCodeAgentsSettingsPane: View {
                 case .same:
                     store.setModel(.same)
                 case .auto:
-                    // Never turns on Subscription Quota Routing implicitly;
+                    // Never turns on Subscription Routing implicitly;
                     // falls back to the session's model when routing is off.
                     store.setModel(.auto)
                 case .fixed:
@@ -314,9 +280,9 @@ struct PCodeAgentsSettingsPane: View {
             }
 
             subAgentsSection
+            subscriptionRoutingSection
             limitsSection
             allowedModelsSection
-            subscriptionRoutingSection
             PCodeGUISandboxSettingsSection()
             legacyTeamsSection
             resetSection
@@ -371,13 +337,13 @@ struct PCodeAgentsSettingsPane: View {
         case .auto:
             if routing.mode == "off" {
                 return (
-                    "Uses Subscription Quota Routing when it's on, and the session's model otherwise. "
+                    "Uses Subscription Routing when it's on, and the session's model otherwise. "
                         + "Routing is currently off.",
                     .secondary
                 )
             }
             return (
-                "Following Subscription Quota Routing (\(routing.summary)). Falls back to the session's model "
+                "Following Subscription Routing (\(routing.summary)). Falls back to the session's model "
                     + "when no route applies.",
                 .secondary
             )
@@ -424,15 +390,6 @@ struct PCodeAgentsSettingsPane: View {
                 PCodeSettingLabel("Worker model", detail: caption.text, detailColor: caption.color)
             }
             .pickerStyle(.segmented)
-
-            if selectedModelKind == .auto && routing.mode == "off" {
-                Button("Configure Subscription Quota Routing…") {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        showSubscriptionRouting = true
-                    }
-                }
-                .buttonStyle(.link)
-            }
 
             if selectedModelKind == .fixed {
                 LabeledContent("Fixed model") {
@@ -611,34 +568,25 @@ struct PCodeAgentsSettingsPane: View {
 
     private var subscriptionRoutingSection: some View {
         Section {
-            DisclosureGroup(isExpanded: $showSubscriptionRouting) {
-                if routing.mode != "off" && store.settings.blocksQuotaRouting {
-                    LabeledContent {
-                        Button("Use Automatic") {
-                            selectedModelKind = .auto
-                            store.setModel(.auto)
-                        }
-                    } label: {
-                        Text(
-                            "Worker model is pinned to \(store.settings.model.displayLabel) above. "
-                                + "Switch it to Automatic to let sub-agents use quota routing.")
-                            .settingsFooter(color: .orange)
+            if routing.mode != "off" && store.settings.blocksQuotaRouting {
+                LabeledContent {
+                    Button("Use Automatic") {
+                        selectedModelKind = .auto
+                        store.setModel(.auto)
                     }
-                }
-
-                PCodeSubscriptionRoutingControls(choices: routingEligibleChoices)
-            } label: {
-                LabeledContent("Subscription Quota Routing") {
-                    Text(routing.mode == "off" ? "Off" : routing.mode.capitalized)
-                        .foregroundStyle(routing.mode == "off" ? Color.secondary : Color.accentColor)
+                } label: {
+                    Text(
+                        "Worker model is pinned to \(store.settings.model.displayLabel) above. "
+                            + "Switch it to Automatic to let sub-agents use quota routing.")
+                        .settingsFooter(color: .orange)
                 }
             }
+
+            PCodeSubscriptionRoutingControls(choices: routingEligibleChoices)
         } header: {
-            Text("Advanced")
+            Text("Subscription Routing")
         } footer: {
-            Text(
-                "Optional cross-provider routing across your signed-in subscriptions. Off by default; "
-                    + "workers only cross providers when you turn routing on here.")
+            Text("Applies to Automatic workers across sessions. Manual uses the first model. Auto balances usage based on each plan’s reserve and pace.")
                 .settingsFooter()
         }
     }

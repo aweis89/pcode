@@ -569,6 +569,7 @@ struct PCodeComposerAgentsButton: View {
     let workspace: PCodeWorkspace?
     @Binding var popoverShown: Bool
 
+    @ObservedObject private var routing = PCodeImplementationRouting.shared
     @State private var policy = PCodeSessionAgentPolicySnapshot.default
 
     private var activeSessionID: String? {
@@ -656,6 +657,7 @@ struct PCodeComposerAgentsButton: View {
                     .accessibilityLabel(display.accessibilityLabel)
             }
         }
+        .onChange(of: routing.mode) { _, _ in refreshPolicy() }
         .onAppear {
             refreshPolicy()
         }
@@ -686,6 +688,6 @@ struct PCodeComposerAgentsButton: View {
     }
 
     private func refreshPolicy() {
-        policy = PCodeSessionAgents.loadPolicy(sessionDirectory: savedSessionDirectory)
+        policy = PCodeSessionAgents.loadPolicy(sessionDirectory: savedSessionDirectory, routingEnabled: routing.mode != "off")
     }
 }

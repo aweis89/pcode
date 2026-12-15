@@ -84,6 +84,23 @@ final class PCodeImplementationRouting: ObservableObject {
         update(config)
     }
 
+    /// Preview the saved route, not a running worker or the foreground profile's summary.
+    func workerRoute(for model: String, profileID: UUID, now: Date = Date()) -> String? {
+        if mode == "manual" {
+            return (config.expiresAt ?? .infinity) > now.timeIntervalSince1970 ? models.first : nil
+        }
+        guard mode == "auto", let provider = PCodeUsageStore.provider(forModel: model),
+              let decision = config.profiles[profileID.uuidString.lowercased()],
+              (0..<Self.freshnessWindow).contains(now.timeIntervalSince1970 - decision.updatedAt)
+        else { return nil }
+        if provider == "antigravity", decision.routes[provider] == nil {
+            let name = PCodeSessionMetadataDisplay.splitModel(model).name.lowercased()
+            let family = name.contains("claude") || name.contains("gpt") ? "claude" : "gemini"
+            return decision.routes["antigravity:\(family)"]
+        }
+        return decision.routes[provider]
+    }
+
     static func validModel(_ model: String) -> Bool {
         guard let provider = PCodeSessionMetadataDisplay.splitModel(model).provider else { return false }
         return PCodeProfileStore.knownProviderNames.contains(provider) && PCodeProfileStore.isValidFallbackSpec(model)
@@ -151,14 +168,14 @@ final class PCodeImplementationRouting: ObservableObject {
         if next.mode != "auto" || next.models != config.models || next.reserve != config.reserve {
             next.profiles = [:]
         }
-        var label = "Off"
+        var label = "Off · Automatic workers use the session model."
         if next.mode == "manual", let first = next.models.first {
             label = "Manual: \(first)"
             if let expiry = next.expiresAt {
                 label += " until \(Date(timeIntervalSince1970: expiry).formatted(date: .abbreviated, time: .shortened))"
             }
         } else if next.mode == "auto" {
-            label = "Auto: no active routes"
+            label = "Auto · No active routes for this profile."
             if let usage {
                 for id in usage.routingProfileIDs {
                     let key = id.uuidString.lowercased()
@@ -175,7 +192,7 @@ final class PCodeImplementationRouting: ObservableObject {
                 }
                 let key = usage.activeProfileID.uuidString.lowercased()
                 if let routes = next.profiles[key]?.routes, !routes.isEmpty {
-                    label = routes.sorted(by: { $0.key < $1.key }).map { provider, model in
+                    label = "Auto · Conserving quota: " + routes.sorted(by: { $0.key < $1.key }).map { provider, model in
                         "\(PCodeUsageStore.shortName(for: provider)) → \(model)"
                     }.joined(separator: ", ")
                 }

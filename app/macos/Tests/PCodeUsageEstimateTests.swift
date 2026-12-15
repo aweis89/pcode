@@ -629,6 +629,7 @@ struct PCodeImplementationRoutingTests {
         routing.reserve = 25
         routing.mode = "manual"
         routing.expiry = Date().addingTimeInterval(3600)
+        #expect(routing.workerRoute(for: "claude:a", profileID: PCodeProfile.defaultID) == "google:b")
         let copy = PCodeImplementationRouting(directory: dir)
         #expect(copy.models == routing.models)
         #expect(copy.mode == "manual")
@@ -895,6 +896,10 @@ struct PCodeImplementationRoutingTests {
         let profiles = try #require(root["profiles"] as? [String: [String: Any]])
         let otherDecision = try #require(profiles[other.uuidString.lowercased()])
         #expect(otherDecision["routes"] as? [String: String] == ["openai-codex": "antigravity:d"])
+        #expect(routing.workerRoute(for: "openai-codex:a", profileID: other, now: t2) == "antigravity:d")
+        #expect(routing.workerRoute(for: "openai-codex:a", profileID: PCodeProfile.defaultID, now: t2) == nil)
+        #expect(routing.workerRoute(for: "claude:a", profileID: other, now: t2) == nil)
+        #expect(routing.workerRoute(for: "openai-codex:a", profileID: other, now: t2.addingTimeInterval(901)) == nil)
         // Oldest underlying sync for other's route is antigravity (t1) vs openai-codex (t2) -> t1.
         #expect(otherDecision["updated_at"] as? Double == t1.timeIntervalSince1970)
         calls.removeAll()

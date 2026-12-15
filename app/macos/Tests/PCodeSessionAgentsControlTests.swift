@@ -52,6 +52,17 @@ extension PCodeComposerTests {
         return dir
     }
 
+    @Test func routingOnlyChangesTheImplicitWorkerDefault() {
+        let inherited = PCodeSessionAgentPolicySnapshot.resolve(globalRaw: [:], sessionRaw: [:], routingEnabled: true)
+        #expect(inherited.effectiveModel == .auto)
+        let pinned = PCodeSessionAgentPolicySnapshot.resolve(
+            globalRaw: ["model": "same"], sessionRaw: [:], routingEnabled: true)
+        #expect(pinned.effectiveModel == .same)
+        let local = PCodeSessionAgentPolicySnapshot.resolve(
+            globalRaw: [:], sessionRaw: ["model": "same"], routingEnabled: true)
+        #expect(local.effectiveModel == .same)
+    }
+
     @Test func agentPolicyResolutionInheritsGlobalAndAppliesSessionOverrides() {
         let defaults = PCodeSessionAgentPolicySnapshot.resolve(globalRaw: [:], sessionRaw: [:])
         #expect(defaults.globalUsage == .auto)

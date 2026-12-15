@@ -128,13 +128,13 @@ struct PCodeSessionAgentPolicySnapshot: Equatable, Sendable {
         return !allowedModels.contains(spec)
     }
 
-    static func resolve(globalRaw: [String: Any], sessionRaw: [String: Any]) -> Self {
+    static func resolve(globalRaw: [String: Any], sessionRaw: [String: Any], routingEnabled: Bool = false) -> Self {
         let global = PCodeAgentSettings(raw: globalRaw)
         let session = PCodeAgentSettings(raw: sessionRaw)
         return Self(
             globalUsage: global.usage,
             sessionUsageOverride: session.hasExplicitUsage ? session.usage : nil,
-            globalModel: global.model,
+            globalModel: routingEnabled && !global.hasExplicitModel ? .auto : global.model,
             sessionModelOverride: session.hasExplicitModel ? session.model : nil,
             allowedModels: session.hasExplicitAllowedModels ? session.allowedModels : global.allowedModels,
             maxConcurrent: session.hasExplicitMaxConcurrent ? session.maxConcurrent : global.maxConcurrent,
@@ -216,6 +216,7 @@ enum PCodeSessionAgents {
     /// Load global defaults and optional session overrides from `<saved session directory>/agents.json`.
     static func loadPolicy(
         sessionDirectory: URL?,
+        routingEnabled: Bool = false,
         io: PCodeSessionAgentSettingsIO = .live,
         fileManager: FileManager = .default
     ) -> PCodeSessionAgentPolicySnapshot {
@@ -228,7 +229,8 @@ enum PCodeSessionAgents {
         } else {
             sessionRaw = [:]
         }
-        return PCodeSessionAgentPolicySnapshot.resolve(globalRaw: globalRaw, sessionRaw: sessionRaw)
+        return PCodeSessionAgentPolicySnapshot.resolve(
+            globalRaw: globalRaw, sessionRaw: sessionRaw, routingEnabled: routingEnabled)
     }
 
     /// Persist (or clear when `.inherit`) the session's `"usage"` override in `<saved session directory>/agents.json`.
@@ -1016,7 +1018,7 @@ struct PCodeSessionAgentsPopover: View {
             // Usage mode
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    Text("Session Usage")
+                    Text("Use agents in this session")
                         .cardFont(.detail, weight: .semibold)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 4)
@@ -1217,10 +1219,19 @@ struct PCodeSessionAgentsPopover: View {
             }
             return "Workers use this session’s model (\(sessionModel))."
         case .auto:
-            if routing.mode == "off" {
-                return "Subscription Quota Routing is off — workers fall back to this session’s model."
+            if let worker = routing.workerRoute(
+                for: session.state.model, profileID: session.conductorProfileID ?? PCodeProfile.defaultID
+            ) {
+                if !policy.allowedModels.isEmpty && !policy.allowedModels.contains(worker) {
+                    return "Route to \(worker) is outside the allowed models."
+                }
+                return routing.mode == "manual"
+                    ? "Manual route: \(worker)."
+                    : "Routing to \(worker) to conserve this session’s quota."
             }
-            return "Uses Subscription Quota Routing (\(routing.mode.capitalized)), falling back to same."
+            return routing.mode == "off"
+                ? "Workers use the session model. Subscription routing is off."
+                : "No active route. Workers use the session model."
         case .fixed(let spec):
             return policy.sessionModelOverride == nil
                 ? "Inheriting fixed worker model \(spec)."

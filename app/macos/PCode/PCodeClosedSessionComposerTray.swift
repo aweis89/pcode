@@ -28,6 +28,7 @@ struct PCodeClosedSessionComposerTray: View {
     let onToggleThinking: () -> Void
     let onWake: (PCodePeekWakeAction) -> Void
     @ObservedObject private var typography = PCodeTypography.shared
+    @ObservedObject private var routing = PCodeImplementationRouting.shared
     @State private var agentsPolicy = PCodeSessionAgentPolicySnapshot.default
 
     private static let cornerRadius: CGFloat = PCodeNativeSessionPaneContent.cornerRadius
@@ -259,6 +260,7 @@ struct PCodeClosedSessionComposerTray: View {
         .frame(maxWidth: .infinity)
         .background(ghostty.config.backgroundColor)
         .environment(\.colorScheme, colorScheme)
+        .onChange(of: routing.mode) { _, _ in refreshAgentsPolicy() }
         .onAppear { refreshAgentsPolicy() }
         .onChange(of: sessionID) { _, _ in refreshAgentsPolicy() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
@@ -277,7 +279,7 @@ struct PCodeClosedSessionComposerTray: View {
 
     private func refreshAgentsPolicy() {
         let dir = PCodeSavedSessionDirectory.resolve(reportedDirectory: nil, sessionID: sessionID)
-        agentsPolicy = PCodeSessionAgents.loadPolicy(sessionDirectory: dir)
+        agentsPolicy = PCodeSessionAgents.loadPolicy(sessionDirectory: dir, routingEnabled: routing.mode != "off")
     }
 
     private func previewContextMeter(text: String, ratio: Double?) -> some View {
