@@ -237,29 +237,18 @@ struct PCodeBrowserTitleBarTests {
     }
 
     @Test
-    func windowTitleBarTrailingClearanceMatchesVisibleToggles() {
+    func windowTitleBarReservesTabsOnLeftAndLayoutMenuOnRight() {
         typealias Metrics = PCodeWindowTitleBarMetrics
         let toggle = Metrics.toggleWidth
         let divider = Metrics.dividerWidth
         let rightPad = Metrics.trailingInset - 4
 
-        // The switcher, layout menu and bell are independent of sidebar visibility.
-        let persistent = rightPad + 3 * Metrics.segmentWidth(compact: false) + 2 * toggle
-        let session = Metrics.trailingClearance(
-            compact: false, boardEnabled: true, sessionVisible: true, showingBrowserToolbar: false)
-        #expect(session == persistent + 2 * toggle + 4)
+        #expect(Metrics.switcherClearance(count: 3, compact: false) == 3 * 84 + Metrics.switcherGap)
+        #expect(Metrics.switcherClearance(count: 2, compact: true) == 2 * toggle + Metrics.switcherGap)
 
-        let browser = Metrics.trailingClearance(
-            compact: false, boardEnabled: true, sessionVisible: false, showingBrowserToolbar: true)
-        #expect(browser == persistent + divider)
-
-        // Icon-only segments each occupy one toggle slot.
-        let compact = Metrics.trailingClearance(
-            compact: true, boardEnabled: false, sessionVisible: true, showingBrowserToolbar: false)
-        #expect(compact == rightPad + 6 * toggle + 4)
-
-        let board = Metrics.trailingClearance(
-            compact: true, boardEnabled: true, sessionVisible: false, showingBrowserToolbar: false)
-        #expect(board == rightPad + 5 * toggle + 4)
+        let persistent = rightPad + 2 * toggle // Layout and notifications
+        #expect(Metrics.trailingClearance(sessionVisible: true, showingBrowserToolbar: false) == persistent + 2 * toggle + 4)
+        #expect(Metrics.trailingClearance(sessionVisible: false, showingBrowserToolbar: true) == persistent + divider)
+        #expect(Metrics.trailingClearance(sessionVisible: false, showingBrowserToolbar: false) == persistent + 4)
     }
 }
