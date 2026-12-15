@@ -639,7 +639,10 @@ class HostView:
         continue_kind: str = "",
         source: str = "",
     ) -> None:
-        self._host.turn_began("" if continuation else text)
+        from pcode.job_notices import WAKE_SOURCE
+
+        # A job wake-up's prompt is pcode's notice, never the session's last prompt.
+        self._host.turn_began("" if continuation or source == WAKE_SOURCE else text)
         kwargs: dict = {"echo": echo}
         if continuation:
             kwargs["continuation"] = True

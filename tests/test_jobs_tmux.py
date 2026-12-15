@@ -26,7 +26,7 @@ class Runtime:
     def __init__(self):
         self.jobs = JobRegistry()
 
-    async def stream(self, prompt):
+    async def stream(self, prompt, **_):
         self.prompts.append(prompt)
         yield Message("WOKEN: " + prompt.splitlines()[0])
 

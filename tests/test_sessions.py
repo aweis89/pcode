@@ -562,6 +562,7 @@ def test_resumed_history_draws_without_a_runtime(tmp_path):
         runtime = AgentRuntime(Agent(FunctionModel(stream_function=model)), saved)
         try:
             _ = [event async for event in runtime.stream("SAVED_QUESTION")]
+            _ = [event async for event in runtime.stream("[j1] JOB_NOTICE", source="job")]
         finally:
             runtime.close()
 
@@ -585,6 +586,8 @@ def test_resumed_history_draws_without_a_runtime(tmp_path):
         shown = stream.getvalue()
         assert "SAVED_QUESTION" in shown
         assert "SAVED_ANSWER" in shown
+        # A job wake-up is pcode's prompt: never redrawn as one the user typed.
+        assert "JOB_NOTICE" not in shown
     finally:
         reopened.close()
 
