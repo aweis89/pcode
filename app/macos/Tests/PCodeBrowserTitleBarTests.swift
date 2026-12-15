@@ -243,27 +243,23 @@ struct PCodeBrowserTitleBarTests {
         let divider = Metrics.dividerWidth
         let rightPad = Metrics.trailingInset - 4
 
-        // Session on screen, sidebar showing: [bell, terminal, inspector]
+        // The switcher, layout menu and bell are independent of sidebar visibility.
+        let persistent = rightPad + 3 * Metrics.segmentWidth(compact: false) + 2 * toggle
         let session = Metrics.trailingClearance(
-            sidebarVisible: true, boardEnabled: true, sessionVisible: true, showingBrowserToolbar: false)
-        #expect(session == rightPad + 3 * toggle + 4)
+            compact: false, boardEnabled: true, sessionVisible: true, showingBrowserToolbar: false)
+        #expect(session == persistent + 2 * toggle + 4)
 
-        // Full browser toolbar, sidebar showing: | [bell]
         let browser = Metrics.trailingClearance(
-            sidebarVisible: true, boardEnabled: true, sessionVisible: false, showingBrowserToolbar: true)
-        #expect(browser == rightPad + toggle + divider)
+            compact: false, boardEnabled: true, sessionVisible: false, showingBrowserToolbar: true)
+        #expect(browser == persistent + divider)
 
-        // Collapsed sidebar adds the compact destinations and their divider.
-        let collapsed = Metrics.trailingClearance(
-            sidebarVisible: false, boardEnabled: false, sessionVisible: true, showingBrowserToolbar: false)
-        let destinations = PCodeDestinationLayout.compactWidth(sidebarVisible: false, boardEnabled: false)
-        #expect(destinations == 2 * toggle + divider)
-        #expect(collapsed == rightPad + 3 * toggle + destinations + 4)
+        // Icon-only segments each occupy one toggle slot.
+        let compact = Metrics.trailingClearance(
+            compact: true, boardEnabled: false, sessionVisible: true, showingBrowserToolbar: false)
+        #expect(compact == rightPad + 6 * toggle + 4)
 
-        // Board with a collapsed sidebar: only the destinations and bell remain.
         let board = Metrics.trailingClearance(
-            sidebarVisible: false, boardEnabled: true, sessionVisible: false, showingBrowserToolbar: false)
-        let boardDestinations = PCodeDestinationLayout.compactWidth(sidebarVisible: false, boardEnabled: true)
-        #expect(board == rightPad + toggle + boardDestinations + 4)
+            compact: true, boardEnabled: true, sessionVisible: false, showingBrowserToolbar: false)
+        #expect(board == rightPad + 5 * toggle + 4)
     }
 }
