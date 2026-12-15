@@ -141,8 +141,10 @@ final class PCodeBrowserRegistry: ObservableObject {
     /// Tabs being closed into the Archive; excluded from the ⇧⌘T closed-tab stack.
     private var archivingTabIDs: Set<UUID> = []
 
-    func popClosedTab() -> PCodeBrowserClosedTab? {
-        closedTabs.popLast()
+    func popClosedTab(id: UUID? = nil) -> PCodeBrowserClosedTab? {
+        guard let id else { return closedTabs.popLast() }
+        guard let index = closedTabs.firstIndex(where: { $0.id == id }) else { return nil }
+        return closedTabs.remove(at: index)
     }
     private var savedState: PCodeBrowserSpacesState?
     private var archiveTimer: Timer?

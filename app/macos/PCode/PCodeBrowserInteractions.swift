@@ -174,9 +174,9 @@ extension PCodeWorkspace {
 
     /// Reopens the most recently closed tab in its profile and folder.
     @discardableResult
-    func reopenClosedBrowserTab() -> Bool {
+    func reopenClosedBrowserTab(id: UUID? = nil) -> Bool {
         let settings = globalBrowserStore.settings
-        while let closed = browserRegistry.popClosedTab() {
+        while let closed = browserRegistry.popClosedTab(id: id) {
             guard let url = URL(string: closed.url),
                   let profile = settings.profile(id: closed.profileID)?.id else { continue }
             let tab = globalBrowserStore.newTab(url: url, profileID: profile)
@@ -209,6 +209,8 @@ extension PCodeWorkspace {
 /// A closed tab, enough to open it again. The URL is the scrubbed history key: no
 /// fragments, credentials or token parameters.
 struct PCodeBrowserClosedTab: Equatable {
+    let id = UUID()
+    let pageTitle: String?
     let url: String
     let profileID: UUID
     let folder: String?
@@ -219,7 +221,8 @@ struct PCodeBrowserClosedTab: Equatable {
     /// Bounded, in memory only.
     static let limit = 25
 
-    init?(entry: PCodeBrowserEntry, profileID: UUID) {
+    @MainActor init?(entry: PCodeBrowserEntry, profileID: UUID) {
+        pageTitle = PCodeBrowserArchivedTab.sanitizedTitle(entry.tab.pageTitle)
         guard let url = URL(string: entry.url), let host = url.host, !host.isEmpty,
               let key = PCodeBrowserHistory.key(for: url) else { return nil }
         self.url = key

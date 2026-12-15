@@ -6,6 +6,8 @@ Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including p
 
 Press `⌘T` in Browser to open the command palette. Type to find an open or pinned tab, a favourite, a page from this profile's history, a URL, or a web search. Return switches to an open tab or favourite, or opens a URL, search, or history page in a new tab (reusing the current tab if it is still blank). Command-Return flips that: it loads a page in the current tab, or opens a fresh copy of an open tab or favourite in a new tab. Shift-Return asks the browser agent about the current tab, with what you typed as the draft prompt. Esc closes the palette.
 
+In **All**, type a title, address, folder or space name to find closed pins, recently closed tabs and archived tabs from the current profile. Return reopens the selected tab in its original folder and space when available. Picking an older closed tab leaves newer ones available to `⇧⌘T`. When the palette has a project context, tabs connected to that project win ties among equally ranked open tabs.
+
 The first row, **New Blank Tab**, keeps the old `⌘T`: press `⌘T` then Return for an empty tab. Closing your last Browser tab opens the palette instead of a blank page. `⌃⌘G` opens the same palette showing only tabs; switch between **All** and **Tabs** at the top.
 
 When a single page fills the main Browser window, its controls sit in the title bar. The address shows the site and port. Click it or press `⌘L` to select the full URL. Less-used controls move into **⋯** when space is tight. Split pages and the session inspector keep their own controls.

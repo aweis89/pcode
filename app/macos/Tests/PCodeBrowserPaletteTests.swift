@@ -16,6 +16,22 @@ struct PCodeBrowserPaletteTests {
         PCodeBrowserHistoryEntry(url: url, title: title, lastVisit: Date(timeIntervalSince1970: 0), visitCount: 1)
     }
 
+    @Test func savedResultsRestoreByIdentityAndReplaceDuplicateHistory() {
+        for source in [Palette.Saved.Source.pin, .recent, .archive] {
+            let row = Palette.Saved(source: source, id: UUID(), title: "Handbook", url: docs.url,
+                                    details: ["Reading", "Work"])
+            let entry = history(row.url, row.title)
+            let palette = Palette(query: "work reading hand", mode: .all, tabs: [], saved: [row],
+                                  history: [entry], engine: engine)
+            #expect(palette.selectedItem == .saved(row))
+            #expect(!palette.items.contains(.history(entry)))
+            #expect(palette.action([]) == .restore(source, row.id))
+            #expect(palette.commandReturnHintLabel == nil)
+            let tabs = Palette(query: "hand", mode: .tabs, tabs: [], saved: [row], history: [], engine: engine)
+            #expect(tabs.items == [.newBlankTab])
+        }
+    }
+
     @Test
     func emptyQueryLeadsWithNewBlankTabThenPinnedThenTabs() {
         let palette = Palette(query: "", mode: .all, tabs: [docs, pinned], history: [], engine: engine)

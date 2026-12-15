@@ -168,7 +168,17 @@ struct PCodeBrowserShortcutTests {
         #expect(closed.profileID == tab.historyProfileID)
         #expect(!closed.url.contains("#"))
         #expect(closed.url.hasPrefix("https://example.com/docs"))
-        #expect(registry.popClosedTab() == closed)
+        let next = global.newTab()
+        next.currentURLString = "https://example.org/"
+        await settle()
+        global.closeTab(next.id)
+        await settle()
+        let rows = PCodeBrowserPaletteView.savedRows(registry: registry, profileID: closed.profileID)
+        #expect(rows.map(\.id) == registry.closedTabs.reversed().map(\.id))
+        #expect(PCodeBrowserPaletteView.savedRows(registry: registry, profileID: UUID()).isEmpty)
+        #expect(registry.popClosedTab(id: closed.id) == closed)
+        #expect(registry.popClosedTab(id: closed.id) == nil)
+        #expect(registry.popClosedTab()?.url == "https://example.org/")
         #expect(registry.popClosedTab() == nil)
     }
 
