@@ -5,8 +5,9 @@ extension for new setups once the release criteria below pass. Keep native Fill
 as a fallback. Recommended does not mean installed, enabled, paired with Desktop,
 or shared with an agent without the user's consent.
 
-**Next milestone:** a persistent Bitwarden profile for human-only browsing. Ship
-that separately from any decision to let agents use tabs in the same profile.
+**Next milestone:** open Bitwarden in one click from the main browser toolbar
+in a persistent, human-only profile. Ship this separately from any decision to
+let agents use tabs in the same profile.
 
 ## What we know
 
@@ -28,11 +29,19 @@ matching. Pcode owns the browser integration, permission prompts, profile
 boundaries, and handoff between the user and the agent. Do not build a Pcode
 vault, collect master passwords, or pass CLI session keys to extensions.
 
-## 1. Persist one human-only profile
+## 1. Put Bitwarden on the main browser toolbar
 
+- [ ] Pin a Bitwarden icon beside the address bar once the user enables the
+  extension for a human-only profile. One click opens Bitwarden's own popup
+  for the active tab, without a trip to Settings or a separate trial window.
+  Let users unpin it and pin it again from Extensions. Remember that choice
+  per profile.
+- [ ] Make the button keyboard accessible and label it “Open Bitwarden” for
+  VoiceOver. Escape closes the popup and returns focus to the button. Dismiss
+  the popup on tab or profile change so it never targets the previous page.
 - [ ] Offer setup under **Settings → Browser → Passwords & Login**. Show the
   verified package version, installation state, and desktop connection separately.
-  Add a toolbar action to open the extension. Don't infer vault state from a port.
+  Don't infer vault state from a port.
 - [ ] Give the profile its own WebKit website data, extension storage and grants.
   Persist the installation, not an unlocked session. Respect Bitwarden's lock
   policy across idle, sleep, browser restart, and Desktop restart.
@@ -43,8 +52,9 @@ vault, collect master passwords, or pass CLI session keys to extensions.
   effects. Prove cleanup by reopening and recreating the profile. Do not promise
   deletion merely because an extension folder or controller was removed.
 
-**Exit:** an opted-in user can quit, reopen, unlock and fill again without
-reinstalling. Another profile cannot see the vault, site sessions, or permissions.
+**Exit:** after restarting, a user can open Bitwarden from the pinned icon,
+unlock and fill the active tab without reinstalling or opening Settings.
+Another profile cannot see the vault, site sessions, or permissions.
 If storage cleanup or relocking is unreliable, keep the temporary trial.
 
 ## 2. Make provider choice and updates safe
