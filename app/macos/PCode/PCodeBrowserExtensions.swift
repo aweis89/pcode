@@ -105,6 +105,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     /// Where per-profile extension folders live; nil loads nothing automatically (tests).
     let directory: URL?
     private let persistent: Bool
+    private let trialStore: WKWebsiteDataStore?
     let decisions: PCodeBrowserExtensionDecisions
     /// Asks the user about permissions. Tests answer without UI.
     var prompter: PCodeBrowserExtensionPrompter
@@ -125,7 +126,8 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     private var errorObservers: [ObjectIdentifier: AnyCancellable] = [:]
 
     init(directory: URL?, persistent: Bool, decisions: PCodeBrowserExtensionDecisions,
-         prompter: @escaping PCodeBrowserExtensionPrompter) {
+         trialStore: WKWebsiteDataStore? = nil, prompter: @escaping PCodeBrowserExtensionPrompter) {
+        self.trialStore = trialStore
         self.directory = directory
         self.persistent = persistent
         self.decisions = decisions
@@ -135,7 +137,12 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
 
     /// The profile's controller, created (and its installed extensions loaded) on first use.
     func controller(for profileID: UUID, dataStore: WKWebsiteDataStore) -> WKWebExtensionController? {
-        guard isActive, dataStore.isPersistent else { return nil }
+        guard isActive else { return nil }
+        if let trialStore {
+            // No shared controller, profile folders or other private tabs in a trial.
+            guard dataStore === trialStore, !dataStore.isPersistent, !persistent, directory == nil,
+                  profileID == PCodeBrowserProfile.defaultID else { return nil }
+        } else if !dataStore.isPersistent { return nil }
         if let existing = controllers[profileID] { return existing }
         let config: WKWebExtensionController.Configuration = persistent
             ? .init(identifier: profileID)
@@ -206,12 +213,18 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     func load(
         _ url: URL, into controller: WKWebExtensionController, identifier: String? = nil
     ) async throws -> WKWebExtensionContext {
-        PCodeBrowserExtensionCompat.prepare(url)
+        if trialStore != nil {
+            try PCodeBrowserExtensionCompat.patch(url, bitwardenTrial: true)
+        } else {
+            PCodeBrowserExtensionCompat.prepare(url)
+        }
         let extensionValue = try await WKWebExtension(resourceBaseURL: url)
-        guard controller.delegate === self, let profileID = profileID(for: controller) else { throw CancellationError() }
+        if trialStore != nil { try Task.checkCancellation() }
+        guard isActive, controller.delegate === self, let profileID = profileID(for: controller) else { throw CancellationError() }
         // A stable identifier keeps the extension's storage (and the user's answers) across launches.
         let id = identifier ?? url.lastPathComponent
         let record = await consent(to: extensionValue, id: id, profileID: profileID, window: nil)
+        if trialStore != nil { try Task.checkCancellation() }
         guard let record, record.allowed, record.enabled else { throw CocoaError(.userCancelled) }
         // Removed, turned off or its profile deleted while the prompt was up.
         guard controller.delegate === self, isActive, controllers[profileID] === controller,
@@ -221,7 +234,8 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         }
         let context = WKWebExtensionContext(for: extensionValue)
         context.uniqueIdentifier = id
-        context.isInspectable = true
+        context.isInspectable = trialStore == nil
+        if trialStore != nil { context.hasAccessToPrivateData = true }
         Self.apply(record, to: context)
         // Subscribe first: manifest and background-load errors are posted during load.
         if persistent { logErrors(of: context) }
@@ -306,10 +320,14 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         let epoch = epochs[profileID, default: 0]
         let permissions = extensionValue.requestedPermissions
         let patterns = extensionValue.allRequestedMatchPatterns
+        var items = PCodeBrowserExtensionPermissionText.describe(permissions: permissions, patterns: patterns)
+        if trialStore != nil {
+            items.insert("Access the private tabs, cookies and site data in this temporary trial window only", at: 0)
+        }
         let request = PCodeBrowserExtensionPermissionRequest(
             kind: .install,
             extensionName: extensionValue.displayName ?? id,
-            items: PCodeBrowserExtensionPermissionText.describe(permissions: permissions, patterns: patterns),
+            items: items,
             window: window
         )
         let task = Task { @MainActor () -> PCodeBrowserExtensionDecisions.Record? in
@@ -419,6 +437,9 @@ extension PCodeBrowserExtensionHost {
         _ controller: WKWebExtensionController, promptForPermissions permissions: Set<WKWebExtension.Permission>,
         in tab: (any WKWebExtensionTab)?, for extensionContext: WKWebExtensionContext
     ) async -> (Set<WKWebExtension.Permission>, Date?) {
+        // No desktop messaging host is connected to the trial. Do not offer a
+        // permission that suggests approving it would enable desktop unlock.
+        if trialStore != nil, permissions.contains(.nativeMessaging) { return ([], nil) }
         let allowed = await askRuntime(
             extensionContext, controller, tab,
             items: Array(Set(permissions.map(PCodeBrowserExtensionPermissionText.describe))).sorted()

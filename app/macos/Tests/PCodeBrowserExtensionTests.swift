@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 import WebKit
 @testable import Ghostty
@@ -626,6 +627,243 @@ struct PCodeBrowserExtensionTests {
             try await host.webExtensionController(controller, openOptionsPageFor: context)
         }
         #expect(store.tabs.count == 1)
+    }
+
+    @Test func bitwardenTrialIsSeparateFromPrivateAndRegularBrowsing() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let prompts = PromptCounter(answer: true)
+        let trial = try PCodeBitwardenSession(prompter: prompts.prompter)
+        defer { trial.close() }
+        let store = trial.store
+        let tab = store.activeTab
+        let regular = PCodeBrowserTabTests.makeStore()
+        defer { regular.teardown() }
+        #expect(!store.supportsAgent && !store.profile(for: tab).allowAgent)
+        #expect(store.credentialProviders.isEmpty)
+        #expect(!tab.dataStore.isPersistent)
+        #expect(!tab.webView.isInspectable)
+        #expect(tab.dataStore !== regular.activeTab.dataStore)
+        #expect(tab.webView.configuration.webExtensionController != nil)
+        #expect(trial.host.controller(for: tab.historyProfileID, dataStore: .default()) == nil)
+        #expect(trial.host.controller(for: tab.historyProfileID, dataStore: .nonPersistent()) == nil)
+        #expect(Self.makeHost().controller(for: tab.historyProfileID, dataStore: tab.dataStore) == nil)
+        #expect(store.transferTab(tab.id, to: regular) == nil)
+        #expect(regular.transferAllTabs(to: store).isEmpty)
+        let second = store.newTab()
+        #expect(tab.downloads.list !== regular.activeTab.downloads.list)
+        #expect(tab.downloads.list === second.downloads.list)
+        let download = UUID().uuidString
+        tab.downloads.list.started(id: download, progress: Progress(totalUnitCount: 1), cancel: {})
+        tab.downloads.list.finished(id: download, state: .completed, destination: URL(fileURLWithPath: "/tmp/trial-example"))
+        #expect(second.downloads.list.items.contains { $0.id == download })
+        #expect(!regular.activeTab.downloads.list.items.contains { $0.id == download })
+        #expect(second.dataStore === tab.dataStore)
+        #expect(second.webView.configuration.webExtensionController === tab.webView.configuration.webExtensionController)
+        try await PCodeBrowserProfileTrustTests.loadAsUser(second, "<input type=password>", base: "https://example.test/login")
+        let bridge = try await second.webView.callAsyncJavaScript(
+            "return !!(window.__pcodeBrowser || window.webkit?.messageHandlers?.pcodeFrame);", contentWorld: PCodeInspectorBrowserStore.agentWorld)
+        #expect(bridge as? Bool == false)
+        #expect((await store.performRPCAction("snapshot", params: [:]))["ok"] as? Bool == false)
+        #expect((await second.performAgentAction("screenshot", params: [:]))["ok"] as? Bool == false)
+        #expect(store.history.entries(profileID: second.historyProfileID).isEmpty)
+        await #expect(throws: PCodeBitwardenSession.Failure.self) { try await trial.load(Data("not the verified archive".utf8)) }
+        #expect(prompts.requests.isEmpty)
+    }
+
+    @Test func endingTrialDuringConsentRejectsALateAllow() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        var answer: CheckedContinuation<Bool, Never>?
+        let trial = try PCodeBitwardenSession { _ in
+            await withCheckedContinuation { answer = $0 }
+        }
+        defer { trial.close() }
+        let controller = try #require(trial.store.webView.configuration.webExtensionController)
+        let folder = try Self.makeFakeVault()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let loading = Task { try await trial.host.load(folder, into: controller) }
+        try await waitUntil { answer != nil }
+        let suspended = try #require(answer)
+        loading.cancel()
+        trial.cancel()
+        suspended.resume(returning: true)
+        do {
+            _ = try await loading.value
+            Issue.record("Trial loaded after cancellation")
+        } catch is CancellationError {}
+        #expect(controller.extensionContexts.isEmpty)
+        #expect(!trial.host.isActive)
+        #expect(trial.host.decisions.records.isEmpty)
+    }
+
+    /// Opt-in test with the SHA-256 pinned publisher ZIP. No account or user profile.
+    @Test func bitwardenTrialReachesSignInOnVirtualDisplay() async throws {
+        guard #available(macOS 15.4, *), let path = ProcessInfo.processInfo.environment["PCODE_BITWARDEN_TRIAL_ZIP"] else { return }
+        let screen = try #require(PCodeTestDisplay.screen)
+        let prompts = PromptCounter(answer: true)
+        let trial = try PCodeBitwardenSession(prompter: prompts.prompter)
+        defer { trial.close() }
+        let tab = trial.store.activeTab
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = NSHostingView(rootView: PCodeBrowserWindowContent(store: trial.store))
+        PCodeTestDisplay.show(panel)
+        defer { panel.orderOut(nil) }
+        try #require(panel.screen == screen)
+        let package = try Data(contentsOf: URL(fileURLWithPath: path))
+        try await trial.load(package)
+        let controller = try #require(tab.webView.configuration.webExtensionController)
+        let context = try #require(controller.extensionContexts.first)
+        #expect(!context.isInspectable)
+        #expect(context.hasAccessToPrivateData)
+        #expect(prompts.requests.first?.items.contains { $0.contains("private tabs") } == true)
+        let messaging = await trial.host.webExtensionController(controller, promptForPermissions: [.nativeMessaging], in: tab, for: context)
+        #expect(messaging.0.isEmpty)
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<input type=password>", base: "https://example.test/login")
+        try await Task.sleep(for: .seconds(3))
+        trial.store.selectTab(tab.id)
+        tab.performExtensionAction(context)
+        try await waitUntil { context.action(for: tab)?.popupPopover?.isShown == true }
+        try #require(tab.isAgentBlocked(for: .extensionPopover))
+        let popup = try #require(context.action(for: tab)?.popupWebView)
+        var ready = false
+        for _ in 0..<30 {
+            let state = await Self.evaluate("""
+                const visible = e => e.getClientRects().length && !e.disabled;
+                if ([...document.querySelectorAll('input[type=email],input[formcontrolname=email]')].some(visible)) return 'ready';
+                const button = [...document.querySelectorAll('button,a')].find(e => visible(e) && /^(log ?in|sign ?in|skip|not now|skip for now)$/i.test(e.innerText.trim()));
+                button?.click(); return 'waiting';
+                """, in: popup, timeout: 2)
+            if state == "ready" { ready = true; break }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        #expect(ready)
+        #expect(tab.isAgentBlocked(for: .extensionPopover))
+        #expect(!popup.configuration.websiteDataStore.isPersistent)
+        #expect(!popup.isInspectable)
+        let seesFixture = await Self.evaluate("""
+            const tabs = await browser.tabs.query({active:true, currentWindow:true});
+            return tabs.some(t => t.url === 'https://example.test/login') ? 'yes' : 'no';
+            """, in: popup)
+        #expect(seesFixture == "yes")
+        trial.close()
+        #expect(!context.isLoaded)
+        #expect(tab.isClosed)
+        let declined = try PCodeBitwardenSession(prompter: PromptCounter(answer: false).prompter)
+        defer { declined.close() }
+        do {
+            try await declined.load(package)
+            Issue.record("Refused trial should not load an extension")
+        } catch CocoaError.userCancelled {}
+        let otherController = try #require(declined.store.webView.configuration.webExtensionController)
+        #expect(otherController !== controller)
+        #expect(otherController.extensionContexts.isEmpty)
+    }
+
+    @Test func newTrialDoesNotInheritExtensionStorageOrSiteCookies() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let screen = try #require(PCodeTestDisplay.screen)
+        let folder = try Self.makeTabDriver()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        defer { panel.orderOut(nil) }
+        for _ in 0..<2 {
+            let trial = try PCodeBitwardenSession(prompter: PromptCounter(answer: true).prompter)
+            defer { trial.close() }
+            let tab = trial.store.activeTab
+            panel.contentView = tab.webView
+            PCodeTestDisplay.show(panel)
+            try #require(panel.screen == screen)
+            let controller = try #require(tab.webView.configuration.webExtensionController)
+            let context = try await trial.host.load(folder, into: controller, identifier: "bitwarden-trial")
+            try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<p>Trial</p>", base: "https://example.test/")
+            let roundTrip = try await pageJS(tab, """
+                if (document.cookie.includes('probe=')) return false;
+                document.cookie = 'probe=present; Secure';
+                return document.cookie.includes('probe=present');
+                """)
+            #expect(roundTrip as? Bool == true)
+            tab.performExtensionAction(context)
+            try await waitUntil { context.action(for: tab)?.popupPopover?.isShown == true }
+            let popup = try #require(context.action(for: tab)?.popupWebView)
+            let state = await Self.evaluate("""
+                if ((await browser.storage.local.get('probe')).probe) return 'retained';
+                await browser.storage.local.set({probe: true});
+                return (await browser.storage.local.get('probe')).probe ? 'fresh' : 'failed';
+                """, in: popup)
+            #expect(state == "fresh")
+        }
+    }
+
+    @Test func trialContentScriptsFillOnlyTheirOwnWindow() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let trial = try PCodeBitwardenSession(prompter: PromptCounter(answer: true).prompter)
+        defer { trial.close() }
+        let tab = trial.store.activeTab
+        let controller = try #require(tab.webView.configuration.webExtensionController)
+        let folder = try Self.makeFakeVault()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try await trial.host.load(folder, into: controller)
+        let page = """
+            <form><input id=user><input id=pass type=password><input id=note>
+            <div id=editor></div><div id=plain></div><select id=exp><option>11</option></select></form>
+            """
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, page)
+        var filled = false
+        for _ in 0..<100 where !filled {
+            filled = try await pageJS(tab, "return document.body.dataset.filled === '1';") as? Bool == true
+            if !filled { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        #expect(filled)
+        let normal = PCodeBrowserTabTests.makeStore()
+        defer { normal.teardown() }
+        try await PCodeBrowserProfileTrustTests.loadAsUser(normal.activeTab, page)
+        #expect(normal.webView.configuration.webExtensionController == nil)
+        #expect(try await pageJS(normal.activeTab, "return document.getElementById('pass').value === '';") as? Bool == true)
+    }
+
+    @Test func bitwardenMV2LoadsDisposalKeysBeforeSDKAndSuppliesOnlyExecutionWorld() async throws {
+        let folder = try Self.makeTabDriver()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manifest = folder.appendingPathComponent("manifest.json")
+        let shim = folder.appendingPathComponent(PCodeBrowserExtensionCompat.shimFile)
+        func source(_ id: String, version: Int = 2, trial: Bool = true) throws -> String {
+            try """
+            {"manifest_version": \(version), "name": "Lab", "version": "1", "permissions": ["storage"],
+             "browser_specific_settings": {"gecko": {"id": "\(id)"}}}
+            """.write(to: manifest, atomically: true, encoding: .utf8)
+            try PCodeBrowserExtensionCompat.patch(folder, bitwardenTrial: trial)
+            return try String(contentsOf: shim, encoding: .utf8)
+        }
+        let id = "{446900e4-71c2-419f-a6a7-df9c091e268b}"
+        let other = try source("another-addon")
+        #expect(try source(id, version: 3) == other)
+        #expect(try source(id, trial: false) == other)
+        let bitwarden = try source(id)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: .zero, configuration: config)
+        let result = try await view.callAsyncJavaScript("""
+            function apply(globalThis, Symbol, console) { \(bitwarden) }
+            function unrelated(globalThis, Symbol, console) { \(other) }
+            const space = {chrome: {}};
+            const symbols = {for: Symbol.for};
+            unrelated(space, symbols, {});
+            if (symbols.dispose || space.chrome.scripting) return 'unexpected global patch';
+            apply(space, symbols, {});
+            if (typeof symbols.dispose !== 'symbol' || typeof symbols.asyncDispose !== 'symbol') return 'missing keys';
+            let released = false;
+            class Ref { [symbols.dispose]() { released = true; } }
+            apply(space, symbols, {});
+            new Ref()[symbols.dispose]();
+            if (!released) return 'SDK cleanup failed';
+            const api = space.chrome.scripting;
+            if (api.ExecutionWorld.MAIN !== 'MAIN' || api.ExecutionWorld.ISOLATED !== 'ISOLATED' || api.executeScript) return 'bad enum';
+            const key = Symbol('native');
+            const native = {for: Symbol.for, dispose: key};
+            const existing = {chrome: {scripting: {ExecutionWorld: {MAIN: 'existing'}}}};
+            apply(existing, native, {});
+            return native.dispose === key && existing.chrome.scripting.ExecutionWorld.MAIN === 'existing' ? 'ok' : 'overwrote native';
+            """, contentWorld: .page)
+        #expect(result as? String == "ok")
     }
 
     @Test func compatShimPatchesOnlyExtensionsThatAskForNotifications() throws {

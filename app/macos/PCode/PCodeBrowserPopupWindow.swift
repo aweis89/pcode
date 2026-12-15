@@ -334,6 +334,7 @@ final class PCodeBrowserPopupWindow {
         openerWindow: NSWindow?,
         uiDelegate: WKUIDelegate,
         openedByAgent: Bool = false,
+        inspectable: Bool = true,
         makeGate: (PCodeBrowserPopupWindow) -> (NSObject & WKNavigationDelegate),
         onOpenInBrowser: @escaping (URL) -> Void,
         onOpenInSafari: @escaping (URL) -> Bool = { PCodeBrowserPasskey.openInSafari($0) },
@@ -363,7 +364,7 @@ final class PCodeBrowserPopupWindow {
         webView.uiDelegate = uiDelegate
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
-        webView.isInspectable = true
+        webView.isInspectable = inspectable
         self.webView = webView
 
         let window = NSWindow(

@@ -39,6 +39,7 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
         window.tabbingMode = .disallowed
         window.minSize = NSSize(width: 520, height: 320)
         window.isReleasedWhenClosed = false
+        if store.settings.isBitwardenTrial { window.isRestorable = false }
         window.title = Self.title(for: store)
         let hosting = NSHostingController(rootView: PCodeBrowserWindowView(store: store).environmentObject(ghostty))
         hosting.sizingOptions = [.minSize]
@@ -65,6 +66,7 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     static func title(for store: PCodeInspectorBrowserStore) -> String {
+        if store.settings.isBitwardenTrial { return "Bitwarden Trial" }
         let title = store.activeTab.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         return title.isEmpty ? "Browser" : title
     }
@@ -118,6 +120,7 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
         case .print:
             if !tab.printPage() { NSSound.beep() }
         case .reopenClosedTab:
+            guard !store.settings.isBitwardenTrial else { return true }
             // Closed tabs reopen in the main Browser, which owns the closed-tab list.
             if PCodeWorkspaceController.existing?.workspace.reopenClosedBrowserTab() != true { NSSound.beep() }
         }
@@ -132,6 +135,7 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
 
     /// Closes without handing tabs anywhere (the caller already has).
     func closeProgrammatically() {
+        guard !didClose else { return }
         didClose = true
         tearDown()
         window?.delegate = nil
@@ -154,6 +158,16 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
 
 private struct PCodeBrowserWindowView: View {
     @EnvironmentObject var ghostty: Ghostty.App
+    @ObservedObject var store: PCodeInspectorBrowserStore
+
+    var body: some View {
+        PCodeBrowserWindowContent(store: store)
+            .background(ghostty.config.backgroundColor)
+            .environment(\.colorScheme, NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark)
+    }
+}
+
+struct PCodeBrowserWindowContent: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
 
     var body: some View {
@@ -186,11 +200,25 @@ private struct PCodeBrowserWindowView: View {
             .frame(height: 30)
             .background(Color.primary.opacity(0.025))
             Divider()
+            if #available(macOS 15.4, *), store.settings.isBitwardenTrial {
+                HStack {
+                    Label("Temporary · Agents and native Fill off", systemImage: "lock.shield")
+                        .font(.callout)
+                    Spacer()
+                    Button("Open Bitwarden") {
+                        let tab = store.activeTab
+                        guard let context = tab.extensionActions.first else { NSSound.beep(); return }
+                        tab.performExtensionAction(context)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("End trial") { PCodeBitwardenTrial.shared.end() }
+                }
+                .padding(8)
+                Divider()
+            }
             PCodeInspectorBrowserView(store: store)
         }
         .frame(minWidth: 520, minHeight: 320)
-        .background(ghostty.config.backgroundColor)
-        .environment(\.colorScheme, NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark)
     }
 }
 
