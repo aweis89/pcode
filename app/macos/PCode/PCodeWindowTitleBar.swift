@@ -61,17 +61,19 @@ enum PCodeWindowTitleBarMetrics {
         compact ? toggleWidth : 84
     }
 
-    /// The switcher, layout menu and bell stay put when session controls disappear.
+    static let switcherGap: CGFloat = 8
+
+    static func switcherClearance(count: Int, compact: Bool) -> CGFloat {
+        CGFloat(count) * segmentWidth(compact: compact) + switcherGap
+    }
+
     static func trailingClearance(
-        compact: Bool,
-        boardEnabled: Bool,
         sessionVisible: Bool,
         showingBrowserToolbar: Bool
     ) -> CGFloat {
         let toggles = CGFloat(sessionVisible ? 4 : 2) * toggleWidth
-        let segments = CGFloat(boardEnabled ? 3 : 2) * segmentWidth(compact: compact)
         let leadingGap = showingBrowserToolbar ? dividerWidth : 4
-        return (trailingInset - 4) + toggles + segments + leadingGap
+        return (trailingInset - 4) + toggles + leadingGap
     }
 }
 
@@ -90,8 +92,16 @@ struct PCodeWindowTitleBar: View {
     @AppStorage(PCodeNotificationSettings.badgeKey) private var showBadge = true
     @State private var titleBarWidth: CGFloat = 0
 
+    private var spaces: [PCodeSpace] {
+        PCodeSpace.allCases.filter { taskBoard.enabled || $0 != .board }
+    }
+
+    private var windowInset: CGFloat {
+        (workspace.isFullScreen ? 16 : workspace.trafficLightClearance) - 4
+    }
+
     private var leadingClearance: CGFloat {
-        workspace.isFullScreen ? 16 : workspace.trafficLightClearance
+        windowInset + PCodeWindowTitleBarMetrics.switcherClearance(count: spaces.count, compact: compact)
     }
 
     private var titlebarColorScheme: ColorScheme {
@@ -114,8 +124,6 @@ struct PCodeWindowTitleBar: View {
     /// Where the trailing titlebar content ends before the window-level controls.
     private var trailingClearance: CGFloat {
         PCodeWindowTitleBarMetrics.trailingClearance(
-            compact: compact,
-            boardEnabled: taskBoard.enabled,
             sessionVisible: sessionVisible,
             showingBrowserToolbar: showingBrowserToolbar
         )
@@ -130,7 +138,7 @@ struct PCodeWindowTitleBar: View {
     }
 
     private var browserLeadingClearance: CGFloat {
-        let baseLeading = leadingClearance - 4 + Self.toggleWidth + 8
+        let baseLeading = leadingClearance + Self.toggleWidth + 8
         let effectiveSidebar = titleBarWidth > 0
             ? workspace.effectiveSidebarWidth(in: titleBarWidth)
             : workspace.sidebarWidth
@@ -149,7 +157,7 @@ struct PCodeWindowTitleBar: View {
             PCodeWindowDragArea()
 
             Group {
-                let leading = leadingClearance - 4 + 3 * Self.toggleWidth + 2 * Self.toggleSpacing + 8
+                let leading = leadingClearance + 3 * Self.toggleWidth + 2 * Self.toggleSpacing + 8
                 let trailing = trailingClearance
                 if showingBrowserToolbar {
                     PCodeBrowserTitleBarChrome(
@@ -187,6 +195,9 @@ struct PCodeWindowTitleBar: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack(spacing: 0) {
+                PCodeSpaceSwitcher(workspace: workspace, spaces: spaces, compact: compact)
+                    .padding(.leading, windowInset)
+                    .padding(.trailing, PCodeWindowTitleBarMetrics.switcherGap)
                 HStack(spacing: Self.toggleSpacing) {
                     titleBarToggle(
                         "sidebar.left",
@@ -202,13 +213,12 @@ struct PCodeWindowTitleBar: View {
                             .disabled(!workspace.canNavigateForward)
                     }
                 }
-                .padding(.leading, leadingClearance - 4)
 
                 Spacer(minLength: 0)
                 if showingBrowserToolbar {
                     PCodeTitleBarDivider()
                 }
-                // Session-only toggles sit leftmost so the destinations and bell stay put
+                // Session-only toggles sit leftmost so the layout menu and bell stay put
                 // when switching to Browser or Board removes them.
                 if sessionVisible {
                     if let pane = workspace.selectedPane {
@@ -222,7 +232,7 @@ struct PCodeWindowTitleBar: View {
                         trailingToggles(false, false)
                     }
                 }
-                PCodeSpaceSwitcher(workspace: workspace, boardEnabled: taskBoard.enabled, compact: compact)
+                PCodeSpaceLayoutMenu(workspace: workspace, spaces: spaces)
                 // Keep Bell outside `if let pane` so its popover identity survives 0 <-> 1+ pane transitions.
                 PCodeNotificationBell(watcher: workspace.notificationWatcher)
                     .onChange(of: showBadge, initial: true) { workspace.updateDockBadge() }
@@ -286,12 +296,8 @@ struct PCodeWindowTitleBar: View {
 
 private struct PCodeSpaceSwitcher: View {
     @ObservedObject var workspace: PCodeWorkspace
-    let boardEnabled: Bool
+    let spaces: [PCodeSpace]
     let compact: Bool
-
-    private var spaces: [PCodeSpace] {
-        PCodeSpace.allCases.filter { boardEnabled || $0 != .board }
-    }
 
     private func symbol(for space: PCodeSpace) -> String {
         switch space {
@@ -303,14 +309,11 @@ private struct PCodeSpaceSwitcher: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            HStack(spacing: 0) {
-                ForEach(spaces, id: \.rawValue) { space in
-                    segment(space)
-                }
+            ForEach(spaces, id: \.rawValue) { space in
+                segment(space)
             }
-            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
-            layoutMenu
         }
+        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
     }
 
     private func segment(_ space: PCodeSpace) -> some View {
@@ -357,8 +360,13 @@ private struct PCodeSpaceSwitcher: View {
             return provider
         }
     }
+}
 
-    private var layoutMenu: some View {
+private struct PCodeSpaceLayoutMenu: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let spaces: [PCodeSpace]
+
+    var body: some View {
         let layout = workspace.spaceLayout
         return Menu {
             ForEach(spaces.filter { $0 != layout.focused }, id: \.rawValue) { space in
