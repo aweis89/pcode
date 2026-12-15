@@ -378,8 +378,9 @@ struct PCodeCredentialProviderTests {
         store.webView.loadHTMLString(html, baseURL: URL(string: "https://example.com/login")!)
         for _ in 0..<100 {
             try await Task.sleep(nanoseconds: 50_000_000)
-            if !store.webView.isLoading, store.webView.url != nil { break }
+            if !store.webView.isLoading, store.activeTab.committedURL != nil, store.canFill { break }
         }
+        try #require(store.activeTab.committedURL?.absoluteString == "https://example.com/login" && store.canFill)
         return store
     }
 
@@ -512,7 +513,7 @@ struct PCodeCredentialProviderTests {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         #expect(!store.isFetchingCredentials)
-        #expect(lookups == [.bitwarden])
+        #expect(lookups == [.bitwarden], "\(store.fillStatus ?? "no status")")
         #expect(try await pageValue(store, "otp") == "")
     }
 
@@ -641,6 +642,44 @@ struct PCodeCredentialProviderTests {
         #expect(try await bridge(store, fill)["ok"] as? Bool == true)
         #expect(try await pageValue(store, "a") == "")
         #expect(try await pageValue(store, "b") == "secret")
+    }
+
+    @Test @MainActor
+    func changingFocusDuringUnlockCannotRedirectTheFill() async throws {
+        let store = try await loadPage("""
+        <form><input id="a" type=password></form><form><input id="b" type=password></form>
+        """)
+        defer { store.teardown() }
+        let tab = store.activeTab
+        _ = try await tab.webView.evaluateJavaScript("document.getElementById('a').focus()")
+        let target = try #require(await store.findFillTarget(in: tab).target)
+        let item = PCodeCredentialItem(provider: .bitwarden, itemID: "1", title: "Example", username: "", urls: ["example.com"])
+        store.fetchSecret = { _, _, _ in
+            _ = try await tab.webView.evaluateJavaScript("document.getElementById('b').focus()")
+            return PCodeCredentialSecret(username: "", password: "fixture", totp: "")
+        }
+        await store.fill(item, target: target, in: tab, generation: store.currentFillGeneration)
+        #expect(store.fillStatus?.contains("form changed") == true)
+        #expect(try await pageValue(store, "a") == "")
+        #expect(try await pageValue(store, "b") == "")
+    }
+
+    @Test @MainActor
+    func bridgeRefusesAmbiguousAndNonLoginControls() async throws {
+        let store = try await loadPage("<p>Test forms</p>")
+        defer { store.teardown() }
+        for html in [
+            "<input type=password name=passcode>",
+            "<input type=password name=otp>",
+            "<form><input type=password name=code><button>Place order</button></form>",
+            "<form><input type=password><button>Sign in</button><button>Create account</button></form>",
+            "<form><input autocomplete=username></form><form><input autocomplete=username></form>",
+            "<form><input autocomplete=one-time-code></form><form><input autocomplete=one-time-code></form>",
+        ] {
+            _ = try await store.webView.callAsyncJavaScript("document.body.innerHTML = html;", arguments: ["html": html], contentWorld: .page)
+            let form = await store.activeTab.describeLoginForm()
+            #expect(!form.hasFillableFields, "Unexpected fill: \(html)")
+        }
     }
 
     @Test @MainActor

@@ -103,6 +103,7 @@ extension PCodeInspectorBrowserStore {
         /// WebKit security origin. Never the top page's URL for a frame.
         let url: URL
         let origin: String
+        let targetID: String
         let frame: PCodeBrowserTab.EmbeddedLoginFrame?
         /// Host of the top document the frame is embedded in (the page's own host otherwise).
         var topHost: String = ""
@@ -292,13 +293,14 @@ extension PCodeInspectorBrowserStore {
         }
         let topHost = pageURL.host?.lowercased() ?? ""
         if form.hasFillableFields {
-            return (FillTarget(tabID: tab.id, url: pageURL, origin: form.origin, frame: nil, topHost: topHost), form, nil)
+            let target = FillTarget(tabID: tab.id, url: pageURL, origin: form.origin, targetID: form.targetID, frame: nil, topHost: topHost)
+            return (target, form, nil)
         }
         guard let frame = await tab.bestEmbeddedLoginFrame(isCurrent: isCurrent) else {
             return (nil, nil, "No sign-in fields found on this page.")
         }
         let target = FillTarget(
-            tabID: tab.id, url: frame.pageURL, origin: frame.origin, frame: frame,
+            tabID: tab.id, url: frame.pageURL, origin: frame.origin, targetID: frame.shape.targetID, frame: frame,
             topHost: topHost, topURL: pageURL
         )
         return (target, frame.shape, nil)
@@ -409,7 +411,7 @@ extension PCodeInspectorBrowserStore {
             // and the item saved for *that* origin (the top page's origin never counts).
             let now = await tab.redescribe(picked)
             guard generation == fillGeneration else { return }
-            guard let now, now.origin == target.origin,
+            guard let now, now.origin == target.origin, !target.targetID.isEmpty, now.shape.targetID == target.targetID,
                   PCodeLoginFrameSelector.qualifies(now.candidate),
                   PCodeCredentialMatcher.matchesAny(item.urls, pageURL: now.pageURL)
             else {
@@ -430,7 +432,7 @@ extension PCodeInspectorBrowserStore {
             guard generation == fillGeneration else { return }
             guard let url = form.pageURL,
                   !form.opaqueOrigin,
-                  form.origin == target.origin, url == target.url,
+                  form.origin == target.origin, url == target.url, !target.targetID.isEmpty, form.targetID == target.targetID,
                   PCodeCredentialMatcher.matchesAny(item.urls, pageURL: url)
             else {
                 fillStatus = "The page changed before filling. Click Fill again."
@@ -468,7 +470,8 @@ extension PCodeInspectorBrowserStore {
         if let frame {
             result = await tab.injectCredentials(into: frame, secret: secret)
         } else {
-            result = await tab.injectCredentials(origin: target.origin, secret: secret, expectedURL: current.absoluteString)
+            result = await tab.injectCredentials(origin: target.origin, secret: secret,
+                                                 expectedURL: current.absoluteString, expectedTarget: target.targetID)
         }
         guard (result["ok"] as? Bool) == true else {
             fillStatus = (result["error"] as? String) ?? "Could not fill this form."

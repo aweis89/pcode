@@ -11,6 +11,7 @@ extension PCodeBrowserTab {
         /// `webView.url`, these don't jump ahead to a navigation that has only started.
         var origin: String = ""
         var href: String = ""
+        var targetID: String = ""
         var username = false
         var password = false
         var otp = false
@@ -40,6 +41,7 @@ extension PCodeBrowserTab {
         return LoginFormShape(
             origin: (raw["origin"] as? String) ?? "",
             href: (raw["href"] as? String) ?? "",
+            targetID: (raw["targetID"] as? String) ?? "",
             username: (raw["username"] as? Bool) ?? false,
             password: (raw["password"] as? Bool) ?? false,
             otp: (raw["otp"] as? Bool) ?? false,
@@ -83,13 +85,16 @@ extension PCodeBrowserTab {
 
     /// Injects a credential into the loaded page. The bridge refuses unless `location.origin`
     /// still equals `origin`. Secrets go straight into the call and are never stored.
-    func injectCredentials(origin: String, secret: PCodeCredentialSecret, expectedURL: String? = nil) async -> [String: Any] {
+    func injectCredentials(
+        origin: String, secret: PCodeCredentialSecret, expectedURL: String? = nil, expectedTarget: String? = nil
+    ) async -> [String: Any] {
         protectCredentialDiagnostics()
         return await evalBridge(
-            "window.__pcodeBrowser ? window.__pcodeBrowser.fillCredentials(origin, username, password, totp, undefined, expectedURL) : {ok: false, error: 'Browser bridge not ready.'}",
+            "window.__pcodeBrowser ? window.__pcodeBrowser.fillCredentials(origin, username, password, totp, undefined, expectedURL, expectedTarget) : {ok: false, error: 'Browser bridge not ready.'}",
             arguments: [
                 "origin": origin,
                 "expectedURL": expectedURL ?? "",
+                "expectedTarget": expectedTarget ?? "",
                 "username": secret.username,
                 "password": secret.password,
                 "totp": secret.totp,
@@ -354,6 +359,7 @@ extension PCodeBrowserTab {
                 origin: current.origin,
                 // The bridge sends only the origin; the frame's full URL never leaves the page.
                 href: pageURL.absoluteString,
+                targetID: (raw["targetID"] as? String) ?? "",
                 username: (raw["username"] as? Bool) ?? false,
                 password: (raw["password"] as? Bool) ?? false,
                 otp: (raw["otp"] as? Bool) ?? false
@@ -369,10 +375,11 @@ extension PCodeBrowserTab {
     func injectCredentials(into frame: EmbeddedLoginFrame, secret: PCodeCredentialSecret) async -> [String: Any] {
         protectCredentialDiagnostics()
         return await evalBridge(
-            "window.__pcodeBrowser ? window.__pcodeBrowser.fillCredentials(origin, username, password, totp, token) : {ok: false, error: 'Browser bridge not ready.'}",
+            "window.__pcodeBrowser ? window.__pcodeBrowser.fillCredentials(origin, username, password, totp, token, undefined, expectedTarget) : {ok: false, error: 'Browser bridge not ready.'}",
             arguments: [
                 "origin": frame.origin,
                 "token": frame.token,
+                "expectedTarget": frame.shape.targetID,
                 "username": secret.username,
                 "password": secret.password,
                 "totp": secret.totp,

@@ -9,7 +9,7 @@ extension PCodeInspectorBrowserStore {
       // No `security code`: that is a card's CVV, not a sign-in code.
       var otpHintRe = /(^|[^a-z])(otp|totp|2fa|mfa|passcode)([^a-z]|$)|one.?time|verification.?code|auth.?code/i;
       var cardHintRe = /(card|cvv|cvc|ccv|expir|security.?code|\bcc.?csc\b)/i;
-      var nonLoginRe = /sign.?up|regist(er|ration)|create.?account|new.?account|new.?user.?name|new.?pass(word)?|newsletter|subscribe|checkout|shipping|billing/i;
+      var nonLoginRe = /sign.?up|regist(er|ration)|create.?account|new.?account|new.?user.?name|new.?pass(word)?|newsletter|subscribe|checkout|shipping|billing|place.?order|pay.?now/i;
       var personalNameRe = /(?:first|middle|last|full|family|given)[_ -]?name|surname/i;
       var userHintRe = /(user|email|e-mail|login|account|identifier)/i;
       var filledRefs = [];
@@ -126,6 +126,22 @@ extension PCodeInspectorBrowserStore {
         return false;
       }
 
+      // A chooser or Touch ID can outlive the form, even on an unchanged URL. Opaque
+      // IDs stay stable only for the same DOM nodes in this isolated document.
+      var loginNodeIDs = new WeakMap();
+      function loginTargetID(f) {
+        function id(node) {
+          if (!node) return '-';
+          if (!loginNodeIDs.has(node)) {
+            loginNodeIDs.set(node, Array.from(crypto.getRandomValues(new Uint32Array(4))).join('.'));
+          }
+          return loginNodeIDs.get(node);
+        }
+        return [f.username, f.password, f.otp].concat(f.otpBoxes).map(function(el) {
+          return id(el) + ':' + id(el && el.form);
+        }).join('/');
+      }
+
       // Finds the username, current-password, and OTP fields a password manager should fill.
       // Signup/change-password forms (only `new-password` fields) yield no password field.
       function findLoginFields() {
@@ -149,8 +165,7 @@ extension PCodeInspectorBrowserStore {
             seenForms.add(owner);
             var submits = Array.from(owner.querySelectorAll('button:not([type]),button[type=submit],input[type=submit]'));
             var titles = submits.map(function(b) { return b.tagName === 'INPUT' ? b.value : b.textContent; });
-            if (titles.some(function(t) { return nonLoginRe.test(t); }) &&
-                !titles.some(function(t) { return /sign.?in|log.?in/i.test(t); })) ignored.add(owner);
+            if (titles.some(function(t) { return nonLoginRe.test(t); })) ignored.add(owner);
           }
           var loginOwner = owner && /log.?in|sign.?in/i.test(hintsOf(owner));
           if ((owner && nonLoginRe.test(hintsOf(owner))) || nonLoginRe.test(hint) || isCardField(el) ||
@@ -158,7 +173,7 @@ extension PCodeInspectorBrowserStore {
             ignored.add(owner);
           }
           if (inputType(el) !== 'password' || isCardField(el) || /one-time-code/.test(ac) ||
-              /(?:mfa|otp|2fa)[_-]?code/i.test(hint)) return;
+              otpHintRe.test(hint) || /(?:mfa|otp|2fa)[_-]?code/i.test(hint)) return;
           if (!passwords.has(owner)) passwords.set(owner, []);
           passwords.get(owner).push(el);
         });
@@ -171,8 +186,9 @@ extension PCodeInspectorBrowserStore {
           var explicit = fields.filter(function(el) { return autocompleteOf(el).includes('current-password'); });
           // Without a unique explicit target, multiple passwords suggest confirmation.
           if (fields.length > 1 && explicit.length !== 1) return;
-          var score = explicit.length ? 3 : owner && /log.?in|sign.?in/i.test(hintsOf(owner)) ? 2 : 1;
-          if (owner && owner === document.activeElement?.form) score += 4;
+          var score = explicit.length ? 6 : owner && /log.?in|sign.?in/i.test(hintsOf(owner)) ? 4 : 2;
+          // Focus can resolve a tie, never override stronger evidence with a checkbox.
+          if (fields.includes(document.activeElement)) score += 1;
           if (score > best) {
             password = explicit[0] || fields[0];
             best = score;
@@ -186,11 +202,15 @@ extension PCodeInspectorBrowserStore {
 
         var otp = null;
         var otpBoxes = [];
-        for (var i = 0; i < inputs.length && !otp; i++) {
+        var ambiguousOTP = false;
+        for (var i = 0; i < inputs.length; i++) {
           var el = inputs[i];
           if (password && el.form !== password.form && (el.form || el.getRootNode() === document)) continue;
           if (el === password || !isTextLike(el) || isCardField(el)) continue;
-          if (autocompleteOf(el).indexOf('one-time-code') !== -1 || otpHintRe.test(hintsOf(el))) otp = el;
+          if (autocompleteOf(el).indexOf('one-time-code') !== -1 || otpHintRe.test(hintsOf(el))) {
+            if (otp && (el.form !== otp.form || otp.maxLength !== 1 || el.maxLength !== 1)) ambiguousOTP = true;
+            if (!otp) otp = el;
+          }
         }
         var singles = inputs.filter(function(el) {
           return isTextLike(el) && el.maxLength === 1 && (!password || el.form === password.form) && (!otp || el.form === otp.form);
@@ -205,6 +225,8 @@ extension PCodeInspectorBrowserStore {
           otp = singles[0];
           otpBoxes = singles;
         }
+
+        if (ambiguousOTP) { otp = null; otpBoxes = []; }
 
         var username = null;
         var candidates = inputs.filter(function(el) {
@@ -224,12 +246,13 @@ extension PCodeInspectorBrowserStore {
           });
           // Without a <form> to scope it, the nearest text box is too often unrelated.
           username = before.filter(looksLikeUsername).pop() || (password.form && before.length === 1 ? before[0] : null);
-        } else if (!otp && !hasPassword) {
+        } else if (!otp && !ambiguousOTP && !hasPassword) {
           // Don't mistake a checkout contact email for a username-first login.
-          username = candidates.find(function(el) {
+          var firstStep = candidates.filter(function(el) {
             return autocompleteOf(el).includes('username') || (looksLikeUsername(el) &&
               (candidates.length === 1 || /user|login|identifier/i.test(hintsOf(el))));
-          }) || null;
+          });
+          if (firstStep.length === 1) username = firstStep[0];
         }
 
         if (password) tainted.add(password);
@@ -577,6 +600,7 @@ extension PCodeInspectorBrowserStore {
             ok: true,
             origin: window.location.origin,
             href: window.location.href,
+            targetID: loginTargetID(f),
             opaque: !hasOwnOrigin(),
             username: !!f.username,
             password: !!f.password,
@@ -592,6 +616,7 @@ extension PCodeInspectorBrowserStore {
           var shape = {
             ok: true,
             token: frameToken,
+            targetID: loginTargetID(f),
             origin: window.location.origin,
             username: !!f.username,
             password: !!f.password,
@@ -637,13 +662,16 @@ extension PCodeInspectorBrowserStore {
         // Called only from the native Fill button. Every target is tainted before its value is
         // written, and nothing read back from the page is returned. A subframe also has to be the
         // same document Swift picked (`expectedToken`), not just the same origin.
-        fillCredentials: function(expectedOrigin, username, password, totp, expectedToken, expectedURL) {
+        fillCredentials: function(expectedOrigin, username, password, totp, expectedToken, expectedURL, expectedTarget) {
           var sameDocument = isTopFrame && expectedToken === undefined ? true : expectedToken === frameToken;
           if (!hasOwnOrigin() || window.location.origin !== expectedOrigin || !sameDocument ||
               (expectedURL && window.location.href !== expectedURL)) {
             return { ok: false, error: 'The page changed before filling. Click Fill again.' };
           }
           var f = findLoginFields();
+          if (expectedTarget && loginTargetID(f) !== expectedTarget) {
+            return { ok: false, error: 'The form changed before filling. Click Fill again.' };
+          }
           var filled = [];
           if (f.username && username) {
             tainted.add(f.username);
