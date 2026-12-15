@@ -251,7 +251,15 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                     askAgent: scopeMode.map { scope in
                         { tab, prompt in scope.workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) }
                     },
-                    onFocusChange: { addressFocused = $0 }
+                    onFocusChange: { addressFocused = $0 },
+                    commandLEnabled: scopeMode.flatMap { scope -> (() -> Bool)? in
+                        guard scope.pane == nil else { return nil }
+                        return { [weak workspace = scope.workspace, weak tab] in
+                            guard let workspace, let tab else { return false }
+                            return workspace.browserAddressShortcutEnabled
+                                && workspace.displayedBrowserStore.activeTab === tab
+                        }
+                    }
                 )
                 .layoutPriority(1)
                 // Like the title bar: accessories step aside while the URL is being edited.

@@ -5,6 +5,25 @@ import WebKit
 
 /// The side-pane browser's settings model and history (dev/agentic-browser-plan.md, v2.5).
 struct PCodeBrowserSettingsTests {
+    @Test func sidebarAddressIsDefaultAndToolbarPreferencePersists() throws {
+        var settings = try JSONDecoder().decode(PCodeBrowserSettings.self, from: Data("{}".utf8))
+        #expect(settings.addressPlacement == .sidebar)
+        #expect(PCodeBrowserSettings().addressPlacement == .sidebar)
+        settings.addressPlacement = .toolbar
+        let saved = try JSONEncoder().encode(settings)
+        let restored = try JSONDecoder().decode(PCodeBrowserSettings.self, from: saved)
+        #expect(restored.addressPlacement == .toolbar)
+    }
+
+    @Test func sidebarAddressRequiresVisibleSidebarAndUnsplitBrowser() {
+        let placement = PCodeBrowserAddressPlacement.sidebar
+        #expect(placement.usesSidebar(sidebarVisible: true, workspaceSplit: false, browserSplit: false))
+        #expect(!placement.usesSidebar(sidebarVisible: false, workspaceSplit: false, browserSplit: false))
+        #expect(!placement.usesSidebar(sidebarVisible: true, workspaceSplit: true, browserSplit: false))
+        #expect(!placement.usesSidebar(sidebarVisible: true, workspaceSplit: false, browserSplit: true))
+        #expect(!PCodeBrowserAddressPlacement.toolbar.usesSidebar(sidebarVisible: true, workspaceSplit: false, browserSplit: false))
+    }
+
     // MARK: Trust
 
     @Test func untrustedModeAllowsTrustedHostsAndSubdomains() {

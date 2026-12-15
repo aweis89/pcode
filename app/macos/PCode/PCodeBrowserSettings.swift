@@ -484,6 +484,14 @@ enum PCodeBrowserLoginChoice: String, Codable, CaseIterable, Sendable {
     }
 }
 
+enum PCodeBrowserAddressPlacement: String, Codable, Sendable {
+    case sidebar, toolbar
+
+    func usesSidebar(sidebarVisible: Bool, workspaceSplit: Bool, browserSplit: Bool) -> Bool {
+        self == .sidebar && sidebarVisible && !workspaceSplit && !browserSplit
+    }
+}
+
 struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     /// Always starts with the Default profile.
     var profiles: [PCodeBrowserProfile] = [.defaultProfile]
@@ -491,6 +499,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     var projectDefaults: [String: UUID] = [:]
     var trust = PCodeBrowserTrust()
     var searchEngine = PCodeBrowserSearchEngine()
+    var addressPlacement: PCodeBrowserAddressPlacement = .sidebar
     var openLinksIn: PCodeBrowserLinkTarget = .system
     var loginChoice: PCodeBrowserLoginChoice = .ask
     /// Route terminal CLI URL openers (`$BROWSER` and an `open` PATH shim) into
@@ -549,6 +558,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         trust = try container.decodeIfPresent(PCodeBrowserTrust.self, forKey: .trust) ?? PCodeBrowserTrust()
         searchEngine = try container.decodeIfPresent(PCodeBrowserSearchEngine.self, forKey: .searchEngine)
             ?? PCodeBrowserSearchEngine()
+        addressPlacement = (try? container.decode(PCodeBrowserAddressPlacement.self, forKey: .addressPlacement)) ?? .sidebar
         openLinksIn = (try? container.decodeIfPresent(PCodeBrowserLinkTarget.self, forKey: .openLinksIn)) ?? .system
         loginChoice = (try? container.decodeIfPresent(PCodeBrowserLoginChoice.self, forKey: .loginChoice)) ?? .ask
         routeTerminalOpen = (try? container.decodeIfPresent(Bool.self, forKey: .routeTerminalOpen)) ?? false
@@ -939,6 +949,10 @@ final class PCodeBrowserSettingsStore: ObservableObject {
 
     func setLoginChoice(_ choice: PCodeBrowserLoginChoice) {
         update { $0.loginChoice = choice }
+    }
+
+    func setAddressPlacement(_ placement: PCodeBrowserAddressPlacement) {
+        update { $0.addressPlacement = placement }
     }
 
     func setOpenLinksIn(_ target: PCodeBrowserLinkTarget) {

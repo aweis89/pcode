@@ -77,10 +77,12 @@ enum PCodeBrowserTitleBarLayout {
         width: CGFloat,
         widths: [Item: CGFloat],
         addressFocused: Bool,
-        hasDownloads: Bool = false
+        hasDownloads: Bool = false,
+        addressInSidebar: Bool = false
     ) -> Set<Item> {
         let downloadsReserve = hasDownloads ? downloadsExtraWidth : 0
-        var remaining = width - fixedWidth - downloadsReserve - (addressFocused ? focusedAddressWidth : restingAddressWidth)
+        let addressWidth = addressFocused ? focusedAddressWidth : restingAddressWidth
+        var remaining = width - fixedWidth - downloadsReserve - (addressInSidebar ? 0 : addressWidth)
         var shown: Set<Item> = []
         for item in Item.allCases {
             guard let itemWidth = widths[item] else { continue }
@@ -102,10 +104,12 @@ struct PCodeBrowserTitleBarChrome: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
     let leadingClearance: CGFloat
     let trailingClearance: CGFloat
+    var sidebarVisible = false
 
     var body: some View {
         PCodeBrowserTitleBarTabChrome(
-            workspace: workspace, store: store, tab: store.activeTab, settings: store.settings)
+            workspace: workspace, store: store, tab: store.activeTab, settings: store.settings,
+            sidebarVisible: sidebarVisible)
             .padding(.leading, leadingClearance)
             .padding(.trailing, trailingClearance)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -117,10 +121,15 @@ private struct PCodeBrowserTitleBarTabChrome: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var tab: PCodeBrowserTab
     @ObservedObject var settings: PCodeBrowserSettingsStore
+    let sidebarVisible: Bool
     @ObservedObject private var downloads = PCodeBrowserDownloadList.shared
     @State private var width: CGFloat = 0
     @State private var addressFocused = false
     @State private var addressHovered = false
+
+    private var addressInSidebar: Bool {
+        workspace.usesBrowserSidebarAddress(settings, sidebarVisible: sidebarVisible)
+    }
 
     private var ownerPane: PCodeSessionPane? {
         workspace.panes.first { $0.browserStore === store }
@@ -140,7 +149,8 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             width: width,
             widths: widths,
             addressFocused: addressFocused,
-            hasDownloads: !downloads.items.isEmpty
+            hasDownloads: !downloads.items.isEmpty,
+            addressInSidebar: addressInSidebar
         )
     }
 
@@ -157,8 +167,10 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             }
 
             Spacer(minLength: 4)
-            addressField
-            Spacer(minLength: 4)
+            if !addressInSidebar {
+                addressField
+                Spacer(minLength: 4)
+            }
 
             if inline.contains(.profile) {
                 profileMenu
@@ -206,10 +218,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                 onFocusChange: { addressFocused = $0 },
                 commandLEnabled: { [weak workspace = workspace] in
                     // Only while this bar is what the window shows; the Conductor and Peek keep ⌘L.
-                    guard let workspace else { return false }
-                    return workspace.isGlobalBrowserFullWidth && !workspace.showingBoard
-                        && !workspace.peek.isShowing && !workspace.isConductorFocused
-                        && !workspace.isConductorSplitOverlay
+                    workspace?.browserAddressShortcutEnabled == true
                 }
             )
             if !addressFocused {
