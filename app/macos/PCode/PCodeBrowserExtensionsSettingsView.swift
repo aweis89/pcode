@@ -2,8 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Settings > Browser > Extensions: the on/off switch, and each profile's installed
-/// extensions with install, enable, remove and Reveal in Finder.
+/// Settings > Browser > Extensions. Browsing the catalog never enables extensions.
 struct PCodeBrowserExtensionsSettingsView: View {
     @ObservedObject var store: PCodeBrowserSettingsStore
     @StateObject private var model = PCodeBrowserExtensionsSettingsModel()
@@ -20,7 +19,11 @@ struct PCodeBrowserExtensionsSettingsView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if #available(macOS 15.4, *) {
+                DisclosureGroup("Discover extensions") {
+                    catalog
+                }
                 if store.extensionsEnabled, let host = store.extensionHost as? PCodeBrowserExtensionHost {
+                    Divider()
                     list(host)
                 }
             } else {
@@ -36,6 +39,42 @@ struct PCodeBrowserExtensionsSettingsView: View {
             }
         }
         .task(id: TaskKey(enabled: store.extensionsEnabled, profiles: store.profiles.map(\.id))) { await refresh() }
+    }
+
+    private var catalog: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Download the named ZIP from the publisher’s release page, not the source code. Enable extensions, then choose Install… next to the profile you want. Review the permissions before allowing access.")
+                .font(.callout)
+            Text("Tests cover startup and the popup on macOS 27.2.1, not every feature. Other versions may behave differently.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ForEach(PCodeBrowserExtensionPick.all) { pick in
+                Divider()
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: pick.symbol)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(pick.name).font(.callout.weight(.semibold))
+                            Spacer(minLength: 4)
+                            Link(destination: pick.releases) {
+                                Label("Releases", systemImage: "arrow.up.right.square")
+                            }
+                            .font(.callout)
+                            .accessibilityLabel("\(pick.name) releases on GitHub")
+                        }
+                        Text("\(pick.purpose) · \(pick.archive)")
+                        Text(pick.result ?? "Not tested in Pcode")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 6)
     }
 
     private struct TaskKey: Equatable {
@@ -59,7 +98,8 @@ struct PCodeBrowserExtensionsSettingsView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("Install from Folder, ZIP or CRX…") { install(host, profile.id) }
+                        Button("Install…") { install(host, profile.id) }
+                            .help("Install a folder, ZIP or CRX in \(profile.name)")
                             .controlSize(.small)
                             .disabled(model.busy)
                         Button {
@@ -72,7 +112,7 @@ struct PCodeBrowserExtensionsSettingsView: View {
                     }
                     let entries = model.installed[profile.id] ?? []
                     if entries.isEmpty {
-                        Text("No extensions")
+                        Text("No extensions installed in this profile")
                             .font(.callout)
                             .foregroundStyle(.tertiary)
                             .padding(.leading, 4)
@@ -185,6 +225,38 @@ struct PCodeBrowserExtensionsSettingsView: View {
             model.busy = false
         }
     }
+}
+
+/// Publisher links only. Keep probe results scoped to the exact build and behavior observed.
+private struct PCodeBrowserExtensionPick: Identifiable {
+    let name: String
+    let symbol: String
+    let purpose: String
+    let archive: String
+    let releases: URL
+    var result: String? = nil
+    var id: String { name }
+
+    static let all = [
+        Self(name: "Dark Reader", symbol: "moon", purpose: "Dark mode for websites",
+             archive: "darkreader-chrome.zip",
+             releases: URL(string: "https://github.com/darkreader/darkreader/releases/latest")!,
+             result: "Tested 4.9.137: added page styles and opened the popup. The separate MV3 build had a popup error."),
+        Self(name: "uBlock Origin", symbol: "shield", purpose: "Ad and tracker blocking",
+             archive: "uBlock0_<version>.chromium.zip",
+             releases: URL(string: "https://github.com/gorhill/uBlock/releases/latest")!,
+             result: "Issues in 1.77.4: missing browser APIs caused script errors. Don’t rely on it for blocking."),
+        Self(name: "Bitwarden", symbol: "key", purpose: "Password manager",
+             archive: "bit-dist-chrome-<version>.zip",
+             releases: URL(string: "https://github.com/bitwarden/clients/releases?q=browser-v")!,
+             result: "Issues in 2026.11.1: the popup reported a lost connection. Sign-in and autofill are unverified."),
+        Self(name: "SponsorBlock", symbol: "forward.end", purpose: "Skip sponsored video segments",
+             archive: "ChromeExtension.zip",
+             releases: URL(string: "https://github.com/ajayyy/SponsorBlock/releases/latest")!),
+        Self(name: "Refined GitHub", symbol: "chevron.left.forwardslash.chevron.right", purpose: "GitHub navigation and code review",
+             archive: "refined-github-<version>-for-local-testing-only.zip",
+             releases: URL(string: "https://github.com/refined-github/refined-github/releases/latest")!),
+    ]
 }
 
 @MainActor
