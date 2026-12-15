@@ -271,7 +271,8 @@ private struct PCodeSpaceSwitcher: View {
         let visible = workspace.spaceLayout.visible.contains(space)
         let name = space.rawValue.capitalized
         return Button {
-            if !focused && NSEvent.modifierFlags.contains(.option) {
+            let modifiers = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+            if !focused && modifiers.contains(.option) {
                 workspace.splitWith(space)
             } else {
                 workspace.activateSpace(space)

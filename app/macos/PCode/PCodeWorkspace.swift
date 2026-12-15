@@ -1756,9 +1756,9 @@ final class PCodeWorkspace: ObservableObject {
         return body()
     }
 
-    /// True while Conductor is visible as a floating overlay covering the main pane (narrow window).
+    /// Only a focused Sessions pane gives its narrow overlay keyboard priority.
     var isConductorSplitOverlay: Bool {
-        spaceLayout.visible.contains(.sessions) && showingConductor && !isConductorPoppedOut
+        spaceLayout.focused == .sessions && showingConductor && !isConductorPoppedOut
             && detailSize.width > 0
             && PCodeConductorLayout.shouldUseOverlay(totalWidth: detailSize.width)
     }
@@ -1766,7 +1766,7 @@ final class PCodeWorkspace: ObservableObject {
     /// True while keyboard focus is inside the docked Conductor card (composer, transcript,
     /// or any header/empty-state control focused via Full Keyboard Access).
     var isConductorFocused: Bool {
-        guard showingConductor, !isConductorPoppedOut,
+        guard spaceLayout.focused == .sessions, showingConductor, !isConductorPoppedOut,
               let pane = conductorPane,
               let responder = window?.firstResponder
         else { return false }

@@ -556,22 +556,6 @@ struct PCodeBoardView: View {
             .controlSize(.small)
             .fixedSize()
             .help(PCodeShortcutAction.quickAddTask.help("Add a task to Backlog"))
-
-            Button {
-                workspace.closeBoard()
-            } label: {
-                if compact {
-                    Label("Sessions", systemImage: "bubble.left.and.bubble.right")
-                        .labelStyle(.iconOnly)
-                } else {
-                    Label("Sessions", systemImage: "bubble.left.and.bubble.right")
-                        .font(.caption)
-                        .lineLimit(1)
-                }
-            }
-            .controlSize(.small)
-            .fixedSize()
-            .help(PCodeShortcutAction.toggleBoard.help("Return to session view"))
         }
     }
 

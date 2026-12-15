@@ -20,7 +20,8 @@ struct PCodeSpaceLayoutTests {
                 #expect(layout.visible == [third, second])
                 layout.remove(third)
                 #expect(layout.visible == [second])
-                #expect(layout.reopen == third && layout.reopenOnLeft)
+                #expect(layout.reopen(boardEnabled: true) == third && layout.reopenOnLeft)
+                #expect(layout.reopen(boardEnabled: false) != .board)
             }
         }
     }

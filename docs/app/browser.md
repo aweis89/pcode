@@ -1,6 +1,6 @@
 # The built-in browser
 
-Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new blank tab.
+Choose **Browser** in the title bar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new blank tab.
 
 ## One field for tabs, history, the web, and the agent
 
@@ -10,7 +10,7 @@ In **All**, type a title, address, folder or space name to find closed pins, rec
 
 The first row, **New Blank Tab**, keeps the old `⌘T`: press `⌘T` then Return for an empty tab. Closing your last Browser tab opens the palette instead of a blank page. `⌃⌘G` opens the same palette showing only tabs; switch between **All** and **Tabs** at the top.
 
-When a single page fills the main Browser window, its controls sit in the title bar. The address shows the site and port. Click it or press `⌘L` to select the full URL. Less-used controls move into **⋯** when space is tight. Split pages and the session inspector keep their own controls.
+The top of the Browser sidebar shows the site and port. Click it or press `⌘L` to edit the full URL above the page. To keep the address in the title bar, choose **Settings → Browser → Address bar → Integrated Toolbar**. Split views and hidden sidebars use a toolbar automatically. Less-used controls move into **⋯** when space is tight. Split pages and the session inspector keep their own controls.
 
 ## Ask about a page without opening a project
 

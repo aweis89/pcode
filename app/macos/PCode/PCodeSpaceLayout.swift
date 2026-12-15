@@ -70,8 +70,8 @@ struct PCodeSpaceLayout: Equatable {
         keep(space == left ? right ?? .sessions : left)
     }
 
-    var reopen: PCodeSpace {
-        if let previous {
+    func reopen(boardEnabled: Bool) -> PCodeSpace {
+        if let previous, boardEnabled || (previous.0 != .board && previous.1 != .board) {
             if previous.0 == focused { return previous.1 }
             if previous.1 == focused { return previous.0 }
         }
@@ -116,6 +116,9 @@ extension PCodeWorkspace {
     @MainActor func toggleSpaceSplit() {
         if spaceLayout.maximized { toggleSpaceMaximize() }
         else if spaceLayout.isSplit { closeOtherSpace() }
-        else { splitWith(spaceLayout.reopen, onLeft: spaceLayout.reopenOnLeft) }
+        else {
+            let partner = spaceLayout.reopen(boardEnabled: PCodeTaskBoardVisibility.shared.enabled)
+            splitWith(partner, onLeft: spaceLayout.reopenOnLeft)
+        }
     }
 }

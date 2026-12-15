@@ -7,6 +7,12 @@ Pcode.app tracks sessions across every repository in one sidebar, grouped by wha
 
 *The sidebar across three projects: running and unread sessions above idle ones, a pinned session, Backlog count, and Archived footer.*
 
+## Work side by side
+
+Choose **Sessions**, **Browser**, or **Board** in the title bar (`⌃⌘1`, `⌃⌘2`, `⌃⌘3`). Option-click another space to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a space that’s already visible focuses it; choosing a third replaces the focused pane.
+
+Drag the divider to resize the panes or double-click it for equal widths. The layout menu next to the switcher lets you swap sides, maximize one pane, or restore the split. Press `⌃⌘\` to keep just the focused space and again to reopen the pair. The split shortcuts are `⌃⌥⌘1`, `⌃⌥⌘2`, and `⌃⌥⌘3`.
+
 ## Sidebar views
 
 Use the options button above the session list to switch views. Pcode remembers your choice.

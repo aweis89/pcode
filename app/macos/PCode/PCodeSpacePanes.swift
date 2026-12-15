@@ -20,8 +20,8 @@ struct PCodeSpacePanes<Content: View>: View {
                     }
                     .frame(width: !layout.isSplit ? width : space == layout.left ? left : width - left)
                     .clipped()
-                    .background(PCodeSpaceClick { [weak workspace] in
-                        guard let workspace, workspace.spaceLayout.focused != space else { return }
+                    .background(PCodeSpaceClick {
+                        guard workspace.spaceLayout.focused != space else { return }
                         workspace.spaceLayout.activate(space)
                     })
                     if layout.isSplit && space == layout.left { divider(width: width, left: left) }
