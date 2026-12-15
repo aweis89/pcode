@@ -208,7 +208,7 @@ struct PCodeBitwardenTrialSetting: View {
                     trial.open(pairDesktop: pairDesktop)
                     pairDesktop = false
                 }
-                    .disabled(!trial.allowed || trial.busy)
+                .disabled(!trial.allowed || trial.busy)
                 if trial.busy || trial.controller != nil {
                     Button(trial.busy ? "Cancel" : "End trial") { trial.end() }
                 }
@@ -223,6 +223,7 @@ struct PCodeBitwardenTrialSetting: View {
                     if !trial.busy && trial.controller == nil {
                         Toggle("Allow Bitwarden Desktop pairing for this trial", isOn: $pairDesktop)
                             .toggleStyle(.checkbox)
+                            .foregroundStyle(.primary)
                         Text("For Touch ID, enable browser integration in Bitwarden Desktop and biometrics in the extension. Sign in first. Pairing shares unlock data with Desktop. No agents or native Fill.")
                     }
                 }

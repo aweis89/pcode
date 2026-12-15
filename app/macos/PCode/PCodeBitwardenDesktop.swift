@@ -126,14 +126,12 @@ enum PCodeBitwardenDesktop {
                 throw CocoaError(.executableNotLoadable)
             }
             return Self(input: input, output: fromDesktop.fileHandleForReading) {
-                // This connector belongs to a single port. Do not wait on the UI
-                // thread or leave a blocked reader behind after the trial closes.
-                kill(pid, SIGTERM)
-                DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
-                    if waitpid(pid, nil, WNOHANG) == 0 {
-                        kill(pid, SIGKILL)
-                        reap(pid)
-                    }
+                // This stateless child serves only this port. Revoke it immediately,
+                // even during app termination when a delayed cleanup may never run.
+                // Never signal a PID that has already been reaped.
+                if waitpid(pid, nil, WNOHANG) == 0 {
+                    kill(pid, SIGKILL)
+                    DispatchQueue.global().async { reap(pid) }
                 }
             }
         }
