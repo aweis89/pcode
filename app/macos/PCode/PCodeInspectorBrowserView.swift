@@ -160,7 +160,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             if tab.isWaitingForHuman || tab.isPausedByUser {
                 humanHandoffBanner
                 Divider()
-            } else if !store.supportsAgent, let status = store.fillStatus {
+            } else if let status = store.fillStatus {
                 fillStatusBanner(status)
                 Divider()
             }

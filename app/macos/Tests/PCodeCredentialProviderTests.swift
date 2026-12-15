@@ -255,6 +255,15 @@ struct PCodeCredentialProviderTests {
     }
 
     @Test
+    func credentialCommandsStripNodeOverridesAndAmbientVaultSession() {
+        let environment = PCodeCredentialService.cliEnvironment([
+            "NODE_TLS_REJECT_UNAUTHORIZED": "0", "NODE_OPTIONS": "--inspect", "NODE_PATH": "/tmp/modules",
+            "BW_SESSION": "dummy", "HOME": "/example", "NODE_EXTRA_CA_CERTS": "/example/ca.pem",
+        ])
+        #expect(environment == ["HOME": "/example", "NODE_EXTRA_CA_CERTS": "/example/ca.pem"])
+    }
+
+    @Test
     func bitwardenLookupSendsOnlySchemeAndHost() {
         let site = PCodeCredentialService.siteOnly(url("https://user:pw@github.com:8443/login?code=secret#frag"))
         #expect(site == "https://github.com:8443")
@@ -368,6 +377,32 @@ struct PCodeCredentialProviderTests {
             contentWorld: .page
         )
         return (raw as? String) ?? ""
+    }
+
+    @Test @MainActor
+    func fillsUnrelatedSitesWithoutDomainRegistration() async throws {
+        let store = PCodeBrowserTabTests.makeStore()
+        defer { store.teardown() }
+        store.credentialProviders = [.bitwarden]
+        let sites = ["https://accounts.example.org", "https://shop.example.co.uk", "https://tenant.github.io"]
+        store.listItems = { provider, _ in
+            sites.map { PCodeCredentialItem(provider: provider, itemID: $0, title: $0, username: "test", urls: [$0]) }
+        }
+        store.fetchSecret = { item, page, _ in
+            #expect(page.host == URL(string: item.itemID)?.host)
+            return PCodeCredentialSecret(username: "test", password: "fixture-" + item.itemID, totp: "")
+        }
+        for site in sites {
+            try await PCodeBrowserProfileTrustTests.loadAsUser(store.activeTab, """
+            <form><input autocomplete="username"><input id="pass" type="password" autocomplete="current-password">
+            <button>Sign in</button></form>
+            """, base: site + "/login")
+            store.beginFill(from: .bitwarden)
+            for _ in 0..<100 where store.isFetchingCredentials {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            #expect(try await pageValue(store, "pass") == "fixture-" + site)
+        }
     }
 
     @Test @MainActor

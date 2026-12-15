@@ -69,6 +69,23 @@ struct PCodeGlobalBrowserTests {
         #expect(registry.entries.first { $0.id == second.id }?.canAutomaticallySelect == false)
     }
 
+    @Test func deniedAgentConsentStillReportsFillFailureWithoutHandoff() async throws {
+        let store = PCodeInspectorBrowserStore(requiresTabConsent: true,
+                                               settings: PCodeBrowserProfileTrustTests.makeSettings())
+        defer { store.teardown() }
+        let tab = store.activeTab
+        store.credentialProviders = [.bitwarden]
+        store.listItems = { _, _ in throw PCodeCredentialError.commandFailed(.bitwarden, "Retry Fill or sign in manually.") }
+        tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<form><input type=password></form>", base: "https://example.com/login")
+        store.beginFill(from: .bitwarden)
+        for _ in 0..<100 where store.isFetchingCredentials {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(!tab.isPausedByUser && !tab.isWaitingForHuman)
+        #expect(store.fillStatus == "Bitwarden: Retry Fill or sign in manually.")
+    }
+
     @Test func grantingConsentDuringCredentialLookupRequiresResume() {
         let store = PCodeInspectorBrowserStore(requiresTabConsent: true,
                                                settings: PCodeBrowserProfileTrustTests.makeSettings())

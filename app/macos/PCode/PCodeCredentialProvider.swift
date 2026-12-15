@@ -556,13 +556,23 @@ actor PCodeCredentialService {
         }
     }
 
+    /// Do not pass an inherited vault session to another manager, or let development
+    /// Node settings disable TLS validation or preload scripts into the Bitwarden CLI.
+    nonisolated static func cliEnvironment(_ inherited: [String: String]) -> [String: String] {
+        var environment = inherited
+        for key in ["BW_SESSION", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_OPTIONS", "NODE_PATH"] {
+            environment.removeValue(forKey: key)
+        }
+        return environment
+    }
+
     private func prepareCommand(
         _ provider: PCodeCredentialProviderKind,
         _ arguments: [String],
         includeSession: Bool,
         noInteraction: Bool
     ) -> (arguments: [String], environment: [String: String]) {
-        var environment = ProcessInfo.processInfo.environment
+        var environment = Self.cliEnvironment(ProcessInfo.processInfo.environment)
         // GUI apps don't inherit the login shell's PATH, and Homebrew's `bw` is a node script.
         let extraPath = Self.searchDirectories.map { NSString(string: $0).expandingTildeInPath }
         environment["PATH"] = (extraPath + [environment["PATH"] ?? ""]).joined(separator: ":")
@@ -576,7 +586,6 @@ actor PCodeCredentialService {
                 // `bw unlock` skips desktop biometric IPC when BW_NOINTERACTION=true.
                 environment.removeValue(forKey: "BW_NOINTERACTION")
             }
-            environment.removeValue(forKey: "BW_SESSION")
             if includeSession, let session = bitwardenSession {
                 environment["BW_SESSION"] = session
             }
