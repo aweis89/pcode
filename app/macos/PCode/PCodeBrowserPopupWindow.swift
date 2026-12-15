@@ -205,13 +205,13 @@ private struct PCodeBrowserPopupView: View {
             Image(systemName: "person.badge.key.fill")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
-            Text(PCodeBrowserPasskey.bannerMessage)
+            Text(prompt.message)
                 .font(.system(size: 11.5))
                 .foregroundStyle(.primary)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("Open in Safari") {
-                if onOpenInSafari(prompt.url) {
+                if let url = prompt.safariURL, onOpenInSafari(url) {
                     state.passkeyFallbackPrompt = nil
                 } else {
                     NSSound.beep()

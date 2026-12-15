@@ -9,11 +9,10 @@ import WebKit
 /// process on launch without a provisioning profile), so `WKWebView`'s `navigator.credentials`
 /// rejects `publicKey` requests with `NotAllowedError`. Rather than silently failing or
 /// breaking sites that fall back to passwords, we observe `publicKey` failures in-page and
-/// offer a non-modal per-page banner to reopen the current URL explicitly in Safari.
+/// offer a per-page banner to open the site in Safari without forwarding query or fragment data.
 enum PCodeBrowserPasskey {
     static let messageHandlerName = "pcodePasskey"
     static let safariBundleIdentifier = "com.apple.Safari"
-    static let bannerMessage = "This site wants a passkey, which Pcode can't provide. Open in Safari?"
 
     /// Parsed script-message payload from `scriptJS`.
     struct FailureEvent: Equatable {
@@ -51,6 +50,21 @@ enum PCodeBrowserPasskey {
     struct Prompt: Equatable {
         let url: URL
         let operation: FailureEvent.Operation
+
+        var message: String {
+            let action = operation == .create ? "Passkey setup" : "Passkey sign-in"
+            return "\(action) didn’t finish on \(url.host ?? "this site"). Safari uses a separate session."
+        }
+
+        /// Sign-in URLs can carry challenges, state and callback tokens. Do not
+        /// forward those across browser profiles or promise a session transfer.
+        var safariURL: URL? {
+            guard PCodeBrowserPasskey.isSecureContext(url), url.user == nil, url.password == nil,
+                  var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+            parts.query = nil
+            parts.fragment = nil
+            return parts.url
+        }
     }
 
     static let maxOfferedPageKeys = 64
@@ -99,13 +113,14 @@ enum PCodeBrowserPasskey {
               let currentHost = currentURL.host?.lowercased()
         else { return true }
         return promptHost != currentHost || prompt.url.path != currentURL.path
+            || prompt.url.scheme != currentURL.scheme || prompt.url.port != currentURL.port
     }
 
     /// Rate-limit key for a page: combines `documentSerial` (so reloads/full navigations reset)
     /// with lowercased host + path (so query-param retries stay rate-limited while SPA route
     /// changes to a different path get a fresh opportunity). Returns `nil` for non-secure URLs.
     static func pageKey(documentSerial: Int, url: URL?) -> String? {
-        guard let url, isSecureContext(url),
+        guard let url, isSecureContext(url), url.user == nil, url.password == nil,
               let host = url.host?.lowercased(), !host.isEmpty
         else { return nil }
         return "\(documentSerial)|\(host)\(url.path)"
@@ -212,11 +227,16 @@ enum PCodeBrowserPasskey {
 
 @MainActor
 extension PCodeBrowserTab {
+    /// A user signing in during a handoff needs the fallback most. The banner
+    /// grants no access: only a native button can open Safari, never a page message.
+    var canOfferPasskeyHelp: Bool {
+        !isClosed && !agentIsActing && (!isAuthBlocked || isPausedByUser || isWaitingForHuman)
+    }
+
     /// Handles a `pcodePasskey` script message from this tab's page (main frame or subframe).
     @discardableResult
     func handlePasskeyScriptMessage(_ message: WKScriptMessage) -> Bool {
-        guard !isClosed, !agentIsActing, !isAuthBlocked,
-              let view = _webView, message.webView === view
+        guard canOfferPasskeyHelp, let view = _webView, message.webView === view
         else { return false }
         let origin = message.frameInfo.securityOrigin
         guard PCodeBrowserPasskey.isSecureContext(scheme: origin.protocol, host: origin.host) else {
@@ -232,8 +252,7 @@ extension PCodeBrowserTab {
     /// Pure-ish entry point for tests and `handlePasskeyScriptMessage`.
     @discardableResult
     func handlePasskeyFailureBody(_ body: Any, pageURL: URL?) -> Bool {
-        guard !isClosed, !agentIsActing, !isAuthBlocked,
-              let event = PCodeBrowserPasskey.FailureEvent(body: body)
+        guard canOfferPasskeyHelp, let event = PCodeBrowserPasskey.FailureEvent(body: body)
         else { return false }
         guard let key = PCodeBrowserPasskey.shouldOfferSafariFallback(
             for: event,
@@ -263,7 +282,11 @@ extension PCodeBrowserTab {
     /// Opens the active passkey fallback URL explicitly in Safari and dismisses the banner.
     @discardableResult
     func openPasskeyPageInSafari() -> Bool {
-        guard !isClosed, let url = passkeyFallbackPrompt?.url else { return false }
+        guard canOfferPasskeyHelp, let prompt = passkeyFallbackPrompt, let url = prompt.safariURL else { return false }
+        if let current = _webView?.url, PCodeBrowserPasskey.shouldDismissPrompt(prompt, currentURL: current) {
+            dismissPasskeyFallback()
+            return false
+        }
         let opened = safariURLOpener(url)
         if opened {
             passkeyFallbackPrompt = nil

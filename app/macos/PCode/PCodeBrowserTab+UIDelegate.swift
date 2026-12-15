@@ -86,7 +86,8 @@ extension PCodeBrowserTab: WKUIDelegate {
                 },
                 isPasskeySuppressed: { [weak self] isAgentAssociated in
                     guard let self else { return true }
-                    return self.isClosed || self.isAuthBlocked || (isAgentAssociated && self.agentIsActing)
+                    return self.isClosed || (self.isAuthBlocked && !self.canOfferPasskeyHelp)
+                        || (isAgentAssociated && self.agentIsActing)
                 },
                 onClose: { [weak self] popup in
                     self?.removePopup(popup, closeWindow: false)

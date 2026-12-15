@@ -311,6 +311,30 @@ struct PCodeBrowserPrintAndPasskeyTests {
         ) != nil)
     }
 
+    @Test func passkeyHelpDuringUserSignInNeverForwardsLoginTokensOrResumesAgent() throws {
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        let url = try #require(URL(string: "https://login.example.org:8443/auth?state=fixture#challenge"))
+        var opened: [URL] = []
+        tab.safariURLOpener = { opened.append($0); return true }
+        let failure = ["op": "get", "errorName": "NotAllowedError"]
+        tab.beginAuthControl(reason: "Sign in")
+        #expect(tab.handlePasskeyFailureBody(failure, pageURL: url))
+        let prompt = try #require(tab.passkeyFallbackPrompt)
+        #expect(prompt.message.contains("separate session"))
+        #expect(!prompt.message.contains("fixture"))
+        #expect(opened.isEmpty)
+        #expect(PCodeBrowserPasskey.shouldDismissPrompt(prompt, currentURL: URL(string: "https://login.example.org/auth")))
+        #expect(tab.openPasskeyPageInSafari())
+        #expect(opened.map(\.absoluteString) == ["https://login.example.org:8443/auth"])
+        #expect(tab.isAuthBlocked && tab.isPausedByUser)
+        let embeddedCredentials = try #require(URL(string: "https://user:fake@example.org/login"))
+        #expect(!tab.handlePasskeyFailureBody(failure, pageURL: embeddedCredentials))
+        #expect(PCodeBrowserPasskey.Prompt(url: embeddedCredentials, operation: .create).safariURL == nil)
+        tab.isInAgentScope = { true }
+        #expect(!tab.handlePasskeyFailureBody(failure, pageURL: URL(string: "https://example.org/agent")))
+    }
+
     @Test func tabPasskeyFallbackRateLimitsOpensInSafariAndResetsOnNavigation() throws {
         let tab = PCodeBrowserTab(dataStore: .nonPersistent())
         defer { tab.teardown() }

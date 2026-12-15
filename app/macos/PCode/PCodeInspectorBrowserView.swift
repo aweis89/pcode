@@ -443,10 +443,10 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             Image(systemName: "person.badge.key.fill")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
-            Text(PCodeBrowserPasskey.bannerMessage)
+            Text(prompt.message)
                 .font(.system(size: 11.5))
                 .foregroundStyle(.primary)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("Open in Safari") {
                 if !tab.openPasskeyPageInSafari() { NSSound.beep() }

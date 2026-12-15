@@ -1,11 +1,12 @@
 # Passkeys / WebAuthn in the Pcode browser
 
-**Status: expected not to work, and can't be turned on without a restricted Apple
-entitlement.** Without it, `navigator.credentials.create/get` in a Browser tab is expected to
-fail (`NotAllowedError`) for ordinary sites; this hasn't been run in Pcode yet, so check on
-https://webauthn.io before relying on it either way. The way out is "Open in Default Browser" in the page menu. Nothing in the
-app works around this, and nothing should try: a fake WebAuthn shim would be a phishing
-vector.
+**Status: no managed passkey entitlement in local ad-hoc builds.** The observer
+in `PCodeBrowserPasskey.swift` leaves the WebAuthn request and its result alone.
+On a non-conditional `NotAllowedError` or `NotSupportedError`, the user can open
+the site in Safari. These errors can also mean cancellation. Safari gets the path
+without query or fragment, never userinfo. Its cookies do not transfer back, so
+this isn't a way to authenticate a Pcode tab. Prefer a site's password option
+when the user needs to continue in Pcode.
 
 ## Why
 
@@ -47,11 +48,12 @@ AuthenticationServices on recent macOS); not verified.
 
 ## What it would take
 
-1. Get access approved: on the Apple Developer site, request the **Web Browser Public Key
-   Credential Requests** capability for the app's App ID. It's a managed capability that
-   Apple reviews, and it's meant for apps that are real general-purpose browsers.
-   (Being eligible as the default browser, `com.apple.developer.web-browser`, is the
-   related iOS concept.)
+1. Check [Apple's browser requirements](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential).
+   The organization Account Holder must request the managed capability. `brand.sh`
+   registers HTTP and HTTPS; registration alone is not approval. Demonstrate URL
+   entry, web search or web bookmarks **on launch**, and direct rendering of
+   arbitrary HTTP(S) destinations in the default configuration. A browser hidden
+   behind another workspace view may not qualify. Ask Apple before changing signing.
 2. Make a Developer ID provisioning profile for `com.pcode.terminal` that includes it.
 3. In the release build: embed the profile as `Contents/embedded.provisionprofile`, add
    `<key>com.apple.developer.web-browser.public-key-credential</key><true/>` to
