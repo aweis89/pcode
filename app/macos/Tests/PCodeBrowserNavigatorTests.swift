@@ -190,4 +190,28 @@ struct PCodeBrowserNavigatorTests {
                 == "github.com · Work · 2h ago"
         )
     }
+
+    @Test
+    func tabDetailDropsSiteTheTitleAlreadyNames() {
+        // A title that names the site, or is the bare host, leaves nothing to add.
+        #expect(PCodeBrowserTabPresentation.detail(
+            url: "https://www.youtube.com/", title: "YouTube", project: nil, foreignProfileName: nil) == "")
+        #expect(PCodeBrowserTabPresentation.detail(
+            url: "https://www.apple.com/", title: "www.apple.com", project: nil, foreignProfileName: nil) == "")
+        #expect(PCodeBrowserTabPresentation.detail(
+            url: "https://m.youtube.com/watch", title: "Song - YouTube", project: "pcode",
+            foreignProfileName: "Work") == "pcode · Work")
+        // Otherwise the site shows, without www.
+        #expect(PCodeBrowserTabPresentation.detail(
+            url: "https://www.github.com/org/repo", title: "org/repo: a thing", project: nil,
+            foreignProfileName: nil) == "github.com")
+        // A short registrable label ("co") never hides the site by accident.
+        #expect(PCodeBrowserTabPresentation.detail(
+            url: "https://www.bbc.co.uk/news", title: "Company news", project: nil,
+            foreignProfileName: nil) == "bbc.co.uk")
+        #expect(PCodeBrowserTabPresentation.dormantDetail(
+            url: "https://linear.app/issues", title: "Linear", foreignProfileName: nil) == "")
+        #expect(PCodeBrowserTabPresentation.dormantDetail(
+            url: "https://linear.app/issues", title: "Issues", foreignProfileName: nil) == "linear.app")
+    }
 }

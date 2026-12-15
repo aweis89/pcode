@@ -39,22 +39,39 @@ enum PCodeBrowserTabPresentation {
         profileID != expectedProfileID(spaceProfileID: spaceProfileID)
     }
 
-    /// Secondary text under an open tab's title. Omits the profile when the space implies it.
-    static func detail(url: String, project: String?, foreignProfileName: String?) -> String {
+    /// Secondary text under an open tab's title. Omits the profile when the space implies it,
+    /// and the site when the title already names it.
+    static func detail(url: String, title: String = "", project: String?, foreignProfileName: String?) -> String {
         let host = URL(string: url)?.host.flatMap { $0.isEmpty ? nil : $0 }
-        return [host, project, foreignProfileName]
+        return [host.flatMap { site($0, title: title) }, project, foreignProfileName]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
     }
 
     /// Secondary text under a closed pinned tab's title.
-    static func dormantDetail(url: String, foreignProfileName: String?) -> String {
-        let host = URL(string: url)?.host.flatMap { $0.isEmpty ? nil : $0 } ?? url
-        return [host, foreignProfileName]
+    static func dormantDetail(url: String, title: String = "", foreignProfileName: String?) -> String {
+        let host = URL(string: url)?.host.flatMap { $0.isEmpty ? nil : $0 }
+        return [host.map { site($0, title: title) } ?? url, foreignProfileName]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
+    }
+
+    /// The host without `www.`, or nil when the title already says which site this is
+    /// ("YouTube" on youtube.com, a bare-host title like "www.apple.com").
+    static func site(_ host: String, title: String) -> String? {
+        let lower = host.lowercased()
+        let bare = lower.hasPrefix("www.") ? String(lower.dropFirst(4)) : lower
+        let name = title.lowercased().filter { !$0.isWhitespace }
+        guard !name.isEmpty else { return bare }
+        if name.contains(bare) { return nil }
+        // The registrable label: "youtube" in m.youtube.com. Too-short labels ("co" in bbc.co.uk) prove nothing.
+        let labels = bare.split(separator: ".")
+        if labels.count >= 2, labels[labels.count - 2].count >= 3, name.contains(labels[labels.count - 2]) {
+            return nil
+        }
+        return bare
     }
 
     /// Secondary text under an archived tab's title.
@@ -156,7 +173,7 @@ struct PCodeBrowserDormantRow: View {
 
     var body: some View {
         let subtitle = PCodeBrowserTabPresentation.dormantDetail(
-            url: tab.url, foreignProfileName: foreignProfile?.name
+            url: tab.url, title: tab.title, foreignProfileName: foreignProfile?.name
         )
         HStack(spacing: 5) {
             Button(action: open) {
@@ -176,9 +193,12 @@ struct PCodeBrowserDormantRow: View {
             }
             .help([tab.title, tab.url, profile?.name, "Closed. Click to reopen."]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
-            Button(action: unpin) { Image(systemName: hovered ? "pin.slash" : "pin.fill") }
-                .foregroundStyle(.secondary)
-                .help("Unpin tab")
+            // The Pinned heading already says it's pinned; the button only appears to unpin.
+            if hovered {
+                Button(action: unpin) { Image(systemName: "pin.slash") }
+                    .foregroundStyle(.secondary)
+                    .help("Unpin tab")
+            }
         }
         .font(.system(size: 10, weight: .medium))
         .buttonStyle(.plain)

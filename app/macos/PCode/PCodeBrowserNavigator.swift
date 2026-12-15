@@ -118,20 +118,21 @@ struct PCodeBrowserNavigator: View {
         VStack(spacing: 8) {
             if !registry.favorites.isEmpty { favoritesGrid }
             HStack(spacing: 6) {
-                HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Search tabs", text: $query).textFieldStyle(.plain)
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(.tertiary)
+                    TextField("Search tabs", text: $query).textFieldStyle(.plain).font(.system(size: 12))
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear search")
                     }
                 }
-                .padding(6)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                .padding(.horizontal, 7)
+                .frame(height: 24)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6))
                 Button { workspace.newContextualBrowserTab() } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 12, weight: .medium))
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
@@ -144,7 +145,7 @@ struct PCodeBrowserNavigator: View {
                     // Nested tab IDs must be mounted for scrollTo even in offscreen folders.
                     VStack(alignment: .leading, spacing: 2) {
                         if !pinnedItems.isEmpty {
-                            heading("Pinned", icon: "pin.fill", count: pinnedItems.count)
+                            sectionHeading("Pinned")
                                 .help("Drop tabs or links here to pin them")
                                 .modifier(TabDrop(key: "pinned:", dropTarget: $dropTarget, registry: registry) { ids in
                                     registry.setPinned(ids, true)
@@ -230,23 +231,34 @@ struct PCodeBrowserNavigator: View {
         .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
     }
 
+    /// A quiet label over the Pinned and Tabs lists, flush with the favicons below it.
+    private func sectionHeading(_ name: String) -> some View {
+        Text(name)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+            .padding(.horizontal, 6)
+            .padding(.top, 4)
+    }
+
+    /// A folder or session header. The icon takes the favicon's slot so names line up with titles.
     private func heading(_ name: String, icon: String, count: Int) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon)
+        HStack(spacing: 7) {
+            Image(systemName: icon).frame(width: 18)
             Text(name).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
             Text("\(count)").monospacedDigit().foregroundStyle(.tertiary)
         }
-        .font(.system(size: 11, weight: .semibold))
+        .font(.system(size: 11, weight: .medium))
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 5)
+        .padding(.horizontal, 6)
         .frame(height: 26)
     }
 
     @ViewBuilder
     private func tabList(_ list: PCodeBrowserTabList, _ ctx: Rows, searching: Bool) -> some View {
         if !searching || !list.loose.isEmpty {
-            heading("Tabs", icon: "square.on.square", count: list.loose.count)
+            sectionHeading("Tabs")
                 .help("Drop tabs here to take them out of their folder, or a link to open it")
                 .modifier(TabDrop(key: "tabs:", dropTarget: $dropTarget, registry: registry) { ids in
                     registry.move(ids, toFolder: nil)
@@ -629,11 +641,11 @@ private struct PCodeBrowserListRow: View {
             .help([entry.title, entry.url.isEmpty ? nil : entry.url, entry.profileName, entry.sessionName]
                 .compactMap { $0 }.joined(separator: "\n"))
             PCodeBrowserAudioButton(tab: entry.tab)
-            if let pin, hovered || entry.pinned {
-                Button(action: pin) { Image(systemName: entry.pinned ? "pin.fill" : "pin") }
+            // Pinned tabs sit under the Pinned heading, so the pin only shows on hover.
+            if let pin, hovered {
+                Button(action: pin) { Image(systemName: entry.pinned ? "pin.slash" : "pin") }
+                    .foregroundStyle(.secondary)
                     .help(entry.pinned ? "Unpin tab" : "Pin tab")
-            } else if entry.pinned {
-                Image(systemName: "pin.fill").foregroundStyle(.secondary)
             }
             if hovered, let close {
                 Button(action: close) { Image(systemName: "xmark").frame(width: 14, height: 14) }
@@ -681,6 +693,7 @@ private struct PCodeBrowserListRow: View {
     private var detail: String {
         PCodeBrowserTabPresentation.detail(
             url: entry.url,
+            title: entry.title,
             project: entry.projectPath.map(browserProjectName),
             foreignProfileName: foreignProfile?.name
         )
