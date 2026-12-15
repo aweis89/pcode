@@ -14,7 +14,12 @@ import XCTest
 /// unoccluded on-screen window (WebKit renders, occlusion reads visible, screenshots
 /// work). `PCodeTestDisplay.show(window)` remains as the explicit spelling.
 ///
-/// One display serves the whole test process; it goes away when the run finishes.
+/// Only ordering is hooked: code that repositions an already-visible window against
+/// `NSScreen.main` moves it back to the real screen. Placement also shrinks windows to
+/// fit the display and cascades them in test order, so assert relative geometry, not
+/// absolute frames.
+///
+/// One display serves the whole test process; it goes away when the process exits.
 /// `PCODE_TESTS_VISIBLE=1` puts windows on the main screen instead, to watch a test. When
 /// macOS can't make the display (CI, an old system) windows stay where they were
 /// created, as before.
@@ -28,20 +33,30 @@ enum PCodeTestDisplay {
     }
 
     private static var cachedScreen: NSScreen??
-    private static var observer: Observer?
 
-    /// The virtual display's screen, created on first use; nil when visible tests were
-    /// asked for or the display can't be made.
+    /// The virtual display's screen, created on first use and kept for the whole process
+    /// (exit removes it); nil when visible tests were asked for, the display can't be
+    /// made, or macOS took it away mid-run.
+    ///
+    /// Never released early: on release macOS moves any window a test leaked onto a real
+    /// screen, which is exactly the pop-up this avoids.
     static var screen: NSScreen? {
-        if let cached = cachedScreen { return cached }
+        if let cached = cachedScreen {
+            return PCodeVirtualDisplay.shared.isActive ? cached : nil
+        }
         var made: NSScreen?
         if !isVisibleRequested, case .success = PCodeVirtualDisplay.shared.acquire(holder) {
             made = PCodeVirtualDisplay.shared.waitForScreen()
             if made == nil { PCodeVirtualDisplay.shared.release(holder) }
-            registerTeardown()
         }
         cachedScreen = .some(made)
         return made
+    }
+
+    /// Whether `frame` already sits on `screen` (its centre does; a sliver of overlap
+    /// at the corner the display shares with a real screen doesn't count).
+    private static func isOn(_ screen: NSScreen, _ frame: NSRect) -> Bool {
+        screen.frame.contains(NSPoint(x: frame.midX, y: frame.midY))
     }
 
     /// `frame` moved onto `screen`'s visible area (Cocoa coordinates), keeping its size
@@ -62,11 +77,12 @@ enum PCodeTestDisplay {
     /// there). A child window moves with its whole parent chain, so anchored panels and
     /// popups keep their position relative to their parent.
     static func place(_ window: NSWindow) {
-        guard let screen, !window.frame.intersects(screen.frame) else { return }
+        guard let screen, !isOn(screen, window.frame) else { return }
         var root = window
         while let parent = root.parent { root = parent }
-        if root !== window, root.frame.intersects(screen.frame) {
-            // The parent already lives on the test display: only this child is astray.
+        if root !== window, isOn(screen, root.frame) {
+            // The parent already lives on the test display, and this child was positioned
+            // from something else (a real screen), so there's no offset worth keeping.
             window.setFrame(placement(for: window.frame, on: screen.visibleFrame, index: shown), display: false)
         } else {
             let before = root.frame
@@ -120,23 +136,6 @@ enum PCodeTestDisplay {
         MainActor.assumeIsolated { place(window) }
     }
 
-    private static func registerTeardown() {
-        guard observer == nil else { return }
-        let made = Observer()
-        observer = made
-        XCTestObservationCenter.shared.addTestObserver(made)
-    }
-
-    /// Ends the display when the test bundle finishes. Process exit removes it too, so
-    /// this only keeps the arrangement tidy for the rest of the run's lifetime.
-    private final class Observer: NSObject, XCTestObservation {
-        func testBundleDidFinish(_ testBundle: Bundle) {
-            MainActor.assumeIsolated {
-                PCodeVirtualDisplay.shared.release(PCodeTestDisplay.holder)
-                PCodeTestDisplay.cachedScreen = nil
-            }
-        }
-    }
 }
 
 /// After `install()` swaps implementations, each `pcodeTest_` call below runs AppKit's
@@ -160,15 +159,12 @@ extension NSWindow {
 
 /// The test bundle's `NSPrincipalClass`: XCTest instantiates it when it loads the bundle,
 /// before any XCTest or Swift Testing test runs. Set by the GhosttyTests target's
-/// `INFOPLIST_KEY_NSPrincipalClass` (app/ghostty/patches).
+/// `INFOPLIST_KEY_NSPrincipalClass` (app/ghostty/patches). XCTest loads bundles on the
+/// main thread.
 @objc(PCodeTestBundle)
 final class PCodeTestBundle: NSObject {
     override init() {
         super.init()
-        if Thread.isMainThread {
-            MainActor.assumeIsolated { PCodeTestDisplay.install() }
-        } else {
-            DispatchQueue.main.sync { PCodeTestDisplay.install() }
-        }
+        MainActor.assumeIsolated { PCodeTestDisplay.install() }
     }
 }

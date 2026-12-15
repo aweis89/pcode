@@ -88,6 +88,5 @@ to show them on your main screen instead, for example to watch a failing test:
 PCODE_TESTS_VISIBLE=1 make app-test ONLY=PCodeBrowserTabTests
 ```
 
-Every window a test opens goes there automatically, including ones the app code
-under test opens with `makeKeyAndOrderFront` or `orderFront`, so new tests need
-nothing special.
+Windows opened during a test run go there automatically, whether the test or the
+app opened them.

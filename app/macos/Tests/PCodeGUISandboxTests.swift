@@ -451,4 +451,14 @@ struct PCodeTestDisplayTests {
         #expect(child.frame.minX - parent.frame.minX == 40)
         #expect(child.frame.minY - parent.frame.minY == 30)
     }
+
+    @Test @MainActor func aLoneOrderFrontLandsOnTheVirtualDisplay() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.orderFront(nil)
+        guard let screen = PCodeTestDisplay.screen else { return }  // CI without a display: as before
+        #expect(screen.frame.contains(window.frame))
+    }
 }
