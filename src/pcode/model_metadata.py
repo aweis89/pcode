@@ -26,7 +26,8 @@ NATIVE_TTL = 60 * 60
 RETRY_DELAY = 60
 REQUEST_TIMEOUT = 3
 # Protocol version verified against OpenAI's models endpoint implementation.
-# This is NOT the pcode version; the backend uses it to select its catalog schema.
+# This is NOT the pcode version; the backend uses it to pick its catalog schema
+# and which models to list.
 CODEX_CATALOG_VERSION = "0.170.0"
 # The backend hides models newer than the client asking, so every new model
 # launch would leave its window unknown until the pin above is bumped. When the

@@ -671,8 +671,11 @@ def test_astra_catalog_version_filter_regression(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     (tmp_path / "models_cache.json").write_text(json.dumps({"client_version": "0.171.0"}))
 
+    versions = []
+
     async def run():
         def handler(request):
+            versions.append(request.url.params["client_version"])
             # Real backend behavior: old versions silently omit newer models.
             models = []
             if request.url.params.get("client_version") == "0.171.0":
@@ -694,6 +697,7 @@ def test_astra_catalog_version_filter_regression(tmp_path, monkeypatch):
             assert service.window(model) == 872_000
 
     asyncio.run(run())
+    assert versions == ["0.171.0"]  # Found at once: no retry.
 
 
 def test_codex_model_newer_than_the_pin_is_found_as_a_latest_client():
@@ -714,6 +718,26 @@ def test_codex_model_newer_than_the_pin_is_found_as_a_latest_client():
             service = ContextCatalog()
             await service.refresh_native(model)
             assert service.window(model) == 272_000
+
+    asyncio.run(run())
+    assert versions == [CODEX_CATALOG_VERSION, CODEX_LATEST_VERSION]
+
+
+def test_codex_model_missing_everywhere_stays_unknown():
+    versions = []
+
+    async def run():
+        def handler(request):
+            versions.append(request.url.params["client_version"])
+            if len(versions) == 2:
+                return httpx2.Response(500)
+            return httpx2.Response(200, json={"models": []})
+
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+            model = codex(client)
+            service = ContextCatalog()
+            await service.refresh_native(model)
+            assert service.window(model) is None
 
     asyncio.run(run())
     assert versions == [CODEX_CATALOG_VERSION, CODEX_LATEST_VERSION]

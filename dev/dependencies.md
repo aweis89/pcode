@@ -476,7 +476,8 @@ point.
   Use verified fallback 0.170.0 or a newer semantic `client_version` from
   `$CODEX_HOME/models_cache.json` (default `~/.codex/`); read only the version hint,
   never reuse cached limits/availability from a potentially different account.
-  When that version omits the model, retry once as `999.0.0` so a newly
+  When that version omits the model, retry once as `999.0.0` (verified to list
+  the same models as 0.170.0, December 2026) so a newly
   launched model gets its window without waiting for a pin bump.
   This is a versioned backend protocol, not a stable public API. Reverify on
   upgrades. Use `context_window` as the default and `max_context_window` only for
