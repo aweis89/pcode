@@ -117,6 +117,57 @@ enum PCodeBrowserExtensionCompat {
           try {
             Object.defineProperty(globalThis, Symbol.for('pcode.compat.pins'), { value: pins, configurable: true });
           } catch (_) {}
+          // WebKit's WKWebExtensionContext.errors only records the first argument of
+          // console.error(...), hiding the Error passed by frameworks like Angular's
+          // ErrorHandler (`console.error("Unhandled error in angular", err)`). Fold only
+          // Error metadata (name, message, first frame path) onto the first string argument.
+          try {
+            const sym = Symbol.for('pcode.compat.consoleError');
+            if (typeof console === 'object' && console && typeof console.error === 'function' && !console.error[sym]) {
+              const origError = console.error;
+              const unwrapError = (val, depth = 0) => {
+                if (!val || typeof val !== 'object' || depth > 3) return null;
+                if (val.rejection) { const inner = unwrapError(val.rejection, depth + 1); if (inner) return inner; }
+                if (val.ngOriginalError) { const inner = unwrapError(val.ngOriginalError, depth + 1); if (inner) return inner; }
+                if (val instanceof Error
+                    || (typeof DOMException === 'function' && val instanceof DOMException)
+                    || (typeof val.name === 'string' && typeof val.message === 'string' && typeof val.stack === 'string')) {
+                  return val;
+                }
+                if (val.cause) return unwrapError(val.cause, depth + 1);
+                return null;
+              };
+              const firstFrame = stack => {
+                if (typeof stack !== 'string') return '';
+                for (const raw of stack.split('\\n')) {
+                  const line = raw.trim();
+                  if (!line) continue;
+                  const m = line.match(/(?:webkit|safari-web|chrome|moz)-extension:\\/\\/[^\\/]+\\/([^?#\\s)]+:\\d+(?::\\d+)?)/);
+                  if (m && !m[1].startsWith('__pcode_compat.js:')) return ' [' + m[1] + ']';
+                }
+                return '';
+              };
+              const wrapped = function(...args) {
+                try {
+                  if (args.length > 1 && typeof args[0] === 'string') {
+                    const details = [];
+                    for (let i = 1; i < args.length; i++) {
+                      const err = unwrapError(args[i]);
+                      if (!err) continue;
+                      const head = err.name ? (err.message ? err.name + ': ' + err.message : err.name) : String(err.message || '');
+                      if (head) details.push(head.replace(/\\s+/g, ' ').trim().slice(0, 180) + firstFrame(err.stack));
+                    }
+                    if (details.length) {
+                      return origError.call(this, args[0] + ': ' + details.join('; '), ...args.slice(1));
+                    }
+                  }
+                } catch (_) {}
+                return origError.apply(this, args);
+              };
+              wrapped[sym] = true;
+              console.error = wrapped;
+            }
+          } catch (_) {}
         })();
         /* /pcode-compat */
 

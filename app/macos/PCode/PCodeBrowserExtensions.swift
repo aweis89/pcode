@@ -221,6 +221,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         }
         let context = WKWebExtensionContext(for: extensionValue)
         context.uniqueIdentifier = id
+        context.isInspectable = true
         Self.apply(record, to: context)
         // Subscribe first: manifest and background-load errors are posted during load.
         if persistent { logErrors(of: context) }

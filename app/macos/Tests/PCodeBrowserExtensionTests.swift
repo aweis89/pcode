@@ -717,6 +717,49 @@ struct PCodeBrowserExtensionTests {
         #expect(throws: (any Error).self) { try PCodeBrowserExtensionCompat.patch(escape) }
     }
 
+    /// `console.error("label", err)` in a patched extension must surface the Error's name,
+    /// message and extension-relative frame in `WKWebExtensionContext.errors` (which otherwise
+    /// drops every argument after the first), without serializing plain objects.
+    @Test func compatShimSurfacesConsoleErrorDetailsAndEnablesInspector() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let ext = try Self.makeTabDriver()
+        try """
+        <!doctype html><html><head><script src="page.js"></script></head><body>Popup</body></html>
+        """.write(to: ext.appendingPathComponent("page.html"), atomically: true, encoding: .utf8)
+        try """
+        console.error('Unhandled error in angular', new TypeError('cannot read foo'));
+        console.error('Wrapped rejection', { rejection: new RangeError('bad bounds') });
+        console.error('Plain object ignored', { name: 'Login', message: 'secret-password' });
+        """.write(to: ext.appendingPathComponent("page.js"), atomically: true, encoding: .utf8)
+
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let host = PCodeBrowserExtensionTests.makeHost()
+        settings.extensionHost = host
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = tab.webView
+        PCodeTestDisplay.show(panel)
+        defer { panel.orderOut(nil) }
+        let controller = try #require(tab.webView.configuration.webExtensionController)
+        let context = try await host.load(ext, into: controller, identifier: "err-detail")
+        #expect(context.isInspectable)
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<p>Host</p>")
+
+        tab.performExtensionAction(context)
+        try await waitUntil { tab.isAgentBlocked(for: .extensionPopover) }
+        try await waitUntil {
+            context.errors.contains { $0.localizedDescription.contains("TypeError: cannot read foo") }
+        }
+        let messages = context.errors.map(\.localizedDescription)
+        #expect(messages.contains { $0.contains("Unhandled error in angular: TypeError: cannot read foo [page.js:") })
+        #expect(messages.contains { $0.contains("Wrapped rejection: RangeError: bad bounds [page.js:") })
+        #expect(!messages.contains { $0.contains("secret-password") })
+        window(for: tab)?.dismissPopup(for: tab)
+    }
+
     /// Manual compatibility probe for a real extension build: run with
     /// `TEST_RUNNER_PCODE_EXTENSION_PROBE=/path/to/unpacked make app-test ONLY=PCodeBrowserExtensionTests`.
     /// Loads a copy (never the original folder), starts its background content, and writes what
