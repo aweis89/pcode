@@ -165,6 +165,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         dismissPopups(for: controller)
         controller.delegate = nil
         for context in controller.extensionContexts {
+            errorObservers[ObjectIdentifier(context)] = nil
             try? controller.unload(context)
         }
     }
@@ -221,15 +222,22 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         let context = WKWebExtensionContext(for: extensionValue)
         context.uniqueIdentifier = id
         Self.apply(record, to: context)
-        try controller.load(context)
+        // Subscribe first: manifest and background-load errors are posted during load.
         if persistent { logErrors(of: context) }
+        do {
+            try controller.load(context)
+        } catch {
+            errorObservers[ObjectIdentifier(context)] = nil
+            throw error
+        }
         refreshWindows(for: controller)
         return context
     }
 
-    /// Appends an extension's WebKit-reported errors (script exceptions and unsupported-API
-    /// messages, never page content) to ~/Library/Logs/<bundle id>/browser-extensions.log, so a
-    /// blank or stuck popup can be diagnosed without the system log.
+    /// Appends an extension's WebKit-reported errors (manifest, load and unsupported-API
+    /// messages, which can name URLs or match patterns but not form values) to
+    /// ~/Library/Logs/<bundle id>/browser-extensions.log, so a blank or stuck popup can be
+    /// diagnosed without the system log. Each distinct message is logged once per load.
     private func logErrors(of context: WKWebExtensionContext) {
         let id = context.uniqueIdentifier
         var seen = Set<String>()
@@ -244,14 +252,22 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
             }
     }
 
+    /// Past this size the log is moved to browser-extensions.log.1 (replacing the old one).
+    nonisolated static let logLimit = 1_000_000
+
     nonisolated static func appendLog(_ lines: [String]) {
         guard let logs = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Logs/\(Bundle.main.bundleIdentifier ?? "Pcode")", isDirectory: true)
         else { return }
         try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         let file = logs.appendingPathComponent("browser-extensions.log")
+        if let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int, size > logLimit {
+            let old = logs.appendingPathComponent("browser-extensions.log.1")
+            try? FileManager.default.removeItem(at: old)
+            try? FileManager.default.moveItem(at: file, to: old)
+        }
         let stamp = ISO8601DateFormatter().string(from: Date())
-        let text = lines.map { "\(stamp) \($0)\n" }.joined()
+        let text = lines.map { "\(stamp) \($0.prefix(300))\n" }.joined()
         guard let data = text.data(using: .utf8) else { return }
         if let handle = try? FileHandle(forWritingTo: file) {
             defer { try? handle.close() }
@@ -611,7 +627,10 @@ extension PCodeBrowserExtensionHost {
         loading.removeAll()
         for controller in controllers.values {
             dismissPopups(for: controller)
-            for context in controller.extensionContexts { try? controller.unload(context) }
+            for context in controller.extensionContexts {
+                errorObservers[ObjectIdentifier(context)] = nil
+                try? controller.unload(context)
+            }
             refreshWindows(for: controller)
         }
     }
@@ -629,6 +648,7 @@ extension PCodeBrowserExtensionHost {
         guard let controller = controllers[profileID] else { return }
         for context in controller.extensionContexts where context.uniqueIdentifier == id {
             dismissPopups(for: controller, matching: context)
+            errorObservers[ObjectIdentifier(context)] = nil
             try? controller.unload(context)
         }
         refreshWindows(for: controller)
@@ -716,7 +736,13 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
     private var popupDefaultAction: WKWebExtension.Action?
     private var reloadCheck: Timer?
 
-    init(controller: WKWebExtensionController) { self.controller = controller }
+    /// Whether to note popup closes in the extension log (persistent profiles only).
+    private let logsEvents: Bool
+
+    init(controller: WKWebExtensionController, logsEvents: Bool = false) {
+        self.controller = controller
+        self.logsEvents = logsEvents
+    }
 
     /// The browser pane this window is a slice of.
     var pane: PCodeInspectorBrowserStore? { (active ?? members.first)?.extensionPane }
@@ -864,8 +890,11 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
             return false
         }
         // WebKit reports no reload, so check while the popup is up (and on action updates).
-        reloadCheck = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.dismissIfReloaded() }
+        reloadCheck = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { return timer.invalidate() }
+                self.dismissIfReloaded()
+            }
         }
         closeObservation = NotificationCenter.default.publisher(for: NSPopover.didCloseNotification, object: popover)
             .sink { [weak self, weak tab] _ in
@@ -879,7 +908,9 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
     func dismissIfReloaded() {
         guard popup != nil, let opened = popupDefaultAction else { return }
         guard let context = popupContext, context.isLoaded, context.action(for: nil) === opened else {
-            PCodeBrowserExtensionHost.appendLog(["\(popupContext?.uniqueIdentifier ?? "?"): popup closed, extension reloaded or unloaded"])
+            if logsEvents {
+                PCodeBrowserExtensionHost.appendLog(["\(popupContext?.uniqueIdentifier ?? "?"): popup closed, extension reloaded or unloaded"])
+            }
             dismissPopup()
             return
         }
@@ -926,7 +957,7 @@ extension PCodeBrowserExtensionHost {
             guard let controller = tab.extensionView?.configuration.webExtensionController else { continue }
             let key = ObjectIdentifier(controller)
             if owned[key] == nil {
-                let window = PCodeBrowserExtensionWindow(controller: controller)
+                let window = PCodeBrowserExtensionWindow(controller: controller, logsEvents: persistent)
                 windows.add(window)
                 owned[key] = window
             }
