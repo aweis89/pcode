@@ -41,7 +41,7 @@ enum PCodeBrowserTabPresentation {
 
     /// Secondary text under an open tab's title. Omits the profile when the space implies it,
     /// and the site when the title already names it.
-    static func detail(url: String, title: String = "", project: String?, foreignProfileName: String?) -> String {
+    static func detail(url: String, title: String, project: String?, foreignProfileName: String?) -> String {
         let host = URL(string: url)?.host.flatMap { $0.isEmpty ? nil : $0 }
         return [host.flatMap { site($0, title: title) }, project, foreignProfileName]
             .compactMap { $0 }
@@ -50,9 +50,11 @@ enum PCodeBrowserTabPresentation {
     }
 
     /// Secondary text under a closed pinned tab's title.
-    static func dormantDetail(url: String, title: String = "", foreignProfileName: String?) -> String {
+    static func dormantDetail(url: String, title: String, foreignProfileName: String?) -> String {
         let host = URL(string: url)?.host.flatMap { $0.isEmpty ? nil : $0 }
-        return [host.map { site($0, title: title) } ?? url, foreignProfileName]
+        // No host (about:blank) falls back to the raw URL; a host the title names is dropped.
+        let shown: String? = if let host { site(host, title: title) } else { url }
+        return [shown, foreignProfileName]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
@@ -60,18 +62,22 @@ enum PCodeBrowserTabPresentation {
 
     /// The host without `www.`, or nil when the title already says which site this is
     /// ("YouTube" on youtube.com, a bare-host title like "www.apple.com").
+    /// Matches whole words only, and keeps any subdomain that could matter (myteam.slack.com).
     static func site(_ host: String, title: String) -> String? {
-        let lower = host.lowercased()
-        let bare = lower.hasPrefix("www.") ? String(lower.dropFirst(4)) : lower
-        let name = title.lowercased().filter { !$0.isWhitespace }
-        guard !name.isEmpty else { return bare }
-        if name.contains(bare) { return nil }
-        // The registrable label: "youtube" in m.youtube.com. Too-short labels ("co" in bbc.co.uk) prove nothing.
-        let labels = bare.split(separator: ".")
-        if labels.count >= 2, labels[labels.count - 2].count >= 3, name.contains(labels[labels.count - 2]) {
-            return nil
-        }
+        let bare = strip(host.lowercased(), prefix: "www.")
+        let words = Set(title.lowercased()
+            .split { !($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }
+            .map { strip(String($0).trimmingCharacters(in: CharacterSet(charactersIn: ".")), prefix: "www.") })
+        if words.contains(bare) { return nil }
+        // Only a bare domain (or a throwaway m./mobile. prefix) can be named by its label alone.
+        let domain = ["m.", "mobile."].reduce(bare) { strip($0, prefix: $1) }
+        let labels = domain.split(separator: ".").map(String.init)
+        if labels.count == 2, labels[0].count >= 3, words.contains(labels[0]) { return nil }
         return bare
+    }
+
+    private static func strip(_ text: String, prefix: String) -> String {
+        text.hasPrefix(prefix) ? String(text.dropFirst(prefix.count)) : text
     }
 
     /// Secondary text under an archived tab's title.
@@ -200,6 +206,7 @@ struct PCodeBrowserDormantRow: View {
                     .help("Unpin tab")
             }
         }
+        .accessibilityAction(named: "Unpin") { unpin() }
         .font(.system(size: 10, weight: .medium))
         .buttonStyle(.plain)
         .padding(6)

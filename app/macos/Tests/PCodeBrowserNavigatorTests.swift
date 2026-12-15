@@ -146,39 +146,39 @@ struct PCodeBrowserNavigatorTests {
     @Test
     func tabDetailOmitsImpliedProfileAndEmptyFields() {
         #expect(
-            PCodeBrowserTabPresentation.detail(url: "https://github.com/org/repo", project: nil, foreignProfileName: nil)
+            PCodeBrowserTabPresentation.detail(url: "https://github.com/org/repo", title: "", project: nil, foreignProfileName: nil)
                 == "github.com"
         )
         #expect(
-            PCodeBrowserTabPresentation.detail(url: "https://github.com/org/repo", project: "pcode", foreignProfileName: nil)
+            PCodeBrowserTabPresentation.detail(url: "https://github.com/org/repo", title: "", project: "pcode", foreignProfileName: nil)
                 == "github.com · pcode"
         )
         #expect(
-            PCodeBrowserTabPresentation.detail(url: "https://github.com/org/repo", project: "pcode", foreignProfileName: "Work")
+            PCodeBrowserTabPresentation.detail(url: "https://github.com/org/repo", title: "", project: "pcode", foreignProfileName: "Work")
                 == "github.com · pcode · Work"
         )
         #expect(
-            PCodeBrowserTabPresentation.detail(url: "", project: nil, foreignProfileName: nil)
+            PCodeBrowserTabPresentation.detail(url: "", title: "", project: nil, foreignProfileName: nil)
                 == ""
         )
         #expect(
-            PCodeBrowserTabPresentation.detail(url: "", project: nil, foreignProfileName: "Work")
+            PCodeBrowserTabPresentation.detail(url: "", title: "", project: nil, foreignProfileName: "Work")
                 == "Work"
         )
         #expect(
-            PCodeBrowserTabPresentation.dormantDetail(url: "https://linear.app/issues", foreignProfileName: nil)
+            PCodeBrowserTabPresentation.dormantDetail(url: "https://linear.app/issues", title: "", foreignProfileName: nil)
                 == "linear.app"
         )
         #expect(
-            PCodeBrowserTabPresentation.dormantDetail(url: "https://linear.app/issues", foreignProfileName: "Work")
+            PCodeBrowserTabPresentation.dormantDetail(url: "https://linear.app/issues", title: "", foreignProfileName: "Work")
                 == "linear.app · Work"
         )
         #expect(
-            PCodeBrowserTabPresentation.dormantDetail(url: "", foreignProfileName: nil)
+            PCodeBrowserTabPresentation.dormantDetail(url: "", title: "", foreignProfileName: nil)
                 == ""
         )
         #expect(
-            PCodeBrowserTabPresentation.dormantDetail(url: "about:blank", foreignProfileName: "Work")
+            PCodeBrowserTabPresentation.dormantDetail(url: "about:blank", title: "", foreignProfileName: "Work")
                 == "about:blank · Work"
         )
         #expect(
@@ -213,5 +213,23 @@ struct PCodeBrowserNavigatorTests {
             url: "https://linear.app/issues", title: "Linear", foreignProfileName: nil) == "")
         #expect(PCodeBrowserTabPresentation.dormantDetail(
             url: "https://linear.app/issues", title: "Issues", foreignProfileName: nil) == "linear.app")
+    }
+
+    @Test
+    func siteStaysWhenTheTitleOnlyLooksLikeIt() {
+        func site(_ url: String, _ title: String) -> String {
+            PCodeBrowserTabPresentation.detail(url: url, title: title, project: nil, foreignProfileName: nil)
+        }
+        // Words inside other words don't count.
+        #expect(site("https://box.com/files", "Inbox") == "box.com")
+        #expect(site("https://linear.app/", "Nonlinear dynamics") == "linear.app")
+        // Country second levels are not the site's name.
+        #expect(site("https://shop.com.au/", "Welcome") == "shop.com.au")
+        #expect(site("https://github.com.br/", "GitHub · Welcome") == "github.com.br")
+        // A subdomain can be the useful part.
+        #expect(site("https://myteam.slack.com/", "general | Slack") == "myteam.slack.com")
+        #expect(site("https://foo.github.io/", "Docs · GitHub") == "foo.github.io")
+        // The full host as a word still hides it, subdomain or not.
+        #expect(site("https://myteam.slack.com/", "myteam.slack.com") == "")
     }
 }

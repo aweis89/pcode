@@ -239,6 +239,7 @@ struct PCodeBrowserNavigator: View {
             .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
             .padding(.horizontal, 6)
             .padding(.top, 4)
+            .accessibilityAddTraits(.isHeader)
     }
 
     /// A folder or session header. The icon takes the favicon's slot so names line up with titles.
@@ -326,10 +327,10 @@ struct PCodeBrowserNavigator: View {
         return VStack(spacing: 2) {
             Button { collapsedGroups.formSymmetricDifference([group.key]) } label: {
                 HStack(spacing: 0) {
-                    if !searching {
-                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                            .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).frame(width: 12)
-                    }
+                    // Searching hides the chevron but keeps its slot, so the name stays over the titles.
+                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).frame(width: 12)
+                        .opacity(searching ? 0 : 1)
                     heading(group.name, icon: icon, count: group.entries.count)
                 }
                 .contentShape(Rectangle())
