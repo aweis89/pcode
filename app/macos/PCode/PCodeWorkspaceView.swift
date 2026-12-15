@@ -269,7 +269,6 @@ struct PCodeWorkspaceView: View {
                         // intermediate widths while the sidebar animates.
                         detailPane
                             .modifier(PCodeNavigationTransition(workspace: workspace))
-                            .padding(.leading, detailLeadingInset)
                             .padding(.trailing, PCodeChromeStyle.panelOuterInset)
                             // Outside the navigation clip so the drawer reaches the window edge.
                             .overlay {
@@ -284,6 +283,7 @@ struct PCodeWorkspaceView: View {
                                 PCodeInAppNotificationOverlay(watcher: workspace.notificationWatcher)
                                     .padding(.trailing, PCodeChromeStyle.panelOuterInset)
                             }
+                            .padding(.leading, detailLeadingInset)
                             .padding(.bottom, PCodeChromeStyle.panelOuterInset)
 
                         ZStack(alignment: .leading) {
