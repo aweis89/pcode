@@ -315,6 +315,7 @@ struct PCodeBrowserPrintAndPasskeyTests {
         let tab = PCodeBrowserTab(dataStore: .nonPersistent())
         defer { tab.teardown() }
         let url = try #require(URL(string: "https://login.example.org:8443/auth?state=fixture#challenge"))
+        tab.committedURL = url
         var opened: [URL] = []
         tab.safariURLOpener = { opened.append($0); return true }
         let failure = ["op": "get", "errorName": "NotAllowedError"]
@@ -323,6 +324,9 @@ struct PCodeBrowserPrintAndPasskeyTests {
         let prompt = try #require(tab.passkeyFallbackPrompt)
         #expect(prompt.message.contains("separate session"))
         #expect(!prompt.message.contains("fixture"))
+        #expect(prompt.destination(currentURL: url, loading: true, suppressed: false) == nil)
+        #expect(prompt.destination(currentURL: url, loading: false, suppressed: true) == nil)
+        #expect(prompt.destination(currentURL: url.appendingPathComponent("changed"), loading: false, suppressed: false) == nil)
         #expect(opened.isEmpty)
         #expect(PCodeBrowserPasskey.shouldDismissPrompt(prompt, currentURL: URL(string: "https://login.example.org/auth")))
         #expect(tab.openPasskeyPageInSafari())
@@ -340,6 +344,7 @@ struct PCodeBrowserPrintAndPasskeyTests {
         defer { tab.teardown() }
 
         let url = try #require(URL(string: "https://github.com/session"))
+        tab.committedURL = url
         var openedInSafari: [URL] = []
         var openSucceeds = false
         tab.safariURLOpener = { target in

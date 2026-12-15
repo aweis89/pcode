@@ -669,33 +669,36 @@ extension PCodeInspectorBrowserStore {
             return { ok: false, error: 'The page changed before filling. Click Fill again.' };
           }
           var f = findLoginFields();
-          if (expectedTarget && loginTargetID(f) !== expectedTarget) {
-            return { ok: false, error: 'The form changed before filling. Click Fill again.' };
+          var target = expectedTarget || loginTargetID(f);
+          var changed = { ok: false, error: 'The form changed before filling. Click Fill again.' };
+          var wrote = false;
+          function write(el, value) {
+            // The previous write fired page input/change handlers synchronously. A new
+            // form, reassigned input, route change or hidden target ends this fill.
+            if (!el.isConnected || (expectedURL && location.href !== expectedURL) ||
+                loginTargetID(wrote ? findLoginFields() : f) !== target) return false;
+            tainted.add(el);
+            filledRefs.push(new WeakRef(el));
+            wrote = true;
+            setNativeValue(el, String(value));
+            return true;
           }
           var filled = [];
           if (f.username && username) {
-            tainted.add(f.username);
-            filledRefs.push(new WeakRef(f.username));
-            setNativeValue(f.username, String(username));
+            if (!write(f.username, username)) return changed;
             filled.push('username');
           }
           if (f.password && password) {
-            tainted.add(f.password);
-            filledRefs.push(new WeakRef(f.password));
-            setNativeValue(f.password, String(password));
+            if (!write(f.password, password)) return changed;
             filled.push('password');
           }
           if (f.otp && totp) {
             var code = String(totp);
             if (f.otpBoxes.length > 1) {
               for (var i = 0; i < f.otpBoxes.length; i++) {
-                tainted.add(f.otpBoxes[i]);
-                setNativeValue(f.otpBoxes[i], code.charAt(i));
+                if (!write(f.otpBoxes[i], code.charAt(i))) return changed;
               }
-            } else {
-              tainted.add(f.otp);
-              setNativeValue(f.otp, code);
-            }
+            } else if (!write(f.otp, code)) return changed;
             filled.push('one-time code');
           }
           if (filled.length === 0) {

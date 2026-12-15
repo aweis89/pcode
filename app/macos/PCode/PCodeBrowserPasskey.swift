@@ -56,6 +56,11 @@ enum PCodeBrowserPasskey {
             return "\(action) didn’t finish on \(url.host ?? "this site"). Safari uses a separate session."
         }
 
+        func destination(currentURL: URL?, loading: Bool, suppressed: Bool) -> URL? {
+            guard !loading, !suppressed, !PCodeBrowserPasskey.shouldDismissPrompt(self, currentURL: currentURL) else { return nil }
+            return safariURL
+        }
+
         /// Sign-in URLs can carry challenges, state and callback tokens. Do not
         /// forward those across browser profiles or promise a session transfer.
         var safariURL: URL? {
@@ -282,11 +287,9 @@ extension PCodeBrowserTab {
     /// Opens the active passkey fallback URL explicitly in Safari and dismisses the banner.
     @discardableResult
     func openPasskeyPageInSafari() -> Bool {
-        guard canOfferPasskeyHelp, let prompt = passkeyFallbackPrompt, let url = prompt.safariURL else { return false }
-        if let current = _webView?.url, PCodeBrowserPasskey.shouldDismissPrompt(prompt, currentURL: current) {
-            dismissPasskeyFallback()
-            return false
-        }
+        guard let url = passkeyFallbackPrompt?.destination(
+            currentURL: _webView?.url ?? committedURL, loading: _webView?.isLoading == true, suppressed: !canOfferPasskeyHelp
+        ) else { return false }
         let opened = safariURLOpener(url)
         if opened {
             passkeyFallbackPrompt = nil

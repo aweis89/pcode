@@ -42,11 +42,11 @@ struct PCodeBrowserPageToolsTests {
         store.listItems = { provider, _ in lookedUp.append(provider); return [] }
         let tab = store.activeTab
         let web = try #require(tab.webView as? PCodeBrowserWebView)
-        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<input type=password>", base: "https://example.org/one")
+        try await PCodeCredentialProviderTests.loadLoginPage(store, "<input type=password>", base: "https://example.org/one")
         await tab.refreshLoginFormState()
         let stale = try #require(web.loginMenuItems().first)
         #expect(stale.title == "Fill from Bitwarden")
-        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<input type=password>", base: "https://example.org/two")
+        try await PCodeCredentialProviderTests.loadLoginPage(store, "<input type=password>", base: "https://example.org/two")
         await tab.refreshLoginFormState()
         NSApp.sendAction(try #require(stale.action), to: web, from: stale)
         #expect(!store.isFetchingCredentials)

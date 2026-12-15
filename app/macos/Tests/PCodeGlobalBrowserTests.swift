@@ -76,8 +76,7 @@ struct PCodeGlobalBrowserTests {
         let tab = store.activeTab
         store.installedCredentialProviders = [.bitwarden]
         store.listItems = { _, _ in throw PCodeCredentialError.commandFailed(.bitwarden, "Retry Fill or sign in manually.") }
-        tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
-        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<form><input type=password></form>", base: "https://example.com/login")
+        try await PCodeCredentialProviderTests.loadLoginPage(store, "<form><input type=password></form>")
         store.beginFill(from: .bitwarden)
         for _ in 0..<100 where store.isFetchingCredentials {
             try await Task.sleep(nanoseconds: 50_000_000)

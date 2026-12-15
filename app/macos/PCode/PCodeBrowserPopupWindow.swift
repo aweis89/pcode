@@ -60,7 +60,7 @@ private struct PCodeBrowserPopupView: View {
     @ObservedObject var state: PCodeBrowserPopupState
     let webView: WKWebView
     let onOpenInBrowser: (URL) -> Void
-    let onOpenInSafari: (URL) -> Bool
+    let onOpenInSafari: (PCodeBrowserPasskey.Prompt) -> Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -211,7 +211,7 @@ private struct PCodeBrowserPopupView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("Open in Safari") {
-                if let url = prompt.safariURL, onOpenInSafari(url) {
+                if onOpenInSafari(prompt) {
                     state.passkeyFallbackPrompt = nil
                 } else {
                     NSSound.beep()
@@ -389,7 +389,12 @@ final class PCodeBrowserPopupWindow {
             state: state,
             webView: webView,
             onOpenInBrowser: onOpenInBrowser,
-            onOpenInSafari: onOpenInSafari
+            onOpenInSafari: { [weak self] prompt in
+                guard let self, self.state.passkeyFallbackPrompt == prompt,
+                      let url = prompt.destination(currentURL: self.webView.url, loading: self.webView.isLoading,
+                                                   suppressed: self.isPasskeySuppressed(self.isAgentAssociated)) else { return false }
+                return onOpenInSafari(url)
+            }
         )
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.frame = NSRect(origin: .zero, size: size)

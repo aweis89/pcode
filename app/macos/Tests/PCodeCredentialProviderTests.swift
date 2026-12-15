@@ -374,14 +374,20 @@ struct PCodeCredentialProviderTests {
     @MainActor
     private func loadPage(_ html: String) async throws -> PCodeInspectorBrowserStore {
         let store = PCodeBrowserTabTests.makeStore()
-        store.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
-        store.webView.loadHTMLString(html, baseURL: URL(string: "https://example.com/login")!)
-        for _ in 0..<100 {
-            try await Task.sleep(nanoseconds: 50_000_000)
-            if !store.webView.isLoading, store.activeTab.committedURL != nil, store.canFill { break }
-        }
-        try #require(store.activeTab.committedURL?.absoluteString == "https://example.com/login" && store.canFill)
+        try await Self.loadLoginPage(store, html)
         return store
+    }
+
+    /// WebKit can report !isLoading before the browser observes the committed URL.
+    @MainActor static func loadLoginPage(
+        _ store: PCodeInspectorBrowserStore, _ html: String, base: String = "https://example.com/login"
+    ) async throws {
+        try await PCodeBrowserProfileTrustTests.loadAsUser(store.activeTab, html, base: base)
+        for _ in 0..<100 {
+            if store.activeTab.committedURL?.absoluteString == base, store.canFill, !store.webView.isLoading { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try #require(store.activeTab.committedURL?.absoluteString == base && store.canFill && !store.webView.isLoading)
     }
 
     @MainActor
@@ -472,15 +478,10 @@ struct PCodeCredentialProviderTests {
             return PCodeCredentialSecret(username: "test", password: "fixture-" + item.itemID, totp: "")
         }
         for site in sites {
-            try await PCodeBrowserProfileTrustTests.loadAsUser(store.activeTab, """
+            try await Self.loadLoginPage(store, """
             <form><input autocomplete="username"><input id="pass" type="password" autocomplete="current-password">
             <button>Sign in</button></form>
             """, base: site + "/login")
-            // WebKit can report !isLoading before URL observation catches up.
-            for _ in 0..<100 where store.activeTab.committedURL?.absoluteString != site + "/login" || !store.canFill {
-                try await Task.sleep(for: .milliseconds(50))
-            }
-            try #require(store.activeTab.committedURL?.absoluteString == site + "/login")
             store.beginFill(from: .bitwarden)
             for _ in 0..<100 where store.isFetchingCredentials {
                 try await Task.sleep(nanoseconds: 50_000_000)
@@ -662,6 +663,21 @@ struct PCodeCredentialProviderTests {
         #expect(store.fillStatus?.contains("form changed") == true)
         #expect(try await pageValue(store, "a") == "")
         #expect(try await pageValue(store, "b") == "")
+    }
+
+    @Test @MainActor
+    func usernameInputCannotMoveThePasswordToAnotherForm() async throws {
+        let store = try await loadPage("""
+        <form><input id="user" autocomplete="username"><input type=password id="pass"></form>
+        <form id="other"></form>
+        <script>document.getElementById('user').oninput = () => {
+          document.getElementById('other').append(document.getElementById('pass'));
+        };</script>
+        """)
+        defer { store.teardown() }
+        let result = try await bridge(store, "window.__pcodeBrowser.fillCredentials('https://example.com', 'user', 'fixture', '')")
+        #expect(result["ok"] as? Bool == false)
+        #expect(try await pageValue(store, "pass") == "")
     }
 
     @Test @MainActor
