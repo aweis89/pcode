@@ -5,6 +5,65 @@ import Testing
 import WebKit
 @testable import Ghostty
 
+// Opt in with scripts/login_benchmark.py. This suite is outside the normal app-test list.
+struct PCodeLoginBenchmark {
+    private final class Offline: NSObject, WKNavigationDelegate {
+        func webView(
+            _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction
+        ) async -> WKNavigationActionPolicy {
+            .cancel
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PCODE_LOGIN_BENCHMARK"] != nil))
+    @MainActor
+    func classify() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["PCODE_LOGIN_BENCHMARK"])
+        let directory = URL(fileURLWithPath: path)
+        let data = try Data(contentsOf: directory.appendingPathComponent("forms.json"))
+        let forms = try JSONDecoder().decode([String].self, from: data)
+        #expect(forms.count == 457)
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1200, height: 900), configuration: config)
+        let offline = Offline()
+        view.navigationDelegate = offline
+        defer { withExtendedLifetime(offline) {} }
+        let world = WKContentWorld.world(name: "login-benchmark")
+        // Expose only the classifier from the production closure, not a copy of its logic.
+        let bridge = PCodeInspectorBrowserStore.agentBridgeJS.replacingOccurrences(
+            of: "function findLoginFields() {",
+            with: "window.classify = findLoginFields; function findLoginFields() {"
+        )
+        // Stay on the initial blank document. The runner emits only escaped, inert form
+        // structure, passed as data, never as JavaScript. No navigation or fill actions.
+        _ = try await view.callAsyncJavaScript("""
+            const policy = document.createElement('meta');
+            policy.httpEquiv = 'Content-Security-Policy';
+            policy.content = "default-src 'none'; form-action 'none'; base-uri 'none'";
+            document.head.append(policy);
+            \(bridge)
+            """, contentWorld: world)
+        let result = try await view.callAsyncJavaScript("""
+            return JSON.stringify(forms.map(html => {
+                document.body.innerHTML = html;
+                const fields = window.classify();
+                const inputs = Array.from(document.querySelectorAll('input'));
+                return {
+                    username: inputs.indexOf(fields.username),
+                    password: inputs.indexOf(fields.password),
+                    passwordCount: inputs.filter(input => input.type === 'password').length,
+                    labels: inputs.map(input => input.getAttribute('data-manual-scoring') || '-')
+                };
+            }));
+            """, arguments: ["forms": forms], contentWorld: world)
+        let json = try #require(result as? String)
+        try Data(json.utf8).write(to: directory.appendingPathComponent("scores.json"))
+    }
+}
+
 struct PCodeBrowserTabTests {
     @Test @MainActor
     func storeStartsWithOneActiveTab() {
