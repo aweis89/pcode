@@ -72,3 +72,22 @@ Two checkout password picks were labeled `cardSecurityCode`. Prioritize excludin
 card fields even when masked. Six signup password picks were `password.new`;
 13 checkout username picks were `emailAddress`. Test stronger registration cues
 and require login evidence before treating a contact email as username-first.
+
+## After grouping by form and excluding payment and registration inputs
+
+Same corpus, WebKit and machine as above. The classifier picked both login fields
+on 229/264 (86.7%). Username: 238/280 correct, 40 missed, 2 wrong. Password:
+240/266 correct, 26 missed, 0 wrong, 2 picks without annotations. The test has
+no focused input, so ties between two equally likely forms count as misses.
+
+| Context | Any target | Username | Password | Both |
+| --- | ---: | ---: | ---: | ---: |
+| Signup | 29/150 | 28 | 25 | 24 |
+| Checkout | 1/25 | 1 | 1 | 1 |
+
+Neither card security field was picked. The remaining checkout password target
+is annotated `password`. One signup pick marked `password.new` has an explicit
+`current-password` attribute. These are reasons to require user interaction, not
+proof that every page is safe to fill. Do not use the scores to enable page-load
+fill. For a follow-up, compare a classifier-only upstream implementation against
+these same inert fixtures before adopting its vault messaging or UI.

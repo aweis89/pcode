@@ -424,7 +424,9 @@ struct PCodeCredentialProviderTests {
             weak var service = store.pickerService
             #expect(service != nil)
             switch reason {
-            case "expired": store.expireCredentialChoices()
+            case "expired":
+                store.pickerDeadline = ContinuousClock.now
+                store.chooseCredential(choice) // A click queued before the timer resumed.
             case "dismissed": store.dismissCredentialChoices()
             default: store.handleDocumentCommitted(tabID: store.activeTab.id, url: nil)
             }
@@ -451,6 +453,8 @@ struct PCodeCredentialProviderTests {
         #expect(!tab.consoleEntries.contains { $0.message == "fixture" })
         try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<p>Done</p>")
         #expect(!tab.suppressCredentialDiagnostics)
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<p>Back</p>", base: url.absoluteString)
+        #expect(tab.suppressCredentialDiagnostics)
     }
 
     @Test @MainActor
@@ -471,11 +475,16 @@ struct PCodeCredentialProviderTests {
             <form><input autocomplete="username"><input id="pass" type="password" autocomplete="current-password">
             <button>Sign in</button></form>
             """, base: site + "/login")
+            // WebKit can report !isLoading before URL observation catches up.
+            for _ in 0..<100 where store.activeTab.committedURL?.absoluteString != site + "/login" || !store.canFill {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            try #require(store.activeTab.committedURL?.absoluteString == site + "/login")
             store.beginFill(from: .bitwarden)
             for _ in 0..<100 where store.isFetchingCredentials {
                 try await Task.sleep(nanoseconds: 50_000_000)
             }
-            #expect(try await pageValue(store, "pass") == "fixture-" + site)
+            #expect(try await pageValue(store, "pass") == "fixture-" + site, "\(site): \(store.fillStatus ?? "no status")")
         }
     }
 
@@ -601,6 +610,37 @@ struct PCodeCredentialProviderTests {
         let signupShape = try await bridge(signup, "window.__pcodeBrowser.describeLoginForm()")
         #expect(signupShape["password"] as? Bool == false)
         #expect(signupShape["username"] as? Bool == false)
+    }
+
+    @Test @MainActor
+    func maskedCardCodesAndRegistrationFieldsNeverReceiveLoginCredentials() async throws {
+        let store = try await loadPage("""
+        <form><input id="contact" type=email><input type=password id="cvv" autocomplete="cc-csc"></form>
+        <form><input id="new-user" type=email><input id="new-pass" type=password autocomplete="current-password"><button>Create account</button></form>
+        <form><input id="user" autocomplete="username"><input id="pass" type=password></form>
+        """)
+        defer { store.teardown() }
+        let result = try await bridge(store, "window.__pcodeBrowser.fillCredentials('https://example.com', 'user', 'secret', '')")
+        #expect(result["ok"] as? Bool == true)
+        for id in ["contact", "cvv", "new-user", "new-pass"] {
+            #expect(try await pageValue(store, id) == "")
+        }
+        #expect(try await pageValue(store, "user") == "user")
+        #expect(try await pageValue(store, "pass") == "secret")
+    }
+
+    @Test @MainActor
+    func ambiguousLoginFormsRequireFocus() async throws {
+        let store = try await loadPage("""
+        <form><input id="a" type=password></form><form><input id="b" type=password></form>
+        """)
+        defer { store.teardown() }
+        let fill = "window.__pcodeBrowser.fillCredentials('https://example.com', '', 'secret', '')"
+        #expect(try await bridge(store, fill)["ok"] as? Bool == false)
+        _ = try await store.webView.evaluateJavaScript("document.getElementById('b').focus()")
+        #expect(try await bridge(store, fill)["ok"] as? Bool == true)
+        #expect(try await pageValue(store, "a") == "")
+        #expect(try await pageValue(store, "b") == "secret")
     }
 
     @Test @MainActor

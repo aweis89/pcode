@@ -87,6 +87,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     var pendingFill: FillTarget?
     /// No shared vault session. A picker has a brief window to finish this one lookup.
     var pickerService: PCodeCredentialService?
+    var pickerDeadline: ContinuousClock.Instant?
     var pickerExpiry: Task<Void, Never>?
     /// Test overrides keep real vaults and biometric prompts out of WebKit fixtures.
     var fetchSecret: ((PCodeCredentialItem, URL, Bool) async throws -> PCodeCredentialSecret)?

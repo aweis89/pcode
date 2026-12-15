@@ -8,7 +8,9 @@ extension PCodeInspectorBrowserStore {
       // Letter boundaries rather than \b so `otp_code` matches but `footprint` / `hotpot` don't.
       // No `security code`: that is a card's CVV, not a sign-in code.
       var otpHintRe = /(^|[^a-z])(otp|totp|2fa|mfa|passcode)([^a-z]|$)|one.?time|verification.?code|auth.?code/i;
-      var cardHintRe = /(card|cvv|cvc|ccv|expir)/i;
+      var cardHintRe = /(card|cvv|cvc|ccv|expir|security.?code|\bcc.?csc\b)/i;
+      var nonLoginRe = /sign.?up|regist(er|ration)|create.?account|new.?account|new.?user.?name|new.?pass(word)?|newsletter|subscribe|checkout|shipping|billing/i;
+      var personalNameRe = /(?:first|middle|last|full|family|given)[_ -]?name|surname/i;
       var userHintRe = /(user|email|e-mail|login|account|identifier)/i;
       var filledRefs = [];
 
@@ -128,38 +130,78 @@ extension PCodeInspectorBrowserStore {
       // Signup/change-password forms (only `new-password` fields) yield no password field.
       function findLoginFields() {
         var inputs = queryAllDeep(document, 'input').filter(function(el) {
-          return !el.disabled && !el.readOnly && isVisible(el);
+          return (isTextLike(el) || inputType(el) === 'password') && !el.disabled && !el.readOnly && isVisible(el);
         });
-        var hasNewPassword = inputs.some(function(el) {
-          return inputType(el) === 'password' && autocompleteOf(el).indexOf('new-password') !== -1;
+        // A page can contain separate sign-in, registration and checkout forms.
+        // Never pick a masked card code or borrow fields from a different form.
+        var ignored = new Set();
+        // A registration form can use a plain password field, or even incorrectly
+        // specify current-password. Only examine the form's submit controls.
+        var seenForms = new Set();
+        var passwords = new Map();
+        var hasPassword = false;
+        inputs.forEach(function(el) {
+          var owner = el.form;
+          var hint = hintsOf(el);
+          var ac = autocompleteOf(el);
+          if (inputType(el) === 'password') hasPassword = true;
+          if (owner && !seenForms.has(owner)) {
+            seenForms.add(owner);
+            var submits = Array.from(owner.querySelectorAll('button:not([type]),button[type=submit],input[type=submit]'));
+            var titles = submits.map(function(b) { return b.tagName === 'INPUT' ? b.value : b.textContent; });
+            if (titles.some(function(t) { return nonLoginRe.test(t); }) &&
+                !titles.some(function(t) { return /sign.?in|log.?in/i.test(t); })) ignored.add(owner);
+          }
+          var loginOwner = owner && /log.?in|sign.?in/i.test(hintsOf(owner));
+          if ((owner && nonLoginRe.test(hintsOf(owner))) || nonLoginRe.test(hint) || isCardField(el) ||
+              (!loginOwner && personalNameRe.test(hint)) || /new-password|given-name|family-name|address-line|postal-code/.test(ac)) {
+            ignored.add(owner);
+          }
+          if (inputType(el) !== 'password' || isCardField(el) || /one-time-code/.test(ac) ||
+              /(?:mfa|otp|2fa)[_-]?code/i.test(hint)) return;
+          if (!passwords.has(owner)) passwords.set(owner, []);
+          passwords.get(owner).push(el);
         });
-        var currentPasswords = inputs.filter(function(el) {
-          return inputType(el) === 'password' && autocompleteOf(el).indexOf('new-password') === -1;
+        inputs = inputs.filter(function(el) { return !ignored.has(el.form); });
+        var password = null;
+        var best = 0;
+        var tied = false;
+        passwords.forEach(function(fields, owner) {
+          if (ignored.has(owner)) return;
+          var explicit = fields.filter(function(el) { return autocompleteOf(el).includes('current-password'); });
+          // Without a unique explicit target, multiple passwords suggest confirmation.
+          if (fields.length > 1 && explicit.length !== 1) return;
+          var score = explicit.length ? 3 : owner && /log.?in|sign.?in/i.test(hintsOf(owner)) ? 2 : 1;
+          if (owner && owner === document.activeElement?.form) score += 4;
+          if (score > best) {
+            password = explicit[0] || fields[0];
+            best = score;
+            tied = false;
+          } else if (score === best) {
+            tied = true;
+          }
         });
-        var explicitCurrent = currentPasswords.filter(function(el) {
-          return autocompleteOf(el).indexOf('current-password') !== -1;
-        })[0] || null;
-        // Password + confirm without autocomplete hints is a signup, not a sign-in.
-        if (!explicitCurrent && currentPasswords.length >= 2) {
-          hasNewPassword = true;
-          currentPasswords = [];
-        }
-        var password = explicitCurrent || currentPasswords[0] || null;
+        // Do not guess between equally plausible forms. Focusing a field resolves the tie.
+        if (tied) return { username: null, password: null, otp: null, otpBoxes: [] };
 
         var otp = null;
         var otpBoxes = [];
         for (var i = 0; i < inputs.length && !otp; i++) {
           var el = inputs[i];
+          if (password && el.form !== password.form && (el.form || el.getRootNode() === document)) continue;
           if (el === password || !isTextLike(el) || isCardField(el)) continue;
           if (autocompleteOf(el).indexOf('one-time-code') !== -1 || otpHintRe.test(hintsOf(el))) otp = el;
         }
-        var singles = inputs.filter(function(el) { return isTextLike(el) && el.maxLength === 1 && !isCardField(el); });
+        var singles = inputs.filter(function(el) {
+          return isTextLike(el) && el.maxLength === 1 && (!password || el.form === password.form) && (!otp || el.form === otp.form);
+        });
         if (otp && otp.maxLength === 1) {
           otpBoxes = singles.filter(function(el) {
             return el.parentElement === otp.parentElement
               || (el.parentElement && otp.parentElement && el.parentElement.parentElement === otp.parentElement.parentElement);
           });
-        } else if (!otp && singles.length >= 4 && singles.length <= 8) {
+        } else if (!otp && singles.length >= 4 && singles.length <= 8 &&
+                   singles.every(function(el) { return el.form === singles[0].form; })) {
           otp = singles[0];
           otpBoxes = singles;
         }
@@ -169,7 +211,7 @@ extension PCodeInspectorBrowserStore {
           var t = inputType(el);
           return (t === 'text' || t === 'email' || t === 'tel') && el !== otp && otpBoxes.indexOf(el) === -1
             && !otpHintRe.test(hintsOf(el)) && autocompleteOf(el).indexOf('one-time-code') === -1
-            && !isSearchLike(el) && !isCardField(el);
+            && !isSearchLike(el) && !isCardField(el) && !personalNameRe.test(hintsOf(el));
         });
         function looksLikeUsername(el) {
           var ac = autocompleteOf(el);
@@ -178,13 +220,16 @@ extension PCodeInspectorBrowserStore {
         }
         if (password) {
           var before = candidates.filter(function(el) {
-            return isBefore(el, password) && (!password.form || el.form === password.form);
+            return isBefore(el, password) && el.form === password.form;
           });
           // Without a <form> to scope it, the nearest text box is too often unrelated.
-          username = before.filter(looksLikeUsername).pop() || (password.form ? before.pop() : null) || null;
-        } else if (!otp && !hasNewPassword) {
-          // Username-first flows (Google, Microsoft, Okta): only an explicit username/email field.
-          username = candidates.filter(looksLikeUsername)[0] || null;
+          username = before.filter(looksLikeUsername).pop() || (password.form && before.length === 1 ? before[0] : null);
+        } else if (!otp && !hasPassword) {
+          // Don't mistake a checkout contact email for a username-first login.
+          username = candidates.find(function(el) {
+            return autocompleteOf(el).includes('username') || (looksLikeUsername(el) &&
+              (candidates.length === 1 || /user|login|identifier/i.test(hintsOf(el))));
+          }) || null;
         }
 
         if (password) tainted.add(password);

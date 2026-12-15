@@ -50,6 +50,10 @@ extension PCodeInspectorBrowserStore {
     /// Picker click. Choosing a login the picker offered is the user's explicit confirmation,
     /// which is what an embedded frame from another site (or a parent-domain match) needs.
     func chooseCredential(_ item: PCodeCredentialItem) {
+        guard let deadline = pickerDeadline, ContinuousClock.now < deadline else {
+            expireCredentialChoices()
+            return
+        }
         guard credentialChoices.contains(item), let service = pickerService, let pending = pendingFill,
               !isFetchingCredentials, let tab = tab(withID: pending.tabID) else { return }
         dismissCredentialChoices()
@@ -64,6 +68,7 @@ extension PCodeInspectorBrowserStore {
     func dismissCredentialChoices() {
         pickerExpiry?.cancel()
         pickerExpiry = nil
+        pickerDeadline = nil
         pickerService = nil
         credentialChoices = []
         if fillStatus?.hasPrefix("Choose") == true {
@@ -347,8 +352,10 @@ extension PCodeInspectorBrowserStore {
             await fill(item, target: target, in: tab, generation: generation, service: service)
         case .choose:
             pickerService = service
+            let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+            pickerDeadline = deadline
             pickerExpiry = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(60))
+                try? await Task.sleep(until: deadline, clock: .continuous)
                 guard !Task.isCancelled, self?.fillGeneration == generation else { return }
                 self?.expireCredentialChoices()
             }

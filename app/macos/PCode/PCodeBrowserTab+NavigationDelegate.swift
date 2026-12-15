@@ -289,7 +289,6 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             self.documentCommittedAt = Date()
             if webView === self._webView {
                 self.consoleEpoch &+= 1
-                self.suppressCredentialDiagnostics = false
                 if !self.consoleEntries.isEmpty {
                     self.consoleEntries.removeAll()
                 }

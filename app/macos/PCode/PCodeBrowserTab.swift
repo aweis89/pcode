@@ -182,9 +182,17 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
     }
     @Published var consoleEntries: [PCodeBrowserConsoleEntry] = []
-    /// A page can log filled values even after Resume, or before granting tab consent.
-    /// Ignore its console and network messages until WebKit commits a new document.
-    var suppressCredentialDiagnostics = false
+    /// A page can log filled values after Resume or a back/forward cache restore.
+    /// Keep its top-level host quiet in this tab, including same-document history entries.
+    private var credentialHosts: Set<String> = []
+    var suppressCredentialDiagnostics: Bool {
+        guard let host = committedURL?.host?.lowercased() else { return !credentialHosts.isEmpty }
+        return credentialHosts.contains(host)
+    }
+
+    func protectCredentialDiagnostics() {
+        if let host = committedURL?.host?.lowercased() { credentialHosts.insert(host) }
+    }
     /// When the current document committed; used to scope Fix-in-Project problems to this page.
     var documentCommittedAt: Date?
     /// The committed main-frame PDF, shown natively in PDFKit over the web view; nil otherwise.
@@ -1305,6 +1313,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     func acceptsConsoleMessage(from message: WKScriptMessage) -> Bool {
         guard let view = _webView else { return false }
         return message.frameInfo.isMainFrame && message.webView === view
+            && !credentialHosts.contains(message.frameInfo.securityOrigin.host.lowercased())
     }
 
     /// Whether request diagnostics from `message` may be relaxed for local development: both
