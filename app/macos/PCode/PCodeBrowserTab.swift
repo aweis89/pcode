@@ -52,6 +52,14 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var canGoForward: Bool = false
     /// True while a video in this tab's main web view is playing in Picture-in-Picture.
     @Published var isPictureInPictureActive: Bool = false
+    /// True while some frame has a started, visible video that could enter Picture-in-Picture
+    /// (drives the address-bar PiP button); see `PCodeBrowserVideoWatch`.
+    @Published var hasPictureInPictureVideo: Bool = false
+    /// Posted (object: the tab) when the user asks PiP to return to the page; the owning
+    /// workspace brings the tab on screen so WebKit can put the video back.
+    static let pictureInPictureReturnRequest = Notification.Name("PCodeBrowserTabPictureInPictureReturn")
+    /// Per-document tokens of the frames currently reporting such a video.
+    var pictureInPictureVideoFrames: Set<String> = []
     /// True while the page plays audio (WebKit's `_isPlayingAudio`); see `PCodeBrowserTab+Audio.swift`.
     @Published var isPlayingAudio: Bool = false
     /// The user muted this tab. Kept across web view rebuilds; never saved.
@@ -394,6 +402,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var messageProxy: ScriptMessageProxy?
     private var frameMessageProxy: ScriptMessageProxy?
     private var passkeyMessageProxy: ScriptMessageProxy?
+    private var videoMessageProxy: ScriptMessageProxy?
     var contentBlockingSubscription: AnyCancellable?
     /// Swaps in a recompiled rule list (filter-list update, custom rules edit).
     var contentRuleListSubscription: AnyCancellable?
@@ -995,6 +1004,20 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             self.frameMessageProxy = frameProxy
             controller.add(frameProxy, contentWorld: PCodeInspectorBrowserStore.agentWorld, name: Self.frameHandlerName)
 
+            // Agent world (pages can't post or tamper), every frame: reports whether a frame has a
+            // video worth offering Picture-in-Picture for.
+            let videoProxy = ScriptMessageProxy { [weak self] message in
+                MainActor.assumeIsolated { self?.handleVideoWatchMessage(message) }
+            }
+            self.videoMessageProxy = videoProxy
+            controller.add(videoProxy, contentWorld: PCodeInspectorBrowserStore.agentWorld, name: PCodeBrowserVideoWatch.handlerName)
+            controller.addUserScript(WKUserScript(
+                source: PCodeBrowserVideoWatch.scriptJS,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false,
+                in: PCodeInspectorBrowserStore.agentWorld
+            ))
+
             let passkeyProxy = ScriptMessageProxy { [weak self] message in
                 MainActor.assumeIsolated {
                     _ = self?.handlePasskeyScriptMessage(message)
@@ -1233,6 +1256,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                     forName: PCodeBrowserPasskey.messageHandlerName
                 )
             }
+            if videoMessageProxy != nil {
+                view.configuration.userContentController.removeScriptMessageHandler(
+                    forName: PCodeBrowserVideoWatch.handlerName,
+                    contentWorld: PCodeInspectorBrowserStore.agentWorld
+                )
+            }
             if !wasExtensionView {
                 view.configuration.userContentController.removeScriptMessageHandler(
                     forName: Self.notificationHandlerName,
@@ -1257,9 +1286,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         isContentBlockingActive = false
         lastDesiredContentBlocking = false
         isPictureInPictureActive = false
+        clearPictureInPictureVideos()
         messageProxy = nil
         frameMessageProxy = nil
         passkeyMessageProxy = nil
+        videoMessageProxy = nil
         registeredFrames.removeAll()
         hasWindowOpenerLink = false
     }

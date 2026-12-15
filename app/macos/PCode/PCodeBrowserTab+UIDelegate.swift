@@ -118,6 +118,24 @@ extension PCodeBrowserTab: WKUIDelegate {
         }
     }
 
+    /// WebKit private `WKUIDelegatePrivate` callback sent when the user clicks the PiP window's
+    /// return button (`pipShouldClose:`; its close button pauses instead and never sends this).
+    /// WebKit animates the video back into this view, which only works when it's on screen, so
+    /// ask the workspace to show this tab first, as Safari does.
+    @objc(_webViewFullscreenMayReturnToInline:)
+    nonisolated func _webViewFullscreenMayReturnToInline(_ webView: WKWebView) {
+        let request: @MainActor () -> Void = { [weak self] in
+            guard let self, webView === self._webView, self.isPictureInPictureActive else { return }
+            NotificationCenter.default.post(name: Self.pictureInPictureReturnRequest, object: self)
+        }
+        // On the main thread already: post now, before WebKit asks for the inline frame.
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(request)
+        } else {
+            Task { @MainActor in request() }
+        }
+    }
+
     /// WebKit private `WKUIDelegatePrivate` callback invoked by a page's `window.print()`.
     /// WebKit waits on `completionHandler` before resuming script execution.
     @objc(_webView:printFrame:pdfFirstPageSize:completionHandler:)

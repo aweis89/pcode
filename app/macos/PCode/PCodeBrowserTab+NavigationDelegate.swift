@@ -385,6 +385,8 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         Task { @MainActor in
             self.isPictureInPictureActive = false
+            // A crashed process sends no `pagehide`, so its frames can't report their videos gone.
+            if webView === self._webView { self.clearPictureInPictureVideos() }
             self.resolveNavigation(.failure(BrowserError.contentProcessTerminated))
         }
     }

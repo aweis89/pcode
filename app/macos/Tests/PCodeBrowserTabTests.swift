@@ -1660,6 +1660,57 @@ struct PCodeBrowserPictureInPictureTests {
     }
 
     @Test(.timeLimit(.minutes(1))) @MainActor
+    func pictureInPictureButtonFollowsPlayingVideo() async throws {
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        let window = Self.window(showing: tab)
+        defer { window.close() }
+        try await load(tab, Self.syntheticVideoHTML)
+        try await waitForSyntheticVideo(in: tab.webView)
+        try await waitFor { tab.showsPictureInPictureButton }
+        #expect(tab.hasPictureInPictureVideo == true)
+
+        // Removing the player hides the button again.
+        // A detached element's events never reach the document, so an empty stand-in fires the recheck.
+        _ = try await tab.webView.callAsyncJavaScript(
+            "const v = document.getElementById('v'); v.pause(); v.srcObject = null; v.remove(); "
+                + "document.body.appendChild(document.createElement('video')).dispatchEvent(new Event('emptied')); "
+                + "return true;",
+            contentWorld: .page
+        )
+        try await waitFor { !tab.showsPictureInPictureButton }
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func pictureInPictureButtonClearsOnNavigation() async throws {
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        let window = Self.window(showing: tab)
+        defer { window.close() }
+        try await load(tab, Self.syntheticVideoHTML)
+        try await waitForSyntheticVideo(in: tab.webView)
+        try await waitFor { tab.hasPictureInPictureVideo }
+
+        // The old document's pagehide withdraws its report.
+        try await load(tab, "<p>No video here</p>")
+        try await waitFor { !tab.hasPictureInPictureVideo }
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func pictureInPictureButtonIgnoresTinyVideo() async throws {
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        let window = Self.window(showing: tab)
+        defer { window.close() }
+        let html = Self.syntheticVideoHTML
+            .replacingOccurrences(of: "width=\"320\" height=\"180\"></video>", with: "width=\"40\" height=\"30\"></video>")
+        try await load(tab, html)
+        try await waitForSyntheticVideo(in: tab.webView)
+        try await Task.sleep(nanoseconds: 600_000_000)
+        #expect(tab.showsPictureInPictureButton == false)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
     func pictureInPictureReturnsFalseWithoutVideo() async throws {
         let tab = PCodeBrowserTab(dataStore: .nonPersistent())
         defer { tab.teardown() }
@@ -1726,6 +1777,30 @@ struct PCodeBrowserPictureInPictureTests {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         Issue.record("Timed out waiting for synthetic video \(selector) to become ready")
+    }
+
+    /// WebKit doesn't play video in a view that's in no window.
+    @MainActor
+    private static func window(showing tab: PCodeBrowserTab) -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = tab.webView
+        window.orderBack(nil)
+        return window
+    }
+
+    @MainActor
+    private func waitFor(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        for _ in 0..<100 {
+            if condition() { return }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        Issue.record("Timed out waiting for condition", sourceLocation: sourceLocation)
     }
 
     @MainActor

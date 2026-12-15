@@ -410,6 +410,7 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
     private var badgeSubscription: AnyCancellable?
+    private var pictureInPictureReturnSubscription: AnyCancellable?
 
     init(ghostty: Ghostty.App) {
         self.ghostty = ghostty
@@ -443,6 +444,12 @@ final class PCodeWorkspace: ObservableObject {
         badgeSubscription = objectWillChange
             .debounce(for: .milliseconds(120), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateDockBadge() }
+        pictureInPictureReturnSubscription = NotificationCenter.default
+            .publisher(for: PCodeBrowserTab.pictureInPictureReturnRequest)
+            .sink { [weak self] note in
+                guard let tab = note.object as? PCodeBrowserTab else { return }
+                MainActor.assumeIsolated { self?.returnFromPictureInPicture(tab) }
+            }
         peek.onTargetChange = { [weak self] in
             guard let self else { return }
             // A peeked pane was on screen too (stamped as the peek starts and ends).
