@@ -646,6 +646,9 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     private let profileStore: PCodeProfileStore?
     private let profileDeleted: @MainActor (UUID) -> Void
     private var dataStores: [UUID: WKWebsiteDataStore] = [:]
+    /// Owned by a separate settings instance, never the global profile registry.
+    let bitwardenTrialStore: WKWebsiteDataStore?
+    var isBitwardenTrial: Bool { bitwardenTrialStore != nil }
     /// `PCodeBrowserExtensionHost` (macOS 15.4+) when extensions are opted in, else nil.
     /// Type-erased because a stored property can't carry newer availability.
     lazy var extensionHost: AnyObject? = PCodeBrowserExtensions.makeHost(defaults: defaults)
@@ -678,12 +681,22 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     init(
         defaults: UserDefaults = .standard,
         profileStore: PCodeProfileStore? = nil,
+        bitwardenTrial: Bool = false,
         profileDeleted: (@MainActor (UUID) -> Void)? = nil
     ) {
         self.defaults = defaults
+        self.bitwardenTrialStore = bitwardenTrial ? .nonPersistent() : nil
         self.profileStore = profileStore
         self.profileDeleted = profileDeleted ?? { PCodeBrowserSettingsStore.removeProfileData($0) }
         settings = Self.load(from: defaults)
+        if bitwardenTrial {
+            precondition(profileStore == nil && defaults !== UserDefaults.standard)
+            settings = PCodeBrowserSettings()
+            settings.profiles[0].allowAgent = false
+            settings.profiles[0].name = "Bitwarden Trial"
+            settings.loginChoice = .manual
+            settings.autoSaveDownloads = false
+        }
         if let profileStore {
             profileStore.objectWillChange
                 .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -841,6 +854,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     /// one profile share one object). Default, unknown profiles and every
     /// profile on macOS < 14 get `.default()`.
     func dataStore(for profileID: UUID) -> WKWebsiteDataStore {
+        if let bitwardenTrialStore { return bitwardenTrialStore }
         guard profileID != PCodeBrowserProfile.defaultID, profile(id: profileID) != nil else {
             return .default()
         }

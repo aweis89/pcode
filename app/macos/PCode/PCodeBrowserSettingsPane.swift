@@ -50,14 +50,17 @@ struct PCodeBrowserSettingsPane: View {
                     }
                 } label: {
                     PCodeSettingLabel(provider.displayName, detail: provider == .bitwarden
-                        ? "Sign in to the Bitwarden CLI (bw) in your own terminal. For Touch ID, use CLI 2026.10.0+ and enable biometrics in Bitwarden Desktop 2026.9.0+."
+                        ? "Sign in to the Bitwarden CLI (bw) in your own terminal. For Touch ID, we recommend CLI 2026.11.2+ and enabling biometrics in Bitwarden Desktop 2026.9.0+."
                         : "Install the 1Password CLI (op) and enable CLI integration in the 1Password desktop app.")
                 }
+            }
+            if #available(macOS 15.4, *) {
+                PCodeBitwardenTrialSetting()
             }
         } header: {
             Text("Passwords & Login")
         } footer: {
-            Text("Use the key or right-click on a sign-in page. Fill pauses the agent on that tab and asks only the selected CLI. Bitwarden unlock lasts for one Fill. Never enter your vault password in Pcode. This setting doesn’t control browser extensions.")
+            Text("In regular tabs, use the key or right-click to Fill. This pauses the agent and asks only the selected CLI. Bitwarden unlock lasts for one Fill. Native Fill never asks for your vault password.")
                 .settingsFooter()
         }
     }

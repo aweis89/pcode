@@ -14,7 +14,7 @@ struct PCodeBrowserExtensionsSettingsView: View {
                 set: { store.setExtensionsEnabled($0) }
             ))
             .toggleStyle(.checkbox)
-            Text("Runs web extensions (unpacked folders, ZIPs or CRX files) in non-private tabs. Each one asks before it gets any permission or site access. The agent never sees what an extension fills in.")
+            Text("Runs web extensions (unpacked folders, ZIPs or CRX files) in non-private tabs. Each one asks before it gets any permission or site access. For the isolated Bitwarden trial, use Passwords & Login instead.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -249,7 +249,7 @@ private struct PCodeBrowserExtensionPick: Identifiable {
         Self(name: "Bitwarden", symbol: "key", purpose: "Password manager",
              archive: "bit-dist-chrome-<version>.zip",
              releases: URL(string: "https://github.com/bitwarden/clients/releases?q=browser-v")!,
-             result: "Not supported in 2026.11.1: sign-in failed to load. Use Settings → Browser → Passwords & Login instead."),
+             result: "Chrome build: sign-in failed in 2026.11.1. Try the separate Firefox trial in Passwords & Login instead."),
         Self(name: "SponsorBlock", symbol: "forward.end", purpose: "Skip sponsored video segments",
              archive: "ChromeExtension.zip",
              releases: URL(string: "https://github.com/ajayyy/SponsorBlock/releases/latest")!),

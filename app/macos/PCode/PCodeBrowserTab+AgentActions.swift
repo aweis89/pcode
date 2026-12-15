@@ -9,7 +9,7 @@ extension PCodeBrowserTab {
     /// Runs one page-level agent action on this tab. Refuses immediately while any access-gate
     /// block is active, and flushes any pending post-auth bridge state reset first.
     func performAgentAction(_ action: String, params: [String: Any]) async -> [String: Any] {
-        guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+        guard !settings.isBitwardenTrial, !isClosed, !agentActionRevoked else { return Self.closedResult }
         guard !isAgentBlocked else { return agentBlockedResult(for: action) }
         await awaitPendingBridgeStateReset()
         guard !isClosed, !agentActionRevoked else { return Self.closedResult }

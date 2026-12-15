@@ -72,6 +72,7 @@ extension PCodeBrowserTab: WKUIDelegate {
                 openerWindow: webView.window ?? self._webView?.window,
                 uiDelegate: self,
                 openedByAgent: openerByAgent,
+                inspectable: !self.settings.isBitwardenTrial,
                 makeGate: { [weak self] popup in
                     PopupNavigationGate(tab: self, popup: popup)
                 },
