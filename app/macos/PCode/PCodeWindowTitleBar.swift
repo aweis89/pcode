@@ -5,6 +5,51 @@ import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Makes empty title-bar space behave like a native title bar: drag moves the
+/// window and double-click follows the system "double-click a window's title bar"
+/// setting. SwiftUI's hosting view never reports `mouseDownCanMoveWindow`, so
+/// without this only the strip AppKit still owns beside the traffic lights drags.
+struct PCodeWindowDragArea: NSViewRepresentable {
+    final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window else { return }
+            if event.clickCount == 2 {
+                PCodeWindowDragArea.performDoubleClickAction(on: window)
+            } else {
+                window.performDrag(with: event)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ nsView: DragView, context: Context) {}
+
+    /// `AppleActionOnDoubleClick` is "Maximize" (zoom, the default), "Fill",
+    /// "Minimize" or "None".
+    static func doubleClickAction(_ setting: String?) -> DoubleClickAction {
+        switch setting {
+        case "Minimize": return .minimize
+        case "None": return .ignore
+        default: return .zoom
+        }
+    }
+
+    enum DoubleClickAction: Equatable { case zoom, minimize, ignore }
+
+    static func performDoubleClickAction(on window: NSWindow) {
+        // A native title bar ignores double-clicks in full screen.
+        guard !window.styleMask.contains(.fullScreen) else { return }
+        switch doubleClickAction(UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick")) {
+        case .zoom: window.zoom(nil)
+        case .minimize: window.miniaturize(nil)
+        case .ignore: break
+        }
+    }
+}
+
 /// Pure layout metrics for the window title bar's trailing window zone.
 enum PCodeWindowTitleBarMetrics {
     static let toggleWidth = PCodeDestinationLayout.toggleWidth
@@ -100,6 +145,8 @@ struct PCodeWindowTitleBar: View {
         ZStack(alignment: .bottom) {
             PCodeChromeStyle.frameBackground(for: NSColor(ghostty.config.backgroundColor))
                 .allowsHitTesting(false)
+            // Clicks that no title-bar control claims land here and move the window.
+            PCodeWindowDragArea()
 
             Group {
                 let leading = leadingClearance - 4 + 3 * Self.toggleWidth + 2 * Self.toggleSpacing + 8
