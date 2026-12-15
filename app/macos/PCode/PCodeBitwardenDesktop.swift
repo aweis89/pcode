@@ -27,18 +27,16 @@ enum PCodeBitwardenDesktop {
 
     /// The Mac App Store signs with Apple's distribution certificate, not the
     /// Developer ID leaf. Check the signing team independently in both cases.
-    private static func signedByBitwarden(_ url: URL) -> Bool {
+    private static func signedByBitwarden(_ code: SecStaticCode) -> Bool {
         let requirement = """
         anchor apple generic and identifier "com.bitwarden.desktop" and
         (certificate leaf[field.1.2.840.113635.100.6.1.9] exists or
         (certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists))
         """
-        var code: SecStaticCode?
         var rule: SecRequirement?
         var info: CFDictionary?
         let flags = SecCSFlags()
-        guard SecStaticCodeCreateWithPath(url as CFURL, flags, &code) == errSecSuccess, let code,
-              SecRequirementCreateWithString(requirement as CFString, flags, &rule) == errSecSuccess, let rule,
+        guard SecRequirementCreateWithString(requirement as CFString, flags, &rule) == errSecSuccess, let rule,
               SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures), rule) == errSecSuccess,
               SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
               let values = info as? [String: Any] else { return false }
@@ -48,7 +46,21 @@ enum PCodeBitwardenDesktop {
     static func isRegistered() -> Bool {
         guard executable.resolvingSymlinksInPath().path == executable.path,
               let data = try? Data(contentsOf: manifest), authorizesAddon(data) else { return false }
-        return signedByBitwarden(executable)
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(executable as CFURL, [], &code) == errSecSuccess, let code else { return false }
+        return signedByBitwarden(code)
+    }
+
+    /// Revalidate the actual child, not another lookup of its path, before it
+    /// can run. The app may have been replaced since the settings preflight.
+    static func verifiedChild(_ pid: pid_t) -> Bool {
+        var guest: SecCode?
+        var code: SecStaticCode?
+        let attributes = [kSecGuestAttributePid as String: pid] as CFDictionary
+        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &guest) == errSecSuccess, let guest,
+              SecCodeCopyStaticCode(guest, [], &code) == errSecSuccess, let code,
+              signedByBitwarden(code) else { return false }
+        return SecCodeCheckValidity(guest, [], nil) == errSecSuccess
     }
 
     /// Four-byte native-endian length and UTF-8 JSON, as used by WebExtension
@@ -78,23 +90,56 @@ enum PCodeBitwardenDesktop {
         let stop: () -> Void
 
         static func launch() throws -> Self {
-            let process = Process()
             let toDesktop = Pipe(), fromDesktop = Pipe()
-            process.executableURL = executable
-            // Standard Firefox WebExtension native-messaging arguments. The actual
-            // add-on ID must match the extension authorized by the installed host.
-            process.arguments = [manifest.path, addonID]
-            process.environment = ["HOME": NSHomeDirectory(), "TMPDIR": NSTemporaryDirectory(), "PATH": "/usr/bin:/bin"]
-            process.currentDirectoryURL = executable.deletingLastPathComponent()
-            process.standardInput = toDesktop
-            process.standardOutput = fromDesktop
-            process.standardError = FileHandle.nullDevice
             let input = toDesktop.fileHandleForWriting
             guard fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else { throw CocoaError(.fileWriteUnknown) }
-            try process.run()
-            return Self(input: input, output: fromDesktop.fileHandleForReading) {
-                if process.isRunning { process.terminate() }
+            var actions: posix_spawn_file_actions_t?
+            var attributes: posix_spawnattr_t?
+            guard posix_spawn_file_actions_init(&actions) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            defer { posix_spawn_file_actions_destroy(&actions) }
+            guard posix_spawnattr_init(&attributes) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            defer { posix_spawnattr_destroy(&attributes) }
+            let flags = Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_SETSIGMASK)
+            var mask = sigset_t()
+            guard posix_spawnattr_setflags(&attributes, flags) == 0,
+                  posix_spawnattr_setsigmask(&attributes, &mask) == 0,
+                  posix_spawn_file_actions_adddup2(&actions, toDesktop.fileHandleForReading.fileDescriptor, STDIN_FILENO) == 0,
+                  posix_spawn_file_actions_adddup2(&actions, fromDesktop.fileHandleForWriting.fileDescriptor, STDOUT_FILENO) == 0,
+                  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0,
+                  posix_spawn_file_actions_addchdir_np(&actions, executable.deletingLastPathComponent().path) == 0
+            else { throw CocoaError(.fileWriteUnknown) }
+            // Firefox WebExtension protocol: the registered manifest and the verified add-on ID.
+            let args = [executable.path, manifest.path, addonID].map { strdup($0) } + [nil]
+            let environment = ["HOME": NSHomeDirectory(), "TMPDIR": NSTemporaryDirectory(), "PATH": "/usr/bin:/bin"]
+            let env = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+            defer { (args + env).forEach { free($0) } }
+            var child: pid_t = 0
+            guard posix_spawn(&child, executable.path, &actions, &attributes, args, env) == 0, child > 0 else {
+                throw CocoaError(.executableNotLoadable)
             }
+            let pid = child
+            try? toDesktop.fileHandleForReading.close()
+            try? fromDesktop.fileHandleForWriting.close()
+            guard verifiedChild(pid), kill(pid, SIGCONT) == 0 else {
+                kill(pid, SIGKILL)
+                reap(pid)
+                throw CocoaError(.executableNotLoadable)
+            }
+            return Self(input: input, output: fromDesktop.fileHandleForReading) {
+                // This connector belongs to a single port. Do not wait on the UI
+                // thread or leave a blocked reader behind after the trial closes.
+                kill(pid, SIGTERM)
+                DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+                    if waitpid(pid, nil, WNOHANG) == 0 {
+                        kill(pid, SIGKILL)
+                        reap(pid)
+                    }
+                }
+            }
+        }
+
+        private static func reap(_ pid: pid_t) {
+            while waitpid(pid, nil, 0) == -1 && errno == EINTR {}
         }
     }
 
@@ -142,8 +187,8 @@ final class PCodeBitwardenDesktopLink: ObservableObject {
     private var endpoint: PCodeBitwardenDesktop.Endpoint?
     private var reader = PCodeBitwardenDesktop.Reader()
     private var readSource: DispatchSourceRead?
-    private let writer = DispatchQueue(label: "pcode.bitwarden-desktop.write")
-    private var pendingBytes = 0
+    private var writeSource: DispatchSourceWrite?
+    private var pending = Data()
     private let verify: @Sendable () -> Bool
     private let launch: () throws -> PCodeBitwardenDesktop.Endpoint
 
@@ -179,15 +224,34 @@ final class PCodeBitwardenDesktopLink: ObservableObject {
             throw unavailable
         }
         endpoint = channel
+        let writeFD = channel.input.fileDescriptor
+        guard fcntl(writeFD, F_SETFL, O_NONBLOCK) != -1 else {
+            disconnect()
+            throw unavailable
+        }
+        let output = DispatchSource.makeWriteSource(fileDescriptor: writeFD, queue: .main)
+        output.setEventHandler { [weak self, weak candidate] in
+            guard let self, let candidate, self.port === candidate else { return }
+            guard self.isCurrent(candidate) else { self.disconnect(); return }
+            let count = self.pending.withUnsafeBytes { Darwin.write(writeFD, $0.baseAddress, $0.count) }
+            if count < 0 && (errno == EINTR || errno == EAGAIN) { return }
+            guard count > 0 else { self.disconnect(); return }
+            self.pending.removeFirst(count)
+            if self.pending.isEmpty { self.writeSource?.suspend() }
+        }
+        output.setCancelHandler { try? channel.input.close() }
+        writeSource = output // suspended exactly while pending is empty
         candidate.messageHandler = { [weak self, weak candidate] message, error in
             guard let self, let candidate, self.port === candidate else { return }
             guard error == nil, self.isCurrent(candidate), let message,
                   let bytes = PCodeBitwardenDesktop.frame(message),
-                  self.pendingBytes + bytes.count <= 2 * PCodeBitwardenDesktop.limit else {
+                  self.pending.count + bytes.count <= 2 * PCodeBitwardenDesktop.limit else {
                 self.disconnect()
                 return
             }
-            self.write(bytes, to: channel.input, for: candidate)
+            let wasEmpty = self.pending.isEmpty
+            self.pending.append(bytes)
+            if wasEmpty { self.writeSource?.resume() }
         }
         // FileHandle.read(upToCount:) waits for the entire requested length on
         // macOS pipes. This is a live stream: deliver even a short hello immediately.
@@ -216,18 +280,6 @@ final class PCodeBitwardenDesktopLink: ObservableObject {
             && context?.hasPermission(.nativeMessaging) == true
     }
 
-    private func write(_ frame: Data, to handle: FileHandle, for candidate: WKWebExtension.MessagePort) {
-        pendingBytes += frame.count
-        writer.async { [weak self, weak candidate] in
-            let success = (try? handle.write(contentsOf: frame)) != nil
-            DispatchQueue.main.async {
-                guard let self, let candidate, self.port === candidate else { return }
-                self.pendingBytes -= frame.count
-                if !success { self.disconnect() }
-            }
-        }
-    }
-
     private func receive(_ data: Data, for candidate: WKWebExtension.MessagePort) {
         guard !data.isEmpty, isCurrent(candidate), let messages = try? reader.receive(data) else {
             disconnect()
@@ -252,11 +304,12 @@ final class PCodeBitwardenDesktopLink: ObservableObject {
             endpoint = nil
             readSource?.cancel()
             readSource = nil
+            writeSource?.cancel()
+            if pending.isEmpty { writeSource?.resume() }
+            writeSource = nil
             channel.stop()
-            let handle = channel.input
-            writer.async { try? handle.close() }
         }
-        pendingBytes = 0
+        pending = Data()
         reader = PCodeBitwardenDesktop.Reader()
         state = .unavailable
     }

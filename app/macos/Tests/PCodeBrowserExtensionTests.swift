@@ -697,6 +697,7 @@ struct PCodeBrowserExtensionTests {
 
     @Test func desktopRegistrationIsScopedToTheActualAddOnAndBundledProxy() throws {
         typealias Desktop = PCodeBitwardenDesktop
+        #expect(!Desktop.verifiedChild(getpid()), "The running test binary is not Bitwarden’s signed helper")
         func allows(_ name: String, _ executable: String, _ addon: String) throws -> Bool {
             let manifest: [String: Any] = ["name": name, "type": "stdio", "path": executable, "allowed_extensions": [addon]]
             return Desktop.authorizesAddon(try JSONSerialization.data(withJSONObject: manifest))
@@ -716,6 +717,7 @@ struct PCodeBrowserExtensionTests {
         let frames = try reader.receive(frame.dropFirst(2) + frame)
         #expect(frames.count == 2)
         #expect(Desktop.frame(["command": "unrelated"]) == nil)
+        #expect(Desktop.frame(["type": "bitwarden-ipc-message", "message": ["destination": "Unknown", "payload": [0]]]) == nil)
         #expect(throws: CocoaError.self) { try reader.receive(Data([255, 255, 255, 255])) }
     }
 
@@ -786,6 +788,8 @@ struct PCodeBrowserExtensionTests {
         let controller = try #require(tab.webView.configuration.webExtensionController)
         let context = try #require(controller.extensionContexts.first)
         #expect(!context.isInspectable)
+        #expect(trial.host.desktopLink == nil)
+        #expect(!context.hasPermission(.nativeMessaging))
         #expect(context.hasAccessToPrivateData)
         #expect(prompts.requests.first?.items.contains { $0.contains("private tabs") } == true)
         let messaging = await trial.host.webExtensionController(controller, promptForPermissions: [.nativeMessaging], in: tab, for: context)
@@ -823,12 +827,17 @@ struct PCodeBrowserExtensionTests {
         let declined = try PCodeBitwardenSession(prompter: PromptCounter(answer: false).prompter)
         defer { declined.close() }
         do {
-            try await declined.load(package)
+            let disabled = PCodeBitwardenDesktopLink(verify: { false }, launch: {
+                Issue.record("Rejected pairing attempted to launch a helper")
+                throw CocoaError(.userCancelled)
+            })
+            try await declined.load(package, desktop: disabled)
             Issue.record("Refused trial should not load an extension")
         } catch CocoaError.userCancelled {}
         let otherController = try #require(declined.store.webView.configuration.webExtensionController)
         #expect(otherController !== controller)
         #expect(otherController.extensionContexts.isEmpty)
+        #expect(declined.host.desktopLink == nil)
     }
 
     @Test func newTrialDoesNotInheritExtensionStorageOrSiteCookies() async throws {
