@@ -178,7 +178,8 @@ final class PCodeNarrationRowView: NSView, PCodeTranscriptRowHosting {
             totalHeight = ceil(visibleHeight) + top * 2
             applyFadeMask(lastLine: hasMoreLines ? lines.last : nil)
             let firstLine = lines.first ?? CGRect(x: 0, y: 0, width: textWidth, height: visibleHeight)
-            firstLineMidY = top + firstLine.midY
+            // On the letters, as tool rows hang theirs, not on the line's taller box.
+            firstLineMidY = header.textMidY(of: textView) ?? top + firstLine.midY
             contentMaxX = textX + min(textWidth, ceil(lines.map(\.maxX).max() ?? textWidth))
             tapButton.toolTip = nil
         }

@@ -606,6 +606,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var newDividerScrollPending = false
     private var newDividerWantsScroll = false
     private var newDividerView: PCodeNewDividerView?
+    /// The guides joining expanded sub-agents to their nested rows (`PCodeNestingGuides`),
+    /// under the rows. Created with the first guide.
+    private var nestingGuideLayer: CAShapeLayer?
+    private(set) var shownNestingGuides: [PCodeNestingGuides.Guide] = []
+    /// The `appearanceGeneration` the guides were last coloured for.
+    private var nestingGuideAppearance: UInt64?
     /// Following the bottom stops once the turn's answer reaches the top of the viewport, so
     /// streaming never scrolls an unread answer out of sight (see "Answer hold"). Off by
     /// default; live panes and Peek turn it on.
@@ -4226,6 +4232,47 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return row.yOffset - gap / 2
     }
 
+    /// Redraw the nesting guides for the mounted rows. Cheap when nothing on screen is
+    /// nested (the usual case): one pass over the mounted range.
+    private func updateNestingGuides() {
+        let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
+        let range = lastMountedRange.clamped(to: 0..<items.count)
+        let guides = isReloadingHistory || layoutEngine.entries.count != items.count
+            ? []
+            : nestingGuides(around: range, column: columnMetrics(forAvailableWidth: availableWidth))
+        guard guides != shownNestingGuides || nestingGuideAppearance != appearanceGeneration else { return }
+        shownNestingGuides = guides
+        nestingGuideAppearance = appearanceGeneration
+        if guides.isEmpty {
+            nestingGuideLayer?.isHidden = true
+            return
+        }
+        let guideLayer: CAShapeLayer
+        if let existing = nestingGuideLayer {
+            guideLayer = existing
+        } else {
+            guideLayer = CAShapeLayer()
+            guideLayer.fillColor = nil
+            guideLayer.lineWidth = PCodeNestingGuides.lineWidth
+            guideLayer.lineCap = .round
+            guideLayer.lineJoin = .round
+            // Under the rows: a guide passes beside them and meets an expanded card's edge.
+            guideLayer.zPosition = -1
+            guideLayer.actions = ["path": NSNull(), "hidden": NSNull(), "strokeColor": NSNull()]
+            layer?.addSublayer(guideLayer)
+            nestingGuideLayer = guideLayer
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        guideLayer.contentsScale = window?.backingScaleFactor ?? layoutEngine.backingScale
+        guideLayer.path = PCodeNestingGuides.path(for: guides)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            guideLayer.strokeColor = PCodeToolRowHeader.nestingGuideColor(theme).cgColor
+        }
+        guideLayer.isHidden = false
+        CATransaction.commit()
+    }
+
     private func positionNewDivider() {
         guard let y = newDividerY() else {
             newDividerView?.isHidden = true
@@ -5012,6 +5059,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let rect = mountingRect(including: requestedRect)
         // Rows above the divider change height as they mount and stream.
         defer { if pass == 0 { positionNewDivider() } }
+        // Rows moved or changed depth: redraw the guides beside the nested ones.
+        defer { if pass == 0 { updateNestingGuides() } }
         guard !items.isEmpty else {
             let unobstructedH = unobstructedViewportHeight(in: enclosingScrollView)
             let targetHeight = max(layoutEngine.totalHeight, unobstructedH)
@@ -5635,6 +5684,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 theme: theme,
                 selectedRange: localSel,
                 trailingMeta: .some(cachedToolTrailingMeta(for: item, call: call, isExpanded: isExpanded)),
+                typography: typography,
                 onToggle: { [weak self] in
                     self?.toggleToolExpansion(id: item.id)
                 },
@@ -5652,6 +5702,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 lineHeight: PCodeToolGroupCardView.lineHeight(typography),
                 theme: theme,
                 selectedRange: localSel,
+                typography: typography,
                 onToggle: { [weak self] in
                     self?.toggleToolGroupExpansion(id: item.id)
                 },

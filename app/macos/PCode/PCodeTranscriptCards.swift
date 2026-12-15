@@ -193,11 +193,13 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         theme: PCodeTranscriptTheme
     ) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
-        let lineHeight = typography.lineHeight(scale: 0.84)
+        let lineHeight = typography.lineHeight(scale: PCodeToolRowHeader.lineScale)
         style.minimumLineHeight = lineHeight
         style.maximumLineHeight = lineHeight
         style.lineBreakMode = .byTruncatingMiddle
-        let font = typography.codeNSFont(scale: 0.80)
+        // The tool's name is a word; the path and the line stats are quoted (`PCodeToolRowHeader`).
+        let label = PCodeToolRowHeader.labelFont(typography)
+        let font = PCodeToolRowHeader.literalFont(typography)
         let small = typography.codeNSFont(scale: 0.78)
         let out = NSMutableAttributedString()
         func append(_ text: String, _ font: NSFont, _ color: NSColor) {
@@ -205,10 +207,12 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
                 string: text,
                 attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
         }
-        append(payload.displayToolName, font, PCodeToolRowHeader.primaryColor(theme, running: payload.isPreview))
+        append(payload.displayToolName, label, PCodeToolRowHeader.primaryColor(theme, running: payload.isPreview))
         let path = payload.isPreview ? "\(payload.path) (preview)" : payload.path
         if !path.isEmpty {
-            append("  \(path)", font, PCodeToolRowHeader.secondaryColor(theme, running: payload.isPreview))
+            let secondary = PCodeToolRowHeader.secondaryColor(theme, running: payload.isPreview)
+            append("  ", label, secondary)
+            append(path, font, secondary)
         }
         let statsAlpha: CGFloat = theme.isDark ? 0.72 : 0.80
         if payload.added > 0 {
@@ -321,7 +325,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         previewingCallID = payload.isPreview ? payload.callID : nil
 
         headerView.frame = CGRect(x: 0, y: 0, width: width, height: headerHeight)
-        glyphView.frame = header.glyphFrame(headerHeight: headerHeight)
+        glyphView.frame = header.glyphFrame(headerHeight: headerHeight, typography: typography)
         glyphView.configure(
             status: Self.glyphStatus(for: payload),
             canExpand: canExpand,
@@ -346,7 +350,8 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         let headerTextHeight = headerText.configure(attributedText: headerAttr, width: maxTextWidth)
         headerText.frame = CGRect(
             x: header.textX,
-            y: floor((headerHeight - headerTextHeight) * 0.5),
+            y: floor((headerHeight - headerTextHeight) * 0.5)
+                - header.baselineShift(of: headerText, typography: typography),
             width: maxTextWidth,
             height: headerTextHeight)
         let usedWidth = durationWidth == nil ? header.usedWidth(of: headerText) : maxTextWidth

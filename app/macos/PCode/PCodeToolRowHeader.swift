@@ -9,6 +9,10 @@ import SwiftUI
 /// (or status glyph) sits in the gutter and its text starts at `textX`, the same left edge
 /// as the prose around it. Timed rows reserve the trailing edge for the clock and
 /// controls. Untimed rows hug their content.
+///
+/// Words that describe (tool names, counts, a command's stated purpose, a sub-agent's task)
+/// are set in the reader's prose font (`labelFont`); text quoted from the machine (commands,
+/// paths, patterns) is set in the code font (`literalFont`).
 enum PCodeToolRowHeader {
     /// How far a collapsible row's view starts left of the column (its gutter).
     static let hang: CGFloat = 22
@@ -26,11 +30,15 @@ enum PCodeToolRowHeader {
     static let allCorners: CACornerMask = [
         .layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner,
     ]
-    /// Gap between a leading badge (a delegate's model badge) and the header text.
-    static let badgeGap: CGFloat = 6
-    /// Gap between the text and the inline duration.
+    /// Gap between the text and the trailing metadata or duration.
     static let durationGap: CGFloat = 8
     static let durationHeight: CGFloat = 15
+    /// Gap between a row's trailing metadata (job id, line count, a sub-agent's model) and
+    /// its clock.
+    static let metaGap: CGFloat = 10
+    /// A clock as wide as most get. Rows with metadata give their clock at least this much,
+    /// so stacked rows' metadata ends on one edge and their clocks read as a column.
+    static let clockSlotSample = "00m00s"
     /// Hover-only controls (copy, open in inspector) right after the highlight.
     static let controlGap: CGFloat = 2
     static let controlSize: CGFloat = 20
@@ -39,6 +47,28 @@ enum PCodeToolRowHeader {
 
     static var durationFont: NSFont {
         NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+    }
+
+    /// Scale of `labelFont`, the collapsed notes' own, so neighbouring rows match.
+    static let labelScale: CGFloat = 0.84
+    static let literalScale: CGFloat = 0.80
+    /// Line height every collapsible row's header clamps to, whichever fonts it mixes.
+    static let lineScale: CGFloat = 0.84
+
+    /// Descriptive words: tool names, counts, purposes, a sub-agent's task.
+    static func labelFont(_ typography: PCodeTypographySnapshot, weight: NSFont.Weight? = nil) -> NSFont {
+        typography.proseNSFont(scale: labelScale, weight: weight)
+    }
+
+    /// Text quoted from the machine: commands, paths, patterns, output.
+    static func literalFont(_ typography: PCodeTypographySnapshot) -> NSFont {
+        typography.codeNSFont(scale: literalScale)
+    }
+
+    /// The font of a row's leading tool name: a word (`read`, `edit`) is a label, the shell
+    /// prompt `$` is a mark from the terminal.
+    static func nameFont(_ name: String, typography: PCodeTypographySnapshot) -> NSFont {
+        name == "$" ? literalFont(typography) : labelFont(typography)
     }
 
     // MARK: Colors
@@ -70,8 +100,20 @@ enum PCodeToolRowHeader {
         theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.42 : 0.50)
     }
 
+    /// A ticking clock: a step clearer than a settled one, and neutral. The spinner alone
+    /// says the row is live.
     static func runningDurationColor(_ theme: PCodeTranscriptTheme) -> NSColor {
-        theme.accent.withAlphaComponent(0.78)
+        theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.60 : 0.66)
+    }
+
+    /// Trailing metadata ahead of the clock: quieter than the clock it sits beside.
+    static func metaColor(_ theme: PCodeTranscriptTheme) -> NSColor {
+        theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.36 : 0.44)
+    }
+
+    /// The guide joining an expanded sub-agent to its nested rows.
+    static func nestingGuideColor(_ theme: PCodeTranscriptTheme) -> NSColor {
+        theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.30 : 0.28)
     }
 
     static func hoverColor(_ theme: PCodeTranscriptTheme) -> NSColor {
@@ -80,16 +122,73 @@ enum PCodeToolRowHeader {
 
     // MARK: Geometry
 
-    /// The gutter glyph's frame in a row whose header line is `headerHeight` tall.
-    static func glyphFrame(headerHeight: CGFloat) -> CGRect {
-        CGRect(x: glyphX, y: floor((headerHeight - glyphSize) * 0.5), width: glyphSize, height: glyphSize)
+    /// Top of the header line's text in a row whose header is `headerHeight` tall.
+    static func textY(headerHeight: CGFloat, lineHeight: CGFloat) -> CGFloat {
+        max(2, floor((headerHeight - lineHeight) * 0.5))
+    }
+
+    /// The vertical centre of a header line's text as the eye reads it: halfway between the
+    /// middle of its capitals and the middle of its lowercase. A clamped line keeps its spare
+    /// height above the letters, so this sits below the row's own centre. It depends on the
+    /// typography alone, never on a row's text, so every row's glyph lands on the same line.
+    static func textMidY(headerHeight: CGFloat, typography: PCodeTypographySnapshot) -> CGFloat {
+        let lineHeight = typography.lineHeight(scale: lineScale)
+        let baseline = textY(headerHeight: headerHeight, lineHeight: lineHeight)
+            + (lineHeight - headerDescent(typography)).rounded(.down)
+        return baseline - opticalRise(labelFont(typography))
+    }
+
+    /// The deeper of the two header fonts' descents: what a line mixing them sits on.
+    static func headerDescent(_ typography: PCodeTypographySnapshot) -> CGFloat {
+        max(-labelFont(typography).descender, -literalFont(typography).descender)
+    }
+
+    /// How far `textView`'s first line rests below the baseline every header line shares,
+    /// to subtract from the text view's y.
+    ///
+    /// A clamped line rests on its deepest descender, so a line set only in the shallower
+    /// of the two header fonts (a bare command, or a summary of counts) would sit lower
+    /// than a neighbour that mixes both. Measured from the laid-out line, so a fallback
+    /// font's metrics count too; bounded, since the text may only shift within its padding.
+    @MainActor static func baselineShift(
+        of textView: PCodeTextKit2BlockView,
+        typography: PCodeTypographySnapshot
+    ) -> CGFloat {
+        guard let actual = textView.firstLineBaseline() else { return 0 }
+        let lineHeight = typography.lineHeight(scale: lineScale)
+        let shared = (lineHeight - headerDescent(typography)).rounded(.down)
+        return min(2, max(-2, actual - shared))
+    }
+
+    /// How far above its baseline `font`'s text centres for the eye.
+    private static func opticalRise(_ font: NSFont) -> CGFloat {
+        (font.capHeight + font.xHeight) * 0.25
+    }
+
+    /// The same centre measured from `textView`'s laid-out first line, in its superview's
+    /// coordinates, for rows whose text is not a tool header's (collapsed notes).
+    @MainActor static func textMidY(of textView: PCodeTextKit2BlockView) -> CGFloat? {
+        guard let baseline = firstBaseline(of: textView),
+              let storage = textView.textContentStorage.attributedString, storage.length > 0,
+              let font = storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        else { return nil }
+        return baseline - opticalRise(font)
+    }
+
+    /// The gutter glyph's frame in a row whose header line is `headerHeight` tall, centred
+    /// on the header text (`textMidY`) and never outside the header.
+    static func glyphFrame(headerHeight: CGFloat, typography: PCodeTypographySnapshot) -> CGRect {
+        let centred = (textMidY(headerHeight: headerHeight, typography: typography) - glyphSize * 0.5).rounded()
+        let y = min(max(0, centred), max(0, headerHeight - glyphSize))
+        return CGRect(x: glyphX, y: y, width: glyphSize, height: glyphSize)
     }
 
     /// Width that holds `text` and every string with the same digit count, so a ticking
-    /// clock in monospaced digits never changes width.
+    /// clock in monospaced digits never changes width. It includes the label's own insets
+    /// (`labelSlack`), so a clock in a slot wider than itself ends where a snug one does.
     static func durationWidth(_ text: String) -> CGFloat {
         let zeroed = String(text.map { $0.isNumber ? "0" : $0 })
-        return ceil((zeroed as NSString).size(withAttributes: [.font: durationFont]).width) + 1
+        return ceil((zeroed as NSString).size(withAttributes: [.font: durationFont]).width) + labelSlack
     }
 
     static func styleDuration(_ label: NSTextField, color: NSColor) {
@@ -105,19 +204,48 @@ enum PCodeToolRowHeader {
         return controlGap + CGFloat(count) * controlSize + CGFloat(count - 1) * controlGap
     }
 
+    /// Width of the clock's slot in a row that also shows metadata: the clock's own, or the
+    /// standard slot when that is wider (or the row has no clock yet).
+    static func clockSlotWidth(_ text: String?) -> CGFloat {
+        max(text.map(durationWidth) ?? 0, durationWidth(clockSlotSample))
+    }
+
+    /// Width a metadata label needs: `NSTextField` insets its text, so the measured width
+    /// alone would truncate it.
+    static func metaWidth(_ text: String) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: durationFont]).width) + labelSlack
+    }
+
+    /// What an `NSTextField` label needs beyond its text's measured width to draw it whole.
+    static let labelSlack: CGFloat = 5
+
+    /// What the trailing metadata and duration take after the text, gaps included.
+    static func trailingWidth(metaWidth: CGFloat?, durationWidth: CGFloat?) -> CGFloat {
+        switch (metaWidth, durationWidth) {
+        case (nil, nil): return 0
+        case (let meta?, nil): return durationGap + meta
+        case (nil, let duration?): return durationGap + duration
+        case (let meta?, let duration?): return durationGap + meta + metaGap + duration
+        }
+    }
+
     /// The most room a row's header text gets: whatever is left of `rowWidth` once the
-    /// duration, the highlight's padding and the controls fit after it. Text truncates only
-    /// at this edge.
+    /// metadata, the duration, the highlight's padding and the controls fit after it. Text
+    /// truncates only at this edge.
     static func maxTextWidth(
         rowWidth: CGFloat,
+        metaWidth: CGFloat? = nil,
         durationWidth: CGFloat?,
         controlsWidth: CGFloat
     ) -> CGFloat {
-        let duration = durationWidth.map { $0 + durationGap } ?? 0
-        return max(1, rowWidth - textX - trailingInset - controlsWidth - hugTrailingPad - duration)
+        let trailing = trailingWidth(metaWidth: metaWidth, durationWidth: durationWidth)
+        return max(1, rowWidth - textX - trailingInset - controlsWidth - hugTrailingPad - trailing)
     }
 
     struct Layout: Equatable {
+        /// The trailing metadata's frame (job id, line count, a sub-agent's model), ahead of
+        /// the duration, when the row shows any.
+        var metaFrame: CGRect?
         /// The inline duration's frame, when the row shows one.
         var durationFrame: CGRect?
         /// The hover highlight and click target: chevron through duration, and through
@@ -153,20 +281,17 @@ enum PCodeToolRowHeader {
     /// The first line's baseline in `textView`'s superview coordinates, so the duration
     /// can sit on it whatever the text's font and line height.
     @MainActor static func firstBaseline(of textView: PCodeTextKit2BlockView) -> CGFloat? {
-        guard let line = textView.lineFrames(limit: 1).frames.first,
-              let storage = textView.textContentStorage.attributedString, storage.length > 0,
-              let font = storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
-        else { return nil }
-        // Extra line height sits above the glyphs, so the baseline is the descent up from the bottom.
-        return textView.frame.minY + line.maxY + font.descender
+        textView.firstLineBaseline().map { textView.frame.minY + $0 }
     }
 
-    /// Lay out a header line whose text is `usedTextWidth` wide, starting at `textX`.
-    /// With `baseline`, the duration sits on the text's baseline; otherwise it is centred.
+    /// Lay out a header line whose text is `usedTextWidth` wide, starting at `textX`: the
+    /// metadata, then the duration, follow it. With `baseline`, both sit on the text's
+    /// baseline; otherwise they are centred.
     /// A row showing more lines below the header passes their widest `blockWidth` and the
     /// block's bottom `blockMaxY`, so the highlight covers all of it.
     @MainActor static func layout(
         usedTextWidth: CGFloat,
+        metaWidth: CGFloat? = nil,
         durationWidth: CGFloat?,
         baseline: CGFloat? = nil,
         headerHeight: CGFloat,
@@ -174,13 +299,19 @@ enum PCodeToolRowHeader {
         blockMaxY: CGFloat? = nil
     ) -> Layout {
         var contentMaxX = textX + max(0, ceil(usedTextWidth))
+        let trailingY = baseline.map { round($0 - durationBaselineOffset) }
+            ?? floor((headerHeight - durationHeight) * 0.5)
+        var metaFrame: CGRect?
+        if let metaWidth {
+            let frame = CGRect(x: contentMaxX + durationGap, y: trailingY, width: metaWidth, height: durationHeight)
+            metaFrame = frame
+            contentMaxX = frame.maxX
+        }
         var durationFrame: CGRect?
         if let durationWidth {
-            let y = baseline.map { round($0 - durationBaselineOffset) }
-                ?? floor((headerHeight - durationHeight) * 0.5)
             let frame = CGRect(
-                x: contentMaxX + durationGap,
-                y: y,
+                x: contentMaxX + (metaFrame == nil ? durationGap : metaGap),
+                y: trailingY,
                 width: durationWidth,
                 height: durationHeight)
             durationFrame = frame
@@ -196,6 +327,7 @@ enum PCodeToolRowHeader {
             width: contentMaxX + hugTrailingPad - hugMinX,
             height: max(1, bottom - 1))
         return Layout(
+            metaFrame: metaFrame,
             durationFrame: durationFrame,
             hugRect: hug,
             controlsX: hug.maxX + controlGap,
@@ -377,8 +509,10 @@ final class PCodeRowDisclosureGlyph: NSView {
     }
 }
 
-/// Compact, restrained provider + model badge shown inline on a delegated sub-agent's header
-/// line (collapsed and expanded, while running and after completion).
+/// A delegated sub-agent's provider mark and model name, in the header line's trailing
+/// metadata slot ahead of the clock (collapsed and expanded, while running and after
+/// completion). It is plain text beside a tinted mark, in the clock's own type, so stacked
+/// sub-agents line their models up in a column without a pill competing with the task.
 ///
 /// Subclassing `NSButton` keeps the badge in `PCodeTranscriptDocumentView.hitTest(_:)`'s
 /// pass-through list so AppKit delivers its `toolTip` even when the row is not yet expandable,
@@ -394,21 +528,16 @@ final class PCodeDelegateModelBadgeView: NSButton {
         }
     }
 
-    static let height: CGFloat = 16
-    static let leadingPad: CGFloat = 5
-    static let trailingPad: CGFloat = 5.5
+    /// The trailing slot's own height, so the name shares the clock's baseline.
+    static let height: CGFloat = PCodeToolRowHeader.durationHeight
     static let iconSize: CGFloat = 11
-    static let iconGap: CGFloat = 3.5
-    static let labelHeight: CGFloat = 13
-    static let cornerRadius: CGFloat = 4.5
+    static let iconGap: CGFloat = 2.5
     static let minimumWidth: CGFloat = 36
     static let maxWidth: CGFloat = 160
 
-    static var labelFont: NSFont {
-        NSFont.systemFont(ofSize: 10.5, weight: .medium)
-    }
+    static var labelFont: NSFont { PCodeToolRowHeader.durationFont }
 
-    private static let iconSymbolConfig = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .semibold)
+    private static let iconSymbolConfig = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .medium)
 
     let iconView = NSImageView()
     let labelView = NSTextField(labelWithString: "")
@@ -431,8 +560,6 @@ final class PCodeDelegateModelBadgeView: NSButton {
         }
         wantsLayer = true
         layer?.masksToBounds = true
-        layer?.cornerRadius = Self.cornerRadius
-        layer?.borderWidth = 0.5
 
         iconView.imageScaling = .scaleNone
         addSubview(iconView)
@@ -454,10 +581,10 @@ final class PCodeDelegateModelBadgeView: NSButton {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// Width that shows `label` whole (`PCodeToolRowHeader.metaWidth` covers the text
+    /// field's own insets; the measured text alone would truncate it).
     static func intrinsicWidth(for label: String) -> CGFloat {
-        let textWidth = ceil((label as NSString).size(withAttributes: [.font: labelFont]).width)
-        let raw = leadingPad + iconSize + iconGap + textWidth + trailingPad + 1
-        return min(maxWidth, max(minimumWidth, raw))
+        min(maxWidth, max(minimumWidth, iconSize + iconGap + PCodeToolRowHeader.metaWidth(label)))
     }
 
     func configure(identity: PCodeWorkerIdentity, running: Bool, theme: PCodeTranscriptTheme) {
@@ -479,10 +606,11 @@ final class PCodeDelegateModelBadgeView: NSButton {
     func applyAppearance() {
         guard let theme = lastTheme, let presentation else { return }
         let tint = NSColor(presentation.palette.tint(isDark: theme.isDark))
-        iconView.contentTintColor = tint
-        labelView.textColor = lastRunning ? theme.foreground : theme.secondaryForeground
-        layer?.backgroundColor = tint.withAlphaComponent(lastRunning ? 0.14 : 0.08).cgColor
-        layer?.borderColor = tint.withAlphaComponent(0.22).cgColor
+        // The provider's colour stays on the mark alone; the name reads as the clock does.
+        iconView.contentTintColor = tint.withAlphaComponent(lastRunning ? 0.95 : 0.72)
+        labelView.textColor = lastRunning
+            ? PCodeToolRowHeader.runningDurationColor(theme)
+            : PCodeToolRowHeader.durationColor(theme)
     }
 
     func reset() {
@@ -509,13 +637,13 @@ final class PCodeDelegateModelBadgeView: NSButton {
     }
 
     private func layoutContent() {
-        let h = bounds.height
-        let iconY = floor((h - Self.iconSize) * 0.5)
-        iconView.frame = CGRect(x: Self.leadingPad, y: iconY, width: Self.iconSize, height: Self.iconSize)
-        let labelX = Self.leadingPad + Self.iconSize + Self.iconGap
-        let labelWidth = max(1, bounds.width - labelX - Self.trailingPad)
-        let labelY = floor((h - Self.labelHeight) * 0.5)
-        labelView.frame = CGRect(x: labelX, y: labelY, width: labelWidth, height: Self.labelHeight)
+        // The name fills the slot's height, as the clock's label does, so both share a
+        // baseline; the mark centres on the name's capitals.
+        let labelX = Self.iconSize + Self.iconGap
+        labelView.frame = CGRect(x: labelX, y: 0, width: max(1, bounds.width - labelX), height: bounds.height)
+        let capMidY = labelView.firstBaselineOffsetFromTop - Self.labelFont.capHeight * 0.5
+        iconView.frame = CGRect(
+            x: 0, y: (capMidY - Self.iconSize * 0.5).rounded(), width: Self.iconSize, height: Self.iconSize)
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {

@@ -123,7 +123,7 @@ its own with `/subagents`:
 ❯ /subagents openai-codex:gpt-5.6-sol antigravity:gemini-4-neon
 ```
 
-In Pcode.app, the activity strip above the composer shows which models are working while a delegation runs. Each worker's transcript row keeps its model badge after completion. Hover over the badge for the full provider and model, the lead, and how the worker was selected. Older sessions without recorded model information don't show a badge.
+In Pcode.app, the activity strip above the composer shows which models are working while a delegation runs. Each worker's transcript row shows its model at the right, beside the clock, and keeps it after completion. Hover over the model for the full provider and model, the lead, and how the worker was selected. Older sessions without recorded model information don't show one. Expand a worker to see its own tool calls underneath, joined to it by a guide line.
 
 For keeping one model driving while consulting a stronger model only when
 stuck, see [`/advisor`](../model-teams.md#advisor) (legacy

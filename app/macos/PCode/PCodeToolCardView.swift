@@ -4,10 +4,15 @@ import QuartzCore
 
 // MARK: - Native Swift Running Spinner (CoreAnimation GPU Arc)
 
-/// Crisp 12x12pt CoreAnimation spinning arc indicator for running tool calls and
-/// live edit previews. Animates smoothly on the GPU without timers or Kitty spinners.
+/// Crisp CoreAnimation spinning arc indicator for running tool calls and live edit
+/// previews, in a 12pt box: a ring about as wide as the disclosure chevron it stands in
+/// for and stroked about as heavily, so a running row's gutter weighs what a settled one's
+/// does. Animates smoothly on the GPU without timers or Kitty spinners.
 final class PCodeRunningSpinnerView: NSView {
     private static let animationKey = "pcode.spinner.rotation"
+    static let lineWidth: CGFloat = 1.4
+    /// Room kept between the ring's centre line and its box, so the stroke never clips.
+    static let ringInset: CGFloat = 1.5
     private let spinnerContainer = CALayer()
     private let trackLayer = CAShapeLayer()
     private let arcLayer = CAShapeLayer()
@@ -21,9 +26,9 @@ final class PCodeRunningSpinnerView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         trackLayer.fillColor = nil
-        trackLayer.lineWidth = 1.6
+        trackLayer.lineWidth = Self.lineWidth
         arcLayer.fillColor = nil
-        arcLayer.lineWidth = 1.6
+        arcLayer.lineWidth = Self.lineWidth
         arcLayer.lineCap = .round
         arcLayer.strokeStart = 0
         arcLayer.strokeEnd = 0.68
@@ -115,7 +120,7 @@ final class PCodeRunningSpinnerView: NSView {
         CATransaction.setDisableActions(true)
         spinnerContainer.frame = bounds
         let side = min(bounds.width, bounds.height)
-        let radius = max(1, (side - 2.0) * 0.5)
+        let radius = max(1, side * 0.5 - Self.ringInset)
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
         let path = CGMutablePath()
         path.addArc(center: center, radius: radius, startAngle: -.pi / 2, endAngle: .pi * 1.5, clockwise: false)
@@ -130,7 +135,7 @@ final class PCodeRunningSpinnerView: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            trackLayer.strokeColor = lastAccentColor.withAlphaComponent(0.20).cgColor
+            trackLayer.strokeColor = lastAccentColor.withAlphaComponent(0.18).cgColor
             arcLayer.strokeColor = lastAccentColor.cgColor
             CATransaction.commit()
         }
@@ -146,6 +151,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     let headerTapButton = PCodeDisclosureHeaderButton()
     let modelBadgeView = PCodeDelegateModelBadgeView()
     let elapsedLabel = NSTextField(labelWithString: "")
+    /// Trailing metadata ahead of the clock (`"j7 · 5 lines"`); a sub-agent shows its
+    /// model there instead (`modelBadgeView`).
+    let metaLabel = NSTextField(labelWithString: "")
     let copyButton = PCodeBlockActionButton(title: "Copy", symbol: "doc.on.doc")
     let inspectButton = NSButton()
     private let bottomCollapseButton = NSButton()
@@ -165,8 +173,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     /// Characters in the live clock as last laid out, and the time `updateLiveElapsed` asked for.
     private var liveClockCharCount = 0
     private var clockNow: Date?
-    /// What leads the clock in the trailing label (`"j7 · 5 lines"`), if anything.
-    private var trailingMeta: String?
     /// The header's hover highlight and click target (chevron through duration).
     private(set) var hugRect: CGRect = .zero
     /// The header line's hover-only controls, so the pointer can reach them without
@@ -181,8 +187,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     private static let expandedBottomPad: CGFloat = 8
     /// Right padding of an expanded card's text.
     private static let expandedTrailingPad: CGFloat = 12
-    /// Minimum text width preserved ahead of a collapsed delegate's inline model badge.
-    private static let minCollapsedDelegateTextWidth: CGFloat = 48
+    /// Text width a collapsed row keeps before its trailing metadata gives way.
+    private static let minCollapsedTextWidth: CGFloat = 48
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -201,7 +207,14 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         elapsedLabel.isHidden = true
         addSubview(elapsedLabel)
 
-        // Above the text and duration, below the model badge and copy/inspect buttons.
+        metaLabel.isEditable = false
+        metaLabel.isSelectable = false
+        metaLabel.drawsBackground = false
+        metaLabel.isBezeled = false
+        metaLabel.isHidden = true
+        addSubview(metaLabel)
+
+        // Above the text, metadata and duration, below the model badge and copy/inspect buttons.
         headerTapButton.target = self
         headerTapButton.action = #selector(togglePressed)
         addSubview(headerTapButton)
@@ -280,7 +293,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         relayout = nil
         liveClockCharCount = 0
         clockNow = nil
-        trailingMeta = nil
         textView.layer?.removeAnimation(forKey: "pcode.row.settle")
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
@@ -290,6 +302,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         modelBadgeView.reset()
         elapsedLabel.isHidden = true
         elapsedLabel.stringValue = ""
+        metaLabel.isHidden = true
+        metaLabel.stringValue = ""
         copyButton.cancelCopiedFlash()
         copyButton.isHidden = true
         inspectButton.isHidden = true
@@ -328,19 +342,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             relayout()
             clockNow = nil
         }
-        if let label = Self.trailingLabel(meta: trailingMeta, clock: text) {
-            elapsedLabel.stringValue = label
-            elapsedLabel.isHidden = false
-        } else {
-            elapsedLabel.stringValue = ""
-            elapsedLabel.isHidden = true
-        }
-    }
-
-    /// The trailing label's text: metadata, then the clock (`"j7 · 5 lines · 14s"`).
-    static func trailingLabel(meta: String?, clock: String?) -> String? {
-        let parts = [meta, clock].compactMap { $0 }.filter { !$0.isEmpty }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        elapsedLabel.stringValue = text ?? ""
+        elapsedLabel.isHidden = text == nil
     }
 
     /// The text a collapsed row shows after its name: a shell row's purpose and outcome
@@ -349,8 +352,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         call.collapsedSummaryText
     }
 
-    /// Metadata that rides in the trailing label ahead of the clock, so it never truncates
-    /// or shifts the row's text: the job id, and (collapsed) how many lines expanding shows.
+    /// Metadata that rides in its own trailing slot ahead of the clock (`metaLabel`), so it
+    /// never truncates or shifts the row's text: the job id, and (collapsed) how many lines
+    /// expanding shows.
     static func trailingMetaText(for call: PCodePeekToolCall, isExpanded: Bool) -> String? {
         guard !call.isDelegate else { return nil }
         var parts: [String] = []
@@ -505,22 +509,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         return call.isDelegate ? "Sub-agent completed" : "Succeeded"
     }
 
-    /// `text` with its first paragraph (the header line) indented by `inset`, wrapped lines
-    /// included, leaving room for the leading model badge.
-    static func indentingHeader(_ text: NSAttributedString, by inset: CGFloat) -> NSAttributedString {
-        guard inset > 0, text.length > 0 else { return text }
-        let out = NSMutableAttributedString(attributedString: text)
-        let header = (text.string as NSString).paragraphRange(for: NSRange(location: 0, length: 0))
-        out.enumerateAttribute(.paragraphStyle, in: header) { value, range, _ in
-            let style = ((value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle)
-                ?? NSMutableParagraphStyle()
-            style.firstLineHeadIndent += inset
-            style.headIndent += inset
-            out.addAttribute(.paragraphStyle, value: style, range: range)
-        }
-        return out
-    }
-
     /// Single source of truth for rendered tool card text (shared by drawing and copy).
     static func attributedText(
         for call: PCodePeekToolCall,
@@ -530,7 +518,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         now: Date = Date()
     ) -> NSAttributedString {
         let out = NSMutableAttributedString()
-        let lineHeight = typography.lineHeight(scale: 0.84)
+        let lineHeight = typography.lineHeight(scale: PCodeToolRowHeader.lineScale)
         let style = NSMutableParagraphStyle()
         style.minimumLineHeight = lineHeight
         style.maximumLineHeight = lineHeight
@@ -538,12 +526,15 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         let summary = call.isJobWait ? call.jobSubjectText : call.summaryText
         let running = Self.isEffectivelyRunning(call)
-        let font = typography.codeNSFont(scale: 0.80)
+        // Words that describe the call read in the prose font; what it quotes (the command,
+        // a path, output) keeps the code font (`PCodeToolRowHeader`).
+        let label = PCodeToolRowHeader.labelFont(typography)
+        let font = PCodeToolRowHeader.literalFont(typography)
         let small = typography.codeNSFont(scale: 0.78)
         let primary = PCodeToolRowHeader.primaryColor(theme, running: running)
         let secondary = PCodeToolRowHeader.secondaryColor(theme, running: running)
         let sepAttrs: [NSAttributedString.Key: Any] = [
-            .font: font,
+            .font: label,
             .foregroundColor: PCodeToolRowHeader.separatorColor(theme),
             .paragraphStyle: style,
         ]
@@ -556,21 +547,19 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         // Sub-agents render as one steady line when collapsed: live ticker while running,
         // nested tool count once settled. The task is the subject, not the tool name.
         if call.isDelegate && !isExpanded {
-            let title = NSFont.systemFont(ofSize: font.pointSize, weight: .medium)
-            let detail = NSFont.systemFont(ofSize: small.pointSize)
-            append(delegateTitle(summary), title, primary)
+            append(delegateTitle(summary), label, primary)
             if let nested = call.nestedSummary, nested.totalCount > 0 {
                 if running {
                     if let ticker = nested.activeTicker, !ticker.isEmpty {
                         out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                        append(String(ticker.prefix { !$0.isNewline }), detail, theme.secondaryForeground.withAlphaComponent(0.78))
+                        append(String(ticker.prefix { !$0.isNewline }), label, theme.secondaryForeground.withAlphaComponent(0.78))
                     }
                 } else {
                     out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                    append(nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools", detail, secondary)
+                    append(nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools", label, secondary)
                     if nested.failedCount > 0 {
                         out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                        append("\(nested.failedCount) failed", detail, secondary)
+                        append("\(nested.failedCount) failed", label, secondary)
                     }
                 }
             }
@@ -585,26 +574,30 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         let displayName = (isShellPrompt && (isExpanded || collapsedSummary.isEmpty))
             ? "shell"
             : rawDisplayName
-        append(displayName, font, primary)
+        let nameFont = PCodeToolRowHeader.nameFont(displayName, typography: typography)
+        append(displayName, nameFont, primary)
 
         let leadSeparator = displayName == "$" ? " " : "  "
 
         if isExpanded, call.isDelegate, let nested = call.nestedSummary, nested.totalCount > 0 {
             let countLabel = nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools"
-            append(" · \(countLabel)", small, secondary)
+            append(" · \(countLabel)", label, secondary)
             if nested.failedCount > 0 {
-                append(" · \(nested.failedCount) failed", small, secondary)
+                append(" · \(nested.failedCount) failed", label, secondary)
             }
         }
 
+        // A shell row that states its purpose shows those words, not the command.
+        let describes = call.collapsedSummaryIsDescription
         if isExpanded, !summary.isEmpty {
-            append("\n" + summary, font, call.isDelegate
+            append("\n" + summary, call.isDelegate ? label : font, call.isDelegate
                 ? theme.foreground.withAlphaComponent(0.84)
                 : theme.secondaryForeground.withAlphaComponent(0.85))
         } else if !isExpanded, !collapsedSummary.isEmpty {
             let firstLine = collapsedSummary.split(separator: "\n", maxSplits: 1).first.map(String.init)
                 ?? collapsedSummary
-            append(leadSeparator + firstLine, font, secondary)
+            append(leadSeparator, nameFont, secondary)
+            append(firstLine, describes ? label : font, secondary)
         }
 
         let exitTagCode: Int? = {
@@ -619,7 +612,11 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             // Expanded, the tag stays on the header line, before the command.
             let tag = NSAttributedString(
                 string: " · exit \(code)",
-                attributes: [.font: small, .foregroundColor: secondary, .paragraphStyle: style])
+                attributes: [
+                    .font: describes && !isExpanded ? label : small,
+                    .foregroundColor: secondary,
+                    .paragraphStyle: style,
+                ])
             if isExpanded, !summary.isEmpty {
                 let headerEnd = (out.string as NSString).range(of: "\n").location
                 out.insert(tag, at: headerEnd == NSNotFound ? out.length : headerEnd)
@@ -633,7 +630,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             // A running command's newest line, on a line of its own so a long command on
             // the header can't push it out of view. A dim connector sits under the `$` and
             // the text starts on the header text's column; the spinner already says live.
-            let column = ceil((displayName + leadSeparator as NSString).size(withAttributes: [.font: font]).width)
+            let column = ceil((displayName + leadSeparator as NSString).size(withAttributes: [.font: nameFont]).width)
             let liveStyle = (style.mutableCopy() as? NSMutableParagraphStyle) ?? style
             liveStyle.paragraphSpacingBefore = 2
             liveStyle.tabStops = [NSTextTab(textAlignment: .left, location: column)]
@@ -661,7 +658,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             } else if !call.output.isEmpty {
                 append("\n" + call.output, font, theme.foreground.withAlphaComponent(0.84))
             } else if call.isRunning {
-                append("\nWaiting for output…", font, theme.secondaryForeground.withAlphaComponent(0.58))
+                append("\nWaiting for output…", label, theme.secondaryForeground.withAlphaComponent(0.58))
             }
         }
         return out
@@ -675,10 +672,12 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         theme: PCodeTranscriptTheme,
         selectedRange: NSRange?,
         trailingMeta precomputedMeta: String?? = nil,
+        typography: PCodeTypographySnapshot? = nil,
         onToggle: @escaping () -> Void,
         onInspect: (() -> Void)? = nil
     ) -> CGFloat {
         let header = PCodeToolRowHeader.self
+        let typography = typography ?? PCodeTypography.shared.snapshot
         let expansionChanged = currentCall?.id == call.id && lastIsExpanded != isExpanded
         let compactDelegate = call.isDelegate && !isExpanded
         // Only the text changes; leave the clock and spinning glyph undisturbed.
@@ -715,45 +714,53 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         // (`updateLiveElapsed`), and never clips (100m0s and beyond).
         let liveClockText = showLiveElapsed ? call.liveElapsedText(now: clockNow ?? Date()) : nil
         liveClockCharCount = liveClockText?.count ?? 0
-        // `precomputedMeta` is `.some(nil)` for a row known to have no metadata.
-        trailingMeta = precomputedMeta ?? Self.trailingMetaText(for: call, isExpanded: isExpanded)
-        let trailingText = Self.trailingLabel(
-            meta: trailingMeta, clock: showLiveElapsed ? liveClockText : settledElapsedText)
-        let durationWidth: CGFloat? = trailingText.map(header.durationWidth)
+        let clockText = showLiveElapsed ? liveClockText : settledElapsedText
+        // The row's trailing metadata, ahead of the clock: a sub-agent's model, or the job id
+        // and line count. `precomputedMeta` is `.some(nil)` for a row known to have none.
+        let badgeIdentity: PCodeWorkerIdentity? = call.isDelegate ? call.workerIdentity : nil
+        let metaText = precomputedMeta ?? Self.trailingMetaText(for: call, isExpanded: isExpanded)
+        let wantsMeta = badgeIdentity != nil || metaText != nil
+        // Beside metadata, a collapsed row's clock takes the standard slot (even before it
+        // has a time to show), so stacked rows end their metadata on one edge.
+        let durationWidth: CGFloat? = wantsMeta && !isExpanded
+            ? header.clockSlotWidth(clockText)
+            : clockText.map(header.durationWidth)
         let copyWidth: CGFloat = showsCopy ? max(64, ceil(copyButton.frame.width)) : 0
         let controlCount = onInspect != nil ? 1 : 0
         let controlsWidth = header.controlsWidth(count: controlCount)
             + (showsCopy ? copyWidth + header.controlGap : 0)
 
-        let indent: CGFloat = compactDelegate ? 8 : 0
-        let textX = header.textX + indent
-        let badgeIdentity: PCodeWorkerIdentity? = call.isDelegate ? call.workerIdentity : nil
-        let badgeLabel: String? = badgeIdentity?.shortName
-        let intrinsicBadgeWidth: CGFloat? = badgeLabel.map(PCodeDelegateModelBadgeView.intrinsicWidth(for:))
-        // Reserve controls on timed or badged rows so hovering never moves a badge or clock.
-        let reserveControls: CGFloat = (lastHovered || durationWidth != nil || intrinsicBadgeWidth != nil)
-            ? controlsWidth
-            : 0
+        let textX = header.textX
+        // Reserve controls on rows with a clock or metadata so hovering never moves either.
+        let reserveControls: CGFloat = (lastHovered || durationWidth != nil) ? controlsWidth : 0
+        // Metadata gives way before the row's text does: it narrows (a model name truncates),
+        // then goes, once the text would be left less than `minCollapsedTextWidth`.
+        let metaRoom = floor(header.maxTextWidth(
+            rowWidth: width, metaWidth: 0, durationWidth: durationWidth, controlsWidth: reserveControls)
+            - Self.minCollapsedTextWidth)
+        let badgeWidth: CGFloat? = badgeIdentity.flatMap { identity in
+            let intrinsic = PCodeDelegateModelBadgeView.intrinsicWidth(for: identity.shortName)
+            if isExpanded { return intrinsic }
+            return metaRoom >= PCodeDelegateModelBadgeView.minimumWidth ? min(intrinsic, metaRoom) : nil
+        }
+        let metaLabelWidth: CGFloat? = badgeIdentity != nil ? nil : metaText.flatMap { text in
+            let needed = header.metaWidth(text)
+            return isExpanded || needed <= metaRoom ? needed : nil
+        }
+        let metaWidth = badgeWidth ?? metaLabelWidth
         let maxTextWidth = header.maxTextWidth(
-            rowWidth: width - indent,
+            rowWidth: width,
+            metaWidth: metaWidth,
             durationWidth: durationWidth,
             controlsWidth: reserveControls)
-        // A sub-agent's model badge leads its header line, right after the status glyph, so
-        // stacked sub-agents tell apart at a glance. It sits in a hanging indent on the header
-        // paragraph, so an expanded card's body keeps the full width.
-        let badgeWidth: CGFloat? = intrinsicBadgeWidth.flatMap { intrinsic in
-            let maxBadge = floor(maxTextWidth - Self.minCollapsedDelegateTextWidth - header.badgeGap)
-            return maxBadge >= PCodeDelegateModelBadgeView.minimumWidth ? min(intrinsic, maxBadge) : nil
-        }
         let textWidth = isExpanded ? max(1, width - textX - Self.expandedTrailingPad) : maxTextWidth
-        let textHeight = textView.configure(
-            attributedText: Self.indentingHeader(
-                attributedText, by: badgeWidth.map { $0 + header.badgeGap } ?? 0),
-            width: textWidth)
+        let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
         let lineHeight = textView.lineFrames(limit: 1).frames.first?.height ?? textHeight
-        let topPad = max(2, floor((header.height - lineHeight) * 0.5))
-        textView.frame = CGRect(x: textX, y: topPad, width: textWidth, height: textHeight)
+        let topPad = header.textY(headerHeight: header.height, lineHeight: lineHeight)
+        // Heights follow `topPad`; only the text moves, onto the baseline its neighbours share.
+        let textTop = topPad - header.baselineShift(of: textView, typography: typography)
+        textView.frame = CGRect(x: textX, y: textTop, width: textWidth, height: textHeight)
 
         let showBottomCollapse = canExpand && isExpanded
         let contentHeight = isExpanded
@@ -761,7 +768,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             : max(header.height, textHeight + topPad * 2)
         let totalHeight = contentHeight + (showBottomCollapse ? Self.bottomCollapseBarHeight : 0)
 
-        glyphView.frame = header.glyphFrame(headerHeight: header.height).offsetBy(dx: indent, dy: 0)
+        glyphView.frame = header.glyphFrame(headerHeight: header.height, typography: typography)
         glyphView.configure(
             status: Self.glyphStatus(for: call),
             canExpand: canExpand,
@@ -771,19 +778,23 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             isDelegate: call.isDelegate,
             animated: expansionChanged)
 
-        let showRail = call.isDelegate
+        // Only an expanded sub-agent is a container, so only it wears the rail. Collapsed, it
+        // is a row like its neighbours and shares their left edge.
+        let showRail = call.isDelegate && isExpanded
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         delegateAccentRail.isHidden = !showRail
         if showRail {
-            delegateAccentRail.frame = CGRect(x: isExpanded ? 0 : 5, y: 0, width: isExpanded ? 2.5 : 1, height: totalHeight)
+            delegateAccentRail.frame = CGRect(x: 0, y: 0, width: 2.5, height: totalHeight)
         }
         CATransaction.commit()
 
-        let usedWidth = !isExpanded && durationWidth != nil ? textWidth : header.usedWidth(of: textView)
+        let pinsTrailing = !isExpanded && (durationWidth != nil || metaWidth != nil)
+        let usedWidth = pinsTrailing ? textWidth : header.usedWidth(of: textView)
         let visibleLines = isExpanded ? 1 : textView.lineFrames(limit: 2).frames.count
         let layout = header.layout(
-            usedTextWidth: indent + usedWidth,
+            usedTextWidth: usedWidth,
+            metaWidth: metaWidth,
             durationWidth: durationWidth,
             baseline: header.firstBaseline(of: textView),
             headerHeight: header.height,
@@ -802,13 +813,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 "\(isExpanded ? "Collapse" : "Expand") \(call.spokenDisplayName), \(Self.statusLabel(for: call))")
         }
 
-        if let badgeIdentity, let badgeWidth {
-            let badgeHeight = PCodeDelegateModelBadgeView.height
-            modelBadgeView.frame = CGRect(
-                x: textX,
-                y: floor(topPad + (lineHeight - badgeHeight) * 0.5),
-                width: badgeWidth,
-                height: badgeHeight)
+        if let badgeIdentity, badgeWidth != nil, let metaFrame = layout.metaFrame {
+            modelBadgeView.frame = metaFrame
             modelBadgeView.configure(
                 identity: badgeIdentity,
                 running: running,
@@ -818,19 +824,23 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             modelBadgeView.reset()
         }
 
-        if let durationFrame = layout.durationFrame {
+        if let metaText, metaLabelWidth != nil, let metaFrame = layout.metaFrame {
+            metaLabel.frame = metaFrame
+            metaLabel.stringValue = metaText
+            header.styleDuration(metaLabel, color: header.metaColor(theme))
+            metaLabel.isHidden = false
+        } else {
+            metaLabel.isHidden = true
+            metaLabel.stringValue = ""
+        }
+
+        if let durationFrame = layout.durationFrame, let clockText {
             elapsedLabel.frame = durationFrame
-            let liveColor = header.runningDurationColor(theme)
-            if showLiveElapsed {
-                header.styleDuration(elapsedLabel, color: liveColor)
-                updateLiveElapsed(now: clockNow ?? Date())
-            } else if let trailingText {
-                elapsedLabel.stringValue = trailingText
-                header.styleDuration(
-                    elapsedLabel,
-                    color: running ? liveColor : header.durationColor(theme))
-                elapsedLabel.isHidden = false
-            }
+            elapsedLabel.stringValue = clockText
+            header.styleDuration(
+                elapsedLabel,
+                color: running ? header.runningDurationColor(theme) : header.durationColor(theme))
+            elapsedLabel.isHidden = false
         } else {
             elapsedLabel.isHidden = true
             elapsedLabel.stringValue = ""
@@ -877,6 +887,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 _ = self?.configure(
                     call: call, isExpanded: isExpanded, attributedText: attributedText, width: width,
                     theme: theme, selectedRange: self?.textView.selectedRange,
+                    trailingMeta: .some(metaText), typography: typography,
                     onToggle: onToggle, onInspect: onInspect)
             }
             : nil
@@ -941,7 +952,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         } else {
             // A collapsed row is a line of quiet text at rest, running or settled; only the
             // hugged header lights up on hover.
-            railColor = isDelegate ? PCodeToolRowHeader.delegateAccent(theme).withAlphaComponent(0.20) : nil
+            railColor = nil
             bgColor = nil
             borderColor = nil
         }
@@ -1274,29 +1285,32 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         style.maximumLineHeight = lineHeight
         style.lineBreakMode = .byTruncatingTail
 
-        let font = typography.codeNSFont(scale: 0.80)
+        // The summary is counts in words, so it reads in the prose font.
+        let label = PCodeToolRowHeader.labelFont(typography)
         let sepAttrs: [NSAttributedString.Key: Any] = [
-            .font: font,
+            .font: label,
             .foregroundColor: PCodeToolRowHeader.separatorColor(theme),
             .paragraphStyle: style,
         ]
+        let running = payload.runningCount > 0
         for (idx, part) in payload.summaryParts(capped: true).enumerated() {
             if idx > 0 {
                 out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
             }
             let color: NSColor
             switch part.role {
-            case .head: color = PCodeToolRowHeader.primaryColor(theme, running: payload.runningCount > 0)
-            case .running: color = theme.accent.withAlphaComponent(0.85)
+            case .head: color = PCodeToolRowHeader.primaryColor(theme, running: running)
+            // The spinner says the group is live; its running count reads as the head does.
+            case .running: color = PCodeToolRowHeader.secondaryColor(theme, running: true)
             case .category, .more, .failed: color = PCodeToolRowHeader.secondaryColor(theme)
             }
             out.append(NSAttributedString(
                 string: part.text,
-                attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
+                attributes: [.font: label, .foregroundColor: color, .paragraphStyle: style]))
         }
         for entry in payload.windowEntries {
             out.append(NSAttributedString(string: "\n", attributes: sepAttrs))
-            appendWindowRow(entry, to: out, font: font, style: style, theme: theme)
+            appendWindowRow(entry, to: out, typography: typography, style: style, theme: theme)
         }
         return out
     }
@@ -1332,26 +1346,33 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
     /// One call as a single line: `name summary  duration`. Window rows (and the hover peek)
     /// share one text view, so the duration stays inline here.
-    static func entryLine(_ entry: PCodeToolGroupEntry) -> (name: String, detail: String, elapsed: String?) {
+    /// `describes` is true when the detail is words about the call (a shell command's stated
+    /// purpose) rather than text quoted from it.
+    static func entryLine(
+        _ entry: PCodeToolGroupEntry
+    ) -> (name: String, detail: String, elapsed: String?, describes: Bool) {
         let name: String
         var detail: String
         let elapsed: String?
+        let describes: Bool
         switch entry.content {
         case .tool(let call):
             name = call.displayName
             detail = call.collapsedSummaryText
             elapsed = call.formattedElapsed
+            describes = call.collapsedSummaryIsDescription
         case .diff(let diff):
             name = diff.displayToolName
             detail = PCodeDiffCardView.summaryLine(for: diff)
             if detail.hasPrefix(name) { detail = String(detail.dropFirst(name.count)) }
             elapsed = diff.formattedElapsed
+            describes = false
         }
         let oneLine = detail
             .split(whereSeparator: \.isNewline)
             .joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
-        return (name, oneLine, elapsed)
+        return (name, oneLine, elapsed, describes)
     }
 
     /// One window row: a status glyph, then the call on a single line. Every row must stay
@@ -1359,24 +1380,27 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     private static func appendWindowRow(
         _ entry: PCodeToolGroupEntry,
         to out: NSMutableAttributedString,
-        font: NSFont,
+        typography: PCodeTypographySnapshot,
         style: NSParagraphStyle,
         theme: PCodeTranscriptTheme
     ) {
         let (glyph, glyphColor) = windowGlyph(for: entry, theme: theme)
         let line = entryLine(entry)
-        out.append(NSAttributedString(
-            string: "\(glyph) ",
-            attributes: [.font: font, .foregroundColor: glyphColor, .paragraphStyle: style]))
-        out.append(NSAttributedString(
-            string: line.name,
-            attributes: [.font: font, .foregroundColor: PCodeToolRowHeader.primaryColor(theme), .paragraphStyle: style]))
-        var detail = line.detail
-        if let elapsed = line.elapsed { detail += "  \(elapsed)" }
-        if !detail.isEmpty {
+        // The status marks keep the code font's fixed advance, so the names line up.
+        let literal = PCodeToolRowHeader.literalFont(typography)
+        let label = PCodeToolRowHeader.labelFont(typography)
+        let secondary = PCodeToolRowHeader.secondaryColor(theme)
+        func append(_ string: String, _ font: NSFont, _ color: NSColor) {
             out.append(NSAttributedString(
-                string: " \(detail)",
-                attributes: [.font: font, .foregroundColor: PCodeToolRowHeader.secondaryColor(theme), .paragraphStyle: style]))
+                string: string, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
+        }
+        append("\(glyph) ", literal, glyphColor)
+        append(line.name, PCodeToolRowHeader.nameFont(line.name, typography: typography), PCodeToolRowHeader.primaryColor(theme))
+        if !line.detail.isEmpty {
+            append(" \(line.detail)", line.describes ? label : literal, secondary)
+        }
+        if let elapsed = line.elapsed {
+            append((line.detail.isEmpty ? " " : "") + "  \(elapsed)", label, secondary)
         }
     }
 
@@ -1390,7 +1414,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
     /// Every line's height, clamped in `attributedText`; the window's fixed height relies on it.
     static func lineHeight(_ typography: PCodeTypographySnapshot) -> CGFloat {
-        typography.lineHeight(scale: 0.84)
+        typography.lineHeight(scale: PCodeToolRowHeader.lineScale)
     }
 
     func configure(
@@ -1401,12 +1425,14 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         lineHeight: CGFloat,
         theme: PCodeTranscriptTheme,
         selectedRange: NSRange?,
+        typography: PCodeTypographySnapshot? = nil,
         onToggle: @escaping () -> Void,
         onInspect: (() -> Void)? = nil,
         inspectTooltip: String? = nil,
         fadeSummaryOnAbsorb: Bool = false
     ) -> CGFloat {
         let header = PCodeToolRowHeader.self
+        let typography = typography ?? PCodeTypography.shared.snapshot
         let wasConfigured = hasConfigured
         let expansionChanged = wasConfigured && (lastIsExpanded != payload.isExpanded)
         let groupIdentity = groupID.isEmpty ? (payload.entries.first?.id ?? "") : groupID
@@ -1454,11 +1480,13 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             textHeight = measuredHeight
             textY = floor((totalHeight - textHeight) * 0.5)
         }
-        textView.frame = CGRect(x: header.textX, y: textY, width: textWidth, height: textHeight)
+        textView.frame = CGRect(
+            x: header.textX, y: textY - header.baselineShift(of: textView, typography: typography),
+            width: textWidth, height: textHeight)
         // Controls line up with the summary line, which is the whole row unless windowed.
         let headerHeight = windowRowCount > 0 ? Self.rowHeight : totalHeight
 
-        glyphView.frame = header.glyphFrame(headerHeight: headerHeight)
+        glyphView.frame = header.glyphFrame(headerHeight: headerHeight, typography: typography)
         glyphView.configure(
             status: Self.glyphStatus(for: payload),
             canExpand: true,
@@ -1510,6 +1538,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
                 _ = self?.configure(
                     payload: payload, groupID: groupID, attributedText: attributedText, width: width,
                     lineHeight: lineHeight, theme: theme, selectedRange: self?.textView.selectedRange,
+                    typography: typography,
                     onToggle: onToggle, onInspect: onInspect, inspectTooltip: inspectTooltip)
             }
             : nil

@@ -117,10 +117,13 @@ struct PCodeTranscriptItem: Identifiable {
         }
     }
 
+    /// How far each level of sub-agent nesting shifts a row right.
+    static let depthIndent: CGFloat = 16
+
     /// Points the row is shifted right: sub-agent nesting plus, for a code card split out of a
     /// list item or quote, that container's content column.
     func leadingIndent(typography: PCodeTypographySnapshot) -> CGFloat {
-        var indent = CGFloat(depth) * 16
+        var indent = CGFloat(depth) * Self.depthIndent
         if let markdownIndent = codeBlockMarkdownIndent {
             indent += markdownIndent.leadingInset(typography: typography)
         }

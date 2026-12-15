@@ -517,6 +517,13 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         isShellLike && !isDelegate ? collapsedShellSubject : summaryText
     }
 
+    /// Whether `collapsedSummaryText` describes the call in words (a shell command's stated
+    /// purpose) rather than quoting its command, path or arguments. Rows set the former in
+    /// the prose font and the latter in the code font.
+    var collapsedSummaryIsDescription: Bool {
+        isShellLike && !isDelegate && !purpose.isEmpty
+    }
+
     var summaryText: String {
         if isJobWait {
             return jobSubjectText.isEmpty ? detail : jobSubjectText

@@ -670,12 +670,20 @@ extension PCodeTranscriptTests {
         #expect(card.modelBadgeView.toolTip == identity.help)
         #expect(card.modelBadgeView.frame.height == PCodeDelegateModelBadgeView.height)
         #expect(card.hugRect.contains(card.modelBadgeView.frame))
-        // The badge leads the header line, right after the glyph, and the title starts after it.
-        #expect(card.modelBadgeView.frame.minX > card.glyphView.frame.maxX)
-        #expect(card.modelBadgeView.frame.minX == card.textView.frame.minX)
-        let titleX = card.textView.frame.minX + (card.textView.lineFrames(limit: 1).frames.first?.minX ?? 0)
-        #expect(card.modelBadgeView.frame.maxX < titleX)
-        #expect(card.modelBadgeView.frame.maxX < card.elapsedLabel.frame.minX)
+        // The task leads the line on the row's own left edge; the model trails it, in the
+        // metadata slot ahead of the clock, as plain text with no pill.
+        #expect(card.glyphView.frame.minX == PCodeToolRowHeader.glyphX)
+        #expect(card.textView.frame.minX == PCodeToolRowHeader.textX)
+        #expect((card.textView.lineFrames(limit: 1).frames.first?.minX ?? -1) == 0)
+        #expect(card.modelBadgeView.frame.minX >= card.textView.frame.maxX)
+        #expect(card.modelBadgeView.frame.maxX + PCodeToolRowHeader.metaGap == card.elapsedLabel.frame.minX)
+        #expect(card.modelBadgeView.layer?.backgroundColor == nil)
+        #expect((card.modelBadgeView.layer?.borderWidth ?? 0) == 0)
+        // The whole name shows: the slot covers the label's own insets, not just its text.
+        card.modelBadgeView.layoutSubtreeIfNeeded()
+        let nameLabel = card.modelBadgeView.labelView
+        #expect(nameLabel.frame.width >= nameLabel.fittingSize.width)
+        #expect(nameLabel.frame.maxX <= card.modelBadgeView.bounds.maxX)
         card.frame = CGRect(x: 0, y: 0, width: 480, height: runningH)
         let badgeCenter = CGPoint(x: card.modelBadgeView.frame.midX, y: card.modelBadgeView.frame.midY)
         #expect(card.hitTest(badgeCenter) === card.modelBadgeView)
@@ -704,11 +712,13 @@ extension PCodeTranscriptTests {
         #expect(!card.modelBadgeView.isHidden)
         #expect(card.modelBadgeView.frame.maxY <= PCodeToolRowHeader.height)
         #expect(card.modelBadgeView.frame.maxX < card.elapsedLabel.frame.minX)
-        // Only the header line is indented for the badge; the body keeps the full width.
+        // The badge follows the header text, so no line is indented to make room for it.
         let expandedLines = card.textView.lineFrames(limit: 2).frames
         #expect(expandedLines.count == 2)
-        #expect(card.textView.frame.minX + expandedLines[0].minX > card.modelBadgeView.frame.maxX)
-        #expect(expandedLines[1].minX < expandedLines[0].minX)
+        #expect(expandedLines[0].minX == 0)
+        #expect(expandedLines[1].minX == 0)
+        #expect(card.modelBadgeView.frame.minX >= card.textView.frame.minX + expandedLines[0].maxX)
+        #expect(card.modelBadgeView.frame.width == PCodeDelegateModelBadgeView.intrinsicWidth(for: identity.shortName))
         #expect(card.hugRect.contains(card.modelBadgeView.frame))
         #expect(card.modelBadgeView.toolTip == identity.help)
 
@@ -782,5 +792,285 @@ extension PCodeTranscriptTests {
         if !card.modelBadgeView.isHidden {
             #expect(card.modelBadgeView.frame.maxX < card.elapsedLabel.frame.minX)
         }
+    }
+
+    // MARK: - One look for every collapsed row
+
+    private static func fonts(in text: NSAttributedString, of substring: String) -> Set<String> {
+        let range = (text.string as NSString).range(of: substring)
+        guard range.location != NSNotFound else { return [] }
+        var names: Set<String> = []
+        text.enumerateAttribute(.font, in: range) { value, _, _ in
+            if let font = value as? NSFont { names.insert(font.fontName) }
+        }
+        return names
+    }
+
+    @Test @MainActor func rowsSetDescriptionsInTheProseFontAndQuotedTextInTheCodeFont() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let label = PCodeToolRowHeader.labelFont(snap).fontName
+        let literal = PCodeToolRowHeader.literalFont(snap).fontName
+        func text(_ call: PCodePeekToolCall) -> NSAttributedString {
+            PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
+        }
+
+        // A shell row that states its purpose shows words; the prompt stays a terminal mark.
+        let described = text(PCodePeekToolCall(
+            id: 1, name: "shell", detail: "running the tests · make test", failed: false, elapsedSeconds: 1,
+            command: "make test", purpose: "running the tests"))
+        #expect(described.string == "$ running the tests")
+        #expect(Self.fonts(in: described, of: "$") == [literal])
+        #expect(Self.fonts(in: described, of: "running the tests") == [label])
+
+        // With no purpose it quotes the command.
+        let quoted = text(PCodePeekToolCall(
+            id: 2, name: "shell", detail: "git status", failed: false, elapsedSeconds: 1, command: "git status"))
+        #expect(Self.fonts(in: quoted, of: "git status") == [literal])
+
+        // Any other tool: its name is a word, what it acted on is quoted.
+        let read = text(PCodePeekToolCall(
+            id: 3, name: "read_file", detail: "src/a.py", failed: false, elapsedSeconds: 1, command: ""))
+        #expect(Self.fonts(in: read, of: "read") == [label])
+        #expect(Self.fonts(in: read, of: "src/a.py") == [literal])
+
+        // A sub-agent's task and ticker, and a group's counts, are words throughout.
+        let worker = text(PCodePeekToolCall(
+            id: 4, name: "delegate_task", detail: "worker · Audit settings", failed: false, elapsedSeconds: nil,
+            command: "", isRunning: true, startedAt: Date(timeIntervalSinceNow: -2),
+            nestedSummary: .init(totalCount: 1, failedCount: 0, runningCount: 1, activeTicker: "Reading a.py")))
+        #expect(worker.string == "Audit settings · Reading a.py")
+        #expect(Self.fonts(in: worker, of: worker.string) == [label])
+        let group = PCodeToolGroupCardView.attributedText(
+            for: PCodeToolGroupPayload(entries: [Self.entry(1, "shell"), Self.entry(2, "read_file")], isExpanded: false),
+            typography: snap, theme: theme)
+        #expect(Self.fonts(in: group, of: group.string) == [label])
+
+        // An edit row: the tool is a word, the path is quoted.
+        let diff = PCodeDiffCardView.headerText(
+            for: PCodeDiffPayload(
+                callID: "d", path: "src/a.py", operation: "edit", patch: "@@", added: 1, removed: 0,
+                isPreview: false, truncated: false, depth: 0, toolName: "edit_file"),
+            typography: snap, theme: theme)
+        #expect(Self.fonts(in: diff, of: "edit") == [label])
+        #expect(Self.fonts(in: diff, of: "src/a.py") == [literal])
+    }
+
+    @Test @MainActor func everyCollapsedRowPutsItsGlyphAndTextOnTheSameLines() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let header = PCodeToolRowHeader.self
+        // Rows whose header line uses only the code font, only the prose font, and both.
+        let calls = [
+            PCodePeekToolCall(id: 1, name: "shell", detail: "git status", failed: false, elapsedSeconds: 1.2, command: "git status"),
+            PCodePeekToolCall(
+                id: 2, name: "shell", detail: "running the tests · make test", failed: false, elapsedSeconds: 1.2,
+                command: "make test", purpose: "running the tests"),
+            PCodePeekToolCall(id: 3, name: "read_file", detail: "src/a.py", failed: false, elapsedSeconds: 1.2, command: ""),
+            PCodePeekToolCall(id: 4, name: "delegate_task", detail: "worker · Audit", failed: false, elapsedSeconds: 1.2, command: ""),
+        ]
+        var baselines: Set<CGFloat> = []
+        var glyphFrames: Set<CGFloat> = []
+        var clockTops: Set<CGFloat> = []
+        for call in calls {
+            let card = PCodeToolCardView()
+            let height = card.configure(
+                call: call, isExpanded: false,
+                attributedText: PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme),
+                width: 480, theme: theme, selectedRange: nil, typography: snap, onToggle: {})
+            #expect(height == header.height)
+            baselines.insert(try #require(header.firstBaseline(of: card.textView)))
+            glyphFrames.insert(card.glyphView.frame.minY)
+            clockTops.insert(card.elapsedLabel.frame.minY)
+            #expect(card.textView.frame.minY >= 0)
+            #expect(card.glyphView.frame.minX == header.glyphX)
+        }
+        let groupCard = PCodeToolGroupCardView()
+        let payload = PCodeToolGroupPayload(entries: [Self.entry(1, "shell"), Self.entry(2, "read_file")], isExpanded: false)
+        _ = groupCard.configure(
+            payload: payload,
+            attributedText: PCodeToolGroupCardView.attributedText(for: payload, typography: snap, theme: theme),
+            width: 480, lineHeight: PCodeToolGroupCardView.lineHeight(snap), theme: theme, selectedRange: nil,
+            typography: snap, onToggle: {})
+        baselines.insert(try #require(header.firstBaseline(of: groupCard.textView)))
+        glyphFrames.insert(groupCard.glyphView.frame.minY)
+        clockTops.insert(groupCard.elapsedLabel.frame.minY)
+
+        // One baseline, one glyph line and one clock line, whichever fonts a row mixes.
+        #expect(baselines.count == 1)
+        #expect(glyphFrames.count == 1)
+        #expect(clockTops.count == 1)
+        // The glyph centres on the letters, which sit below the row's own centre.
+        let glyphMidY = header.glyphFrame(headerHeight: header.height, typography: snap).midY
+        let baseline = try #require(baselines.first)
+        #expect(glyphMidY < baseline)
+        #expect(glyphMidY > baseline - header.labelFont(snap).capHeight)
+        #expect(glyphMidY >= header.height * 0.5)
+    }
+
+    @Test @MainActor func aRunningRowSaysSoOnceAndItsClockStaysNeutral() {
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let snap = PCodeTypography.shared.snapshot
+        let call = PCodePeekToolCall(
+            id: 1, name: "shell", detail: "installing · make app → j5", failed: false, elapsedSeconds: nil,
+            command: "make app", isRunning: true, startedAt: Date(timeIntervalSinceNow: -5),
+            isBackgroundJob: true, purpose: "installing", jobID: "j5")
+        let card = PCodeToolCardView()
+        _ = card.configure(
+            call: call, isExpanded: false,
+            attributedText: PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme),
+            width: 480, theme: theme, selectedRange: nil, onToggle: {})
+        #expect(card.glyphView.status == .running)
+        #expect(card.elapsedLabel.textColor == PCodeToolRowHeader.runningDurationColor(theme))
+        #expect(card.metaLabel.stringValue == "j5")
+        #expect(card.metaLabel.textColor == PCodeToolRowHeader.metaColor(theme))
+        // Neither the clock nor a group's running count borrows the spinner's accent.
+        func usesAccent(_ color: NSColor?) -> Bool {
+            guard let color = color?.usingColorSpace(.sRGB), let accent = theme.accent.usingColorSpace(.sRGB) else { return false }
+            return abs(color.redComponent - accent.redComponent) < 0.01
+                && abs(color.greenComponent - accent.greenComponent) < 0.01
+                && abs(color.blueComponent - accent.blueComponent) < 0.01
+        }
+        #expect(!usesAccent(card.elapsedLabel.textColor))
+        let running = PCodeToolGroupEntry(
+            id: "call-9",
+            content: .tool(PCodePeekToolCall(
+                id: 9, name: "shell", detail: "sleep 5", failed: false, elapsedSeconds: nil, command: "sleep 5",
+                isRunning: true, startedAt: Date())),
+            depth: 0)
+        let group = PCodeToolGroupCardView.attributedText(
+            for: PCodeToolGroupPayload(entries: [Self.entry(1, "shell"), running], isExpanded: false),
+            typography: snap, theme: theme)
+        group.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: group.length)) { value, _, _ in
+            #expect(!usesAccent(value as? NSColor))
+        }
+    }
+
+    @Test @MainActor func trailingMetadataGivesWayBeforeTheRowsText() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let call = PCodePeekToolCall(
+            id: 1, name: "shell", detail: "building · make → j12", failed: false, elapsedSeconds: 4.2,
+            command: "make", output: (1...1200).map { "line \($0)" }.joined(separator: "\n"),
+            isBackgroundJob: true, purpose: "building", jobID: "j12")
+        let card = PCodeToolCardView()
+        func render(_ width: CGFloat) -> CGFloat {
+            card.configure(
+                call: call, isExpanded: false,
+                attributedText: PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme),
+                width: width, theme: theme, selectedRange: nil, onToggle: {})
+        }
+        #expect(render(520) == PCodeToolRowHeader.height)
+        #expect(!card.metaLabel.isHidden)
+        #expect(card.metaLabel.frame.width >= card.metaLabel.fittingSize.width)
+
+        // Too narrow for both: the metadata goes, the text keeps its room and the clock its edge.
+        #expect(render(190) == PCodeToolRowHeader.height)
+        #expect(card.metaLabel.isHidden)
+        #expect(!card.elapsedLabel.isHidden)
+        #expect(card.elapsedLabel.frame.maxX <= 190)
+        #expect(card.textView.frame.width >= 48)
+    }
+
+    // MARK: - Nesting guides
+
+    @Test func nestingGuidesDropOneSpinePerLevelAndHookTheLastChild() throws {
+        func row(_ depth: Int, _ index: Int, card: Bool = false) -> PCodeNestingGuides.Row {
+            PCodeNestingGuides.Row(
+                depth: depth, minY: CGFloat(index) * 30, maxY: CGFloat(index) * 30 + 24, isCard: card)
+        }
+        func guides(_ rows: [PCodeNestingGuides.Row]) -> [PCodeNestingGuides.Guide] {
+            PCodeNestingGuides.guides(rows: rows, glyphMidY: 13, cardInset: 3, spineX: spineX)
+        }
+        let spineX: (Int) -> CGFloat = { 97 + CGFloat($0 - 1) * 16 }
+        // parent, two children, a nested expanded sub-agent with one child, a last child, then top level.
+        let rows = [row(0, 0, card: true), row(1, 1), row(1, 2), row(1, 3, card: true), row(2, 4), row(1, 5), row(0, 6)]
+        let drawn = guides(rows)
+        #expect(drawn.count == 2)
+
+        // Level 1: from under the parent to the last direct child, passing the nested rows.
+        let outer = try #require(drawn.first { $0.x == 97 })
+        #expect(outer.top == rows[0].maxY)
+        #expect(outer.hookY == rows[5].minY + 13)
+        #expect(outer.hookMaxX == 97 + PCodeNestingGuides.hookLength)
+
+        // Level 2: from under the nested sub-agent to its only child.
+        let inner = try #require(drawn.first { $0.x == 113 })
+        #expect(inner.top == rows[3].maxY)
+        #expect(inner.hookY == rows[4].minY + 13)
+
+        // A last child that is an expanded card is met at its edge, not run into.
+        let endingInCard = guides([row(0, 0), row(1, 1), row(1, 2, card: true)])
+        #expect(endingInCard.count == 1)
+        let cardEdge: CGFloat = 100
+        #expect(endingInCard[0].x == 97)
+        #expect(endingInCard[0].hookMaxX == cardEdge)
+
+        // Nothing nested, nothing drawn; a run with no parent in the stretch starts at its top.
+        #expect(guides([row(0, 0), row(0, 1)]).isEmpty)
+        let orphan = guides([row(1, 0), row(1, 1)])
+        #expect(orphan.count == 1)
+        #expect(orphan[0].top == 0)
+
+        // The path is one open stroke per guide: down the spine, round the corner, into the row.
+        let box = PCodeNestingGuides.path(for: [outer]).boundingBoxOfPath
+        #expect(abs(box.minX - 97.5) < 0.01)
+        #expect(abs(box.maxX - (97 + PCodeNestingGuides.hookLength)) < 0.51)
+        #expect(abs(box.minY - outer.top) < 0.01)
+        #expect(abs(box.maxY - (outer.hookY + 0.5)) < 0.01)
+    }
+
+    @Test @MainActor func documentDrawsAGuideBesideAnExpandedSubAgentsRowsOnly() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 600)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        func items(expanded: Bool) -> [PCodeTranscriptItem] {
+            let worker = PCodePeekToolCall(
+                id: 1, name: "delegate_task", detail: "worker · Audit", failed: false, elapsedSeconds: nil,
+                command: "", isRunning: true, startedAt: Date(timeIntervalSinceNow: -3))
+            func child(_ id: Int) -> PCodeTranscriptItem {
+                PCodeTranscriptItem(
+                    id: "call-\(id)",
+                    payload: .tool(PCodePeekToolCall(
+                        id: id, name: "read_file", detail: "a\(id).py", failed: false, elapsedSeconds: 0.1, command: ""),
+                        isExpanded: false),
+                    spacingAfter: 4, depth: 1)
+            }
+            return [
+                PCodeTranscriptItem(id: "call-1", payload: .tool(worker, isExpanded: expanded), spacingAfter: 4),
+                child(2), child(3),
+                PCodeTranscriptItem(
+                    id: "after", payload: .prose(markdown: "Done.", referenceDefinitions: "", copyMarkdown: nil), spacingAfter: 8),
+            ]
+        }
+
+        doc.setItems(items(expanded: true), pinToBottom: false)
+        scrollView.layoutSubtreeIfNeeded()
+        let guides = doc.shownNestingGuides
+        #expect(guides.count == 1)
+        let guide = try #require(guides.first)
+        let parent = try #require(doc.mountedRow(forItemID: "call-1") as? PCodeToolCardView)
+        // However the nested calls are folded, the last row one level in is the last child.
+        let lastChildIndex = try #require(doc.items.lastIndex { $0.depth == 1 })
+        let lastChild = doc.layoutEngine.entries[lastChildIndex]
+        let lastChildX = doc.rowHorizontalSpan(
+            for: doc.items[lastChildIndex],
+            column: doc.columnMetrics(forAvailableWidth: 720), availableWidth: 720).x
+        let glyph = PCodeToolRowHeader.glyphFrame(headerHeight: PCodeToolRowHeader.height, typography: doc.typography)
+        // Under the parent's gutter glyph, from its bottom edge to the last child's glyph line.
+        #expect(guide.x == parent.frame.minX + parent.glyphView.frame.midX)
+        #expect(guide.top == parent.frame.maxY)
+        #expect(guide.hookY == lastChild.yOffset + glyph.midY)
+        // The hook stops short of the child's glyph, left of its text.
+        #expect(guide.hookMaxX <= lastChildX + glyph.minX)
+        #expect(guide.hookMaxX > guide.x)
+
+        // Collapsed, the nested rows are gone and so is the guide.
+        doc.setItems(items(expanded: false), pinToBottom: false)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(!doc.items.contains { $0.depth > 0 })
+        #expect(doc.shownNestingGuides.isEmpty)
     }
 }

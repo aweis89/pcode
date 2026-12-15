@@ -439,6 +439,23 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
         return lo == 0 ? 0 : inkSweepLineEnds[lo - 1]
     }
 
+    /// The first laid-out line's baseline in this view's flipped coordinates, as TextKit
+    /// placed it (a line mixing fonts sits on the deepest descender among them).
+    func firstLineBaseline() -> CGFloat? {
+        guard (textContentStorage.textStorage?.length ?? 0) > 0 else { return nil }
+        var baseline: CGFloat?
+        textLayoutManager.enumerateTextLayoutFragments(
+            from: textLayoutManager.documentRange.location,
+            options: [.ensuresLayout]
+        ) { fragment in
+            if let line = fragment.textLineFragments.first {
+                baseline = fragment.layoutFragmentFrame.origin.y + line.typographicBounds.origin.y + line.glyphOrigin.y
+            }
+            return false
+        }
+        return baseline
+    }
+
     /// Frames of the first `limit` laid-out lines in this view's flipped coordinates, and
     /// whether any line follows them.
     func lineFrames(limit: Int) -> (frames: [CGRect], hasMore: Bool) {

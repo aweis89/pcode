@@ -2221,7 +2221,6 @@ struct PCodeTranscriptTests {
         #expect(!compact.string.contains("async"))
         #expect(!compact.string.contains("j3"))
         #expect(PCodeToolCardView.trailingMetaText(for: call, isExpanded: false) == "j3 · 2 lines")
-        #expect(PCodeToolCardView.trailingLabel(meta: "j3 · 2 lines", clock: "14s") == "j3 · 2 lines · 14s")
         // The newest line streams on a row of its own under a dim connector, with no label.
         #expect(compact.string.hasSuffix("\n⎿\tchecks: 2/12"))
         #expect(!compact.string.contains("live"))
@@ -4230,19 +4229,21 @@ struct PCodeTranscriptTests {
         }
         #expect(!tinted)
 
-        // Collapsed, running or settled, a sub-agent is one quiet line at a constant height:
-        // no fill, a hairline guide, and a spinner while running.
+        // Collapsed, running or settled, a sub-agent is one quiet line at a constant height
+        // on its neighbours' left edge: no fill, no rail, no indent, and a spinner while running.
         let card = PCodeToolCardView()
         let runningAttr = PCodeToolCardView.attributedText(for: runningDelegate, isExpanded: false, typography: snap, theme: theme)
         let runningH = card.configure(call: runningDelegate, isExpanded: false, attributedText: runningAttr, width: 480, theme: theme, selectedRange: nil, onToggle: {})
-        #expect(!card.delegateAccentRail.isHidden)
-        #expect(card.delegateAccentRail.frame.width == 1)
+        #expect(card.delegateAccentRail.isHidden)
+        #expect(card.glyphView.frame.minX == PCodeToolRowHeader.glyphX)
+        #expect(card.textView.frame.minX == PCodeToolRowHeader.textX)
         #expect(card.layer?.backgroundColor == nil)
         #expect(card.glyphView.status == .running)
 
         let delegateAttr = PCodeToolCardView.attributedText(for: delegateCall, isExpanded: false, typography: snap, theme: theme)
         let settledH = card.configure(call: delegateCall, isExpanded: false, attributedText: delegateAttr, width: 480, theme: theme, selectedRange: nil, onToggle: {})
-        #expect(!card.delegateAccentRail.isHidden)
+        #expect(card.delegateAccentRail.isHidden)
+        #expect(card.textView.frame.minX == PCodeToolRowHeader.textX)
         #expect(card.layer?.backgroundColor == nil)
         #expect(abs(settledH - runningH) < 0.5)
         #expect(!card.glyphView.showsChevron)
@@ -6683,8 +6684,16 @@ struct PCodeTranscriptTests {
             selectedRange: nil,
             onToggle: {})
         #expect(!card.elapsedLabel.isHidden)
-        #expect(card.elapsedLabel.stringValue == "2 lines · 1.4s")
+        #expect(card.elapsedLabel.stringValue == "1.4s")
         #expect(card.elapsedLabel.alignment == .right)
+        // The line count rides in its own slot ahead of the clock, which takes the standard
+        // width so stacked rows end their metadata on one edge.
+        #expect(!card.metaLabel.isHidden)
+        #expect(card.metaLabel.stringValue == "2 lines")
+        #expect(card.metaLabel.frame.maxX + PCodeToolRowHeader.metaGap == card.elapsedLabel.frame.minX)
+        #expect(card.metaLabel.frame.minX >= card.textView.frame.maxX)
+        #expect(card.elapsedLabel.frame.width == PCodeToolRowHeader.clockSlotWidth("1.4s"))
+        #expect(card.elapsedLabel.frame.width > PCodeToolRowHeader.durationWidth("1.4s"))
         #expect(abs(card.hugRect.maxX - (width - PCodeToolRowHeader.trailingInset)) <= 1)
         #expect(abs(card.hugRect.maxX - (card.elapsedLabel.frame.maxX + PCodeToolRowHeader.hugTrailingPad)) < 0.5)
         // The text shares the prose's left edge; the chevron hangs in the gutter before it.
@@ -6703,6 +6712,8 @@ struct PCodeTranscriptTests {
             onToggle: {})
         #expect(!card.elapsedLabel.isHidden)
         #expect(card.elapsedLabel.stringValue == "1.4s")
+        #expect(card.metaLabel.isHidden)
+        #expect(card.elapsedLabel.frame.width == PCodeToolRowHeader.durationWidth("1.4s"))
         #expect(card.elapsedLabel.frame.maxY <= PCodeToolRowHeader.height)
         #expect(card.elapsedLabel.frame.maxX < width * 0.75)
     }
@@ -6765,11 +6776,23 @@ struct PCodeTranscriptTests {
             attributedText: PCodeToolCardView.attributedText(for: jobCall, isExpanded: false, typography: snap, theme: theme),
             width: 520, theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
         jobCard.updateLiveElapsed(now: started.addingTimeInterval(7))
-        #expect(jobCard.elapsedLabel.stringValue == "j7 · 5 lines · 7.0s")
-        let narrowWidth = jobCard.elapsedLabel.frame.width
+        #expect(jobCard.metaLabel.stringValue == "j7 · 5 lines")
+        #expect(jobCard.elapsedLabel.stringValue == "7.0s")
+        let metaFrame = jobCard.metaLabel.frame
+        let clockFrame = jobCard.elapsedLabel.frame
+        // A longer clock still fits the standard slot, so neither it nor the metadata moves.
         jobCard.updateLiveElapsed(now: started.addingTimeInterval(754))
-        #expect(jobCard.elapsedLabel.stringValue == "j7 · 5 lines · 12m34s")
-        #expect(jobCard.elapsedLabel.frame.width > narrowWidth)
+        #expect(jobCard.metaLabel.stringValue == "j7 · 5 lines")
+        #expect(jobCard.elapsedLabel.stringValue == "12m34s")
+        #expect(jobCard.elapsedLabel.frame == clockFrame)
+        #expect(jobCard.metaLabel.frame == metaFrame)
+        // Past the slot, the clock widens leftward and the metadata steps aside whole.
+        jobCard.updateLiveElapsed(now: started.addingTimeInterval(60005))
+        #expect(jobCard.elapsedLabel.stringValue == "1000m5s")
+        #expect(jobCard.elapsedLabel.frame.width > clockFrame.width)
+        #expect(jobCard.elapsedLabel.frame.maxX == clockFrame.maxX)
+        #expect(jobCard.metaLabel.frame.maxX + PCodeToolRowHeader.metaGap == jobCard.elapsedLabel.frame.minX)
+        #expect(jobCard.metaLabel.frame.width == metaFrame.width)
     }
 
     @Test @MainActor func runningRowWithALiveLineHighlightsBothLines() {
@@ -6821,9 +6844,11 @@ struct PCodeTranscriptTests {
             onToggle: {},
             onInspect: {})
         // The inspector slot is reserved at rest so hovering doesn't move the clock.
-        let duration = PCodeToolRowHeader.durationWidth("1 line · 2.5s")
         let room = PCodeToolRowHeader.maxTextWidth(
-            rowWidth: width, durationWidth: duration, controlsWidth: PCodeToolRowHeader.controlsWidth(count: 1))
+            rowWidth: width,
+            metaWidth: PCodeToolRowHeader.metaWidth("1 line"),
+            durationWidth: PCodeToolRowHeader.clockSlotWidth("2.5s"),
+            controlsWidth: PCodeToolRowHeader.controlsWidth(count: 1))
         #expect(card.textView.frame.width == room)
         #expect(PCodeToolRowHeader.usedWidth(of: card.textView) > room - 24)
         #expect(card.elapsedLabel.frame.maxX <= width)

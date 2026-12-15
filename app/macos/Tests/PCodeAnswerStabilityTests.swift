@@ -989,4 +989,43 @@ extension PCodeTranscriptTests {
             }
         }
     }
+
+    /// A collapsed row's header mixes the prose and code fonts and carries trailing metadata.
+    /// Whichever fonts a row uses, and whenever its metadata arrives, it stays one fixed
+    /// line, so a command settling above an answer never moves it.
+    @Test @MainActor func fontMixAndTrailingMetadataNeverChangeACollapsedRowsHeight() throws {
+        let (view, doc) = Self.stabilityDoc()
+
+        func job(_ id: Int, purpose: String, running: Bool) -> PCodeTranscriptItem {
+            let call = PCodePeekToolCall(
+                id: id, name: "shell",
+                detail: (purpose.isEmpty ? "make test" : "\(purpose) · make test") + " → j\(id)",
+                failed: false, elapsedSeconds: running ? nil : 754, command: "make test",
+                output: running ? "" : (1...40).map { "line \($0)" }.joined(separator: "\n"),
+                isRunning: running, startedAt: running ? Date(timeIntervalSinceNow: -3) : nil,
+                isBackgroundJob: true, purpose: purpose, jobID: "j\(id)")
+            return PCodeTranscriptItem(id: "job-\(id)", payload: .tool(call, isExpanded: false))
+        }
+
+        doc.setItems([Self.prose("before", String(repeating: "Earlier context\n\n", count: 30))], pinToBottom: true)
+        // One row quotes its command (code font only), the other states a purpose (both fonts).
+        doc.upsertItem(job(1, purpose: "", running: true))
+        doc.upsertItem(job(2, purpose: "running the tests", running: true))
+        doc.upsertItem(Self.prose("answer", "Final answer below the commands."))
+        view.layoutSubtreeIfNeeded()
+        let originalY = try #require(Self.screenY("answer", doc, view))
+
+        // Settling brings each row a line count and a longer clock in its trailing slots.
+        for (id, purpose) in [(1, ""), (2, "running the tests")] {
+            doc.upsertItem(job(id, purpose: purpose, running: false))
+            view.layoutSubtreeIfNeeded()
+            #expect(abs(try #require(Self.screenY("answer", doc, view)) - originalY) < 0.5)
+            let idx = try #require(doc.indexOfItem(id: "job-\(id)"))
+            #expect(doc.layoutEngine.entries[idx].height == PCodeToolRowHeader.height)
+            if let card = doc.mountedRow(forItemID: "job-\(id)") as? PCodeToolCardView {
+                #expect(card.metaLabel.stringValue == "j\(id) · 40 lines")
+                #expect(card.elapsedLabel.stringValue == "12m34s")
+            }
+        }
+    }
 }
