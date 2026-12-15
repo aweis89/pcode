@@ -121,8 +121,13 @@ def socket_path() -> Path:
 
 def socket_paths() -> set[Path]:
     """Every path the app might listen on: a launchd-started app usually has no
-    `XDG_STATE_HOME`, whatever this shell has, so a guard denies both."""
-    return {socket_path(), DEFAULT_STATE / "pcode" / "app-debug.sock"}
+    `XDG_STATE_HOME`, whatever this shell has, so a guard denies both. Pcode
+    Dev.app (`make app DEV=1`) listens on its own `app-debug-dev.sock`."""
+    return {
+        state / "pcode" / name
+        for state in (_state_dir(), DEFAULT_STATE)
+        for name in ("app-debug.sock", "app-debug-dev.sock")
+    }
 
 
 def ghostty_socket_paths() -> set[Path]:

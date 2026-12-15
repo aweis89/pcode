@@ -352,6 +352,10 @@ struct PCodeMenuTests {
         #expect(conductor.title == PCodeConductorMenu.title)
         #expect(conductor.keyEquivalent == "k")
         #expect(conductor.keyEquivalentModifierMask == [.command, .option])
+        let palette = try #require(Self.item(withAction: "showCommandPalette:", in: menu))
+        #expect(palette.title == PCodeCommandPaletteMenu.title)
+        #expect(palette.keyEquivalent == "k")
+        #expect(palette.keyEquivalentModifierMask == [.command])
         #expect(PCodeUnreadMenu.toggleTitle(isUnread: false) == PCodeUnreadMenu.markUnreadTitle)
         #expect(PCodeUnreadMenu.toggleTitle(isUnread: true) == PCodeUnreadMenu.markReadTitle)
         #expect(PCodeSidebarSortMenu.menuState(for: .byStatus) == .on)
@@ -429,6 +433,36 @@ struct PCodeMenuTests {
         let cut = try #require(edit.items.first { $0.action == #selector(NSText.cut(_:)) })
         #expect(cut.keyEquivalent == "x")
         #expect(cut.keyEquivalentModifierMask == .command)
+    }
+
+    @Test @MainActor
+    func mainMenuAddsNewBrowserWindowAfterSessionItemsOnce() throws {
+        let menu = Self.makeMainMenu()
+        PCodeMenu.configureMainMenu(menu, replacesTerminalWindows: true)
+        PCodeMenu.configureMainMenu(menu, replacesTerminalWindows: true)
+
+        let file = try #require(menu.items.first { $0.title == "File" }?.submenu)
+        let matches = file.items.filter { $0.title == PCodeBrowserWindowMenu.title }
+        #expect(matches.count == 1)
+        let item = try #require(matches.first)
+        #expect(item.keyEquivalent == "n")
+        #expect(item.keyEquivalentModifierMask == [.command, .option, .shift])
+        let index = try #require(file.items.firstIndex(of: item))
+        #expect(file.items[index - 1].action.map(NSStringFromSelector) == "forkSession:")
+
+        let terminal = Self.makeMainMenu()
+        PCodeMenu.configureMainMenu(terminal, replacesTerminalWindows: false)
+        let terminalFile = try #require(terminal.items.first { $0.title == "File" }?.submenu)
+        #expect(!terminalFile.items.contains { $0.title == PCodeBrowserWindowMenu.title })
+    }
+
+    @Test
+    func browserWindowDigitShortcutsPickTabsLikeSafari() {
+        #expect(PCodeBrowserWindowController.tabIndex(forDigit: 1, count: 3) == 0)
+        #expect(PCodeBrowserWindowController.tabIndex(forDigit: 3, count: 3) == 2)
+        #expect(PCodeBrowserWindowController.tabIndex(forDigit: 4, count: 3) == nil)
+        #expect(PCodeBrowserWindowController.tabIndex(forDigit: 9, count: 3) == 2)
+        #expect(PCodeBrowserWindowController.tabIndex(forDigit: 9, count: 0) == nil)
     }
 
     @Test @MainActor

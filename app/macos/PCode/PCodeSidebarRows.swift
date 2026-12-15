@@ -1,0 +1,948 @@
+import AppKit
+import Combine
+import GhosttyKit
+import QuartzCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// A turn running: a soft accent center dot with a thin orbiting arc, distinct
+/// in both color and motion from the settled idle and failed (`Color.red`) dots. Fills its frame; the center dot is 40% of it (~4.8pt in
+/// a 12pt slot) so the orbiting arc reads cleanly.
+struct PCodeRunningDot: View {
+    @Environment(\.pcodeWindowOnScreen) private var onScreen
+
+    var body: some View {
+        GeometryReader { geometry in
+            let side = min(geometry.size.width, geometry.size.height)
+            ZStack {
+                // A Core Animation spin over a cached CGImage: the render server turns it
+                // with zero offscreen masking, 30fps active, 10fps inactive, paused when hidden.
+                PCodeRunningArc(onScreen: onScreen)
+                Circle()
+                    .fill(Color.accentColor.opacity(0.85))
+                    .frame(width: side * 0.4, height: side * 0.4)
+            }
+            .frame(width: side, height: side)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .help("Running")
+    }
+}
+
+/// The running dot's orbiting arc: a cached tapered-arc `CGImage` spun by a window-aware
+/// `CABasicAnimation` so neither the main thread nor WindowServer mask passes run per frame.
+private struct PCodeRunningArc: NSViewRepresentable {
+    let onScreen: Bool
+
+    func makeNSView(context: Context) -> ArcView {
+        let view = ArcView()
+        view.setEnvironmentOnScreen(onScreen)
+        return view
+    }
+
+    func updateNSView(_ nsView: ArcView, context: Context) {
+        nsView.setEnvironmentOnScreen(onScreen)
+    }
+
+    static func dismantleNSView(_ nsView: ArcView, coordinator: ()) {
+        nsView.teardown()
+    }
+
+    final class ArcView: NSView {
+        static let period: CFTimeInterval = 1.5
+        static let lineWidth: CGFloat = 1.2
+        static let sweep: CGFloat = 0.32
+        private static let spinKey = "pcode.running.spin"
+        private let spinner = CALayer()
+        private var animationController: PCodeRepeatingAnimationController?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            // Clockwise from 3 o'clock with y pointing down, like SwiftUI's Circle().trim.
+            spinner.isGeometryFlipped = true
+            spinner.contentsGravity = .resizeAspect
+            layer?.addSublayer(spinner)
+
+            animationController = PCodeRepeatingAnimationController(
+                layer: spinner,
+                key: Self.spinKey,
+                activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30),
+                inactiveFrameRate: CAFrameRateRange(minimum: 5, maximum: 10, preferred: 10),
+                respectsReduceMotion: true,
+                makeAnimation: { _ in
+                    let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+                    spin.fromValue = 0
+                    spin.toValue = 2 * Double.pi
+                    spin.duration = Self.period
+                    spin.repeatCount = .infinity
+                    spin.isRemovedOnCompletion = false
+                    // Every dot shares one phase, as the clock-driven version did.
+                    spin.beginTime = 0
+                    spin.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: Self.period)
+                    return spin
+                }
+            )
+            animationController?.setRequested(true)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+            let controller = animationController
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    controller?.detach()
+                }
+            }
+        }
+
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func setEnvironmentOnScreen(_ onScreen: Bool) {
+            animationController?.setEnvironmentVisible(onScreen)
+        }
+
+        func teardown() {
+            NotificationCenter.default.removeObserver(self)
+            animationController?.detach()
+        }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let side = min(bounds.width, bounds.height)
+            let square = CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
+            spinner.bounds = CGRect(origin: .zero, size: square.size)
+            spinner.position = CGPoint(x: square.midX, y: square.midY)
+            CATransaction.commit()
+            refreshArcImage()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            refreshArcImage()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(
+                self, name: NSColor.systemColorsDidChangeNotification, object: nil)
+            if window != nil {
+                // The system accent can change under us; keep the arc matching the center dot.
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(systemColorsChanged),
+                    name: NSColor.systemColorsDidChangeNotification, object: nil)
+            }
+            animationController?.attach(to: window)
+            refreshArcImage()
+        }
+
+        override func viewDidChangeBackingProperties() {
+            super.viewDidChangeBackingProperties()
+            refreshArcImage()
+        }
+
+        @objc private func systemColorsChanged() { refreshArcImage() }
+
+        private func refreshArcImage() {
+            let side = min(bounds.width, bounds.height)
+            guard side > 1 else { return }
+            let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+            var accentNS = NSColor.controlAccentColor
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                accentNS = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? NSColor.controlAccentColor
+            }
+            let head = PCodeTaperedArcImageCache.RGBA(accentNS)
+            let tail = PCodeTaperedArcImageCache.RGBA(accentNS.withAlphaComponent(0))
+            let mid = PCodeTaperedArcImageCache.RGBA(accentNS.withAlphaComponent(0.5))
+            let img = PCodeTaperedArcImageCache.image(
+                side: side,
+                scale: scale,
+                inset: 0,
+                lineWidth: Self.lineWidth,
+                startFrac: 0,
+                endFrac: Self.sweep,
+                startColor: tail,
+                midColor: mid,
+                endColor: head
+            )
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            spinner.contentsScale = scale
+            spinner.contents = img
+            CATransaction.commit()
+        }
+    }
+}
+
+struct PCodePaneRow<Actions: View>: View {
+    @ObservedObject var pane: PCodeSessionPane
+    var info: PCodeSessionInfo?
+    var activity: PCodeSessionPane.Activity
+    var failureHelp: String? = nil
+    var attention: PCodeSessionAttention? = nil
+    var traffic: PCodeSessionTraffic.Cue? = nil
+    var now: Date = Date()
+    var activitySince: Date? = nil
+    var folderName: String? = nil
+    var isSelected = false
+    var isPeeked = false
+    var isPinned = false
+    var scheduleTitle: String? = nil
+    var forkEntry: PCodeSidebarForkTree.Entry? = nil
+    var flatSection: PCodeSidebarFlatSectionKind? = nil
+    var onSelect: () -> Void
+    var onTogglePin: (() -> Void)? = nil
+    var onToggleForkCollapse: (() -> Void)? = nil
+    var onOpenBrowser: (() -> Void)? = nil
+    var onMarkRead: (() -> Void)? = nil
+    var onArchive: (() -> Void)? = nil
+    var onHoverChange: ((Bool) -> Void)? = nil
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        if pane.isBlank, let composer = pane.composer {
+            PCodeDraftPaneRow(
+                draft: composer.draftTitle,
+                folderName: folderName,
+                flatSection: flatSection,
+                isSelected: isSelected,
+                isPeeked: isPeeked,
+                onSelect: onSelect,
+                onHoverChange: onHoverChange,
+                actions: actions)
+        } else {
+            let title = PCodeWorkspace.displayTitle(paneTitle: pane.title, savedLabel: pane.savedLabel(saved: info))
+            let responseDate = pane.lastResponseDate(saved: info)
+            let age = flatSection != nil || folderName != nil
+                ? PCodeSidebarRowProps.timing(activity: activity, since: activitySince, updated: responseDate, now: now)
+                : PCodeWorkspace.relativeTime(responseDate, now: now)
+            PCodeSessionRow(
+                title: title,
+                subtitle: PCodeSidebarRowProps.subtitle(project: folderName, age: age),
+                folderName: folderName,
+                ageText: age,
+                activity: activity,
+                failureHelp: failureHelp,
+                attention: attention,
+                traffic: traffic,
+                unread: pane.unseen,
+                isSelected: isSelected,
+                isPeeked: isPeeked,
+                isPinned: isPinned,
+                scheduleTitle: scheduleTitle,
+                forkEntry: forkEntry,
+                flatSection: flatSection,
+                browserPane: pane,
+                onSelect: onSelect,
+                onTogglePin: onTogglePin,
+                onToggleForkCollapse: onToggleForkCollapse,
+                onOpenBrowser: onOpenBrowser,
+                onMarkRead: onMarkRead,
+                onArchive: onArchive,
+                onHoverChange: onHoverChange,
+                actions: actions)
+        }
+    }
+}
+
+/// A blank pane's row (`PCodeBlankPane`): a draft, not a session. It is titled with the
+/// draft's first line and has no pin or age.
+private struct PCodeDraftPaneRow<Actions: View>: View {
+    @ObservedObject var draft: PCodeComposerDraftTitle
+    var folderName: String? = nil
+    var flatSection: PCodeSidebarFlatSectionKind? = nil
+    var isSelected: Bool
+    var isPeeked = false
+    var onSelect: () -> Void
+    var onHoverChange: ((Bool) -> Void)?
+    var actions: () -> Actions
+
+    var body: some View {
+        PCodeSessionRow(
+            title: PCodeBlankPane.rowTitle(draftTitle: draft.title),
+            subtitle: nil,
+            folderName: folderName,
+            activity: .idle,
+            isSelected: isSelected,
+            isPeeked: isPeeked,
+            isDraft: true,
+            flatSection: flatSection,
+            onSelect: onSelect,
+            onHoverChange: onHoverChange,
+            actions: actions)
+    }
+}
+
+struct PCodeHoverOverlayWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// Status and Recent stack project and timing below the title. Folder rows stay single-line.
+///
+/// The leading slot is the row's one status mark: the running spinner, the waiting or
+/// failed dot, a `notify_user` kind's glyph, or the accent unread dot (`PCodeSidebarRowLayout.showsUnreadDot`). An
+/// unread row's title is full contrast; a read row is slightly dimmed. At rest the title
+/// reaches as far right as possible next to compact trailing metadata (pin indicator and
+/// age). On hover, action buttons overlay the trailing edge while the title smoothly fades
+/// underneath them without reflowing.
+struct PCodeSessionRow<Actions: View>: View {
+    var title: String
+    var subtitle: String?
+    /// Project under the title in Status and Recent (nil inside folder sections).
+    var folderName: String? = nil
+    /// Short relative age shown at the trailing edge at rest (e.g. "4m", "1d").
+    var ageText: String? = nil
+    /// Resolved conversation status (idle draws nothing).
+    var activity: PCodeSessionPane.Activity?
+    /// Optional tooltip override when `activity == .failed`.
+    var failureHelp: String? = nil
+    /// The `notify_user` flag a waiting row is waiting on: its kind picks the mark.
+    var attention: PCodeSessionAttention? = nil
+    var traffic: PCodeSessionTraffic.Cue? = nil
+    /// A finished response not yet read here.
+    var unread = false
+    var isSelected = false
+    /// Peek is previewing this row: an accent outline (`PCodePeekStyle.outline`),
+    /// distinct from the selected row's accent fill.
+    var isPeeked = false
+    var isPinned = false
+    /// The schedule this session is a run of: a small clock at rest.
+    var scheduleTitle: String? = nil
+    /// A blank pane's draft row: a compose glyph for the dot, and secondary text.
+    var isDraft = false
+    var forkEntry: PCodeSidebarForkTree.Entry? = nil
+    /// A Status section, including Needs You. Recent has no section.
+    var flatSection: PCodeSidebarFlatSectionKind? = nil
+    var browserPane: PCodeSessionPane? = nil
+    var onSelect: () -> Void
+    var onTogglePin: (() -> Void)? = nil
+    var onToggleForkCollapse: (() -> Void)? = nil
+    var onOpenBrowser: (() -> Void)? = nil
+    /// Shown on hover beside Pin/Archive while unread: one click marks the session read.
+    var onMarkRead: (() -> Void)? = nil
+    /// Shown on hover beside the … button: one click archives the session.
+    var onArchive: (() -> Void)? = nil
+    var onHoverChange: ((Bool) -> Void)? = nil
+    @ViewBuilder var actions: () -> Actions
+    @State private var hovering = false
+    @State private var markReadHovered = false
+    @State private var pinHovered = false
+    @State private var archiveHovered = false
+    @State private var hoverControlsWidth: CGFloat = 0
+    /// The hover controls are mounted only from hover until the pointer leaves (and any
+    /// menu they opened closes). Kept mounted at rest, every row's hidden … `Menu`
+    /// (an AppKit popup button) and buttons made each SwiftUI layout pass of the
+    /// window, and its accessibility focus walk, scale with the sidebar's length.
+    @State private var hoverControlsMounted = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    private func hoverChanged(_ inside: Bool) {
+        hovering = inside
+        if inside {
+            // Ensure menu tracking is observing before the user can click this row's … Menu.
+            _ = PCodeMenuTracking.shared
+            hoverControlsMounted = true
+            return
+        }
+        markReadHovered = false
+        pinHovered = false
+        archiveHovered = false
+        // An open … menu takes the hover from the row; tear down only once it closes.
+        PCodeMenuTracking.shared.whenNoMenuOpen { [$hovering, $hoverControlsMounted, $hoverControlsWidth] in
+            if !$hovering.wrappedValue {
+                $hoverControlsMounted.wrappedValue = false
+                $hoverControlsWidth.wrappedValue = 0
+            }
+        }
+    }
+
+    /// The measured width once the controls have been laid out, else an estimate, so the
+    /// title's fade under them is right on the first hovered frame.
+    private func effectiveHoverControlsWidth(compact: Bool) -> CGFloat {
+        if hoverControlsWidth > 0 { return hoverControlsWidth }
+        return PCodeSidebarRowLayout.estimatedHoverControlsWidth(
+            compact: compact,
+            showsMarkRead: PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
+            showsPin: onTogglePin != nil,
+            showsArchive: onArchive != nil
+        )
+    }
+
+    private var forkHelpText: String {
+        if let parent = forkEntry?.parentTitle, !parent.isEmpty {
+            return "Forked from \(parent)"
+        }
+        return "Forked session"
+    }
+
+    /// What VoiceOver says of the row's state, e.g. "Unread, running".
+    static func stateDescription(
+        unread: Bool, activity: PCodeSessionPane.Activity?, attention: PCodeSessionAttention? = nil
+    ) -> String {
+        var parts: [String] = []
+        if unread { parts.append("Unread") }
+        switch activity {
+        case .running?: parts.append("Running")
+        case .waiting?: parts.append(attention?.label ?? "Waiting for input")
+        case .failed?: parts.append("Failed")
+        case .idle?, nil: break
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    var body: some View {
+        let subtitleText = subtitle ?? ""
+        let isFlat = flatSection != nil || folderName != nil
+        let isNested = !isFlat && forkEntry?.isNested == true
+        let pillLeadingX = isFlat ? 0 : PCodeSidebarForkTree.pillLeadingX(forDepth: forkEntry?.depth ?? 0)
+        let showsUnreadDot = PCodeSidebarRowLayout.showsUnreadDot(activity: activity, unread: unread)
+        let isActive = activity != nil && activity != .idle
+        let hasNestedStatus = isNested && (isDraft || showsUnreadDot || isActive)
+        let hasOrphanForkBadge = !isFlat && !isNested && forkEntry?.isFork == true
+        let showsPeekOutline = isPeeked && !isSelected
+        let titleColor: Color = {
+            if isDraft { return Color.secondary }
+            if unread || isSelected || showsPeekOutline { return Color.primary.opacity(0.94) }
+            if isFlat { return Color.primary.opacity(isActive ? 0.92 : 0.72) }
+            if isNested {
+                return Color.primary.opacity(isActive ? 0.84 : 0.65)
+            }
+            return Color.primary.opacity(0.76)
+        }()
+        let titleFont: Font = isNested
+            ? .system(size: 11.5)
+            : .system(size: 12.5, weight: (unread || isSelected) ? .medium : .regular)
+        HStack(spacing: isNested ? (hasNestedStatus ? 3.5 : 0) : PCodeSidebarLayout.rowStatusGap) {
+            // Sticky rows can outlive their section's status. Always use the live resolution.
+            if !isNested || hasNestedStatus {
+                statusMark(showsUnreadDot: showsUnreadDot, compact: isNested)
+            }
+            ZStack(alignment: .trailing) {
+                let titleRow = HStack(spacing: isNested ? 3.5 : 6) {
+                    // Keep the status slot and trailing attention controls independent.
+                    if let traffic {
+                        Image(systemName: traffic.outgoing ? "arrow.up.right.circle.fill" : "arrow.down.left.circle.fill")
+                            .font(.system(size: isNested ? 11 : 13, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                            .help(traffic.help)
+                            .accessibilityLabel(traffic.help)
+                    }
+                    if hasOrphanForkBadge {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.secondary.opacity(0.75))
+                            .help(forkHelpText)
+                    }
+                    Group {
+                        if isFlat {
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Text(title)
+                                    .font(titleFont)
+                                    .foregroundStyle(titleColor)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                HStack(spacing: 5) {
+                                    Text(folderName ?? "")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(Color.secondary.opacity(isSelected ? 1 : 0.85))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if !hovering {
+                                        restingTrailingControls(compact: false)
+                                            .accessibilityHidden(true)
+                                    }
+                                }
+                                .frame(minHeight: 15)
+                            }
+                        } else {
+                            Text(title)
+                                .font(titleFont)
+                                .foregroundStyle(titleColor)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
+                    .accessibilityValue(
+                        Self.stateDescription(unread: unread, activity: activity, attention: attention))
+                    .accessibilityActions {
+                        if let entry = forkEntry, let onToggleForkCollapse {
+                            switch entry.collapseControl {
+                            case .none:
+                                EmptyView()
+                            case .manual(let count, let isCollapsed):
+                                Button(
+                                    isCollapsed
+                                        ? "Show \(count) forked session\(count == 1 ? "" : "s")"
+                                        : "Collapse forked sessions",
+                                    action: onToggleForkCollapse
+                                )
+                            case .activeQuiet(let count, let isExpanded):
+                                Button(
+                                    isExpanded
+                                        ? "Hide idle forks"
+                                        : "Show \(count) idle fork\(count == 1 ? "" : "s")",
+                                    action: onToggleForkCollapse
+                                )
+                            }
+                        }
+                        if let browserPane, let onOpenBrowser,
+                           browserPane.browserStore.hasAnyTabAgentDriving
+                            || browserPane.browserStore.hasAnyTabPaused
+                            || browserPane.composer?.state.browserPaneEnabled == true
+                            || (browserPane.inspectorState.isOpen && browserPane.inspectorState.activeTab == .browser)
+                        {
+                            Button("Open Browser", action: onOpenBrowser)
+                        }
+                        if PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
+                           let onMarkRead
+                        {
+                            Button("Mark as Read", action: onMarkRead)
+                        }
+                        if let onTogglePin {
+                            Button(isPinned ? "Unpin" : "Pin", action: onTogglePin)
+                        }
+                        if let onArchive {
+                            Button("Archive", action: onArchive)
+                        }
+                    }
+                    if !isFlat, !hovering {
+                        restingTrailingControls(compact: isNested)
+                            .accessibilityHidden(true)
+                    }
+                }
+                if hovering {
+                    titleRow.mask {
+                        GeometryReader { proxy in
+                            hoverFadeGradient(contentWidth: proxy.size.width, compact: isNested)
+                        }
+                    }
+                } else {
+                    titleRow
+                }
+
+                if hoverControlsMounted {
+                    hoverTrailingControls(compact: isNested)
+                        .background(
+                            GeometryReader { proxy in
+                                Color.clear.preference(key: PCodeHoverOverlayWidthKey.self, value: proxy.size.width)
+                            }
+                        )
+                        .opacity(hovering ? 1 : 0)
+                        .allowsHitTesting(hovering)
+                }
+            }
+            .onPreferenceChange(PCodeHoverOverlayWidthKey.self) { width in
+                if abs(width - hoverControlsWidth) > 0.5 {
+                    hoverControlsWidth = width
+                }
+            }
+            // Same height for every single-line row, whichever controls it shows.
+            .frame(minHeight: isNested ? 15 : 18)
+        }
+        .padding(.leading, isFlat ? 8 : (isNested ? PCodeSidebarForkTree.nestedPillLeadingPadding : PCodeSidebarLayout.rowPadding))
+        .padding(.trailing, isFlat ? 8 : PCodeSidebarLayout.rowPadding)
+        .padding(.vertical, isNested ? 2.5 : (isFlat ? 5.5 : 5))
+        .background {
+            let pill = RoundedRectangle(cornerRadius: isNested ? 5 : 7, style: .continuous)
+            ZStack {
+                pill
+                    .fill(
+                        isSelected
+                            ? PCodeSidebarStyle.selectionFill(colorScheme: colorScheme)
+                            : (hovering || showsPeekOutline ? PCodeSidebarStyle.hoverFill(colorScheme: colorScheme) : Color.clear)
+                    )
+                    .animation(nil, value: isSelected)
+                    .animation(nil, value: hovering)
+                    .animation(nil, value: showsPeekOutline)
+                pill
+                    .strokeBorder(PCodePeekStyle.outline, lineWidth: 1.5)
+                    .opacity(showsPeekOutline ? 1 : 0)
+                    .animation(
+                        isSelected ? nil : PCodeMotion.micro(reduceMotion: reduceMotion),
+                        value: showsPeekOutline
+                    )
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { onSelect() }
+        .onHover { inside in
+            hoverChanged(inside)
+            onHoverChange?(inside)
+        }
+        .onChange(of: unread) { isUnread in
+            if !isUnread { markReadHovered = false }
+        }
+        .padding(.leading, pillLeadingX)
+        .padding(.top, isNested ? PCodeSidebarForkTree.nestedRowTopGap : 0)
+        .overlay(alignment: .leading) {
+            if let entry = forkEntry, entry.isNested {
+                PCodeSidebarForkRail(
+                    depth: entry.depth,
+                    isFirstSibling: entry.isFirstSibling,
+                    isLastSibling: entry.isLastSibling,
+                    ancestorHasMoreSiblings: entry.ancestorHasMoreSiblings,
+                    topInset: PCodeSidebarForkTree.nestedRowTopGap,
+                    isSelected: isSelected,
+                    isHovered: hovering || showsPeekOutline
+                )
+            }
+        }
+        .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: unread)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    @ViewBuilder private func hoverFadeGradient(contentWidth: CGFloat, compact: Bool) -> some View {
+        let fadeWidth = compact
+            ? PCodeSidebarRowLayout.nestedHoverFadeWidth
+            : PCodeSidebarRowLayout.rootHoverFadeWidth
+        if let stops = PCodeSidebarRowLayout.hoverFadeStops(
+            contentWidth: contentWidth,
+            overlayWidth: effectiveHoverControlsWidth(compact: compact),
+            fadeWidth: fadeWidth
+        ) {
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0),
+                    .init(color: .black, location: stops.fadeStart),
+                    .init(color: .clear, location: stops.fadeEnd),
+                    .init(color: .clear, location: 1),
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        } else {
+            Color.black
+        }
+    }
+
+    /// The row's one status mark (see the type comment), in the fixed leading slot.
+    @ViewBuilder private func statusMark(showsUnreadDot: Bool, compact: Bool) -> some View {
+        let slot: CGFloat = compact ? 10 : PCodeSidebarLayout.rowStatusSlot
+        Group {
+            if isDraft {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: compact ? 9 : 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+            } else if showsUnreadDot {
+                PCodeUnreadDot(size: compact ? 5.5 : 7)
+                    .help("Unread response")
+            } else {
+                PCodeActivityIndicator(
+                    activity: activity, failureHelp: failureHelp, attention: attention, compact: compact)
+            }
+        }
+        .frame(width: slot, height: slot)
+    }
+
+    /// At rest these sit beside a folder row's title, or below it for Status and Recent.
+    @ViewBuilder private func restingTrailingControls(compact: Bool) -> some View {
+        if let entry = forkEntry, let onToggleForkCollapse {
+            switch entry.collapseControl {
+            case .manual(let count, true):
+                forkCollapsePill(
+                    count: count,
+                    isCollapsed: true,
+                    compact: compact,
+                    helpText: "Show \(count) forked session\(count == 1 ? "" : "s")",
+                    action: onToggleForkCollapse
+                )
+            case .activeQuiet(let count, false):
+                forkCollapsePill(
+                    count: count,
+                    isCollapsed: true,
+                    compact: compact,
+                    helpText: "Show \(count) idle fork\(count == 1 ? "" : "s")",
+                    action: onToggleForkCollapse
+                )
+            case .none, .manual(_, false), .activeQuiet(_, true):
+                EmptyView()
+            }
+        }
+        if let browserPane, let onOpenBrowser {
+            PCodeSidebarBrowserIndicator(
+                pane: browserPane,
+                compact: compact,
+                action: onOpenBrowser
+            )
+        }
+        if let scheduleTitle {
+            Image(systemName: "clock")
+                .font(.system(size: compact ? 7.5 : 8.5, weight: .medium))
+                .foregroundStyle(isSelected ? Color.primary.opacity(0.85) : Color.secondary.opacity(0.85))
+                .frame(width: compact ? 13 : 14, height: compact ? 13 : 15)
+                .help("Scheduled: \(scheduleTitle)")
+                .accessibilityHidden(true)
+        }
+        if isPinned, onTogglePin != nil {
+            Image(systemName: "pin.fill")
+                .font(.system(size: compact ? 7.5 : 8.5, weight: .medium))
+                .foregroundStyle(isSelected ? Color.primary.opacity(0.85) : Color.secondary.opacity(0.85))
+                .frame(width: compact ? 13 : 14, height: compact ? 13 : 15)
+                .accessibilityHidden(true)
+        }
+        if let ageText, !ageText.isEmpty {
+            Text(ageText)
+                .font(compact ? .system(size: 10) : .caption)
+                .monospacedDigit()
+                .foregroundStyle(Color.secondary.opacity(compact ? 0.68 : 0.85))
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// Trailing hover overlay: fork toggle (collapsed or expanded), browser indicator,
+    /// compact pin toggle, and the … session menu.
+    @ViewBuilder private func hoverTrailingControls(compact: Bool) -> some View {
+        HStack(spacing: compact ? 2 : 3) {
+            if let entry = forkEntry, let onToggleForkCollapse {
+                switch entry.collapseControl {
+                case .none:
+                    EmptyView()
+                case .manual(let count, let isCollapsed):
+                    forkCollapsePill(
+                        count: count,
+                        isCollapsed: isCollapsed,
+                        compact: compact,
+                        helpText: isCollapsed
+                            ? "Show \(count) forked session\(count == 1 ? "" : "s")"
+                            : "Collapse forked sessions",
+                        action: onToggleForkCollapse
+                    )
+                case .activeQuiet(let count, let isExpanded):
+                    forkCollapsePill(
+                        count: count,
+                        isCollapsed: !isExpanded,
+                        compact: compact,
+                        helpText: isExpanded
+                            ? "Hide idle forks"
+                            : "Show \(count) idle fork\(count == 1 ? "" : "s")",
+                        action: onToggleForkCollapse
+                    )
+                }
+            }
+            if let browserPane, let onOpenBrowser {
+                PCodeSidebarBrowserIndicator(
+                    pane: browserPane,
+                    compact: compact,
+                    action: onOpenBrowser
+                )
+            }
+            if PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
+               let onMarkRead {
+                Button(action: onMarkRead) {
+                    Image(systemName: PCodeSidebarRowLayout.markReadSymbol)
+                        .font(.system(size: compact ? 8 : 9, weight: .medium))
+                        .foregroundStyle(
+                            markReadHovered
+                                ? Color.primary.opacity(0.95)
+                                : Color.secondary
+                        )
+                        .frame(width: compact ? 15 : 16, height: compact ? 14 : 16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.primary.opacity(markReadHovered ? 0.12 : 0))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { markReadHovered = $0 }
+                .help("Mark as read")
+                .accessibilityLabel("Mark as read")
+            }
+            if let onTogglePin {
+                Button(action: onTogglePin) {
+                    Image(systemName: isPinned ? "pin.fill" : "pin")
+                        .font(.system(size: compact ? 8 : 9, weight: .medium))
+                        .foregroundStyle(
+                            isPinned || pinHovered
+                                ? Color.primary.opacity(isSelected || pinHovered ? 0.95 : 0.85)
+                                : Color.secondary
+                        )
+                        .frame(width: compact ? 15 : 16, height: compact ? 14 : 16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.primary.opacity(pinHovered ? 0.12 : 0))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { pinHovered = $0 }
+                .help(isPinned ? "Unpin session" : "Pin session")
+                .accessibilityLabel(isPinned ? "Unpin session" : "Pin session")
+            }
+            if let onArchive {
+                Button(action: onArchive) {
+                    Image(systemName: "archivebox")
+                        .font(.system(size: compact ? 8.5 : 9.5, weight: .medium))
+                        .foregroundStyle(
+                            archiveHovered
+                                ? Color.primary.opacity(0.95)
+                                : Color.secondary
+                        )
+                        .frame(width: compact ? 15 : 16, height: compact ? 14 : 16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.primary.opacity(archiveHovered ? 0.12 : 0))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { archiveHovered = $0 }
+                .help("Archive session")
+                .accessibilityLabel("Archive session")
+            }
+            Menu {
+                actions()
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: compact ? 9.5 : 10.5, weight: .medium))
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: compact ? 14 : 15, height: compact ? 13 : 15)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Session actions")
+        }
+    }
+
+    private func forkCollapsePill(
+        count: Int,
+        isCollapsed: Bool,
+        compact: Bool,
+        helpText: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 2) {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: compact ? 7 : 7.5, weight: .semibold))
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: compact ? 7.5 : 8, weight: .medium))
+                Text("\(count)")
+                    .font(.system(size: compact ? 9 : 9.5, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(isCollapsed ? Color.primary.opacity(0.85) : Color.secondary)
+            .padding(.horizontal, compact ? 3.5 : 4)
+            .frame(height: compact ? 13 : 15)
+            .background(
+                Capsule().fill(
+                    Color.primary.opacity(isCollapsed ? 0.1 : 0.08)
+                )
+            )
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+        .accessibilityLabel(helpText)
+    }
+}
+
+/// Compact tree-connected disclosure button shown beneath a parent's active forks in
+/// `Inbox` / `Running` to reveal folded idle siblings inline.
+struct PCodeSidebarQuietForksRow: View {
+    let toggle: PCodeSidebarForkTree.QuietToggle
+    let onExpand: () -> Void
+    @State private var hovering = false
+
+    private var label: String {
+        let count = toggle.hiddenTotalCount
+        return count == 1 ? "1 idle fork" : "\(count) idle forks"
+    }
+
+    var body: some View {
+        let pillLeadingX = PCodeSidebarForkTree.pillLeadingX(forDepth: toggle.depth)
+        Button(action: onExpand) {
+            HStack(spacing: 3.5) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 7.5, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 14)
+            .foregroundStyle(Color.secondary.opacity(hovering ? 1.0 : 0.72))
+            .padding(.leading, PCodeSidebarForkTree.nestedPillLeadingPadding)
+            .padding(.trailing, PCodeSidebarLayout.rowPadding)
+            .padding(.vertical, 1.5)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(hovering ? Color.primary.opacity(0.06) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .padding(.leading, pillLeadingX)
+        .padding(.top, PCodeSidebarForkTree.nestedRowTopGap)
+        .overlay(alignment: .leading) {
+            PCodeSidebarForkRail(
+                depth: toggle.depth,
+                isFirstSibling: toggle.isFirstSibling,
+                isLastSibling: toggle.isLastSibling,
+                ancestorHasMoreSiblings: toggle.ancestorHasMoreSiblings,
+                topInset: PCodeSidebarForkTree.nestedRowTopGap,
+                isHovered: hovering
+            )
+        }
+        .help("Show \(label)")
+        .accessibilityLabel("Show \(label)")
+    }
+}
+
+/// A session's conversation status: a turn running is an accent dot with an orbiting arc,
+/// waiting on user input is amber, failed/incomplete is red, and idle draws nothing.
+/// Waiting on a `notify_user` flag draws that kind's glyph in its colour instead of the
+/// amber dot (question, blocked, incomplete), since a dot this small can't carry three
+/// colours apart and red already means a failed turn.
+/// It shares the row's leading slot with the unread dot and takes precedence: a busy or
+/// failed row with an unread response shows its activity, and only its full-contrast
+/// title says it is unread.
+struct PCodeActivityIndicator: View {
+    var activity: PCodeSessionPane.Activity?
+    var failureHelp: String? = nil
+    var attention: PCodeSessionAttention? = nil
+    var compact: Bool = false
+
+    var body: some View {
+        let dotSize: CGFloat = compact ? 5.5 : 6
+        switch (activity, attention) {
+        case (.running?, _):
+            PCodeRunningDot()
+                .accessibilityLabel("Running")
+        case (.waiting?, let attention?):
+            Image(systemName: attention.symbolName)
+                .font(.system(size: compact ? 9 : 10.5, weight: .semibold))
+                .foregroundStyle(attention.tintColor)
+                .help(attention.statusHelp)
+                .accessibilityLabel(attention.statusHelp)
+        case (.waiting?, nil):
+            Circle().fill(Color.orange).frame(width: dotSize, height: dotSize)
+                .help("Waiting for your input")
+                .accessibilityLabel("Waiting for input")
+        case (.failed?, _):
+            Circle().fill(Color.red).frame(width: dotSize, height: dotSize)
+                .help(failureHelp ?? "Failed or incomplete turn")
+                .accessibilityLabel(failureHelp ?? "Failed or incomplete turn")
+        case (.idle?, _), (nil, _):
+            Color.clear
+                .accessibilityHidden(true)
+        }
+    }
+}

@@ -680,6 +680,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 self.closeTab(newTab.id)
                 return nil
             }
+            // `window.opener` and the opener's handle live only in these two web views.
+            tab.hasWindowOpenerLink = true
+            newTab.hasWindowOpenerLink = true
             self.openedChildTab.send((tab.id, newTab.id))
             return view
         }

@@ -82,14 +82,16 @@ struct PCodeBrowserViewportFrame<Content: View>: View {
     /// pull the web view out of its window, or out of element fullscreen).
     var body: some View {
         let viewport = tab.viewport
+        // Sized in points; page zoom scales CSS px, so grow with it to keep the CSS size.
+        let size = viewport.map { PCodeBrowserTab.viewportFrameSize($0, pageZoom: tab.pageZoom) }
         GeometryReader { geometry in
             ScrollView([.horizontal, .vertical]) {
                 VStack(spacing: viewport == nil ? 0 : 6) {
                     if let viewport { caption(viewport) }
                     content()
                         .frame(
-                            width: viewport.map { CGFloat($0.width) } ?? geometry.size.width,
-                            height: viewport.map { CGFloat($0.height) } ?? geometry.size.height
+                            width: size?.width ?? geometry.size.width,
+                            height: size?.height ?? geometry.size.height
                         )
                         .clipped()
                         .overlay(

@@ -350,6 +350,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var viewport: PCodeBrowserViewport? {
         didSet { if viewport != oldValue, let view = _webView { applyViewportUserAgent(to: view) } }
     }
+    /// The web view's page zoom, mirrored so the viewport frame (sized in points) can grow
+    /// with it and keep the page's CSS size at the override. Set through `setPageZoom`.
+    @Published var pageZoom: CGFloat = 1
 
     /// Sidebar title: the page title, else the host, else "New Tab".
     var displayTitle: String {
@@ -708,6 +711,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         guard !isClosed else { return }
         guard _webView == nil else { return open(url) }
         markUsed()
+        unloadedInteractionState = nil
         currentURLString = url.absoluteString
         addressBarText = url.absoluteString
         deferredURL = url
@@ -724,9 +728,76 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         loadDeferredURL()
     }
 
+    /// A page whose web view was never built or was unloaded: it loads on first use.
+    var isUnloaded: Bool { !isClosed && _webView == nil && deferredURL != nil }
+
+    /// Set when this tab's page opened another tab with `window.open`, or was opened by one.
+    /// Rebuilding either web view would cut that link (OAuth and payment popups report back
+    /// through it), so such tabs aren't unloaded. Cleared with the web view.
+    var hasWindowOpenerLink = false
+
+    /// Back/forward list and scroll position saved by `unload()`, restored by the next load.
+    private var unloadedInteractionState: Any?
+
+    /// The page as WebKit shows it now: single-page apps change it with `pushState` without
+    /// a navigation, so `currentURLString` can lag behind.
+    private var liveURLString: String { _webView?.url?.absoluteString ?? currentURLString }
+
+    /// Whether `unload()` would free this tab's web view now without losing anything
+    /// the user or an agent is in the middle of. Never the page on screen (its web view
+    /// is in a window), a page that's loading, playing, downloading or uploading, one
+    /// with popups open, one an agent holds or that waits on the user, an extension or
+    /// local page, or a PDF.
+    var canUnload: Bool {
+        guard !isClosed, let view = _webView, view.window == nil, deferredURL == nil,
+              Self.unloadableURL(liveURLString) != nil, !hasWindowOpenerLink
+        else { return false }
+        return !isLoading && !view.isLoading && !isPlayingAudio && !isPictureInPictureActive
+            && !agentActionLockHeld && !isAgentDriving && activeAgentActions == 0
+            && !isPausedOrWaiting && !isWaitingForHuman && !isPausedByUser && handoff == nil
+            && popups.isEmpty && !downloads.isActive && pendingUpload == nil
+            && pendingMediaPrompts.isEmpty && humanContinuation == nil
+            && pdfDocument == nil && !isExtensionPageWebView
+    }
+
+    /// Only ordinary web pages reload faithfully from their address alone.
+    static func unloadableURL(_ string: String) -> URL? {
+        guard let url = URL(string: string), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", url.host?.isEmpty == false
+        else { return nil }
+        return url
+    }
+
+    /// Frees this tab's web view (and its WebKit content process) while keeping the tab,
+    /// its title and address. The page reloads the next time it's shown or an agent uses it,
+    /// like a restored tab. Returns whether it unloaded.
+    @discardableResult
+    func unload() -> Bool {
+        guard canUnload, let url = Self.unloadableURL(liveURLString) else { return false }
+        let state = _webView?.interactionState
+        objectWillChange.send()
+        detachWebView()
+        cancelExtensionWait()
+        // Extension windows drop the old view (and its observers) and pick up the new one.
+        if #available(macOS 15.4, *) { extensionPane?.syncExtensionWindows() }
+        unloadedInteractionState = state
+        currentURLString = url.absoluteString
+        addressBarText = url.absoluteString
+        deferredURL = url
+        return true
+    }
+
     private func loadDeferredURL() {
         guard let url = deferredURL, let view = _webView, !isClosed else { return }
         deferredURL = nil
+        if let state = unloadedInteractionState {
+            // An unloaded tab comes back with its history and scroll position.
+            unloadedInteractionState = nil
+            // WebKit restores session state by going to its current back/forward item.
+            pendingUserLoad = .backForward
+            view.interactionState = state
+            return
+        }
         pendingUserLoad = .load(url)
         _ = view.load(URLRequest(url: url))
     }
@@ -1004,6 +1075,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             Task { @MainActor [weak self] in self?.dismissPasskeyFallbackIfRouteChanged() }
         }
         self._webView = view
+        setPageZoom(view.pageZoom, on: view) // a fresh view starts at 100%
         applyViewportUserAgent(to: view)
         if find.isVisible { find.webView = view }
         startAudioTracking(view)
@@ -1090,6 +1162,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         screenshotCapturer = nil
         pendingUserLoad = nil
         deferredURL = nil
+        unloadedInteractionState = nil
         cancelExtensionWait()
         recordedURL = nil
         onAskAgent = nil
@@ -1121,6 +1194,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         if let view = _webView {
             dismissDialogs(from: view)
             suppressedDialogViews.remove(ObjectIdentifier(view))
+            pagePrintGuards[ObjectIdentifier(view)] = nil
+            deniedMediaRequests[ObjectIdentifier(view)] = nil
             humanInputTracker.clear(for: view)
             view.stopLoading()
             view.navigationDelegate = nil
@@ -1175,6 +1250,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         frameMessageProxy = nil
         passkeyMessageProxy = nil
         registeredFrames.removeAll()
+        hasWindowOpenerLink = false
     }
 
     // MARK: - User Chrome Controls
@@ -1193,6 +1269,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         guard !isClosed else { return }
         markUsed()
         deferredURL = nil
+        unloadedInteractionState = nil
         cancelExtensionWait()
         if PCodeBrowserExtensions.isExtensionPage(url) {
             syncExtensionPageBlock(for: url)

@@ -277,13 +277,15 @@ extension PCodeBrowserTab {
         }
     }
 
-    /// Longest screenshot side, in points, before captures are scaled down.
+    /// Longest screenshot side, in output pixels, before captures are scaled down.
     nonisolated static let maxScreenshotSide: CGFloat = 2000
 
-    /// The `snapshotWidth` that keeps a capture of `size` within `maxScreenshotSide`, or nil
-    /// when it already fits.
-    nonisolated static func snapshotWidth(for size: CGSize) -> CGFloat? {
-        let longest = max(size.width, size.height)
+    /// The `snapshotWidth` (in points) that keeps a capture of `size` points within
+    /// `maxScreenshotSide` pixels once rendered at `scale` (the window's backing scale), or
+    /// nil when it already fits.
+    nonisolated static func snapshotWidth(for size: CGSize, scale: CGFloat) -> CGFloat? {
+        let scale = scale.isFinite && scale > 0 ? scale : 2
+        let longest = max(size.width, size.height) * scale
         guard longest > maxScreenshotSide, size.width > 0 else { return nil }
         return (size.width * maxScreenshotSide / longest).rounded(.down)
     }
@@ -586,7 +588,9 @@ extension PCodeBrowserTab {
         config.afterScreenUpdates = true
         if let rect {
             config.rect = rect
-        } else if let width = Self.snapshotWidth(for: startState.boundsSize) {
+        } else if let width = Self.snapshotWidth(
+            for: startState.boundsSize, scale: view.window?.backingScaleFactor ?? 2
+        ) {
             // A large emulated viewport would make a PNG no model accepts. Masks still map:
             // they scale from CSS size to whatever pixel size the image has.
             config.snapshotWidth = NSNumber(value: Double(width))

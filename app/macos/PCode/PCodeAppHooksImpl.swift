@@ -353,12 +353,12 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
             workspace.sidebarWidth = PCodeSidebarLayout.clampedWidth(CGFloat(width), totalWidth: totalWidth)
         }
         if let autoHide = args["auto_hide"] as? Bool {
-            if autoHide != workspace.sidebarAutoHide {
-                workspace.toggleSidebarAutoHide()
+            if autoHide != workspace.sidebar.autoHide {
+                workspace.sidebar.toggleAutoHide()
             }
         }
-        if let revealed = args["revealed"] as? Bool, workspace.sidebarAutoHide {
-            workspace.sidebarRevealed = revealed
+        if let revealed = args["revealed"] as? Bool, workspace.sidebar.autoHide {
+            workspace.sidebar.revealed = revealed
         }
         if let rawSort = args["sort_mode"] as? String,
            let mode = PCodeSidebarSortMode(rawValue: rawSort) {
@@ -371,8 +371,8 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         finish([
             "width": Double(workspace.sidebarWidth),
             "effective_width": Double(workspace.effectiveSidebarWidth(in: totalWidth)),
-            "auto_hide": workspace.sidebarAutoHide,
-            "revealed": workspace.sidebarRevealed,
+            "auto_hide": workspace.sidebar.autoHide,
+            "revealed": workspace.sidebar.revealed,
             "sort_mode": workspace.sidebarSortMode.rawValue,
             "group_mode": workspace.sidebarGroupMode.rawValue,
         ])

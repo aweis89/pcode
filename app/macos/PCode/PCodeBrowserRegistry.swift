@@ -162,8 +162,12 @@ final class PCodeBrowserRegistry: ObservableObject {
         restore()
         archiveInactiveTabs()
         archiveTimer = Timer.scheduledTimer(withTimeInterval: 10 * 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { _ = self?.archiveInactiveTabs() }
+            MainActor.assumeIsolated {
+                _ = self?.archiveInactiveTabs()
+                _ = self?.unloadInactiveTabs()
+            }
         }
+        watchMemoryPressure()
     }
 
     func sync(workspace: PCodeWorkspace) {
@@ -955,6 +959,60 @@ final class PCodeBrowserRegistry: ObservableObject {
     func removeArchived(_ ids: [UUID]) {
         let wanted = Set(ids)
         updateState { $0.archive.removeAll { wanted.contains($0.id) } }
+    }
+
+    // MARK: - Unload
+
+    /// Whether the user can unload this tab from its menu: it's live, off screen and idle
+    /// (`PCodeBrowserTab.canUnload`), and its store isn't showing it.
+    func canUnload(_ entry: PCodeBrowserEntry) -> Bool {
+        entry.store.activeTabID != entry.id && entry.store.canTransferTab(entry.id) && entry.tab.canUnload
+    }
+
+    /// Whether idle or memory-pressure unloading may touch this tab. Also never a tab a
+    /// session owns: its agent may be partway through a page it can't get back.
+    func canAutoUnload(_ entry: PCodeBrowserEntry) -> Bool {
+        entry.sessionID == nil && canUnload(entry)
+    }
+
+    /// Frees the pages of `ids` that can be unloaded. Returns how many unloaded.
+    @discardableResult
+    func unload(_ ids: [UUID]) -> Int {
+        if refreshPending { refresh() }
+        let wanted = Set(ids)
+        return entries.filter { wanted.contains($0.id) && canUnload($0) && $0.tab.unload() }.count
+    }
+
+    /// Unloads tabs untouched for longer than Settings › Browser allows (`idleFor` overrides it,
+    /// for memory pressure). Returns how many unloaded.
+    @discardableResult
+    func unloadInactiveTabs(idleFor override: TimeInterval? = nil) -> Int {
+        guard let global, let setting = global.settings.settings.autoUnload.interval else { return 0 }
+        if refreshPending { refresh() }
+        let cutoff = now().addingTimeInterval(-(override ?? setting))
+        let stale = entries.filter { entry in
+            (metadata[entry.id]?.lastActive ?? .distantFuture) <= cutoff && canAutoUnload(entry)
+        }
+        return stale.filter { $0.tab.unload() }.count
+    }
+
+    /// Under memory pressure, background tabs idle for a few minutes (any idle tab when critical)
+    /// unload; the macOS signal fires once per level change, so this doesn't thrash.
+    func handleMemoryPressure(critical: Bool) {
+        unloadInactiveTabs(idleFor: critical ? 0 : Self.memoryPressureIdle)
+    }
+
+    static let memoryPressureIdle: TimeInterval = 5 * 60
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
+
+    private func watchMemoryPressure() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self, weak source] in
+            guard let event = source?.data else { return }
+            MainActor.assumeIsolated { self?.handleMemoryPressure(critical: event.contains(.critical)) }
+        }
+        source.activate()
+        memoryPressureSource = source
     }
 
     /// Test seam: pretend a tab was last used at `date`.

@@ -126,6 +126,15 @@ struct PCodeBrowserAssistantTests {
     func classifiesActions() {
         #expect(!PCodeBrowserAssistant.needsApproval("snapshot"))
         #expect(!PCodeBrowserAssistant.needsApproval("screenshot"))
+        #expect(!PCodeBrowserAssistant.needsApproval("screenshot", params: ["annotate": true]))
+        #expect(!PCodeBrowserAssistant.needsApproval("screenshot", params: ["viewport": NSNull()]))
+        // A screenshot viewport resizes the tab for good, like resize_viewport.
+        #expect(PCodeBrowserAssistant.needsApproval("screenshot", params: ["viewport": "mobile"]))
+        #expect(PCodeBrowserAssistant.needsApproval("screenshot", params: ["viewport": ["width": 800, "height": 600]]))
+        #expect(PCodeBrowserAssistant.describeAction("screenshot", params: ["viewport": "mobile"])
+            == "Resize the viewport to Mobile 390×844 and take a screenshot")
+        #expect(PCodeBrowserAssistant.describeAction("screenshot", params: ["viewport": "reset"])
+            == "Reset the viewport to responsive and take a screenshot")
         #expect(PCodeBrowserAssistant.needsApproval("click"))
         #expect(PCodeBrowserAssistant.needsApproval("navigate"))
         #expect(PCodeBrowserAssistant.needsApproval("fill_form"))

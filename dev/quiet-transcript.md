@@ -28,9 +28,9 @@ Key files:
 - `app/macos/PCode/PCodeNarrationRowView.swift`: collapsed 2-line dimmed row with trailing fade mask, and expanded `"Show less"` header.
 - `app/macos/PCode/PCodePeek.swift`: `PCodeDelegateNestedSummary` and `PCodePeekToolCall` (`isJobFinished`, `nestedSummary`, `canExpand`).
 - `app/macos/PCode/PCodeToolGrouping.swift`: `PCodeTranscriptPreferences` (`groupTools`, `demoteNotes`), `PCodeToolGroupPayload`, and `PCodeToolGrouper.project`.
-- `app/macos/PCode/PCodeTranscriptBlocks.swift`: `PCodeToolCardView` (one-line sub-agent + quiet settled background job rendering) and `PCodeToolGroupCardView` (`isQuiet`, `usesQuietHeight`, `iconSpec`).
+- `app/macos/PCode/PCodeToolCardView.swift`: `PCodeToolCardView` (one-line sub-agent + quiet settled background job rendering) and `PCodeToolGroupCardView` (`isQuiet`, `usesQuietHeight`, `iconSpec`).
 - `app/macos/PCode/PCodeHostClient.swift`: `PCodeHostEventDecoder` (`JobFinished`) and `PCodeTranscriptEventReducer` (in-place background shell job tracking and settlement).
-- `app/macos/PCode/PCodeInspectorCommands.swift` and `app/macos/PCode/PCodeComposerView.swift`: post-turn failed background job tracking (`postTurnFailedJobIDs`) and `PCodeJobsStripPill` in the status strip.
+- `app/macos/PCode/PCodeInspectorCommands.swift`, `app/macos/PCode/PCodeComposerView.swift` and `app/macos/PCode/PCodeNativeActivityStrip.swift`: post-turn failed background job tracking (`postTurnFailedJobIDs`) and `PCodeJobsStripPill` in the status strip.
 - `app/macos/PCode/PCodeTranscriptView.swift`: `PCodeTranscriptDocumentView` projection wiring, fast-path guards, delegate expansion, `revealItem`, scroll anchoring, unread divider lookup, copy, and live preference subscription.
 - `app/macos/PCode/PCodeTranscriptFindAndAccessibility.swift` and `app/macos/PCode/PCodeTranscriptSelection.swift`: Find highlight clipping, accessibility proxies, and plain-text vs. Markdown selection/copy.
 - `app/macos/PCode/PCodeBtwDrawerView.swift`: opts `/btw` side transcripts out of note demotion.
