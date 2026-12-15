@@ -430,4 +430,25 @@ struct PCodeTestDisplayTests {
         let id = PCodeVirtualDisplay.displayID(of: screen)
         #expect(!NSScreen.screens.filter { PCodeVirtualDisplay.displayID(of: $0) != id }.contains { $0.frame.intersects(window.frame) })
     }
+
+    /// Windows ordered in by plain AppKit calls (as app code under test does) are moved
+    /// too, and a child window keeps its offset from its parent.
+    @Test @MainActor func plainlyOrderedWindowsAndTheirChildrenLandOnTheVirtualDisplay() {
+        func make(_ rect: NSRect) -> NSWindow {
+            let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            return window
+        }
+        let parent = make(NSRect(x: 0, y: 0, width: 300, height: 200))
+        let child = make(NSRect(x: 40, y: 30, width: 100, height: 50))
+        defer { child.close(); parent.close() }
+        parent.addChildWindow(child, ordered: .above)
+        child.orderFront(nil)
+        parent.makeKeyAndOrderFront(nil)
+        guard let screen = PCodeTestDisplay.screen else { return }  // CI without a display: as before
+        #expect(screen.frame.intersects(parent.frame))
+        #expect(screen.frame.intersects(child.frame))
+        #expect(child.frame.minX - parent.frame.minX == 40)
+        #expect(child.frame.minY - parent.frame.minY == 30)
+    }
 }

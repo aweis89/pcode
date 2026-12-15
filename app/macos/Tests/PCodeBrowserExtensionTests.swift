@@ -265,7 +265,7 @@ struct PCodeBrowserExtensionTests {
                                                 width: min(700, screen.width - 120), height: min(500, screen.height - 60)),
                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = tab.webView
-        panel.orderFront(nil)
+        PCodeTestDisplay.show(panel)
         defer { panel.orderOut(nil) }
         let controller = try #require(tab.webView.configuration.webExtensionController)
         let context = try await host.load(try Self.makeFakeVault(), into: controller, identifier: "reloader")
