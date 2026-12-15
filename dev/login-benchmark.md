@@ -92,12 +92,27 @@ proof that every page is safe to fill. Do not use the scores to enable page-load
 fill. For a follow-up, compare a classifier-only upstream implementation against
 these same inert fixtures before adopting its vault messaging or UI.
 
-## Separate Bitwarden extension experiment
+## Extension compatibility checks
+
+- Compare publisher builds before patching a bundle. On macOS 27.2.1, Bitwarden
+  2026.11.1’s Chrome MV3 worker reached sign-in 0/3 times. Its Firefox MV2 build
+  already supplied a background page, avoiding a fragile Webpack chunk rewrite.
+  Compare actual manifest features, not just browser names or MV versions.
+- A responsive popup can be blank. Reselect the test tab after onboarding, verify
+  a usable control, then test unlock, fill, wrong-origin refusal, idle reopen and
+  relaunch separately. Check that agent actions are blocked in extension UI and
+  that silent fills stay masked after it closes. Keep page-load autofill off.
+- Use a disposable account in a fresh profile, with native Fill disabled. Record
+  versions and failing API names, not vault contents, screenshots or raw logs.
+  WebKit may lack JavaScript features (`Symbol.dispose`) as well as extension
+  APIs (`scripting.ExecutionWorld`). Never fake a permission grant to fix startup.
+
+### Bitwarden smoke probe
 
 This is **not** the classifier benchmark. In a fresh test profile the optional
 `PCodeBrowserExtensionTests/probeRealExtension()` sign-in check only looks for
 an editable email input with agent access blocked. It never needs account data.
-Use the unpacked publisher Chrome build in a temporary directory, not a real profile:
+Use an unpacked publisher build in a temporary directory, never a real profile:
 
 ```sh
 TEST_RUNNER_PCODE_EXTENSION_PROBE="$unpacked" \
@@ -106,13 +121,7 @@ TEST_RUNNER_PCODE_EXTENSION_PROBE_SIGNIN=1 \
 make app-test ONLY='PCodeBrowserExtensionTests/probeRealExtension\(\)'
 ```
 
-On macOS 27.2.1 the normal host reached that field 0/3 times with Bitwarden
-2026.11.1. A disposable copy using an MV3 background page instead of a worker
-failed SDK startup without `importScripts`. A second copy preloaded the two
-numbered Webpack chunks, replayed the requested chunk through the bundle's
-registration array, and kept the background active with a periodic platform
-info request. That reached the gated email field 3/3 times. The workaround
-couples to the publisher's bundle internals, so it is not shipped. Neither
-successful authentication nor 2FA, idle recovery, desktop pairing, biometric
-unlock, extension updates or autofill has been established. Keep the extension
-unsupported until those work with a maintainable integration and test accounts.
+In an experimental build, providing the missing symbols and enum before the
+SDK loaded restored the unlock form. A tester confirmed username and password
+fill with a disposable account. This is not a support claim for the shipped app,
+biometric pairing, or agent isolation. Native Fill is a separate integration.
