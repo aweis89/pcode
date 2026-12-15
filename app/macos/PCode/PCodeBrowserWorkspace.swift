@@ -173,9 +173,8 @@ extension PCodeWorkspace {
         if closedInGlobal && shown === globalBrowserStore {
             let active = globalBrowserStore.activeTab
             let activeEntry = browserRegistry.entries.first { $0.id == active.id }
-            let driftedToOtherSpace = activeEntry.map {
-                $0.sessionID == nil && $0.favoriteID == nil && !$0.belongs(to: spaceID)
-            } ?? false
+            let driftedToOtherSpace = activeEntry
+                .flatMap { browserRegistry.owningSpace(of: $0) }.map { $0 != spaceID } ?? false
             if driftedToOtherSpace {
                 if let stay = browserRegistry.mostRecentTab(inSpace: spaceID) {
                     globalBrowserStore.selectTab(stay.id)

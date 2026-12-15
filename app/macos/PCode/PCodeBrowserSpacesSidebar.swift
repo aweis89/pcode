@@ -188,7 +188,7 @@ struct PCodeBrowserDormantRow: View {
     }
 }
 
-/// Icon-only favourites above the tab list, shared by every space.
+/// Icon-only favourites above the tab list: the active space's own plus the shared ones.
 @MainActor
 struct PCodeBrowserFavoritesGrid: View {
     @ObservedObject var workspace: PCodeWorkspace

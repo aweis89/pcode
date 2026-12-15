@@ -290,7 +290,8 @@ final class PCodeBrowserWebNotificationCenter {
         let id = PCodeBrowserNotificationMessage.validID(userInfo["id"])
         let origin = userInfo["origin"] as? String
         if let workspace = PCodeWorkspaceController.existing?.workspace {
-            if let space = workspace.browserRegistry.entries.first(where: { $0.id == tabID })?.spaceID,
+            if let entry = workspace.browserRegistry.entries.first(where: { $0.id == tabID }),
+               let space = workspace.browserRegistry.owningSpace(of: entry),
                space != workspace.browserRegistry.activeSpaceID {
                 workspace.browserRegistry.selectSpace(space)
             }

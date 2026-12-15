@@ -802,6 +802,14 @@ final class PCodeBrowserRegistry: ObservableObject {
         return favorite
     }
 
+    /// The one space that shows this tab, or `nil` when every space does (session tabs,
+    /// shared favourites). A favourite's tab follows its favourite, not the space it opened in.
+    func owningSpace(of entry: PCodeBrowserEntry) -> UUID? {
+        guard entry.sessionID == nil else { return nil }
+        if let id = entry.favoriteID { return state.favorites.first { $0.id == id }?.spaceID }
+        return entry.spaceID
+    }
+
     /// Shared, every space shows it; unshared, it belongs to the active space.
     func setFavoriteShared(_ id: UUID, _ shared: Bool) {
         let space = activeSpaceID
