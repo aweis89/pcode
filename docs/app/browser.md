@@ -1,6 +1,6 @@
 # The built-in browser
 
-Choose **Browser** in the title bar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new blank tab.
+Choose **Browser** at the top of the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new blank tab.
 
 ## One field for tabs, history, the web, and the agent
 
@@ -124,7 +124,15 @@ Pcode downloads [Bitwarden’s Firefox 2026.11.1 release](https://github.com/bit
 
 Select **Open Bitwarden** in the trial window. Only sign in through the extension, never a webpage claiming to be the extension or an agent prompt. Trial tabs cannot move into regular browser windows and have no browser agent or native Fill. Close the window or choose **End trial** to end the session. Enabling model access also ends the trial. The next trial starts with new website and extension storage; data you save or change in Bitwarden can still sync to your account.
 
-**Touch ID:** Bitwarden Desktop pairing isn't supported by the extension in Pcode. For Touch ID, use the key button with native Bitwarden Fill in an ordinary tab instead. Unlocking native Fill doesn't unlock the extension.
+#### Try Touch ID with Bitwarden Desktop
+
+Desktop pairing is experimental and **off by default**. It uses Bitwarden’s own WebExtension connector, not the CLI or a password stored by Pcode. Bitwarden lists [supported browsers and setup instructions](https://bitwarden.com/help/biometrics/); Pcode is not an officially supported browser.
+
+1. Open Bitwarden Desktop from `/Applications`, sign in and enable **Unlock with Touch ID** and browser integration. Pcode requires the signed desktop connector and a registered Firefox native messaging manifest that authorizes this exact extension. If the registration is missing, leave pairing off. Do not edit host files or copy them between browsers.
+2. In **Passwords & Login**, select **Allow Bitwarden Desktop pairing for this trial** before starting. Review the separate desktop access line in the extension permission sheet. This allows the verified extension to exchange unlock data with Bitwarden Desktop for this trial only.
+3. Sign into the extension with the same account. In Bitwarden's extension settings, enable **Unlock with biometrics**. Complete Bitwarden’s approval prompts, then lock (don't log out of) the extension and try unlocking it with Touch ID.
+
+**Desktop connected** indicates a transport connection, not a successful biometric unlock. Desktop must be running. Touch ID cannot replace initial sign-in or two-factor verification. End the trial to disconnect. Each trial starts fresh, so test lock and unlock **in the same trial**. Native Bitwarden Fill in regular tabs remains a separate Touch ID option.
 
 ### Agent pinned to its tab
 

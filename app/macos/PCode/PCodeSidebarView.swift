@@ -28,6 +28,10 @@ struct PCodeSidebarView: View {
 
     private var sidebarHeader: some View {
         VStack(spacing: 8) {
+            PCodeSpaceSwitcher(workspace: workspace,
+                               spaces: PCodeSpace.available(boardEnabled: taskBoard.enabled),
+                               compact: false)
+            Divider()
             if browserSidebarActive {
                 PCodeBrowserSidebarAddress(workspace: workspace, store: workspace.displayedBrowserStore)
             } else {
@@ -52,8 +56,10 @@ struct PCodeSidebarView: View {
                 .buttonStyle(PCodeChromeToggleStyle(active: workspace.showingConductor || workspace.isConductorPoppedOut))
                 .help(PCodeShortcutAction.toggleConductor.help("Conductor"))
             }
-            Divider()
-            if !browserSidebarActive && !workspace.sessionSearchActive { sidebarHeaderRow }
+            if !browserSidebarActive {
+                Divider()
+                if !workspace.sessionSearchActive { sidebarHeaderRow }
+            }
         }
         .padding(.horizontal, 10)
         .padding(.top, 8)

@@ -548,7 +548,7 @@ struct PCodeInspectorModelsTests {
 
     @Test func oldTabNamesMapOntoFilesAndActivity() {
         typealias Migration = PCodeInspectorTabMigration
-        #expect(PCodeInspectorTab.allCases == [.files, .activity, .browser])
+        #expect(PCodeInspectorTab.allCases == [.files, .activity, .browser, .gui])
         #expect(Migration.migrate(rawValue: "changes") == Migration(tab: .files, fileFilter: .changed, viewerMode: .diff))
         #expect(Migration.migrate(rawValue: "files") == Migration(tab: .files, fileFilter: .all, viewerMode: .source))
         #expect(Migration.migrate(rawValue: "agents") == Migration(tab: .activity, activityFilter: .agents))

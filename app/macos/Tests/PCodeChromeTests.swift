@@ -14,11 +14,29 @@ struct PCodeChromeTests {
                 #expect(visible != collapsed)
                 for board in [false, true] {
                     let width = Layout.compactWidth(sidebarVisible: visible, boardEnabled: board)
-                    let buttons = Layout.toggleWidth * (board ? 3 : 2)
+                    let spaces = PCodeSpace.available(boardEnabled: board)
+                    #expect(spaces == (board ? [.sessions, .browser, .board] : [.sessions, .browser]))
+                    let buttons = Layout.toggleWidth * CGFloat(spaces.count)
                     #expect(width == (collapsed ? buttons + Layout.dividerWidth : 0))
                 }
             }
         }
+    }
+
+    @Test @MainActor func workspaceGripTracksHoverAndDoubleClickWithoutStartingADrag() throws {
+        let handle = PCodeResizeHandle.HandleView()
+        var transitions: [String] = []
+        handle.onHover = { transitions.append($0 ? "enter" : "exit") }
+        handle.onDoubleClick = { transitions.append("equalize") }
+        handle.onDragStart = { transitions.append("drag") }
+        let event = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 2, pressure: 1))
+        defer { NSCursor.arrow.set() }
+        handle.mouseEntered(with: event)
+        handle.mouseDown(with: event)
+        handle.mouseExited(with: event)
+        #expect(transitions == ["enter", "equalize", "exit"])
     }
 
     @Test @MainActor func titleBarDragAreaMovesWindowAndFollowsDoubleClickSetting() {

@@ -57,16 +57,6 @@ enum PCodeWindowTitleBarMetrics {
     static let trailingInset: CGFloat = 12
     static let dividerWidth = PCodeDestinationLayout.dividerWidth
 
-    static func segmentWidth(compact: Bool) -> CGFloat {
-        compact ? toggleWidth : 84
-    }
-
-    static let switcherGap: CGFloat = 8
-
-    static func switcherClearance(count: Int, compact: Bool) -> CGFloat {
-        CGFloat(count) * segmentWidth(compact: compact) + switcherGap
-    }
-
     static func trailingClearance(
         sessionVisible: Bool,
         showingBrowserToolbar: Bool
@@ -93,7 +83,7 @@ struct PCodeWindowTitleBar: View {
     @State private var titleBarWidth: CGFloat = 0
 
     private var spaces: [PCodeSpace] {
-        PCodeSpace.allCases.filter { taskBoard.enabled || $0 != .board }
+        PCodeSpace.available(boardEnabled: taskBoard.enabled)
     }
 
     private var windowInset: CGFloat {
@@ -101,7 +91,7 @@ struct PCodeWindowTitleBar: View {
     }
 
     private var leadingClearance: CGFloat {
-        windowInset + PCodeWindowTitleBarMetrics.switcherClearance(count: spaces.count, compact: compact)
+        windowInset + PCodeDestinationLayout.compactWidth(sidebarVisible: sidebar.visible, boardEnabled: taskBoard.enabled)
     }
 
     private var titlebarColorScheme: ColorScheme {
@@ -114,11 +104,6 @@ struct PCodeWindowTitleBar: View {
 
     private var sessionVisible: Bool {
         workspace.spaceLayout.visible.contains(.sessions)
-    }
-
-    private var compact: Bool {
-        // Keep the switcher stable across focus changes and sidebar reveals.
-        titleBarWidth < 1000
     }
 
     /// Where the trailing titlebar content ends before the window-level controls.
@@ -195,9 +180,10 @@ struct PCodeWindowTitleBar: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack(spacing: 0) {
-                PCodeSpaceSwitcher(workspace: workspace, spaces: spaces, compact: compact)
-                    .padding(.leading, windowInset)
-                    .padding(.trailing, PCodeWindowTitleBarMetrics.switcherGap)
+                if !sidebar.visible {
+                    PCodeSpaceSwitcher(workspace: workspace, spaces: spaces, compact: true)
+                    PCodeTitleBarDivider()
+                }
                 HStack(spacing: Self.toggleSpacing) {
                     titleBarToggle(
                         "sidebar.left",
@@ -237,6 +223,7 @@ struct PCodeWindowTitleBar: View {
                 PCodeNotificationBell(watcher: workspace.notificationWatcher)
                     .onChange(of: showBadge, initial: true) { workspace.updateDockBadge() }
             }
+            .padding(.leading, windowInset)
             .padding(.trailing, Self.trailingInset - 4)
             .opacity(controlActiveState == .inactive ? 0.55 : 1)
             .frame(maxHeight: .infinity)
@@ -294,7 +281,7 @@ struct PCodeWindowTitleBar: View {
     }
 }
 
-private struct PCodeSpaceSwitcher: View {
+struct PCodeSpaceSwitcher: View {
     @ObservedObject var workspace: PCodeWorkspace
     let spaces: [PCodeSpace]
     let compact: Bool
@@ -308,12 +295,11 @@ private struct PCodeSpaceSwitcher: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: compact ? 0 : 4) {
             ForEach(spaces, id: \.rawValue) { space in
                 segment(space)
             }
         }
-        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
     }
 
     private func segment(_ space: PCodeSpace) -> some View {
@@ -328,18 +314,21 @@ private struct PCodeSpaceSwitcher: View {
                 workspace.activateSpace(space)
             }
         } label: {
-            HStack(spacing: 4) {
+            VStack(spacing: 4) {
                 Image(systemName: symbol(for: space))
-                    .font(PCodeChromeStyle.titleBarIconFont)
+                    .font(compact ? PCodeChromeStyle.titleBarIconFont : .system(size: 16, weight: .medium))
+                    .frame(height: 18)
                 if !compact {
-                    Text(name).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                    Text(name).font(.system(size: 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.85)
                 }
             }
-            .frame(width: PCodeWindowTitleBarMetrics.segmentWidth(compact: compact),
-                   height: PCodeChromeStyle.titleBarControlHeight)
+            .frame(maxWidth: compact ? nil : .infinity)
+            .frame(width: compact ? PCodeDestinationLayout.toggleWidth : nil,
+                   height: compact ? PCodeChromeStyle.titleBarControlHeight : 48)
             .contentShape(Rectangle())
         }
-        .buttonStyle(PCodeTitleBarButtonStyle(active: focused, accented: visible))
+        .buttonStyle(PCodeTitleBarButtonStyle(active: focused, accented: visible,
+                                             cornerRadius: compact ? PCodeChromeStyle.titleBarCornerRadius : 8))
         .overlay(alignment: .bottom) {
             if visible && !focused {
                 Capsule().fill(Color.accentColor).frame(width: 12, height: 2).padding(.bottom, 2)
