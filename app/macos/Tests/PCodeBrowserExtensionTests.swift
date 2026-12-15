@@ -727,8 +727,11 @@ struct PCodeBrowserExtensionTests {
         <!doctype html><html><head><script src="page.js"></script></head><body>Popup</body></html>
         """.write(to: ext.appendingPathComponent("page.html"), atomically: true, encoding: .utf8)
         try """
+        const hostile = { get rejection() { throw new Error('boom getter'); } };
+        const cyclic = {}; cyclic.rejection = cyclic;
         console.error('Unhandled error in angular', new TypeError('cannot read foo'));
-        console.error('Wrapped rejection', { rejection: new RangeError('bad bounds') });
+        console.error('Wrapped rejection', hostile, { rejection: new RangeError('bad bounds') });
+        console.error('DOM failure', cyclic, new DOMException('denied', 'NotAllowedError'));
         console.error('Plain object ignored', { name: 'Login', message: 'secret-password' });
         """.write(to: ext.appendingPathComponent("page.js"), atomically: true, encoding: .utf8)
 
@@ -751,11 +754,13 @@ struct PCodeBrowserExtensionTests {
         tab.performExtensionAction(context)
         try await waitUntil { tab.isAgentBlocked(for: .extensionPopover) }
         try await waitUntil {
-            context.errors.contains { $0.localizedDescription.contains("TypeError: cannot read foo") }
+            context.errors.contains { $0.localizedDescription.contains("Plain object ignored") }
         }
         let messages = context.errors.map(\.localizedDescription)
-        #expect(messages.contains { $0.contains("Unhandled error in angular: TypeError: cannot read foo [page.js:") })
-        #expect(messages.contains { $0.contains("Wrapped rejection: RangeError: bad bounds [page.js:") })
+        #expect(messages.contains { $0.contains("Unhandled error in angular: [page.js:") && $0.contains("TypeError: cannot read foo") })
+        #expect(messages.contains { $0.contains("Wrapped rejection: [page.js:") && $0.contains("RangeError: bad bounds") })
+        #expect(messages.contains { $0.contains("DOM failure:") && $0.contains("NotAllowedError: denied") })
+        #expect(messages.contains { $0.contains("Plain object ignored") })
         #expect(!messages.contains { $0.contains("secret-password") })
         window(for: tab)?.dismissPopup(for: tab)
     }

@@ -235,9 +235,9 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         return context
     }
 
-    /// Appends an extension's WebKit-reported errors (manifest, load and unsupported-API
-    /// messages, which can name URLs or match patterns but not form values) to
-    /// ~/Library/Logs/<bundle id>/browser-extensions.log, so a blank or stuck popup can be
+    /// Appends an extension's WebKit-reported errors (manifest, load, unsupported-API, and
+    /// `console.error` messages — including Error metadata folded in by `PCodeBrowserExtensionCompat`)
+    /// to ~/Library/Logs/<bundle id>/browser-extensions.log, so a blank or stuck popup can be
     /// diagnosed without the system log. Each distinct message is logged once per load.
     private func logErrors(of context: WKWebExtensionContext) {
         let id = context.uniqueIdentifier

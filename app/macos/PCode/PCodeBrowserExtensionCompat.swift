@@ -120,21 +120,30 @@ enum PCodeBrowserExtensionCompat {
           // WebKit's WKWebExtensionContext.errors only records the first argument of
           // console.error(...), hiding the Error passed by frameworks like Angular's
           // ErrorHandler (`console.error("Unhandled error in angular", err)`). Fold only
-          // Error metadata (name, message, first frame path) onto the first string argument.
+          // Error/DOMException metadata (first extension frame, name, message) onto the
+          // first string argument so browser-extensions.log stays actionable without
+          // serializing plain objects.
           try {
             const sym = Symbol.for('pcode.compat.consoleError');
             if (typeof console === 'object' && console && typeof console.error === 'function' && !console.error[sym]) {
               const origError = console.error;
-              const unwrapError = (val, depth = 0) => {
+              const toStr = Object.prototype.toString;
+              const isErrorLike = val => {
+                if (val instanceof Error) return true;
+                if (typeof DOMException === 'function' && val instanceof DOMException) return true;
+                const tag = toStr.call(val);
+                if (tag === '[object Error]' || tag === '[object DOMException]') return true;
+                return typeof val.name === 'string' && typeof val.message === 'string' && typeof val.stack === 'string';
+              };
+              const unwrapError = (val, depth = 0, seen) => {
                 if (!val || typeof val !== 'object' || depth > 3) return null;
-                if (val.rejection) { const inner = unwrapError(val.rejection, depth + 1); if (inner) return inner; }
-                if (val.ngOriginalError) { const inner = unwrapError(val.ngOriginalError, depth + 1); if (inner) return inner; }
-                if (val instanceof Error
-                    || (typeof DOMException === 'function' && val instanceof DOMException)
-                    || (typeof val.name === 'string' && typeof val.message === 'string' && typeof val.stack === 'string')) {
-                  return val;
-                }
-                if (val.cause) return unwrapError(val.cause, depth + 1);
+                const visited = seen || new Set();
+                if (visited.has(val)) return null;
+                visited.add(val);
+                if (val.rejection) { const inner = unwrapError(val.rejection, depth + 1, visited); if (inner) return inner; }
+                if (val.ngOriginalError) { const inner = unwrapError(val.ngOriginalError, depth + 1, visited); if (inner) return inner; }
+                if (isErrorLike(val)) return val;
+                if (val.cause) return unwrapError(val.cause, depth + 1, visited);
                 return null;
               };
               const firstFrame = stack => {
@@ -142,8 +151,8 @@ enum PCodeBrowserExtensionCompat {
                 for (const raw of stack.split('\\n')) {
                   const line = raw.trim();
                   if (!line) continue;
-                  const m = line.match(/(?:webkit|safari-web|chrome|moz)-extension:\\/\\/[^\\/]+\\/([^?#\\s)]+:\\d+(?::\\d+)?)/);
-                  if (m && !m[1].startsWith('__pcode_compat.js:')) return ' [' + m[1] + ']';
+                  const m = line.match(/(?:webkit|safari-web|chrome|moz)-extension:\\/\\/[^\\/]+\\/([^?#\\s)]+)(?:[?#][^\\s)]*)?:(\\d+(?::\\d+)?)/);
+                  if (m && m[1] !== '__pcode_compat.js') return '[' + m[1] + ':' + m[2] + '] ';
                 }
                 return '';
               };
@@ -152,10 +161,17 @@ enum PCodeBrowserExtensionCompat {
                   if (args.length > 1 && typeof args[0] === 'string') {
                     const details = [];
                     for (let i = 1; i < args.length; i++) {
-                      const err = unwrapError(args[i]);
-                      if (!err) continue;
-                      const head = err.name ? (err.message ? err.name + ': ' + err.message : err.name) : String(err.message || '');
-                      if (head) details.push(head.replace(/\\s+/g, ' ').trim().slice(0, 180) + firstFrame(err.stack));
+                      try {
+                        const err = unwrapError(args[i]);
+                        if (!err) continue;
+                        const name = typeof err.name === 'string' ? err.name : '';
+                        const msg = typeof err.message === 'string' ? err.message : '';
+                        const head = name ? (msg ? name + ': ' + msg : name) : msg;
+                        if (head) {
+                          const clean = head.replace(/\\s+/g, ' ').trim().replace(/%(?=[sdifoOc])/g, '% ').slice(0, 140);
+                          details.push(firstFrame(err.stack) + clean);
+                        }
+                      } catch (_) {}
                     }
                     if (details.length) {
                       return origError.call(this, args[0] + ': ' + details.join('; '), ...args.slice(1));
