@@ -239,7 +239,7 @@ enum PCodeCredentialParser {
 
     /// `bw list items --url <page>`. Reads only names, usernames, and URIs; passwords in the
     /// listing are ignored and fetched again per item once the user picks one.
-    static func bitwardenList(_ data: Data, pageURL: URL) throws -> [PCodeCredentialItem] {
+    static func bitwardenList(_ data: Data, pageURL: URL, embedded: Bool = false) throws -> [PCodeCredentialItem] {
         guard let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             throw PCodeCredentialError.invalidOutput(.bitwarden)
         }
@@ -247,7 +247,7 @@ enum PCodeCredentialParser {
             guard let id = row["id"] as? String,
                   let login = row["login"] as? [String: Any]
             else { return nil }
-            let urls = bitwardenURIs(login)
+            let urls = bitwardenURIs(login, pageURL: pageURL, embedded: embedded)
             guard PCodeCredentialMatcher.matchesAny(urls, pageURL: pageURL) else { return nil }
             return PCodeCredentialItem(
                 provider: .bitwarden,
@@ -260,7 +260,7 @@ enum PCodeCredentialParser {
     }
 
     /// `bw get item <id>`. `hasTOTP` says whether `bw get totp` is worth calling.
-    static func bitwardenItem(_ data: Data) throws -> (secret: PCodeCredentialSecret, urls: [String], hasTOTP: Bool) {
+    static func bitwardenItem(_ data: Data, pageURL: URL, embedded: Bool = false) throws -> (secret: PCodeCredentialSecret, urls: [String], hasTOTP: Bool) {
         guard let item = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let login = item["login"] as? [String: Any]
         else {
@@ -272,7 +272,7 @@ enum PCodeCredentialParser {
             totp: ""
         )
         let hasTOTP = !((login["totp"] as? String) ?? "").isEmpty
-        return (secret, bitwardenURIs(login), hasTOTP)
+        return (secret, bitwardenURIs(login, pageURL: pageURL, embedded: embedded), hasTOTP)
     }
 
     /// `bw status` -> `locked`, `unlocked`, or `unauthenticated`.
@@ -315,8 +315,30 @@ enum PCodeCredentialParser {
         return nil
     }
 
-    private static func bitwardenURIs(_ login: [String: Any]) -> [String] {
-        ((login["uris"] as? [[String: Any]]) ?? []).compactMap { $0["uri"] as? String }
+    /// The CLI filters items, not the individual URIs returned for each item. Reapply
+    /// each URI's policy at lookup and again on the fresh item before releasing a secret.
+    /// Always intersect this with our own host, scheme, port and public suffix checks.
+    private static func bitwardenURIs(_ login: [String: Any], pageURL: URL, embedded: Bool) -> [String] {
+        ((login["uris"] as? [[String: Any]]) ?? []).compactMap { record in
+            guard let uri = record["uri"] as? String,
+                  PCodeCredentialMatcher.matches(itemURL: uri, pageURL: pageURL) else { return nil }
+            guard let raw = record["match"], !(raw is NSNull) else { return uri }
+            guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let mode = raw as? Int else { return nil }
+            switch mode {
+            case 0: return uri // Domain
+            case 1: // Host is stricter than our normal www/subdomain matching.
+                let saved = URL(string: uri.contains("://") ? uri : "https://" + uri)
+                guard let saved, saved.host?.lowercased() == pageURL.host?.lowercased(),
+                      saved.port == pageURL.port else { return nil }
+                return uri
+            // A frame reports only its trusted origin. Never treat the synthetic "/"
+            // as its actual path. Do not pass the full URL to the CLI in argv either.
+            case 2: return !embedded && pageURL.absoluteString.hasPrefix(uri) ? uri : nil
+            case 3: return !embedded && pageURL.absoluteString == uri ? uri : nil
+            default: return nil // Regular expressions, Never and unknown modes fail closed.
+            }
+        }
     }
 }
 
@@ -403,9 +425,14 @@ enum PCodeBitwardenBiometricResult: Equatable, Sendable {
     }
 }
 
-/// Runs the password-manager CLIs. An actor so the in-memory Bitwarden session key has one owner.
+/// One user-initiated Fill. Only its account picker can retain this service between
+/// lookup and fill. Neither other browser profiles nor a later Fill share its unlock.
 actor PCodeCredentialService {
-    static let shared = PCodeCredentialService()
+    private let embedded: Bool
+
+    init(embedded: Bool = false) {
+        self.embedded = embedded
+    }
 
     private static let searchDirectories = [
         "/opt/homebrew/bin",
@@ -422,8 +449,7 @@ actor PCodeCredentialService {
     private static let bitwardenVersionTimeout: TimeInterval = 10
     private static let bitwardenBiometricTimeout: TimeInterval = 90
 
-    private var bitwardenSession: String? = ProcessInfo.processInfo.environment["BW_SESSION"]
-    private var inFlightBiometricUnlock: Task<PCodeBitwardenBiometricResult, Never>?
+    private var bitwardenSession: String?
 
     /// Providers whose CLI is installed, in display order.
     nonisolated static func availableProviders() -> [PCodeCredentialProviderKind] {
@@ -440,7 +466,7 @@ actor PCodeCredentialService {
             // Scheme and host only: a full URL can carry OAuth codes or reset tokens, and
             // argv is visible to `ps`.
             let output = try await run(.bitwarden, ["list", "items", "--url", Self.siteOnly(pageURL)])
-            return try PCodeCredentialParser.bitwardenList(output, pageURL: pageURL)
+            return try PCodeCredentialParser.bitwardenList(output, pageURL: pageURL, embedded: embedded)
         }
     }
 
@@ -459,7 +485,7 @@ actor PCodeCredentialService {
         case .bitwarden:
             try await requireUnlockedBitwarden()
             let output = try await run(.bitwarden, ["get", "item", item.itemID])
-            let parsed = try PCodeCredentialParser.bitwardenItem(output)
+            let parsed = try PCodeCredentialParser.bitwardenItem(output, pageURL: pageURL, embedded: embedded)
             guard PCodeCredentialMatcher.matchesAny(parsed.urls, pageURL: pageURL) else {
                 throw PCodeCredentialError.itemDoesNotMatchPage
             }
@@ -474,18 +500,14 @@ actor PCodeCredentialService {
 
     /// Attempts native biometric unlock via Bitwarden Desktop (`bw unlock --raw --quiet`,
     /// available in Bitwarden CLI 2026.10.0+ with Bitwarden Desktop 2026.9.0+).
-    /// Concurrent callers share one in-flight prompt so multiple browser panes don't race on IPC.
-    func tryUnlockBitwardenWithBiometrics() async -> PCodeBitwardenBiometricResult {
-        if let inFlight = inFlightBiometricUnlock {
-            return await inFlight.value
-        }
-        let task = Task { [self] in
-            await self.performBitwardenBiometricUnlock()
-        }
-        inFlightBiometricUnlock = task
-        let result = await task.value
-        inFlightBiometricUnlock = nil
-        return result
+    /// Don't share a biometric result between panes or leave simultaneous prompts ambiguous.
+    @MainActor private static var prompting = false
+
+    @MainActor func tryUnlockBitwardenWithBiometrics() async -> PCodeBitwardenBiometricResult {
+        guard !Self.prompting else { return .unavailable("Another Bitwarden unlock is in progress.") }
+        Self.prompting = true
+        defer { Self.prompting = false }
+        return await performBitwardenBiometricUnlock()
     }
 
     private func performBitwardenBiometricUnlock() async -> PCodeBitwardenBiometricResult {
@@ -560,7 +582,10 @@ actor PCodeCredentialService {
     /// Node settings disable TLS validation or preload scripts into the Bitwarden CLI.
     nonisolated static func cliEnvironment(_ inherited: [String: String]) -> [String: String] {
         var environment = inherited
-        for key in ["BW_SESSION", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_OPTIONS", "NODE_PATH"] {
+        for key in inherited.keys where key.hasPrefix("OP_SESSION_") || [
+            "BW_SESSION", "BW_PASSWORD", "BW_CLIENTSECRET", "OP_SESSION", "OP_SERVICE_ACCOUNT_TOKEN",
+            "OP_CONNECT_TOKEN", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_OPTIONS", "NODE_PATH",
+        ].contains(key) {
             environment.removeValue(forKey: key)
         }
         return environment

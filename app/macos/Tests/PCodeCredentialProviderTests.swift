@@ -320,13 +320,39 @@ struct PCodeCredentialProviderTests {
         {"id": "bw1", "login": {"username": "octocat", "password": "hunter2", "totp": "JBSWY3DPEHPK3PXP",
          "uris": [{"uri": "github.com"}]}}
         """
-        let parsed = try PCodeCredentialParser.bitwardenItem(Data(item.utf8))
+        let parsed = try PCodeCredentialParser.bitwardenItem(Data(item.utf8), pageURL: url("https://github.com"))
         #expect(parsed.secret.password == "hunter2")
         #expect(parsed.secret.totp.isEmpty)
         #expect(parsed.hasTOTP)
         #expect(parsed.urls == ["github.com"])
 
         #expect(PCodeCredentialParser.bitwardenStatus(Data(#"{"status":"locked"}"#.utf8)) == "locked")
+    }
+
+    @Test
+    func bitwardenRechecksEachURIRuleForBothLookupAndRelease() throws {
+        let page = url("https://auth.example.org/login")
+        let cases: [(String, Int, Bool)] = [
+            ("https://example.org", 0, true), ("example.org", 1, false),
+            ("auth.example.org", 1, true), ("auth.example.org:8443", 1, false),
+            ("https://auth.example.org/log", 2, true), ("https://auth.example.org/admin", 2, false),
+            ("https://auth.example.org/login", 3, true), ("https://auth.example.org/", 3, false),
+            ("https://auth.example.org/login", 4, false), ("https://auth.example.org", 5, false),
+            ("https://auth.example.org", 77, false), ("https://other.example.org", 0, false),
+        ]
+        for (uri, match, allowed) in cases {
+            let row = """
+            {"id":"one","login":{"uris":[{"uri":"\(uri)","match":\(match)},{"uri":"https://example.org","match":5}]}}
+            """
+            let list = try PCodeCredentialParser.bitwardenList(Data("[\(row)]".utf8), pageURL: page)
+            let item = try PCodeCredentialParser.bitwardenItem(Data(row.utf8), pageURL: page)
+            #expect(list.flatMap(\.urls) == (allowed ? [uri] : []))
+            #expect(item.urls == (allowed ? [uri] : []))
+            if match == 2 || match == 3 {
+                let frame = try PCodeCredentialParser.bitwardenItem(Data(row.utf8), pageURL: page, embedded: true)
+                #expect(frame.urls.isEmpty)
+            }
+        }
     }
 
     @Test
@@ -377,6 +403,54 @@ struct PCodeCredentialProviderTests {
             contentWorld: .page
         )
         return (raw as? String) ?? ""
+    }
+
+    @Test @MainActor
+    func accountPickerDropsAuthorizationAfterExpiryDismissAndNavigation() async throws {
+        let store = try await loadPage("<form><input type=password></form>")
+        defer { store.teardown() }
+        store.credentialProviders = [.bitwarden]
+        store.listItems = { provider, _ in
+            ["a", "b"].map { PCodeCredentialItem(provider: provider, itemID: $0, title: $0, username: $0, urls: ["example.com"]) }
+        }
+        store.fetchSecret = { _, _, _ in
+            Issue.record("A stale choice should not fetch a credential")
+            throw PCodeCredentialError.itemDoesNotMatchPage
+        }
+        for reason in ["expired", "dismissed", "navigated"] {
+            store.beginFill(from: .bitwarden)
+            for _ in 0..<100 where store.isFetchingCredentials { try await Task.sleep(for: .milliseconds(50)) }
+            let choice = try #require(store.credentialChoices.first)
+            weak var service = store.pickerService
+            #expect(service != nil)
+            switch reason {
+            case "expired": store.expireCredentialChoices()
+            case "dismissed": store.dismissCredentialChoices()
+            default: store.handleDocumentCommitted(tabID: store.activeTab.id, url: nil)
+            }
+            #expect(service == nil)
+            #expect(store.credentialChoices.isEmpty)
+            store.chooseCredential(choice)
+            #expect(!store.isFetchingCredentials)
+        }
+    }
+
+    @Test @MainActor
+    func changedPathCannotReceiveAnExactMatchAndFilledPageCannotLogSecrets() async throws {
+        let store = try await loadPage("<form><input id='pass' type=password></form>")
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let secret = PCodeCredentialSecret(username: "", password: "fixture", totp: "")
+        let url = try #require(await tab.describeLoginForm().pageURL)
+        let refused = await tab.injectCredentials(origin: "https://example.com", secret: secret, expectedURL: "https://example.com/elsewhere")
+        #expect(refused["ok"] as? Bool == false)
+        #expect(try await pageValue(store, "pass") == "")
+        let result = await tab.injectCredentials(origin: "https://example.com", secret: secret, expectedURL: url.absoluteString)
+        #expect(result["ok"] as? Bool == true)
+        tab.appendConsoleEntry(level: "log", message: "fixture")
+        #expect(!tab.consoleEntries.contains { $0.message == "fixture" })
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<p>Done</p>")
+        #expect(!tab.suppressCredentialDiagnostics)
     }
 
     @Test @MainActor

@@ -83,11 +83,13 @@ extension PCodeBrowserTab {
 
     /// Injects a credential into the loaded page. The bridge refuses unless `location.origin`
     /// still equals `origin`. Secrets go straight into the call and are never stored.
-    func injectCredentials(origin: String, secret: PCodeCredentialSecret) async -> [String: Any] {
-        await evalBridge(
-            "window.__pcodeBrowser ? window.__pcodeBrowser.fillCredentials(origin, username, password, totp) : {ok: false, error: 'Browser bridge not ready.'}",
+    func injectCredentials(origin: String, secret: PCodeCredentialSecret, expectedURL: String? = nil) async -> [String: Any] {
+        suppressCredentialDiagnostics = true
+        return await evalBridge(
+            "window.__pcodeBrowser ? window.__pcodeBrowser.fillCredentials(origin, username, password, totp, undefined, expectedURL) : {ok: false, error: 'Browser bridge not ready.'}",
             arguments: [
                 "origin": origin,
+                "expectedURL": expectedURL ?? "",
                 "username": secret.username,
                 "password": secret.password,
                 "totp": secret.totp,
@@ -365,7 +367,8 @@ extension PCodeBrowserTab {
     /// Injects a credential into an embedded frame. The bridge there refuses unless it is still
     /// the same document (`token`) on the same origin. Secrets are never stored.
     func injectCredentials(into frame: EmbeddedLoginFrame, secret: PCodeCredentialSecret) async -> [String: Any] {
-        await evalBridge(
+        suppressCredentialDiagnostics = true
+        return await evalBridge(
             "window.__pcodeBrowser ? window.__pcodeBrowser.fillCredentials(origin, username, password, totp, token) : {ok: false, error: 'Browser bridge not ready.'}",
             arguments: [
                 "origin": frame.origin,

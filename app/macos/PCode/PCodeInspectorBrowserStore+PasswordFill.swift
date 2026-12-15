@@ -23,7 +23,7 @@ extension PCodeInspectorBrowserStore {
             )
             objectWillChange.send()
         }
-        credentialChoices = []
+        invalidateFill()
         isFetchingCredentials = true
         fillStatus = "Looking up logins in \(provider.displayName)…"
         let generation = fillGeneration
@@ -50,26 +50,35 @@ extension PCodeInspectorBrowserStore {
     /// Picker click. Choosing a login the picker offered is the user's explicit confirmation,
     /// which is what an embedded frame from another site (or a parent-domain match) needs.
     func chooseCredential(_ item: PCodeCredentialItem) {
-        let offered = credentialChoices.contains(item)
-        credentialChoices = []
-        guard offered, let pending = pendingFill, !isFetchingCredentials, let tab = tab(withID: pending.tabID) else { return }
+        guard credentialChoices.contains(item), let service = pickerService, let pending = pendingFill,
+              !isFetchingCredentials, let tab = tab(withID: pending.tabID) else { return }
+        dismissCredentialChoices()
         isFetchingCredentials = true
         let generation = fillGeneration
         Task { @MainActor [weak self] in
-            await self?.fill(item, target: pending, in: tab, generation: generation, confirmed: true)
+            await self?.fill(item, target: pending, in: tab, generation: generation, confirmed: true, service: service)
             self?.isFetchingCredentials = false
         }
     }
 
     func dismissCredentialChoices() {
+        pickerExpiry?.cancel()
+        pickerExpiry = nil
+        pickerService = nil
         credentialChoices = []
         if fillStatus?.hasPrefix("Choose") == true {
             fillStatus = nil
         }
     }
 
+    func expireCredentialChoices() {
+        guard pickerService != nil else { return }
+        invalidateFill()
+        fillStatus = "Login selection expired. Click Fill again."
+    }
+
     private func clearFillState() {
-        credentialChoices = []
+        dismissCredentialChoices()
         credentialConfirmation = nil
         credentialChoiceNotes = [:]
         fillStatus = nil
@@ -312,29 +321,37 @@ extension PCodeInspectorBrowserStore {
         pendingFill = target
         let label = target.label
 
-        // OTP step of a login we just filled: reuse that item instead of listing again (still
-        // through the picker for a cross-site frame).
-        let previous = lastFilledItemByHost[Self.fillMemoryKey(host: target.host, profileID: tab.historyProfileID)]
-        let remembered = form.otp && !form.password && previous?.provider == provider ? previous : nil
-
-        var items: [PCodeCredentialItem] = []
-        if remembered == nil {
-            do {
-                items = try await listItemsUnlockingIfNeeded(provider, pageURL: target.url, generation: generation)
-            } catch {
-                guard generation == fillGeneration else { return }
-                fillStatus = error.localizedDescription
-                return
+        let service = PCodeCredentialService(embedded: target.frame != nil)
+        let items: [PCodeCredentialItem]
+        do {
+            if let listItems {
+                items = try await listItems(provider, target.url)
+            } else {
+                items = try await listItemsUnlockingIfNeeded(provider, pageURL: target.url, generation: generation, service: service)
             }
+        } catch {
             guard generation == fillGeneration else { return }
+            fillStatus = error.localizedDescription
+            return
         }
+        guard generation == fillGeneration else { return }
+        // Remember only the choice, not the authorization. An OTP step must still see
+        // this account in the selected provider's fresh, URL-filtered results.
+        let previous = lastFilledItemByHost[Self.fillMemoryKey(host: target.host, profileID: tab.historyProfileID)]
+        let remembered = form.otp && !form.password ? items.first { $0.id == previous?.id } : nil
         let plan = Self.planFill(items: items, target: target, remembered: remembered)
         switch plan.action {
         case .none:
             fillStatus = "No logins in \(provider.displayName) match \(label)."
         case .fill(let item):
-            await fill(item, target: target, in: tab, generation: generation)
+            await fill(item, target: target, in: tab, generation: generation, service: service)
         case .choose:
+            pickerService = service
+            pickerExpiry = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled, self?.fillGeneration == generation else { return }
+                self?.expireCredentialChoices()
+            }
             credentialChoicesLabel = label
             credentialConfirmation = plan.confirmation
             credentialChoiceNotes = plan.notes
@@ -346,19 +363,20 @@ extension PCodeInspectorBrowserStore {
     private func listItemsUnlockingIfNeeded(
         _ provider: PCodeCredentialProviderKind,
         pageURL: URL,
-        generation: Int
+        generation: Int,
+        service: PCodeCredentialService
     ) async throws -> [PCodeCredentialItem] {
         do {
-            return try await listItems(provider, pageURL)
+            return try await service.listItems(provider, pageURL: pageURL)
         } catch PCodeCredentialError.bitwardenLocked {
             guard generation == fillGeneration else { return [] }
-            // Try native Bitwarden Desktop biometric unlock (bw 2026.10.0+) first.
-            let biometricResult = await PCodeCredentialService.shared.tryUnlockBitwardenWithBiometrics()
+            fillStatus = "Approve the unlock in Bitwarden Desktop."
+            let biometricResult = await service.tryUnlockBitwardenWithBiometrics()
             guard generation == fillGeneration else { return [] }
             if let message = biometricResult.failureMessage {
                 throw PCodeCredentialError.commandFailed(.bitwarden, message)
             }
-            return try await listItems(provider, pageURL)
+            return try await service.listItems(provider, pageURL: pageURL)
         }
     }
 
@@ -371,7 +389,8 @@ extension PCodeInspectorBrowserStore {
         target: FillTarget,
         in tab: PCodeBrowserTab,
         generation: Int,
-        confirmed: Bool = false
+        confirmed: Bool = false,
+        service: PCodeCredentialService? = nil
     ) async {
         // The page may have redirected since the user clicked Fill; re-check against the
         // document that is loaded now (see findFillTarget for why not `webView.url`).
@@ -404,7 +423,7 @@ extension PCodeInspectorBrowserStore {
             guard generation == fillGeneration else { return }
             guard let url = form.pageURL,
                   !form.opaqueOrigin,
-                  form.origin == target.origin,
+                  form.origin == target.origin, url == target.url,
                   PCodeCredentialMatcher.matchesAny(item.urls, pageURL: url)
             else {
                 fillStatus = "The page changed before filling. Click Fill again."
@@ -421,7 +440,13 @@ extension PCodeInspectorBrowserStore {
         fillStatus = "Filling login for \(target.label) from \(item.provider.displayName)…"
         let secret: PCodeCredentialSecret
         do {
-            secret = try await fetchSecret(item, current, includeTOTP)
+            if let fetchSecret {
+                secret = try await fetchSecret(item, current, includeTOTP)
+            } else if let service {
+                secret = try await service.fetchSecret(item, pageURL: current, includeTOTP: includeTOTP)
+            } else {
+                return
+            }
         } catch {
             if generation == fillGeneration {
                 fillStatus = error.localizedDescription
@@ -436,7 +461,7 @@ extension PCodeInspectorBrowserStore {
         if let frame {
             result = await tab.injectCredentials(into: frame, secret: secret)
         } else {
-            result = await tab.injectCredentials(origin: target.origin, secret: secret)
+            result = await tab.injectCredentials(origin: target.origin, secret: secret, expectedURL: current.absoluteString)
         }
         guard (result["ok"] as? Bool) == true else {
             fillStatus = (result["error"] as? String) ?? "Could not fill this form."

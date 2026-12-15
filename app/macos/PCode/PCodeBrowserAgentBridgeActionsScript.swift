@@ -592,9 +592,10 @@ extension PCodeInspectorBrowserStore {
         // Called only from the native Fill button. Every target is tainted before its value is
         // written, and nothing read back from the page is returned. A subframe also has to be the
         // same document Swift picked (`expectedToken`), not just the same origin.
-        fillCredentials: function(expectedOrigin, username, password, totp, expectedToken) {
+        fillCredentials: function(expectedOrigin, username, password, totp, expectedToken, expectedURL) {
           var sameDocument = isTopFrame && expectedToken === undefined ? true : expectedToken === frameToken;
-          if (!hasOwnOrigin() || window.location.origin !== expectedOrigin || !sameDocument) {
+          if (!hasOwnOrigin() || window.location.origin !== expectedOrigin || !sameDocument ||
+              (expectedURL && window.location.href !== expectedURL)) {
             return { ok: false, error: 'The page changed before filling. Click Fill again.' };
           }
           var f = findLoginFields();

@@ -85,15 +85,12 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// Installed password-manager CLIs. Resolved once, on first use. Tests set it.
     lazy var credentialProviders: [PCodeCredentialProviderKind] = PCodeCredentialService.availableProviders()
     var pendingFill: FillTarget?
-    /// Fetches an item's secret once the user picked it. Tests replace it to exercise the
-    /// injection path without a real vault (which would prompt for Touch ID).
-    var fetchSecret: (PCodeCredentialItem, URL, Bool) async throws -> PCodeCredentialSecret = { item, url, totp in
-        try await PCodeCredentialService.shared.fetchSecret(item, pageURL: url, includeTOTP: totp)
-    }
-    /// Lists a provider's logins for a URL. Tests replace it to avoid a real vault.
-    var listItems: (PCodeCredentialProviderKind, URL) async throws -> [PCodeCredentialItem] = { provider, url in
-        try await PCodeCredentialService.shared.listItems(provider, pageURL: url)
-    }
+    /// No shared vault session. A picker has a brief window to finish this one lookup.
+    var pickerService: PCodeCredentialService?
+    var pickerExpiry: Task<Void, Never>?
+    /// Test overrides keep real vaults and biometric prompts out of WebKit fixtures.
+    var fetchSecret: ((PCodeCredentialItem, URL, Bool) async throws -> PCodeCredentialSecret)?
+    var listItems: ((PCodeCredentialProviderKind, URL) async throws -> [PCodeCredentialItem])?
     /// The login last filled per profile and host (`fillMemoryKey`), for its OTP step.
     var lastFilledItemByHost: [String: PCodeCredentialItem] = [:]
     /// Bumped whenever the user moves on (switches or closes a tab, resumes, cancels), so a

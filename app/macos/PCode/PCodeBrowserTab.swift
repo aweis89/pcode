@@ -182,6 +182,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
     }
     @Published var consoleEntries: [PCodeBrowserConsoleEntry] = []
+    /// A page can log filled values even after Resume, or before granting tab consent.
+    /// Ignore its console and network messages until WebKit commits a new document.
+    var suppressCredentialDiagnostics = false
     /// When the current document committed; used to scope Fix-in-Project problems to this page.
     var documentCommittedAt: Date?
     /// The committed main-frame PDF, shown natively in PDFKit over the web view; nil otherwise.
@@ -960,7 +963,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                 // world, which every frame and every popup (they share this configuration) can
                 // reach, so only this tab's own top document may log here.
                 MainActor.assumeIsolated {
-                    guard let self, self.acceptsConsoleMessage(from: message), !self.isAuthBlocked else { return }
+                    guard let self, !self.suppressCredentialDiagnostics, self.acceptsConsoleMessage(from: message), !self.isAuthBlocked else { return }
                     let body = message.body
                     let epoch = self.consoleEpoch
                     // Read now, while WebKit's view of the poster still matches this message.
@@ -1326,7 +1329,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     private func handleConsoleMessage(_ body: Any, localDev: Bool = false) {
-        guard !isAuthBlocked, let dict = body as? [String: Any] else { return }
+        guard !isAuthBlocked, !suppressCredentialDiagnostics, let dict = body as? [String: Any] else { return }
         if dict["kind"] != nil {
             if let failure = activity.receive(dict, localDev: localDev) {
                 let display = PCodeBrowserDiagnostics.consoleDisplaySummary(for: dict)
@@ -1341,7 +1344,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     func appendConsoleEntry(level: String, message: String, displayMessage: String? = nil) {
-        guard !isAuthBlocked else { return }
+        guard !isAuthBlocked, !suppressCredentialDiagnostics else { return }
         let sanitize: (String) -> String = { raw in
             let sanitized = PCodeInspectorBrowserStore.sanitizeAgentText(raw)
             return sanitized.count > 1_000 ? String(sanitized.prefix(1_000)) + "…" : sanitized
