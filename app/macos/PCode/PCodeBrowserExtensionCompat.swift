@@ -5,12 +5,14 @@ import Foundation
 ///
 /// WebKit omits several Chrome extension APIs — notably `chrome.notifications`,
 /// `chrome.storage.managed`, `chrome.scripting.ExecutionWorld`, and some `chrome.webNavigation`
-/// events such as `onCreatedNavigationTarget`. Chrome extensions that request those permissions
-/// touch them unconditionally at startup, and a single `TypeError` kills the whole background.
+/// events such as `onCreatedNavigationTarget` — and throws synchronously from
+/// `permissions.contains`/`request`/`remove` when asked about a Chrome permission name it does
+/// not implement (such as `privacy`, which cross-browser extensions check under a Chrome UA).
 /// For an extension whose manifest requests one of those permissions, a small shim
 /// (`shimSource`) fills in only the missing namespaces/properties ahead of the background's own
 /// code (no-op: notifications aren't shown and `getPermissionLevel` reports `denied`, managed
-/// storage is empty). Modified WebKit sub-namespace wrappers are pinned via a global symbol so
+/// storage is empty, unsupported permission checks resolve to `false`). Modified WebKit
+/// sub-namespace wrappers are pinned via a global symbol so
 /// GC doesn't collect and recreate them without the added properties. Nothing else is touched,
 /// a folder already patched is left as is, and ZIPs (which WebKit reads in place) are skipped.
 /// Installing unpacks `.zip` and `.crx` archives into folders (`PCodeBrowserExtensionArchive`), so
@@ -20,7 +22,7 @@ enum PCodeBrowserExtensionCompat {
     static let scriptMarker = "/* pcode-compat */"
     static let scriptEndMarker = "/* /pcode-compat */"
     static let pageMarker = "<!-- pcode-compat -->"
-    static let shimmedPermissions: Set<String> = ["notifications", "webNavigation", "scripting", "storage"]
+    static let shimmedPermissions: Set<String> = ["notifications", "webNavigation", "scripting", "storage", "privacy"]
 
     static var shimSource: String { shimSource(includeNotifications: true) }
 
@@ -95,6 +97,72 @@ enum PCodeBrowserExtensionCompat {
             onReferenceFragmentUpdated: event(),
             onTabReplaced: event(),
           };
+          const permSym = Symbol.for('pcode.compat.permissions');
+          const hasStringPermissions = details => {
+            try {
+              return Boolean(
+                details && typeof details === 'object'
+                && Array.isArray(details.permissions)
+                && details.permissions.length > 0
+                && details.permissions.every(p => typeof p === 'string')
+              );
+            } catch (_) {
+              return false;
+            }
+          };
+          const isUnsupportedPermError = err => {
+            const msg = err && typeof err.message === 'string' ? err.message : String(err || '');
+            return /is not a valid permission/i.test(msg);
+          };
+          const wrapPermissions = (space, perms) => {
+            if (!perms || typeof perms !== 'object' || perms[permSym]) return;
+            pins.push(perms);
+            for (const method of ['contains', 'request', 'remove']) {
+              const orig = perms[method];
+              if (typeof orig !== 'function') continue;
+              const wrapped = function(...args) {
+                const receiver = this == null ? perms : this;
+                const callArgs = args.slice();
+                if (typeof args[1] === 'function') {
+                  const userCb = args[1];
+                  callArgs[1] = function(val) {
+                    if (val === undefined && hasStringPermissions(args[0])) {
+                      const lastErr = space.runtime && space.runtime.lastError;
+                      if (lastErr && isUnsupportedPermError(lastErr)) {
+                        setTimeout(() => userCb(false), 0);
+                        return;
+                      }
+                    }
+                    return userCb.apply(this, arguments);
+                  };
+                }
+                try {
+                  const res = orig.apply(receiver, callArgs);
+                  if (res && typeof res.then === 'function') {
+                    return res.catch(err => (
+                      hasStringPermissions(args[0]) && isUnsupportedPermError(err) ? false : Promise.reject(err)
+                    ));
+                  }
+                  return res;
+                } catch (err) {
+                  if (hasStringPermissions(args[0]) && isUnsupportedPermError(err)) {
+                    return answer(false, typeof args[1] === 'function' ? args[1] : undefined);
+                  }
+                  throw err;
+                }
+              };
+              try {
+                Object.defineProperty(perms, method, {
+                  value: wrapped, configurable: true, enumerable: true, writable: true,
+                });
+              } catch (_) {
+                try { perms[method] = wrapped; } catch (_) {}
+              }
+            }
+            try {
+              Object.defineProperty(perms, permSym, { value: true, configurable: true });
+            } catch (_) {}
+          };
           for (const space of spaces) {
             pins.push(space);
         \(notificationsLine)    if (space.webNavigation && typeof space.webNavigation === 'object') {
@@ -110,6 +178,9 @@ enum PCodeBrowserExtensionCompat {
             if (space.storage && typeof space.storage === 'object') {
               pins.push(space.storage);
               defineMissing(space.storage, 'managed', managedStorage);
+            }
+            if (space.permissions && typeof space.permissions === 'object') {
+              wrapPermissions(space, space.permissions);
             }
           }
           // Keep strong references to patched WebKit namespace wrappers so GC does not drop
@@ -205,10 +276,11 @@ enum PCodeBrowserExtensionCompat {
         let manifestURL = folder.appendingPathComponent("manifest.json")
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue,
               let rawData = FileManager.default.contents(atPath: manifestURL.path),
-              let manifest = try? JSONSerialization.jsonObject(with: stripUTF8BOM(rawData)) as? [String: Any],
-              let permissions = manifest["permissions"] as? [Any]
+              let manifest = try? JSONSerialization.jsonObject(with: stripUTF8BOM(rawData)) as? [String: Any]
         else { return }
-        let requested = Set(permissions.compactMap { $0 as? String })
+        let permissions = (manifest["permissions"] as? [Any]) ?? []
+        let optionalPermissions = (manifest["optional_permissions"] as? [Any]) ?? []
+        let requested = Set((permissions + optionalPermissions).compactMap { $0 as? String })
         guard !requested.isDisjoint(with: shimmedPermissions) else { return }
         let source = shimSource(includeNotifications: requested.contains("notifications"))
         try source.write(to: folder.appendingPathComponent(shimFile), atomically: true, encoding: .utf8)

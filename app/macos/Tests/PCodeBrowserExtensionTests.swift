@@ -703,6 +703,16 @@ struct PCodeBrowserExtensionTests {
         let headerOnly = try String(contentsOf: classic.appendingPathComponent("header-only.html"), encoding: .utf8)
         #expect(headerOnly.hasPrefix("\(PCodeBrowserExtensionCompat.pageMarker)<script src=\"/__pcode_compat.js\"></script><!-- <head> --><header>"))
 
+        // Manifest with optional_permissions: ["privacy"] (and no permissions array) is patched.
+        let optionalPrivacy = try Self.makeTabDriver()
+        try """
+        {"manifest_version": 3, "name": "OptPrivacy", "version": "1",
+         "optional_permissions": ["privacy"],
+         "background": {"service_worker": "worker.js"}}
+        """.write(to: optionalPrivacy.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        try PCodeBrowserExtensionCompat.patch(optionalPrivacy)
+        #expect(FileManager.default.fileExists(atPath: optionalPrivacy.appendingPathComponent("__pcode_compat.js").path))
+
         // No shimmed permission: untouched. A path outside the folder: refused.
         let fake = try Self.makeFakeVault()
         let before = try Data(contentsOf: fake.appendingPathComponent("manifest.json"))
@@ -762,6 +772,98 @@ struct PCodeBrowserExtensionTests {
         #expect(messages.contains { $0.contains("DOM failure:") && $0.contains("NotAllowedError: denied") })
         #expect(messages.contains { $0.contains("Plain object ignored") })
         #expect(!messages.contains { $0.contains("secret-password") })
+        window(for: tab)?.dismissPopup(for: tab)
+    }
+
+    /// WebKit throws synchronously from `permissions.contains`/`request`/`remove` for Chrome
+    /// permission names it does not implement (such as `privacy`, which Bitwarden checks under
+    /// our Chrome UA). The compat shim must turn those into `false` (both callback and Promise
+    /// forms) while keeping valid permissions and real invalid-call errors intact.
+    @Test func compatShimReturnsFalseForUnsupportedPermissions() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let ext = try Self.makeTabDriver()
+        try """
+        {"manifest_version": 3, "name": "PermShim", "version": "1.0",
+         "permissions": ["storage"],
+         "action": {"default_popup": "page.html"},
+         "background": {"service_worker": "worker.js"}}
+        """.write(to: ext.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        try """
+        <!doctype html><html><head><script src="page.js"></script></head><body id="out">pending</body></html>
+        """.write(to: ext.appendingPathComponent("page.html"), atomically: true, encoding: .utf8)
+        try """
+        (async () => {
+          const cb = (fn, arg) => new Promise((resolve, reject) => {
+            try { fn(arg, v => resolve({ v, err: chrome.runtime?.lastError?.message || null })); } catch (e) { reject(e); }
+          });
+          const res = {};
+          const cCb = await cb(chrome.permissions.contains.bind(chrome.permissions), { permissions: ['privacy'] });
+          res.containsCb = cCb.v;
+          res.containsCbErr = cCb.err;
+          res.containsPromise = await browser.permissions.contains({ permissions: ['privacy'] });
+          res.containsMixed = await browser.permissions.contains({ permissions: ['storage', 'privacy'] });
+          res.containsValid = await browser.permissions.contains({ permissions: ['storage'] });
+          const rCb = await cb(chrome.permissions.request.bind(chrome.permissions), { permissions: ['privacy'] });
+          res.requestCb = rCb.v;
+          res.requestCbErr = rCb.err;
+          res.requestPromise = await browser.permissions.request({ permissions: ['privacy'] });
+          const rmCb = await cb(chrome.permissions.remove.bind(chrome.permissions), { permissions: ['privacy'] });
+          res.removeCb = rmCb.v;
+          res.removeCbErr = rmCb.err;
+          res.removePromise = await browser.permissions.remove({ permissions: ['privacy'] });
+          res.invalidThrew = false;
+          try { await browser.permissions.contains(); } catch (_) { res.invalidThrew = true; }
+          res.badTypeThrew = false;
+          try { await browser.permissions.contains({ permissions: [123] }); } catch (_) { res.badTypeThrew = true; }
+          document.getElementById('out').textContent = JSON.stringify(res);
+          await browser.storage.local.set({ permResult: res });
+        })().catch(e => {
+          document.getElementById('out').textContent = 'ERR:' + e;
+          console.error('perm-test-failed', e);
+        });
+        """.write(to: ext.appendingPathComponent("page.js"), atomically: true, encoding: .utf8)
+
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let host = PCodeBrowserExtensionTests.makeHost()
+        settings.extensionHost = host
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = tab.webView
+        PCodeTestDisplay.show(panel)
+        defer { panel.orderOut(nil) }
+        let controller = try #require(tab.webView.configuration.webExtensionController)
+        let context = try await host.load(ext, into: controller, identifier: "perm-shim")
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<p>Host</p>")
+
+        tab.performExtensionAction(context)
+        try await waitUntil { tab.isAgentBlocked(for: .extensionPopover) }
+        let popupWebView = try #require(context.action(for: nil)?.popupWebView)
+        var raw = ""
+        for _ in 0..<200 {
+            let text = (try? await popupWebView.evaluateJavaScript("document.getElementById('out')?.textContent || ''")) as? String ?? ""
+            raw = text
+            if text != "pending" && !text.isEmpty { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let data = try #require(raw.data(using: .utf8))
+        let parsed = try #require(try? JSONSerialization.jsonObject(with: data) as? [String: Any], "unexpected popup output: \(raw)")
+        #expect(parsed["containsCb"] as? Bool == false, "raw=\(raw)")
+        #expect(parsed["containsCbErr"] is NSNull, "raw=\(raw)")
+        #expect(parsed["containsPromise"] as? Bool == false, "raw=\(raw)")
+        #expect(parsed["containsMixed"] as? Bool == false, "raw=\(raw)")
+        #expect(parsed["containsValid"] as? Bool == true, "raw=\(raw)")
+        #expect(parsed["requestCb"] as? Bool == false, "raw=\(raw)")
+        #expect(parsed["requestCbErr"] is NSNull, "raw=\(raw)")
+        #expect(parsed["requestPromise"] as? Bool == false, "raw=\(raw)")
+        #expect(parsed["removeCb"] as? Bool == false, "raw=\(raw)")
+        #expect(parsed["removeCbErr"] is NSNull, "raw=\(raw)")
+        #expect(parsed["removePromise"] as? Bool == false, "raw=\(raw)")
+        #expect(parsed["invalidThrew"] as? Bool == true, "raw=\(raw)")
+        #expect(parsed["badTypeThrew"] as? Bool == true, "raw=\(raw)")
+        #expect(!context.errors.contains { $0.localizedDescription.contains("is not a valid permission") })
         window(for: tab)?.dismissPopup(for: tab)
     }
 
