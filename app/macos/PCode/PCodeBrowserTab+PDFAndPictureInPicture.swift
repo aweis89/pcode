@@ -183,7 +183,16 @@ extension PCodeBrowserTab {
             Self.toggleNativePictureInPicture(in: view)
             return true
         }
-        return (await PCodeBrowserSelection.run(Self.togglePictureInPictureJS, in: view) as? Bool) ?? false
+        if (await PCodeBrowserSelection.run(Self.togglePictureInPictureJS, in: view) as? Bool) == true {
+            return true
+        }
+        // A cross-origin embed (most video players on other sites) is out of the main frame's reach.
+        for frame in pictureInPictureVideoSubframes {
+            let entered = try? await view.callAsyncJavaScript(
+                Self.togglePictureInPictureJS, arguments: [:], in: frame, contentWorld: PCodeBrowserSelection.world)
+            if (entered as? Bool) == true { return true }
+        }
+        return false
     }
 
     /// After a main-frame load: when it is a PDF, read its cached bytes and show them in PDFKit.

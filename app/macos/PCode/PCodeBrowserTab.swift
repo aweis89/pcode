@@ -58,8 +58,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Posted (object: the tab) when the user asks PiP to return to the page; the owning
     /// workspace brings the tab on screen so WebKit can put the video back.
     static let pictureInPictureReturnRequest = Notification.Name("PCodeBrowserTabPictureInPictureReturn")
-    /// Per-document tokens of the frames currently reporting such a video.
-    var pictureInPictureVideoFrames: Set<String> = []
+    /// The frames currently reporting such a video, by per-document token.
+    var pictureInPictureVideoFrames: [String: WKFrameInfo] = [:]
     /// True while the page plays audio (WebKit's `_isPlayingAudio`); see `PCodeBrowserTab+Audio.swift`.
     @Published var isPlayingAudio: Bool = false
     /// The user muted this tab. Kept across web view rebuilds; never saved.

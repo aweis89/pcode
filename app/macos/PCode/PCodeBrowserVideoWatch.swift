@@ -17,9 +17,12 @@ enum PCodeBrowserVideoWatch {
           if (window.__pcodeVideoWatch) return;
           window.__pcodeVideoWatch = true;
           const token = Math.random().toString(36).slice(2) + Date.now().toString(36);
-          let sent = false, lastEval = 0, timer = null;
+          let sent = false, hidden = false, timer = null, poll = null;
           const post = (hasVideo) => {
             try { window.webkit.messageHandlers.\(handlerName).postMessage({ token, hasVideo }); } catch (_) {}
+            // A removed player's events never reach the document, so recheck while reporting one.
+            if (hasVideo && !poll) poll = setInterval(schedule, 2000);
+            if (!hasVideo && poll) { clearInterval(poll); poll = null; }
           };
           const eligible = (v) => {
             if (v.disablePictureInPicture || v.readyState < 1 || !v.videoWidth || !v.videoHeight) return false;
@@ -30,7 +33,7 @@ enum PCodeBrowserVideoWatch {
           };
           const evaluate = () => {
             timer = null;
-            lastEval = Date.now();
+            if (hidden) return;
             const has = Array.prototype.some.call(document.getElementsByTagName('video'), eligible);
             if (has !== sent) { sent = has; post(has); }
           };
@@ -39,10 +42,8 @@ enum PCodeBrowserVideoWatch {
                               'enterpictureinpicture', 'leavepictureinpicture', 'webkitpresentationmodechanged']) {
             document.addEventListener(type, schedule, true);
           }
-          // Catches layout changes (a player hidden or shrunk) while something plays.
-          document.addEventListener('timeupdate', () => { if (Date.now() - lastEval > 2000) schedule(); }, true);
-          window.addEventListener('pagehide', () => { if (sent) { sent = false; post(false); } });
-          window.addEventListener('pageshow', (e) => { if (e.persisted) schedule(); });
+          window.addEventListener('pagehide', () => { hidden = true; if (sent) { sent = false; post(false); } });
+          window.addEventListener('pageshow', (e) => { hidden = false; if (e.persisted) schedule(); });
         })();
         """
 }
@@ -59,13 +60,15 @@ extension PCodeBrowserTab {
               let token = body["token"] as? String,
               let hasVideo = body["hasVideo"] as? Bool
         else { return }
-        if hasVideo {
-            pictureInPictureVideoFrames.insert(token)
-        } else {
-            pictureInPictureVideoFrames.remove(token)
-        }
+        pictureInPictureVideoFrames[token] = hasVideo ? message.frameInfo : nil
         let next = !pictureInPictureVideoFrames.isEmpty
         if hasPictureInPictureVideo != next { hasPictureInPictureVideo = next }
+    }
+
+    /// Subframes reporting a video, for the toggle's fallback: the main-frame script can't reach
+    /// into a cross-origin player.
+    var pictureInPictureVideoSubframes: [WKFrameInfo] {
+        pictureInPictureVideoFrames.values.filter { !$0.isMainFrame }
     }
 
     func clearPictureInPictureVideos() {
