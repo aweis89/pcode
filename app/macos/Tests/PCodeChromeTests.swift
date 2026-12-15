@@ -21,6 +21,18 @@ struct PCodeChromeTests {
         }
     }
 
+    @Test @MainActor func titleBarDragAreaMovesWindowAndFollowsDoubleClickSetting() {
+        let view = PCodeWindowDragArea.DragView()
+        #expect(view.mouseDownCanMoveWindow)
+        #expect(view.acceptsFirstMouse(for: nil))
+        typealias Area = PCodeWindowDragArea
+        #expect(Area.doubleClickAction(nil) == .zoom)
+        #expect(Area.doubleClickAction("Maximize") == .zoom)
+        #expect(Area.doubleClickAction("Fill") == .zoom)
+        #expect(Area.doubleClickAction("Minimize") == .minimize)
+        #expect(Area.doubleClickAction("None") == .ignore)
+    }
+
     @Test func usageMeterSplitsOnlyWarningExcess() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         func meter(_ percent: Int) -> PCodeUsageMeter {
