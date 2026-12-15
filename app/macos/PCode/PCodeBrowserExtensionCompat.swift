@@ -5,9 +5,9 @@ import Foundation
 ///
 /// WebKit omits several Chrome extension APIs — notably `chrome.notifications`,
 /// `chrome.storage.managed`, `chrome.scripting.ExecutionWorld`, and some `chrome.webNavigation`
-/// events such as `onCreatedNavigationTarget` — and throws synchronously from
-/// `permissions.contains`/`request`/`remove` when asked about a Chrome permission name it does
-/// not implement (such as `privacy`, which cross-browser extensions check under a Chrome UA).
+/// events such as `onCreatedNavigationTarget` — and rejects/throws (or sets `runtime.lastError`)
+/// from `permissions.contains`/`request`/`remove` when asked about a Chrome permission name it
+/// does not implement (such as `privacy`, which cross-browser extensions check under a Chrome UA).
 /// For an extension whose manifest requests one of those permissions, a small shim
 /// (`shimSource`) fills in only the missing namespaces/properties ahead of the background's own
 /// code (no-op: notifications aren't shown and `getPermissionLevel` reports `denied`, managed
@@ -33,6 +33,7 @@ enum PCodeBrowserExtensionCompat {
         return """
         /* pcode-compat */
         (() => {
+          'use strict';
           const spaces = [globalThis.browser, globalThis.chrome]
             .filter((space, index, all) => space && typeof space === 'object' && all.indexOf(space) === index);
           if (!spaces.length) return;
@@ -100,12 +101,13 @@ enum PCodeBrowserExtensionCompat {
           const permSym = Symbol.for('pcode.compat.permissions');
           const hasStringPermissions = details => {
             try {
-              return Boolean(
-                details && typeof details === 'object'
-                && Array.isArray(details.permissions)
-                && details.permissions.length > 0
-                && details.permissions.every(p => typeof p === 'string')
-              );
+              if (!details || typeof details !== 'object' || !Array.isArray(details.permissions)) return false;
+              const arr = details.permissions;
+              if (!arr.length) return false;
+              for (let i = 0; i < arr.length; i++) {
+                if (!(i in arr) || typeof arr[i] !== 'string') return false;
+              }
+              return true;
             } catch (_) {
               return false;
             }
@@ -115,13 +117,15 @@ enum PCodeBrowserExtensionCompat {
             return /is not a valid permission/i.test(msg);
           };
           const wrapPermissions = (space, perms) => {
-            if (!perms || typeof perms !== 'object' || perms[permSym]) return;
+            if (!perms || typeof perms !== 'object') return;
             pins.push(perms);
+            if (perms[permSym]) return;
             for (const method of ['contains', 'request', 'remove']) {
               const orig = perms[method];
               if (typeof orig !== 'function') continue;
               const wrapped = function(...args) {
-                const receiver = this == null ? perms : this;
+                const receiver = (this == null || this === globalThis) ? perms : this;
+                const validCbArg = args.length < 2 || args[1] === undefined || typeof args[1] === 'function';
                 const callArgs = args.slice();
                 if (typeof args[1] === 'function') {
                   const userCb = args[1];
@@ -140,12 +144,12 @@ enum PCodeBrowserExtensionCompat {
                   const res = orig.apply(receiver, callArgs);
                   if (res && typeof res.then === 'function') {
                     return res.catch(err => (
-                      hasStringPermissions(args[0]) && isUnsupportedPermError(err) ? false : Promise.reject(err)
+                      validCbArg && hasStringPermissions(args[0]) && isUnsupportedPermError(err) ? false : Promise.reject(err)
                     ));
                   }
                   return res;
                 } catch (err) {
-                  if (hasStringPermissions(args[0]) && isUnsupportedPermError(err)) {
+                  if (validCbArg && hasStringPermissions(args[0]) && isUnsupportedPermError(err)) {
                     return answer(false, typeof args[1] === 'function' ? args[1] : undefined);
                   }
                   throw err;
@@ -278,11 +282,10 @@ enum PCodeBrowserExtensionCompat {
               let rawData = FileManager.default.contents(atPath: manifestURL.path),
               let manifest = try? JSONSerialization.jsonObject(with: stripUTF8BOM(rawData)) as? [String: Any]
         else { return }
-        let permissions = (manifest["permissions"] as? [Any]) ?? []
-        let optionalPermissions = (manifest["optional_permissions"] as? [Any]) ?? []
-        let requested = Set((permissions + optionalPermissions).compactMap { $0 as? String })
-        guard !requested.isDisjoint(with: shimmedPermissions) else { return }
-        let source = shimSource(includeNotifications: requested.contains("notifications"))
+        let required = Set(((manifest["permissions"] as? [Any]) ?? []).compactMap { $0 as? String })
+        let optional = Set(((manifest["optional_permissions"] as? [Any]) ?? []).compactMap { $0 as? String })
+        guard !required.union(optional).isDisjoint(with: shimmedPermissions) else { return }
+        let source = shimSource(includeNotifications: required.contains("notifications"))
         try source.write(to: folder.appendingPathComponent(shimFile), atomically: true, encoding: .utf8)
         if let background = manifest["background"] as? [String: Any] {
             if let worker = background["service_worker"] as? String {

@@ -703,15 +703,17 @@ struct PCodeBrowserExtensionTests {
         let headerOnly = try String(contentsOf: classic.appendingPathComponent("header-only.html"), encoding: .utf8)
         #expect(headerOnly.hasPrefix("\(PCodeBrowserExtensionCompat.pageMarker)<script src=\"/__pcode_compat.js\"></script><!-- <head> --><header>"))
 
-        // Manifest with optional_permissions: ["privacy"] (and no permissions array) is patched.
+        // Manifest with optional_permissions: ["privacy", "notifications"] (no required permissions)
+        // is patched for permissions compat without injecting chrome.notifications.
         let optionalPrivacy = try Self.makeTabDriver()
         try """
         {"manifest_version": 3, "name": "OptPrivacy", "version": "1",
-         "optional_permissions": ["privacy"],
+         "optional_permissions": ["privacy", "notifications"],
          "background": {"service_worker": "worker.js"}}
         """.write(to: optionalPrivacy.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
         try PCodeBrowserExtensionCompat.patch(optionalPrivacy)
-        #expect(FileManager.default.fileExists(atPath: optionalPrivacy.appendingPathComponent("__pcode_compat.js").path))
+        let optShim = try String(contentsOf: optionalPrivacy.appendingPathComponent("__pcode_compat.js"), encoding: .utf8)
+        #expect(!optShim.contains("defineMissing(space, 'notifications'"))
 
         // No shimmed permission: untouched. A path outside the folder: refused.
         let fake = try Self.makeFakeVault()
@@ -797,26 +799,36 @@ struct PCodeBrowserExtensionTests {
             try { fn(arg, v => resolve({ v, err: chrome.runtime?.lastError?.message || null })); } catch (e) { reject(e); }
           });
           const res = {};
-          const cCb = await cb(chrome.permissions.contains.bind(chrome.permissions), { permissions: ['privacy'] });
+          const { contains: unboundContains } = chrome.permissions;
+          const cCb = await cb(unboundContains, { permissions: ['privacy'] });
           res.containsCb = cCb.v;
           res.containsCbErr = cCb.err;
+          res.containsChromePromise = await chrome.permissions.contains({ permissions: ['privacy'] });
           res.containsPromise = await browser.permissions.contains({ permissions: ['privacy'] });
           res.containsMixed = await browser.permissions.contains({ permissions: ['storage', 'privacy'] });
           res.containsValid = await browser.permissions.contains({ permissions: ['storage'] });
           const rCb = await cb(chrome.permissions.request.bind(chrome.permissions), { permissions: ['privacy'] });
           res.requestCb = rCb.v;
           res.requestCbErr = rCb.err;
+          res.requestChromePromise = await chrome.permissions.request({ permissions: ['privacy'] });
           res.requestPromise = await browser.permissions.request({ permissions: ['privacy'] });
+          res.requestMixed = await browser.permissions.request({ permissions: ['storage', 'privacy'] });
           const rmCb = await cb(chrome.permissions.remove.bind(chrome.permissions), { permissions: ['privacy'] });
           res.removeCb = rmCb.v;
           res.removeCbErr = rmCb.err;
+          res.removeChromePromise = await chrome.permissions.remove({ permissions: ['privacy'] });
           res.removePromise = await browser.permissions.remove({ permissions: ['privacy'] });
+          res.removeMixed = await browser.permissions.remove({ permissions: ['storage', 'privacy'] });
+          const realErrCb = await cb(chrome.permissions.remove.bind(chrome.permissions), { permissions: ['storage'] });
+          res.realErrValIsUndef = realErrCb.v === undefined;
+          res.realErrPresent = typeof realErrCb.err === 'string' && realErrCb.err.length > 0;
           res.invalidThrew = false;
           try { await browser.permissions.contains(); } catch (_) { res.invalidThrew = true; }
           res.badTypeThrew = false;
           try { await browser.permissions.contains({ permissions: [123] }); } catch (_) { res.badTypeThrew = true; }
+          res.badCbThrew = false;
+          try { await chrome.permissions.contains({ permissions: ['privacy'] }, 123); } catch (_) { res.badCbThrew = true; }
           document.getElementById('out').textContent = JSON.stringify(res);
-          await browser.storage.local.set({ permResult: res });
         })().catch(e => {
           document.getElementById('out').textContent = 'ERR:' + e;
           console.error('perm-test-failed', e);
@@ -852,17 +864,25 @@ struct PCodeBrowserExtensionTests {
         let parsed = try #require(try? JSONSerialization.jsonObject(with: data) as? [String: Any], "unexpected popup output: \(raw)")
         #expect(parsed["containsCb"] as? Bool == false, "raw=\(raw)")
         #expect(parsed["containsCbErr"] is NSNull, "raw=\(raw)")
+        #expect(parsed["containsChromePromise"] as? Bool == false, "raw=\(raw)")
         #expect(parsed["containsPromise"] as? Bool == false, "raw=\(raw)")
         #expect(parsed["containsMixed"] as? Bool == false, "raw=\(raw)")
         #expect(parsed["containsValid"] as? Bool == true, "raw=\(raw)")
         #expect(parsed["requestCb"] as? Bool == false, "raw=\(raw)")
         #expect(parsed["requestCbErr"] is NSNull, "raw=\(raw)")
+        #expect(parsed["requestChromePromise"] as? Bool == false, "raw=\(raw)")
         #expect(parsed["requestPromise"] as? Bool == false, "raw=\(raw)")
+        #expect(parsed["requestMixed"] as? Bool == false, "raw=\(raw)")
         #expect(parsed["removeCb"] as? Bool == false, "raw=\(raw)")
         #expect(parsed["removeCbErr"] is NSNull, "raw=\(raw)")
+        #expect(parsed["removeChromePromise"] as? Bool == false, "raw=\(raw)")
         #expect(parsed["removePromise"] as? Bool == false, "raw=\(raw)")
+        #expect(parsed["removeMixed"] as? Bool == false, "raw=\(raw)")
+        #expect(parsed["realErrValIsUndef"] as? Bool == true, "raw=\(raw)")
+        #expect(parsed["realErrPresent"] as? Bool == true, "raw=\(raw)")
         #expect(parsed["invalidThrew"] as? Bool == true, "raw=\(raw)")
         #expect(parsed["badTypeThrew"] as? Bool == true, "raw=\(raw)")
+        #expect(parsed["badCbThrew"] as? Bool == true, "raw=\(raw)")
         #expect(!context.errors.contains { $0.localizedDescription.contains("is not a valid permission") })
         window(for: tab)?.dismissPopup(for: tab)
     }
