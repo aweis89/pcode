@@ -154,6 +154,12 @@ final class PCodeSidebarAutoHide: ObservableObject {
         cancelHide()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.canAutoHide, !self.isPointerInsideRevealedSidebar() else { return }
+            // Keep the workspace drop zones stationary until the drag ends,
+            // even when the pointer stops moving outside the sidebar.
+            if NSEvent.pressedMouseButtons & 1 != 0 {
+                self.scheduleHide()
+                return
+            }
             self.hideRevealed()
         }
         hideWork = work

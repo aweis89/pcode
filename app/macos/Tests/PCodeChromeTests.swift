@@ -23,6 +23,22 @@ struct PCodeChromeTests {
         }
     }
 
+    @Test @MainActor func workspaceGripTracksHoverAndDoubleClickWithoutStartingADrag() throws {
+        let handle = PCodeResizeHandle.HandleView()
+        var transitions: [String] = []
+        handle.onHover = { transitions.append($0 ? "enter" : "exit") }
+        handle.onDoubleClick = { transitions.append("equalize") }
+        handle.onDragStart = { transitions.append("drag") }
+        let event = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 2, pressure: 1))
+        defer { NSCursor.arrow.set() }
+        handle.mouseEntered(with: event)
+        handle.mouseDown(with: event)
+        handle.mouseExited(with: event)
+        #expect(transitions == ["enter", "equalize", "exit"])
+    }
+
     @Test @MainActor func titleBarDragAreaMovesWindowAndFollowsDoubleClickSetting() {
         let view = PCodeWindowDragArea.DragView()
         #expect(view.mouseDownCanMoveWindow)
