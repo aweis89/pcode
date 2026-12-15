@@ -85,6 +85,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
     var toolbarInTitleBar: Bool
     let trailingControls: () -> TrailingControls
     @State private var toolbarWidth: CGFloat?
+    @State private var addressFocused = false
 
     private var hasTrailingControls: Bool {
         TrailingControls.self != EmptyView.self
@@ -245,11 +246,19 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             // One persistent AppKit field (never duplicated across layout modes, so resizing
             // preserves focus and its floating suggestion panel).
             HStack(spacing: 3) {
-                PCodeBrowserAddressField(tab: tab, askAgent: scopeMode.map { scope in
-                    { tab, prompt in scope.workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) }
-                })
-                PCodeBrowserPictureInPictureButton(tab: tab)
-                    .padding(.vertical, -2) // a 20pt accessory inside the 4pt-padded pill
+                PCodeBrowserAddressField(
+                    tab: tab,
+                    askAgent: scopeMode.map { scope in
+                        { tab, prompt in scope.workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) }
+                    },
+                    onFocusChange: { addressFocused = $0 }
+                )
+                .layoutPriority(1)
+                // Like the title bar: accessories step aside while the URL is being edited.
+                if !addressFocused {
+                    PCodeBrowserPictureInPictureButton(tab: tab)
+                        .padding(.vertical, -2) // a 20pt accessory inside the 4pt-padded pill
+                }
             }
                 .frame(minWidth: isCompactToolbar ? 44 : 80, maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, isCompactToolbar ? 6 : 8)

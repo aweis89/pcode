@@ -296,6 +296,9 @@ extension PCodeBrowserTab: WKNavigationDelegate {
                 self.pendingMainFrameResponse = nil
                 self.applySavedZoom(webView)
                 self.reapplyAudioMuteIfNeeded(to: webView)
+                // The old document's pagehide report can arrive late (or never, across a
+                // process swap); the new one's frames can't have reported yet.
+                self.clearPictureInPictureVideos()
                 self.syncContentBlocking(for: webView.url, reloadIfChanged: false)
                 self.syncExtensionPageBlock(for: webView.url)
             }

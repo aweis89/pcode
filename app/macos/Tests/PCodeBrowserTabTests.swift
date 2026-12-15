@@ -1671,11 +1671,9 @@ struct PCodeBrowserPictureInPictureTests {
         #expect(tab.hasPictureInPictureVideo == true)
 
         // Removing the player hides the button again.
-        // A detached element's events never reach the document, so an empty stand-in fires the recheck.
+        // A detached element's events never reach the document; the periodic recheck notices.
         _ = try await tab.webView.callAsyncJavaScript(
-            "const v = document.getElementById('v'); v.pause(); v.srcObject = null; v.remove(); "
-                + "document.body.appendChild(document.createElement('video')).dispatchEvent(new Event('emptied')); "
-                + "return true;",
+            "document.getElementById('v').remove(); return true;",
             contentWorld: .page
         )
         try await waitFor { !tab.showsPictureInPictureButton }

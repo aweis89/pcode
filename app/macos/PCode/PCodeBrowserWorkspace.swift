@@ -74,9 +74,10 @@ extension PCodeWorkspace {
     /// The PiP window's return button: bring the tab on screen (switching away from sessions if
     /// need be) and its window forward, so WebKit has somewhere to put the video back.
     func returnFromPictureInPicture(_ tab: PCodeBrowserTab) {
-        guard browserRegistry.entries.contains(where: { $0.id == tab.id }) else { return }
+        guard let entry = browserRegistry.entries.first(where: { $0.id == tab.id }) else { return }
         if !Self.isOnScreen(tab.loadedWebView) {
-            showBrowserTab(tab.id)
+            // Back where it came from: a session's tab in that session's inspector.
+            showBrowserTab(tab.id, beside: panes.first { $0.browserStore === entry.store })
         }
         NSApp.activate(ignoringOtherApps: true)
         (tab.loadedWebView?.window ?? window)?.makeKeyAndOrderFront(nil)
