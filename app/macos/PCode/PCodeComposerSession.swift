@@ -413,6 +413,8 @@ final class PCodeComposerSession: ObservableObject {
     @Published private(set) var pendingPromptAfterReset: String?
     /// Handles `browser_action` requests from the session host using the pane's embedded `WKWebView`.
     var onBrowserAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
+    /// Handles `gui_action` requests (the GUI Sandbox, `PCodeGUISandbox`) for this pane's session.
+    var onGUIAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
     /// Handles `workspace_action` requests from the global Conductor host.
     var onWorkspaceAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
     /// Supplies ephemeral active-scope/selection metadata pushed right ahead of each Conductor submit.

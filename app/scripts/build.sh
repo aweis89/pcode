@@ -253,6 +253,25 @@ run_throttled() {
     esac
 }
 
+# Xcode makes a DerivedData folder (6-11 GB) per project path and never removes
+# one, so old checkouts, GHOSTTY_SRC builds and deleted worktrees piled up until
+# the disk filled mid-build. Drop every Ghostty-* folder built from a different
+# project path, unless it was used in the last day (a build may be using it).
+prune_derived_data() {
+    keep=$1
+    root="$HOME/Library/Developer/Xcode/DerivedData"
+    [ -d "$root" ] || return 0
+    for dir in "$root"/Ghostty-*; do
+        [ -d "$dir" ] || continue
+        workspace=$(plutil -extract WorkspacePath raw -o - "$dir/info.plist" 2>/dev/null || true)
+        [ "$workspace" = "$keep" ] && continue
+        if [ -z "$(find "$dir" -maxdepth 1 -name info.plist -mtime -1 2>/dev/null)" ]; then
+            echo "Removing stale DerivedData $(basename "$dir") (${workspace:-unknown project})"
+            rm -rf "$dir"
+        fi
+    done
+}
+
 run_xcodebuild() {
     # External compiler/SDK env vars can confuse xcodebuild.
     run_throttled env \
@@ -535,6 +554,7 @@ else
     # each worktree's tmp symlink left a ~6 GB copy per worktree. The real path
     # gives them one shared copy (builds of it are serialized by the lock above).
     real_src=$(cd -P "$src" && pwd)
+    prune_derived_data "$real_src/macos/Ghostty.xcodeproj"
 
     if ! upstream_is_clean; then
         upstream_reset=1
@@ -615,6 +635,12 @@ fi
 if [ "$mode" = "test" ]; then
     if [ "$#" -eq 0 ]; then
         set -- -skip-testing:GhosttyUITests
+    fi
+    # xcodebuild passes only TEST_RUNNER_-prefixed variables (prefix stripped) to
+    # the test host. PCODE_TESTS_VISIBLE=1 shows test windows on the main screen
+    # instead of the virtual display (Tests/PCodeTestDisplay.swift).
+    if [ -n "${PCODE_TESTS_VISIBLE:-}" ]; then
+        export TEST_RUNNER_PCODE_TESTS_VISIBLE="$PCODE_TESTS_VISIBLE"
     fi
     # shellcheck disable=SC2086
     (cd "$real_src/macos" && run_xcodebuild test \

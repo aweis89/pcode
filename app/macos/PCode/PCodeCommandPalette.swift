@@ -416,7 +416,7 @@ extension PCodeWorkspace {
         case .insertFile: selectedPane?.composer?.openFilePicker()
         case .commandPalette: toggleCommandPalette()
         case .toggleShell: toggleShell()
-        case .toggleSidebarAutoHide: toggleSidebarAutoHide()
+        case .toggleSidebarAutoHide: sidebar.toggleAutoHide()
         case .toggleInspector: toggleInspector()
         case .expandInspector: toggleInspectorExpanded()
         case .inspectorFiles: selectInspectorTab(.files)

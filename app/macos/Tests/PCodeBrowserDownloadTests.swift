@@ -79,7 +79,7 @@ struct PCodeBrowserDownloadTests {
         window.isReleasedWhenClosed = false
         defer { tab.teardown(); window.close() }
         window.contentView = tab.webView
-        window.orderFrontRegardless()
+        PCodeTestDisplay.show(window)
         let url = try #require(URL(string: "http://127.0.0.1:\(server.port)/"))
         tab.webView.load(URLRequest(url: url))
         for _ in 0..<100 where tab.webView.isLoading || tab.webView.url == nil {

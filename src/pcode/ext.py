@@ -135,12 +135,14 @@ class ExtensionUI:
         browser_action: Callable[[str, dict | None], Awaitable[dict | None]] | None = None,
         confirm: Callable[[str, str, str, str, str], Awaitable[bool]] | None = None,
         workspace_action: Callable[[str, dict | None], Awaitable[dict | None]] | None = None,
+        gui_action: Callable[[str, dict | None], Awaitable[dict | None]] | None = None,
     ) -> None:
         self._notify = notify
         self._request_reload = request_reload
         self._browser_action = browser_action
         self._confirm = confirm
         self._workspace_action = workspace_action
+        self._gui_action = gui_action
 
     def notify(self, text: str, level: str = "info") -> None:
         """Print a transient notice in the transcript."""
@@ -169,6 +171,17 @@ class ExtensionUI:
         if isinstance(result, dict):
             return result
         return {"ok": False, "error": "The side-pane browser did not respond."}
+
+    async def gui_action(self, action: str, params: dict | None = None) -> dict:
+        """Send a GUI Sandbox action to the attached Pcode.app (`dev/gui-sandbox.md`)."""
+        from pcode.gui_sandbox import gui_unavailable
+
+        if self._gui_action is None:
+            return gui_unavailable()
+        result = await self._gui_action(action, params or {})
+        if isinstance(result, dict):
+            return result
+        return gui_unavailable("Pcode.app did not respond to the GUI Sandbox action.")
 
     async def workspace_action(self, action: str, params: dict | None = None) -> dict:
         """Send a workspace control action to the attached Pcode.app Conductor host."""
@@ -586,6 +599,7 @@ class ExtensionCapabilities(list):
                     ExtensionUI(
                         notify=parent.ui.notify,
                         browser_action=parent.ui._browser_action,
+                        gui_action=parent.ui._gui_action,
                         workspace_action=parent.ui._workspace_action,
                     ),
                     off=set(),

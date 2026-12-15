@@ -1,0 +1,270 @@
+import AppKit
+import ApplicationServices
+
+/// One accessibility element, as the tree builder reads it. `PCodeAXElement` is the live
+/// one; tests build fakes.
+protocol PCodeGUIAXNode: AnyObject {
+    var pid: pid_t { get }
+    var role: String { get }
+    var subrole: String { get }
+    var title: String { get }
+    var label: String { get }
+    var value: String { get }
+    /// Global display space; `.null` when the element has no position.
+    var frame: CGRect { get }
+    var isEnabled: Bool { get }
+    var isFocused: Bool { get }
+    var children: [PCodeGUIAXNode] { get }
+    /// Whether the element still exists in its app.
+    var isAlive: Bool { get }
+}
+
+extension PCodeGUIAXNode {
+    var isSecure: Bool {
+        role == "AXSecureTextField" || subrole == "AXSecureTextField"
+    }
+}
+
+/// A compact, bounded text tree of the sandboxed apps' windows, with `@gN` refs.
+struct PCodeGUIAXTree {
+    struct Result {
+        var lines: [String]
+        var refs: [String: PCodeGUIAXNode]
+        var truncated: Bool
+        var text: String { lines.joined(separator: "\n") }
+    }
+
+    /// Containers that add nothing on their own: shown only if titled, always descended.
+    static let structural: Set<String> = [
+        "AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", "AXLayoutItem",
+        "AXUnknown", "AXSplitter", "AXMatte", "AXGrowArea",
+    ]
+    static let maxDepth = 40
+    /// AX round trips are slow; stop walking after this many elements whatever is found.
+    static let visitBudget = 1500
+    static let maxText = 80
+
+    static func build(
+        windows: [PCodeGUIAXNode], display: CGRect, query: String?, maxNodes: Int
+    ) -> Result {
+        let limit = max(1, min(maxNodes, 400))
+        let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        var result = Result(lines: [], refs: [:], truncated: false)
+        var visited = 0
+
+        func visit(_ node: PCodeGUIAXNode, depth: Int) {
+            guard !result.truncated else { return }
+            visited += 1
+            if visited > visitBudget || depth > maxDepth {
+                result.truncated = true
+                return
+            }
+            let frame = node.frame
+            // Off the display: neither it nor (in practice) its children are visible.
+            if !frame.isNull, !frame.isEmpty, !PCodeVirtualDisplayGeometry.overlaps(frame, display) { return }
+            let shown = show(node, needle: needle)
+            if shown {
+                if result.refs.count >= limit {
+                    result.truncated = true
+                    return
+                }
+                let ref = "@g\(result.refs.count + 1)"
+                result.refs[ref] = node
+                let indent = needle.isEmpty ? String(repeating: "  ", count: min(depth, 12)) : ""
+                result.lines.append(indent + line(ref: ref, node: node, display: display))
+            }
+            for child in node.children { visit(child, depth: depth + (shown ? 1 : 0)) }
+        }
+
+        for window in windows { visit(window, depth: 0) }
+        if result.truncated {
+            result.lines.append("… truncated at \(result.refs.count) elements; narrow with query.")
+        }
+        return result
+    }
+
+    private static func show(_ node: PCodeGUIAXNode, needle: String) -> Bool {
+        let named = !node.title.isEmpty || !node.label.isEmpty
+        if structural.contains(node.role) && !named { return false }
+        if node.role.isEmpty { return false }
+        guard !needle.isEmpty else { return true }
+        let haystack = [node.role, node.title, node.label, node.isSecure ? "" : node.value]
+        return haystack.contains { $0.lowercased().contains(needle) }
+    }
+
+    static func line(ref: String, node: PCodeGUIAXNode, display: CGRect) -> String {
+        var parts = [ref, node.role]
+        if !node.title.isEmpty { parts.append(quoted(node.title)) }
+        if !node.label.isEmpty, node.label != node.title { parts.append("label=" + quoted(node.label)) }
+        if node.isSecure {
+            parts.append("value=[REDACTED]")
+        } else if !node.value.isEmpty, node.value != node.title {
+            parts.append("value=" + quoted(node.value))
+        }
+        if !node.frame.isNull, !node.frame.isEmpty {
+            let r = PCodeVirtualDisplayGeometry.agentRect(fromGlobal: node.frame, display: display)
+            parts.append("[\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height))]")
+        }
+        if !node.isEnabled { parts.append("disabled") }
+        if node.isFocused { parts.append("focused") }
+        return parts.joined(separator: " ")
+    }
+
+    private static func quoted(_ text: String) -> String {
+        let flat = text.replacingOccurrences(of: "\n", with: " ")
+        let cut = flat.count > maxText ? String(flat.prefix(maxText)) + "…" : flat
+        return "\"" + cut.replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+}
+
+/// A live `AXUIElement`. Reads are synchronous IPC with a short timeout, so a hung app
+/// can't stall the main thread for long.
+final class PCodeAXElement: PCodeGUIAXNode {
+    let element: AXUIElement
+    let pid: pid_t
+
+    init(_ element: AXUIElement, pid: pid_t) {
+        self.element = element
+        self.pid = pid
+        AXUIElementSetMessagingTimeout(element, 0.25)
+    }
+
+    static func application(_ pid: pid_t) -> PCodeAXElement {
+        PCodeAXElement(AXUIElementCreateApplication(pid), pid: pid)
+    }
+
+    func attribute(_ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return value
+    }
+
+    private func string(_ name: String) -> String {
+        guard let value = attribute(name) else { return "" }
+        if let text = value as? String { return text }
+        if let number = value as? NSNumber { return number.stringValue }
+        return ""
+    }
+
+    private func bool(_ name: String) -> Bool? { (attribute(name) as? NSNumber)?.boolValue }
+
+    var role: String { string(kAXRoleAttribute) }
+    var subrole: String { string(kAXSubroleAttribute) }
+    var title: String { string(kAXTitleAttribute) }
+    var label: String { string(kAXDescriptionAttribute) }
+    // Never read a secure field's value, even to throw it away.
+    var value: String { isSecure ? "" : string(kAXValueAttribute) }
+    var isEnabled: Bool { bool(kAXEnabledAttribute) ?? true }
+    var isFocused: Bool { bool(kAXFocusedAttribute) ?? false }
+
+    var position: CGPoint? {
+        guard let value = attribute(kAXPositionAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero
+        return AXValueGetValue(value as! AXValue, .cgPoint, &point) ? point : nil
+    }
+
+    var size: CGSize? {
+        guard let value = attribute(kAXSizeAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var size = CGSize.zero
+        return AXValueGetValue(value as! AXValue, .cgSize, &size) ? size : nil
+    }
+
+    var frame: CGRect {
+        guard let position, let size else { return .null }
+        return CGRect(origin: position, size: size)
+    }
+
+    var children: [PCodeGUIAXNode] { elements(kAXChildrenAttribute) }
+    var windows: [PCodeAXElement] { elements(kAXWindowsAttribute) }
+    var focusedElement: PCodeAXElement? {
+        guard let value = attribute(kAXFocusedUIElementAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let element = value as! AXUIElement
+        var pid: pid_t = 0
+        AXUIElementGetPid(element, &pid)
+        return PCodeAXElement(element, pid: pid)
+    }
+
+    private func elements(_ name: String) -> [PCodeAXElement] {
+        guard let array = attribute(name) as? [AXUIElement] else { return [] }
+        return array.map { PCodeAXElement($0, pid: pid) }
+    }
+
+    var isAlive: Bool {
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value)
+        return error != .invalidUIElement && error != .cannotComplete
+    }
+
+    @discardableResult
+    func setFrame(_ frame: CGRect) -> Bool {
+        var origin = frame.origin, size = frame.size
+        guard let position = AXValueCreate(.cgPoint, &origin), let extent = AXValueCreate(.cgSize, &size) else { return false }
+        // Size, then position, then size again: some apps clamp size to the old screen.
+        AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, extent)
+        let moved = AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, position) == .success
+        AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, extent)
+        return moved
+    }
+
+    func perform(_ action: String) -> Bool {
+        AXUIElementPerformAction(element, action as CFString) == .success
+    }
+
+    var actions: [String] {
+        var names: CFArray?
+        guard AXUIElementCopyActionNames(element, &names) == .success else { return [] }
+        return (names as? [String]) ?? []
+    }
+
+    @discardableResult
+    func focus() -> Bool {
+        AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+    }
+
+    /// The element at a global point, if any app's accessibility hierarchy has one there.
+    static func element(at point: CGPoint) -> PCodeAXElement? {
+        let system = AXUIElementCreateSystemWide()
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success, let hit else { return nil }
+        var pid: pid_t = 0
+        AXUIElementGetPid(hit, &pid)
+        return PCodeAXElement(hit, pid: pid)
+    }
+}
+
+/// Moves the sandboxed apps' windows: onto the virtual display, or back to a real one.
+enum PCodeGUIWindowMover {
+    /// Put every window of `pids` that isn't fully on `display` onto it. Returns how many
+    /// windows those apps have.
+    @discardableResult
+    static func gather(_ pids: [pid_t], onto display: CGRect) -> Int {
+        var count = 0
+        for pid in pids {
+            for (index, window) in PCodeAXElement.application(pid).windows.enumerated() {
+                count += 1
+                let frame = window.frame
+                guard !frame.isNull else { continue }
+                let target = PCodeVirtualDisplayGeometry.placement(for: frame, on: display, index: index)
+                if target != frame { window.setFrame(target) }
+            }
+        }
+        return count
+    }
+
+    /// Bring every window of `pids` that touches `display` onto the main display.
+    static func rescue(_ pids: [pid_t], from display: CGRect?) {
+        guard let main = NSScreen.screens.first else { return }
+        // Cocoa's main-screen visible frame, flipped into global display space.
+        let height = main.frame.height
+        let visible = main.visibleFrame
+        let target = CGRect(x: visible.minX, y: height - visible.maxY, width: visible.width, height: visible.height)
+        for pid in pids {
+            for (index, window) in PCodeAXElement.application(pid).windows.enumerated() {
+                let frame = window.frame
+                guard !frame.isNull else { continue }
+                if let display, !PCodeVirtualDisplayGeometry.overlaps(frame, display) { continue }
+                window.setFrame(PCodeVirtualDisplayGeometry.placement(for: frame, on: target, index: index))
+            }
+        }
+    }
+}
