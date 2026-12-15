@@ -247,7 +247,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             // preserves focus and its floating suggestion panel).
             HStack(spacing: 3) {
                 PCodeBrowserAddressField(
-                    tab: tab,
+                    tab: tab, workspace: scopeMode?.workspace,
                     askAgent: scopeMode.map { scope in
                         { tab, prompt in scope.workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) }
                     },

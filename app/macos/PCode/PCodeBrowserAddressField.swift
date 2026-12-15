@@ -180,6 +180,7 @@ enum PCodeBrowserAddressDisplay {
 /// user didn't type into.
 struct PCodeBrowserAddressField: NSViewRepresentable {
     @ObservedObject var tab: PCodeBrowserTab
+    var workspace: PCodeWorkspace? = nil
     /// Shift+Return: prefill the browser assistant's prompt with the typed text for this
     /// tab (for example `workspace.askBrowserAgent(tabIDs: [tab.id], prompt:)`). Nil leaves
     /// Shift+Return behaving like Return.
@@ -211,11 +212,13 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         context.coordinator.compactAtRest = compactAtRest
         context.coordinator.onFocusChange = onFocusChange
         context.coordinator.commandLEnabled = commandLEnabled
+        context.coordinator.workspace = workspace
         context.coordinator.attach(field, tab: tab)
         return field
     }
 
     func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.workspace = workspace
         context.coordinator.askAgent = askAgent
         context.coordinator.compactAtRest = compactAtRest
         context.coordinator.onFocusChange = onFocusChange
@@ -341,6 +344,7 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
         private(set) weak var tab: PCodeBrowserTab?
+        weak var workspace: PCodeWorkspace?
         private weak var field: NSTextField?
         private var suggestions: PCodeBrowserAddressSuggestions?
         private var panel: SuggestionPanel?
@@ -618,7 +622,12 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 closeDropdown()
                 return
             }
-            let next = tab.addressSuggestions(for: text)
+            let boosts: [String: Double] = workspace.map { workspace in
+                let project = workspace.browserRegistry.entries.first { $0.id == tab.id }?.projectPath
+                    ?? workspace.browserBookmarkProject
+                return workspace.browserRegistry.suggestionBoosts(profileID: tab.historyProfileID, project: project)
+            } ?? [:]
+            let next = tab.addressSuggestions(for: text, boosts: boosts)
             guard !next.rows.isEmpty else {
                 closeDropdown()
                 return

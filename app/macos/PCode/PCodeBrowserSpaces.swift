@@ -49,6 +49,32 @@ struct PCodeBrowserFavorite: Codable, Equatable, Identifiable, Sendable {
     var title: String { customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? host }
 }
 
+/// Saved independently of tabs and spaces. A nil project shares the bookmark across projects.
+struct PCodeBrowserLibraryBookmark: Identifiable, Equatable, Codable, Sendable {
+    let id: UUID
+    var url: String
+    var title: String
+    var profileID: UUID
+    var projectPath: String?
+    var folder: String?
+    var tags: [String]
+
+    var sanitized: Self? {
+        guard let address = PCodeBrowserRegistry.safeURL(url) else { return nil }
+        var result = self
+        result.url = address
+        // A page without a title may have the original, unsanitized address as its title.
+        let label = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        result.title = PCodeBrowserArchivedTab.sanitizedTitle(label == url ? address : label)
+            ?? PCodeBrowserRegistry.siteFolder(address) ?? address
+        result.folder = PCodeBrowserArchivedTab.sanitizedTitle(folder)
+        var seen = Set<String>()
+        result.tags = tags.compactMap { PCodeBrowserArchivedTab.sanitizedTitle($0) }
+            .filter { seen.insert($0.lowercased()).inserted }
+        return result
+    }
+}
+
 /// A tab closed into the Archive, by hand or by auto-archive.
 struct PCodeBrowserArchivedTab: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
@@ -187,20 +213,23 @@ struct PCodeBrowserSpacesState: Codable, Equatable {
     var spaces: [PCodeBrowserSpace] = [.personal()]
     var activeSpaceID: UUID?
     var favorites: [PCodeBrowserFavorite] = []
+    var libraryBookmarks: [PCodeBrowserLibraryBookmark] = []
     /// Newest first, capped at `archiveCap`. Page titles are sanitized before saving.
     var archive: [PCodeBrowserArchivedTab] = []
 
     init(spaces: [PCodeBrowserSpace] = [.personal()], activeSpaceID: UUID? = nil,
-         favorites: [PCodeBrowserFavorite] = [], archive: [PCodeBrowserArchivedTab] = []) {
+         favorites: [PCodeBrowserFavorite] = [], archive: [PCodeBrowserArchivedTab] = [],
+         libraryBookmarks: [PCodeBrowserLibraryBookmark] = []) {
         self.spaces = spaces
         self.activeSpaceID = activeSpaceID
         self.favorites = favorites
         self.archive = archive
+        self.libraryBookmarks = libraryBookmarks.compactMap(\.sanitized)
         normalize()
     }
 
     private enum CodingKeys: String, CodingKey {
-        case spaces, activeSpaceID, favorites, archive
+        case spaces, activeSpaceID, favorites, archive, libraryBookmarks
     }
 
     /// One malformed space, favourite or archived tab never takes the rest with it.
@@ -213,6 +242,9 @@ struct PCodeBrowserSpacesState: Codable, Equatable {
         activeSpaceID = (try? container.decodeIfPresent(UUID.self, forKey: .activeSpaceID)) ?? nil
         favorites = lossy(.favorites)
         archive = lossy(.archive)
+        let bookmarks: [PCodeBrowserLibraryBookmark] = lossy(.libraryBookmarks)
+        var seen = Set<UUID>()
+        libraryBookmarks = bookmarks.compactMap(\.sanitized).filter { seen.insert($0.id).inserted }
         normalize()
     }
 

@@ -1,6 +1,35 @@
 import AppKit
 import SwiftUI
 
+@MainActor
+extension PCodeWorkspace {
+    var browserBookmarkProject: String? {
+        displayedBrowserStore.projectPath ?? browserCurrentProjectPath
+    }
+
+    func openLibraryBookmark(_ id: UUID) {
+        guard let item = browserRegistry.libraryBookmarks.first(where: { $0.id == id }),
+              globalBrowserStore.settings.profile(id: item.profileID) != nil,
+              let url = URL(string: item.url),
+              let tab = browserRegistry.openExternalLink(url, profileID: item.profileID) else { return }
+        showBrowserTab(tab.id)
+    }
+}
+
+extension PCodeBrowserRegistry {
+    func suggestionBoosts(profileID: UUID, project: String?) -> [String: Double] {
+        var boosts: [String: Double] = [:]
+        for item in libraryBookmarks where item.profileID == profileID {
+            if item.projectPath == nil { boosts[item.url] = max(1, boosts[item.url, default: 0]) }
+            else if item.projectPath == project { boosts[item.url] = 3 }
+        }
+        for favorite in favorites where favorite.profileID == profileID {
+            boosts[favorite.url, default: 0] += 2
+        }
+        return boosts
+    }
+}
+
 // MARK: - Model
 
 /// The Browser's ⌘T command centre: one field that switches to an open tab, opens history,
@@ -32,6 +61,8 @@ struct PCodeBrowserPalette: Equatable {
         /// Mutes or unmutes the current tab; `muted` is its state now.
         case toggleMute(muted: Bool)
         case showHistory
+        case library
+        case bookmark(project: Bool)
         case importBookmarks(PCodeBrowserBookmarkLocation)
         case importBookmarksFile
         case exportBookmarks
@@ -40,6 +71,8 @@ struct PCodeBrowserPalette: Equatable {
             switch self {
             case .toggleMute(let muted): return PCodeBrowserAudio.toggleTitle(muted: muted)
             case .showHistory: return "Show History"
+            case .library: return "Open Browser Library"
+            case .bookmark(let project): return project ? "Bookmark for This Project" : "Bookmark for All Projects"
             case .importBookmarks(let location): return "Import Bookmarks from \(location.displayName)"
             case .importBookmarksFile: return "Import Bookmarks from HTML File…"
             case .exportBookmarks: return "Export Bookmarks…"
@@ -50,6 +83,8 @@ struct PCodeBrowserPalette: Equatable {
             switch self {
             case .toggleMute(let muted): return muted ? "speaker.wave.2" : "speaker.slash"
             case .showHistory: return "clock"
+            case .library: return "books.vertical"
+            case .bookmark: return "bookmark"
             case .importBookmarks, .importBookmarksFile: return "square.and.arrow.down"
             case .exportBookmarks: return "square.and.arrow.up"
             }
@@ -60,6 +95,8 @@ struct PCodeBrowserPalette: Equatable {
             switch self {
             case .toggleMute: return ["audio", "sound", "silence", "volume"]
             case .showHistory: return ["visited", "timeline", "recent"]
+            case .library: return ["manage", "bookmarks", "tags", "folders", "archive", "agent history"]
+            case .bookmark: return ["save", "page", "add"]
             case .importBookmarks, .importBookmarksFile: return ["favourites", "favorites", "pinned"]
             case .exportBookmarks: return ["favourites", "favorites", "pinned", "html", "save"]
             }
@@ -69,12 +106,18 @@ struct PCodeBrowserPalette: Equatable {
     /// These rows restore registry records, never a bare URL in the current tab.
     struct Saved: Equatable {
         enum Source: String {
+            case project = "Project Bookmarks"
+            case shared = "Shared Bookmarks"
             case pin = "Closed Pins"
             case recent = "Recently Closed"
             case archive = "Archive"
 
+            var action: String { self == .project || self == .shared ? "Open" : "Reopen" }
+
             var icon: String {
                 switch self {
+                case .project: return "folder"
+                case .shared: return "bookmark.fill"
                 case .pin: return "pin"
                 case .recent: return "arrow.uturn.backward"
                 case .archive: return "archivebox"
@@ -178,7 +221,9 @@ struct PCodeBrowserPalette: Equatable {
         guard !terms.isEmpty else {
             let listed = pinnedFirst.map(Item.tab)
             // The old ⌘T is one Return away; ⌃⌘G leads with the tabs.
-            items = mode == .tabs ? listed + [.newBlankTab] : [.newBlankTab] + favorites.map(Item.favorite) + listed
+            let bookmarks = saved.filter { $0.source == .project || $0.source == .shared }
+            let suggested = bookmarks.prefix(Self.tabLimit).map(Item.saved)
+            items = mode == .tabs ? listed + [.newBlankTab] : [.newBlankTab] + suggested + favorites.map(Item.favorite) + listed
             selection = items.isEmpty ? nil : 0
             return
         }
@@ -308,7 +353,7 @@ struct PCodeBrowserPalette: Equatable {
     /// Label for the `↩` footer hint based on the selected item.
     var returnHintLabel: String {
         switch selectedItem {
-        case .saved: return "Reopen"
+        case .saved(let row): return row.source.action
         case .tab: return "Switch"
         case .favorite: return "Open"
         case .history, .open, .search, .newBlankTab: return "New Tab"
@@ -426,7 +471,7 @@ struct PCodeBrowserPaletteView: View {
 
     private func buildPalette(query: String, mode current: PCodeBrowserPalette.Mode) -> PCodeBrowserPalette {
         var entries = registry.entries
-        let project = pane?.projectPath ?? newTabProject ?? store.projectPath
+        let project = pane?.projectPath ?? newTabProject ?? workspace.browserBookmarkProject
         if pane != nil || project != nil {
             let order = PCodeBrowserTabOrder(sessionID: pane?.id, projectPath: project)
             entries = entries.enumerated().sorted {
@@ -450,11 +495,17 @@ struct PCodeBrowserPaletteView: View {
                 url: fav.url, details: details)
         } : []
         let history = current == .all ? store.history.suggestions(
-            for: query, profileID: tab.historyProfileID, limit: PCodeBrowserAddressSuggestions.historyLimit) : []
-        var saved: [PCodeBrowserPalette.Saved] = []
+            for: query, profileID: tab.historyProfileID, limit: PCodeBrowserAddressSuggestions.historyLimit,
+            boosts: registry.suggestionBoosts(profileID: tab.historyProfileID, project: project)) : []
+        var saved = current == .all ? Self.bookmarkRows(registry: registry, profileID: tab.historyProfileID, project: project) : []
         var commands: [PCodeBrowserPalette.Command] = []
         if current == .all, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            saved = Self.savedRows(registry: registry, profileID: tab.historyProfileID)
+            saved += Self.savedRows(registry: registry, profileID: tab.historyProfileID)
+            commands.append(.library)
+            if !tab.isClosed, PCodeBrowserRegistry.safeURL(tab.currentURLString) != nil {
+                if project != nil { commands.append(.bookmark(project: true)) }
+                commands.append(.bookmark(project: false))
+            }
             if !tab.isClosed { commands.append(.toggleMute(muted: tab.isAudioMuted)) }
             commands.append(.showHistory)
             commands += detectedBookmarkLocations.map { .importBookmarks($0) }
@@ -464,6 +515,19 @@ struct PCodeBrowserPaletteView: View {
             query: query, mode: current, tabs: visibleEntries.map { PCodeBrowserPalette.Tab($0) },
             favorites: favorites, saved: saved,
             history: history, engine: store.settings.searchEngine, commands: commands)
+    }
+
+    static func bookmarkRows(registry: PCodeBrowserRegistry, profileID: UUID, project: String?) -> [PCodeBrowserPalette.Saved] {
+        var local: [PCodeBrowserPalette.Saved] = []
+        var shared: [PCodeBrowserPalette.Saved] = []
+        for item in registry.libraryBookmarks where item.profileID == profileID {
+            guard item.projectPath == nil || item.projectPath == project else { continue }
+            let details = [item.folder].compactMap { $0 } + item.tags.map { "#" + $0 }
+            let row = PCodeBrowserPalette.Saved(source: item.projectPath == nil ? .shared : .project,
+                                                id: item.id, title: item.title, url: item.url, details: details)
+            if item.projectPath == nil { shared.append(row) } else { local.append(row) }
+        }
+        return local + shared
     }
 
     static func savedRows(registry: PCodeBrowserRegistry, profileID: UUID) -> [PCodeBrowserPalette.Saved] {
@@ -511,6 +575,7 @@ struct PCodeBrowserPaletteView: View {
         switch action {
         case .switchTo(let id, let beside):
             workspace.showBrowserTab(id, beside: beside ? (pane ?? workspace.selectedPane) : pane)
+        case .restore(.project, let id), .restore(.shared, let id): workspace.openLibraryBookmark(id)
         case .restore(.pin, let id): workspace.reopenPinnedBrowserTab(id)
         case .restore(.archive, let id): workspace.restoreArchivedBrowserTab(id)
         case .restore(.recent, let id):
@@ -552,6 +617,14 @@ struct PCodeBrowserPaletteView: View {
         switch command {
         case .toggleMute:
             tab.toggleAudioMuted()
+        case .library:
+            PCodeBrowserHistoryWindow.show(workspace: workspace, profileID: tab.historyProfileID, section: .bookmarks)
+        case .bookmark(let local):
+            let project = pane?.projectPath ?? newTabProject ?? workspace.browserBookmarkProject
+            guard !local || project != nil, let url = URL(string: tab.currentURLString),
+                  registry.saveBookmark(url: url, title: tab.pageTitle, profileID: tab.historyProfileID,
+                                        projectPath: local ? project : nil) != nil else { NSSound.beep(); return }
+            PCodeBrowserToast.shared.show(local ? "Bookmarked for this project" : "Bookmarked for all projects")
         case .showHistory:
             PCodeBrowserHistoryWindow.show(workspace: workspace, profileID: tab.historyProfileID)
         case .importBookmarks(let location):
@@ -800,7 +873,7 @@ private struct PaletteRow: View {
 
     private var actionLabel: String {
         switch item {
-        case .saved: return "Reopen"
+        case .saved(let row): return row.source.action
         case .tab: return "Switch to Tab"
         case .favorite: return "Favourite"
         case .history, .open: return "Open in New Tab"

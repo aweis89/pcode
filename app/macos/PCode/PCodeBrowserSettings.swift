@@ -503,6 +503,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     /// When true, human-initiated downloads save straight to ~/Downloads with unique names.
     /// Agent-triggered downloads always prompt with a save panel.
     var autoSaveDownloads: Bool = true
+    var saveAgentHistory: Bool = false
     /// Built-in ad/tracker blocking toggle and per-site allowlist.
     var contentBlocking = PCodeBrowserContentBlocking()
 
@@ -516,6 +517,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         autoArchive: PCodeBrowserAutoArchive = .twelveHours,
         autoUnload: PCodeBrowserAutoUnload = .hour,
         autoSaveDownloads: Bool = true,
+        saveAgentHistory: Bool = false,
         contentBlocking: PCodeBrowserContentBlocking = PCodeBrowserContentBlocking()
     ) {
         self.profiles = profiles
@@ -527,6 +529,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         self.autoArchive = autoArchive
         self.autoUnload = autoUnload
         self.autoSaveDownloads = autoSaveDownloads
+        self.saveAgentHistory = saveAgentHistory
         self.contentBlocking = contentBlocking
         normalize()
     }
@@ -554,6 +557,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         autoUnload = ((try? container.decodeIfPresent(PCodeBrowserAutoUnload.self, forKey: .autoUnload)) ?? nil)
             ?? .hour
         autoSaveDownloads = (try? container.decodeIfPresent(Bool.self, forKey: .autoSaveDownloads)) ?? true
+        saveAgentHistory = (try? container.decodeIfPresent(Bool.self, forKey: .saveAgentHistory)) ?? false
         contentBlocking = (try? container.decodeIfPresent(PCodeBrowserContentBlocking.self, forKey: .contentBlocking))
             ?? PCodeBrowserContentBlocking()
         normalize()
@@ -640,6 +644,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     var autoArchive: PCodeBrowserAutoArchive { settings.autoArchive }
     var autoUnload: PCodeBrowserAutoUnload { settings.autoUnload }
     var autoSaveDownloads: Bool { settings.autoSaveDownloads }
+    var saveAgentHistory: Bool { settings.saveAgentHistory }
     var contentBlocking: PCodeBrowserContentBlocking { settings.contentBlocking }
 
     private let defaults: UserDefaults
@@ -869,7 +874,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     }
 
     static func removeProfileData(_ id: UUID) {
-        PCodeBrowserHistory.shared.clear(profileID: id)
+        PCodeBrowserHistory.shared.clearAllHistory(profileID: id)
         if #available(macOS 14.0, *) {
             WKWebsiteDataStore.remove(forIdentifier: id) { error in
                 if let error {
@@ -952,6 +957,12 @@ final class PCodeBrowserSettingsStore: ObservableObject {
 
     func setAutoUnload(_ value: PCodeBrowserAutoUnload) {
         update { $0.autoUnload = value }
+    }
+
+    // MARK: History
+
+    func setSaveAgentHistory(_ value: Bool) {
+        update { $0.saveAgentHistory = value }
     }
 
     // MARK: Downloads

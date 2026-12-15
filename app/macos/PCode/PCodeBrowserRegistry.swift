@@ -55,6 +55,7 @@ final class PCodeBrowserRegistry: ObservableObject {
     var favorites: [PCodeBrowserFavorite] { state.favorites.filter { $0.isVisible(in: activeSpaceID) } }
     /// Every space's favourites.
     var allFavorites: [PCodeBrowserFavorite] { state.favorites }
+    var libraryBookmarks: [PCodeBrowserLibraryBookmark] { state.libraryBookmarks }
     var archive: [PCodeBrowserArchivedTab] { state.archive }
     var activeSpaceID: UUID { state.activeSpaceID ?? state.spaces[0].id }
     var activeSpace: PCodeBrowserSpace { state.spaces.first { $0.id == activeSpaceID } ?? state.spaces[0] }
@@ -423,9 +424,11 @@ final class PCodeBrowserRegistry: ObservableObject {
         nextDormant = nextDormant.map { spaceIDs.contains($0.spaceID ?? UUID()) ? $0 : $0.with(spaceID: activeSpaceID) }
         if nextDormant != dormant { dormant = nextDormant }
         if state.favorites.contains(where: { global.settings.profile(id: $0.profileID) == nil })
+            || state.libraryBookmarks.contains(where: { global.settings.profile(id: $0.profileID) == nil })
             || state.archive.contains(where: { global.settings.profile(id: $0.profileID) == nil }) {
             var pruned = state
             pruned.favorites.removeAll { global.settings.profile(id: $0.profileID) == nil }
+            pruned.libraryBookmarks.removeAll { global.settings.profile(id: $0.profileID) == nil }
             pruned.archive.removeAll { global.settings.profile(id: $0.profileID) == nil }
             state = pruned
         }
@@ -469,7 +472,7 @@ final class PCodeBrowserRegistry: ObservableObject {
 
     /// Never persist the editable address field or page title: either can contain
     /// secrets even after the navigation URL itself has been scrubbed.
-    static func safeURL(_ string: String) -> String? {
+    nonisolated static func safeURL(_ string: String) -> String? {
         guard let url = URL(string: string), let host = url.host, !host.isEmpty else { return nil }
         return PCodeBrowserHistory.key(for: url)
     }
@@ -480,8 +483,10 @@ final class PCodeBrowserRegistry: ObservableObject {
         if let spacesFile, let data = try? Data(contentsOf: spacesFile),
            var loaded = try? JSONDecoder().decode(PCodeBrowserSpacesState.self, from: data) {
             let hadStale = loaded.favorites.contains { global.settings.profile(id: $0.profileID) == nil }
+                || loaded.libraryBookmarks.contains { global.settings.profile(id: $0.profileID) == nil }
                 || loaded.archive.contains { global.settings.profile(id: $0.profileID) == nil }
             loaded.favorites.removeAll { global.settings.profile(id: $0.profileID) == nil }
+            loaded.libraryBookmarks.removeAll { global.settings.profile(id: $0.profileID) == nil }
             loaded.archive.removeAll { global.settings.profile(id: $0.profileID) == nil }
             state = loaded
             savedState = hadStale ? nil : loaded.saved
@@ -718,6 +723,38 @@ final class PCodeBrowserRegistry: ObservableObject {
         let wanted = Set(ids)
         dormant.removeAll { wanted.contains($0.id) }
         refresh()
+    }
+
+    // MARK: - Bookmark library
+
+    /// Saving again in the same profile and project preserves any edits to the original.
+    @discardableResult
+    func saveBookmark(url: URL, title: String, profileID: UUID, projectPath: String?,
+                      folder: String? = nil, tags: [String] = []) -> PCodeBrowserLibraryBookmark? {
+        if let global, global.settings.profile(id: profileID) == nil { return nil }
+        guard let bookmark = PCodeBrowserLibraryBookmark(
+            id: UUID(), url: url.absoluteString, title: title, profileID: profileID,
+            projectPath: projectPath, folder: folder, tags: tags).sanitized else { return nil }
+        if let existing = libraryBookmarks.first(where: {
+            $0.profileID == profileID && $0.projectPath == projectPath && $0.url == bookmark.url
+        }) { return existing }
+        updateState { $0.libraryBookmarks.append(bookmark) }
+        return bookmark
+    }
+
+    func updateBookmarks(_ ids: Set<UUID>, change: (inout PCodeBrowserLibraryBookmark) -> Void) {
+        updateState { state in
+            for index in state.libraryBookmarks.indices where ids.contains(state.libraryBookmarks[index].id) {
+                var bookmark = state.libraryBookmarks[index]
+                change(&bookmark)
+                if let global, global.settings.profile(id: bookmark.profileID) == nil { continue }
+                if let edited = bookmark.sanitized { state.libraryBookmarks[index] = edited }
+            }
+        }
+    }
+
+    func removeBookmarks(_ ids: Set<UUID>) {
+        updateState { $0.libraryBookmarks.removeAll { ids.contains($0.id) } }
     }
 
     // MARK: - Imported bookmarks

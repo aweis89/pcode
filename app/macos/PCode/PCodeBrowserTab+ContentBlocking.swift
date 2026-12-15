@@ -215,11 +215,11 @@ extension PCodeBrowserTab {
 
     /// The address bar's dropdown for typed `text`: history matches in this tab's profile,
     /// then a search (or open) row.
-    func addressSuggestions(for text: String) -> PCodeBrowserAddressSuggestions {
+    func addressSuggestions(for text: String, boosts: [String: Double] = [:]) -> PCodeBrowserAddressSuggestions {
         PCodeBrowserAddressSuggestions(
             query: text,
             history: history.suggestions(
-                for: text, profileID: historyProfileID, limit: PCodeBrowserAddressSuggestions.historyLimit),
+                for: text, profileID: historyProfileID, limit: PCodeBrowserAddressSuggestions.historyLimit, boosts: boosts),
             engine: settings.searchEngine
         )
     }

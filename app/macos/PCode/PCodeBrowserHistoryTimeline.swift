@@ -104,7 +104,15 @@ enum PCodeBrowserHistoryTimeline {
 
 // MARK: - Window
 
-/// The History window (⌘Y): one per app, showing one browser profile's history at a time.
+enum PCodeBrowserLibrarySection: String, CaseIterable {
+    case bookmarks = "Bookmarks"
+    case pins = "Pins & Favourites"
+    case archive = "Archive"
+    case history = "History"
+    case agent = "Agent History"
+}
+
+/// One Library per app. ⌘Y still opens the current profile's history.
 @MainActor
 final class PCodeBrowserHistoryWindow: NSObject, NSWindowDelegate {
     private static var current: PCodeBrowserHistoryWindow?
@@ -115,14 +123,18 @@ final class PCodeBrowserHistoryWindow: NSObject, NSWindowDelegate {
     private static let autosaveName = "PCodeBrowserHistory"
 
     /// Opens (or brings forward) the History window on `profileID`'s history.
-    static func show(workspace: PCodeWorkspace, profileID: UUID? = nil) {
+    static func show(workspace: PCodeWorkspace, profileID: UUID? = nil,
+                     section: PCodeBrowserLibrarySection = .history) {
         let profile = profileID ?? workspace.displayedBrowserStore.activeTab.historyProfileID
         if let current {
             current.model.profileID = profile
+            current.model.section = section
+            current.model.query = ""
             current.window.makeKeyAndOrderFront(nil)
             return
         }
         let controller = PCodeBrowserHistoryWindow(workspace: workspace, profileID: profile)
+        controller.model.section = section
         current = controller
         let isTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         if isTest || !controller.window.setFrameUsingName(Self.autosaveName) {
@@ -137,9 +149,9 @@ final class PCodeBrowserHistoryWindow: NSObject, NSWindowDelegate {
                           styleMask: [.titled, .closable, .resizable, .miniaturizable],
                           backing: .buffered, defer: false)
         super.init()
-        window.title = "History"
+        window.title = "Browser Library"
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 420, height: 360)
+        window.minSize = NSSize(width: 560, height: 360)
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
             window.setFrameAutosaveName(Self.autosaveName)
         }
@@ -155,14 +167,18 @@ final class PCodeBrowserHistoryWindow: NSObject, NSWindowDelegate {
 /// What the History window shows and does, apart from layout.
 @MainActor
 final class PCodeBrowserHistoryModel: ObservableObject {
+    @Published var section = PCodeBrowserLibrarySection.history {
+        didSet { if section != oldValue { query = ""; reload() } }
+    }
     @Published var profileID: UUID { didSet { if profileID != oldValue { reload() } } }
     @Published var query = "" { didSet { if query != oldValue { recomputeDays() } } }
     @Published private(set) var entries: [PCodeBrowserHistoryEntry] = []
     @Published private(set) var days: [PCodeBrowserHistoryTimeline.Day] = []
     @Published private(set) var profiles: [PCodeBrowserProfile] = []
 
-    private weak var workspace: PCodeWorkspace?
-    private let history: PCodeBrowserHistory
+    private(set) weak var workspace: PCodeWorkspace?
+    private let userHistory: PCodeBrowserHistory
+    private var history: PCodeBrowserHistory { section == .agent ? userHistory.agentHistory : userHistory }
     private nonisolated(unsafe) var observer: NSObjectProtocol?
     private var settingsCancellable: AnyCancellable?
 
@@ -174,13 +190,15 @@ final class PCodeBrowserHistoryModel: ObservableObject {
             ?? initialProfiles.first?.id
             ?? PCodeBrowserProfile.defaultID
         self.profileID = validProfile
-        history = workspace.globalBrowserStore.history
+        userHistory = workspace.globalBrowserStore.history
         observer = NotificationCenter.default.addObserver(
-            forName: PCodeBrowserHistory.didChangeNotification, object: history, queue: .main
+            forName: PCodeBrowserHistory.didChangeNotification, object: nil, queue: .main
         ) { [weak self] note in
             let changed = note.userInfo?["profileID"] as? UUID
+            let source = note.object.map { ObjectIdentifier($0 as AnyObject) }
             MainActor.assumeIsolated {
-                guard let self, changed == nil || changed == self.profileID else { return }
+                guard let self, changed == nil || changed == self.profileID,
+                      source == ObjectIdentifier(self.history) else { return }
                 self.reload()
             }
         }
@@ -201,7 +219,7 @@ final class PCodeBrowserHistoryModel: ObservableObject {
     }
 
     func reload() {
-        entries = history.entries(profileID: profileID)
+        entries = section == .history || section == .agent ? history.entries(profileID: profileID) : []
         recomputeDays()
     }
 
@@ -264,12 +282,15 @@ struct PCodeBrowserHistoryView: View {
     @State private var confirmingClear = false
 
     var body: some View {
-        let days = model.days
         VStack(spacing: 0) {
+            Picker("Collection", selection: $model.section) {
+                ForEach(PCodeBrowserLibrarySection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .labelsHidden().pickerStyle(.segmented).padding([.horizontal, .top], 10)
             HStack(spacing: 8) {
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Search history", text: $model.query).textFieldStyle(.plain)
+                    TextField("Search \(model.section.rawValue)", text: $model.query).textFieldStyle(.plain)
                     if !model.query.isEmpty {
                         Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear search")
@@ -287,6 +308,22 @@ struct PCodeBrowserHistoryView: View {
             }
             .padding(10)
             Divider()
+            if model.section == .history || model.section == .agent {
+                timeline
+            } else if let workspace = model.workspace {
+                PCodeBrowserLibraryList(model: model, workspace: workspace, registry: workspace.browserRegistry)
+                    .id(model.section.rawValue + model.profileID.uuidString)
+            }
+        }
+    }
+
+    private var timeline: some View {
+        let days = model.days
+        return VStack(spacing: 0) {
+            if model.section == .agent {
+                Text("Agent visits never appear in address suggestions. Manage recording in Settings → Browser.")
+                    .font(.caption).foregroundStyle(.secondary).padding(8)
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1, pinnedViews: [.sectionHeaders]) {
                     ForEach(days) { day in
@@ -322,10 +359,10 @@ struct PCodeBrowserHistoryView: View {
             .padding(.horizontal, 12).padding(.vertical, 8)
         }
         .frame(minWidth: 420, minHeight: 360)
-        .confirmationDialog("Clear all history for this profile?", isPresented: $confirmingClear) {
+        .confirmationDialog("Clear \(model.section.rawValue) for this profile?", isPresented: $confirmingClear) {
             Button("Clear History", role: .destructive) { model.clearAll() }
         } message: {
-            Text("Address bar suggestions forget these pages too. Tabs, pinned tabs and favourites stay.")
+            Text(model.section == .agent ? "Your own browsing history stays." : "Address bar suggestions forget these pages too. Agent history and tabs stay.")
         }
     }
 

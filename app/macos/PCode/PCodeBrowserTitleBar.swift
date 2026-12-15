@@ -200,7 +200,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
     private var addressField: some View {
         HStack(spacing: 3) {
             PCodeBrowserAddressField(
-                tab: tab,
+                tab: tab, workspace: workspace,
                 askAgent: { tab, prompt in workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) },
                 compactAtRest: true,
                 onFocusChange: { addressFocused = $0 },

@@ -65,10 +65,10 @@ struct PCodeProfilesSettingsPane: View {
             presenting: pendingClearHistory
         ) { profile in
             Button("Clear History", role: .destructive) {
-                PCodeBrowserHistory.shared.clear(profileID: profile.id)
+                PCodeBrowserHistory.shared.clearAllHistory(profileID: profile.id)
             }
         } message: { _ in
-            Text("Address bar suggestions start over. Cookies and logins are kept.")
+            Text("Your visits and saved agent visits are deleted. Address bar suggestions start over. Cookies and logins are kept.")
         }
     }
 
@@ -228,7 +228,7 @@ struct PCodeProfilesSettingsPane: View {
                     pendingClearHistory = selectedProfile
                 }
             } label: {
-                PCodeSettingLabel("Browsing history", detail: "Address bar suggestions. Cookies and logins are kept.")
+                PCodeSettingLabel("Browsing history", detail: "Includes your visits and saved agent visits. Cookies and logins are kept.")
             }
         } header: {
             Text("Browser")

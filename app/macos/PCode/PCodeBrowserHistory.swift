@@ -38,6 +38,13 @@ final class PCodeBrowserHistory {
             .appendingPathComponent("browser-history")
     }
 
+    /// Separate files and caches keep agent visits out of address bar suggestions,
+    /// even when the same URL was also visited by the user.
+    private(set) lazy var agentHistory = PCodeBrowserHistory(
+        directory: directory.appendingPathComponent("agent", isDirectory: true),
+        cap: cap, saveDelay: saveDelay, now: now
+    )
+
     let directory: URL
     private let cap: Int
     private let saveDelay: TimeInterval
@@ -262,7 +269,13 @@ final class PCodeBrowserHistory {
         load(profileID).values.sorted { $0.lastVisit > $1.lastVisit }
     }
 
-    /// Forgets a profile's history and deletes its file.
+    /// Profile deletion and privacy settings clear both histories, even before either has loaded.
+    func clearAllHistory(profileID: UUID) {
+        clear(profileID: profileID)
+        agentHistory.clear(profileID: profileID)
+    }
+
+    /// Forgets this history only and deletes its file.
     func clear(profileID: UUID) {
         profiles[profileID] = [:]
         dirty.remove(profileID)
@@ -289,18 +302,23 @@ final class PCodeBrowserHistory {
     /// The best matches for address-bar input: every word of `query` must
     /// match the URL (scheme and `www.` aside) or the title, as a substring
     /// or as joined word prefixes (`PCodePickMatch.fuzzy`). Ranked by match
-    /// quality (URL prefix, then substring, then word prefixes), then visit
-    /// count, then recency. A blank query suggests nothing.
-    func suggestions(for query: String, profileID: UUID, limit: Int = 8) -> [PCodeBrowserHistoryEntry] {
+    /// quality first. Within a tier, decay frequency over a fortnight and give
+    /// saved sites a lasting boost. Never synthesize visits from bookmarks.
+    func suggestions(for query: String, profileID: UUID, limit: Int = 8,
+                     boosts: [String: Double] = [:]) -> [PCodeBrowserHistoryEntry] {
         let terms = PCodePickMatch.terms(query)
         guard !terms.isEmpty, limit > 0 else { return [] }
-        var scored: [(score: Int, entry: PCodeBrowserHistoryEntry)] = []
+        let time = now()
+        var scored: [(score: Int, weight: Double, entry: PCodeBrowserHistoryEntry)] = []
         for entry in load(profileID).values {
-            if let score = Self.score(terms: terms, entry: entry) { scored.append((score, entry)) }
+            guard let score = Self.score(terms: terms, entry: entry) else { continue }
+            let days = max(0, time.timeIntervalSince(entry.lastVisit)) / 86_400
+            let frequency = log2(1 + Double(max(1, entry.visitCount))) / (1 + days / 14)
+            scored.append((score, frequency + boosts[entry.url, default: 0], entry))
         }
         scored.sort { lhs, rhs in
             if lhs.score != rhs.score { return lhs.score < rhs.score }
-            if lhs.entry.visitCount != rhs.entry.visitCount { return lhs.entry.visitCount > rhs.entry.visitCount }
+            if lhs.weight != rhs.weight { return lhs.weight > rhs.weight }
             if lhs.entry.lastVisit != rhs.entry.lastVisit { return lhs.entry.lastVisit > rhs.entry.lastVisit }
             return lhs.entry.url < rhs.entry.url
         }

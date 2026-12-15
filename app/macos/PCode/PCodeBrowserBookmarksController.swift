@@ -33,6 +33,11 @@ extension PCodeBrowserRegistry {
                 result.append(PCodeBrowserBookmark(title: title, url: url, folderPath: [space.name] + [folder].compactMap { $0 }))
             }
         }
+        // Project paths and profile assignments are local, not portable folder names.
+        for bookmark in libraryBookmarks {
+            result.append(PCodeBrowserBookmark(title: bookmark.title, url: bookmark.url,
+                folderPath: ["Bookmarks"] + [bookmark.folder].compactMap { $0 }))
+        }
         return result
     }
 }
@@ -138,7 +143,7 @@ enum PCodeBrowserBookmarksController {
         guard let registry else { return }
         let bookmarks = registry.exportableBookmarks()
         guard !bookmarks.isEmpty else {
-            alert("Nothing to Export", "Pin tabs or add favourites first; those are what export writes.")
+            alert("Nothing to Export", "Save a bookmark, pin a tab or add a favourite first.")
             return
         }
         let panel = NSSavePanel()

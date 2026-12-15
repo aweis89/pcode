@@ -309,6 +309,21 @@ struct PCodeBrowserBookmarkTests {
         #expect(PCodeBrowserBookmarkParser.netscapeHTML("no bookmarks here").isEmpty)
     }
 
+    @MainActor
+    @Test func libraryExportOmitsProjectAndProfileMetadata() {
+        let registry = PCodeBrowserRegistry(file: nil)
+        let profile = PCodeBrowserProfile.defaultID
+        registry.saveBookmark(url: URL(string: "https://example.org/?access_token=hidden")!, title: "A & B",
+                              profileID: profile, projectPath: "/private/local-project", folder: "Reading")
+        let html = PCodeBrowserBookmarkExporter.html(registry.exportableBookmarks())
+        #expect(!html.contains("local-project"))
+        #expect(!html.contains(profile.uuidString))
+        #expect(!html.contains("hidden"))
+        #expect(PCodeBrowserBookmarkParser.netscapeHTML(html) == [
+            Mark(title: "A & B", url: "https://example.org/", folderPath: ["Bookmarks", "Reading"]),
+        ])
+    }
+
     @Test func exportEscapesAndRoundTrips() {
         let marks = [
             Mark(title: "Fav \"one\"", url: "https://a.example.com/?x=1&y=<2>", folderPath: ["Favourites"]),

@@ -519,11 +519,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var screenshotMaskDepth = 0
     private var titleObservation: NSKeyValueObservation?
     private var urlObservation: NSKeyValueObservation?
-    /// The last committed http(s) page recorded in `history`, for titles that arrive later.
-    private var recordedURL: URL?
+    /// Keep the destination store with the URL: agent control can change before a title arrives.
+    private var recordedPage: (url: URL, store: PCodeBrowserHistory)?
     /// Whether the latest main-frame navigation WebKit asked about was decided while the
     /// agent was acting here. Its commit can land after the action returns, so it's judged
-    /// at decision time; history only keeps pages the user went to.
+    /// at decision time to keep agent visits out of the user's history.
     var mainFrameNavigationByAgent = false
     /// Whether that navigation was one the user started from the chrome (`pendingUserLoad`).
     var mainFrameNavigationByUser = false
@@ -1199,7 +1199,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         deferredURL = nil
         unloadedInteractionState = nil
         cancelExtensionWait()
-        recordedURL = nil
+        recordedPage = nil
         onAskAgent = nil
         pendingMainFrameResponse = nil
         committedMainFrameResponse = nil
@@ -1400,17 +1400,19 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
-    /// Records a committed main-frame document in history, unless the agent navigated there.
+    /// Records a committed main-frame document in the appropriate history.
     /// `url` is the web view's URL when WebKit reported the commit (read then, so a later
     /// navigation can't swap in another page). Its title usually arrives later
     /// (`titleDidChange`), so a revisit keeps the stored title until then.
     func recordCommittedPage(_ url: URL?, byAgent: Bool) {
-        guard !settings.isBitwardenTrial, !isClosed, !byAgent, let url, PCodeBrowserHistory.key(for: url) != nil else {
-            recordedURL = nil
+        guard !settings.isBitwardenTrial, !isClosed, !byAgent || settings.saveAgentHistory,
+              let url, PCodeBrowserHistory.key(for: url) != nil else {
+            recordedPage = nil
             return
         }
-        recordedURL = url
-        history.record(url: url, title: nil, profileID: historyProfileID)
+        let store = byAgent ? history.agentHistory : history
+        recordedPage = (url, store)
+        store.record(url: url, title: nil, profileID: historyProfileID)
         // The new document's title may already be in (its KVO hop can beat this one).
         updateRecordedTitle()
     }
@@ -1425,10 +1427,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// arrive out of order, so it only applies while the web view still shows the recorded
     /// page: the next page's title never lands on the previous entry.
     func updateRecordedTitle() {
-        guard !isClosed, let url = recordedURL, let webView = _webView, let current = webView.url,
+        guard !isClosed, let (url, store) = recordedPage, store === history || settings.saveAgentHistory,
+              let webView = _webView, let current = webView.url,
               PCodeBrowserHistory.key(for: current) == PCodeBrowserHistory.key(for: url),
               let title = webView.title, !title.isEmpty else { return }
-        history.updateTitle(title, for: url, profileID: historyProfileID)
+        store.updateTitle(title, for: url, profileID: historyProfileID)
     }
 
     func syncNavigationState() {

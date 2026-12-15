@@ -415,6 +415,7 @@ struct PCodeBrowserSpacesTests {
         #expect(state.favorites.isEmpty && state.archive.isEmpty)
         let empty = try JSONDecoder().decode(PCodeBrowserSpacesState.self, from: Data("{}".utf8))
         #expect(empty.spaces.map(\.name) == ["Personal"])
+        #expect(empty.libraryBookmarks.isEmpty)
         #expect(empty.activeSpaceID == empty.spaces.first?.id)
 
         var full = PCodeBrowserSpacesState()
@@ -470,6 +471,46 @@ struct PCodeBrowserSpacesTests {
         _ = keep
     }
 
+    @Test func libraryBookmarksAreScopedAndSurviveRestart() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: PCodeBrowserRegistry.spacesFile(for: file))
+        }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let profile = PCodeBrowserProfile.defaultID
+        let work = try #require(settings.addProfile(name: "Work"))
+        let global = makeStore(settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: file)
+        registry.sync(global: global, sessions: [])
+        let url = URL(string: "https://example.org/docs?access_token=hidden#anchor")!
+        let project = try #require(registry.saveBookmark(url: url, title: "Docs", profileID: profile,
+                                                         projectPath: "/project", folder: " Reading "))
+        #expect(project.url == "https://example.org/docs")
+        #expect(project.folder == "Reading")
+        let again = registry.saveBookmark(url: URL(string: project.url)!, title: "Other", profileID: profile,
+                                          projectPath: "/project")
+        #expect(again == project)
+        let shared = try #require(registry.saveBookmark(url: url, title: "Shared", profileID: profile, projectPath: nil))
+        registry.saveBookmark(url: url, title: "Work", profileID: work.id, projectPath: "/project")
+        #expect(registry.libraryBookmarks.count == 3)
+        registry.updateBookmarks([project.id, shared.id]) { $0.tags = [" API ", "api", "", "docs"] }
+        registry.updateBookmarks([project.id]) { $0.url = "javascript:void(0)" }
+        #expect(registry.libraryBookmarks.map(\.tags) == [["API", "docs"], ["API", "docs"], []])
+        registry.removeBookmarks([shared.id])
+        registry.flush()
+        registry.stop()
+        settings.deleteProfile(work.id)
+
+        let restored = PCodeBrowserRegistry(file: file)
+        restored.sync(global: global, sessions: [])
+        restored.restore()
+        var expected = project
+        expected.tags = ["API", "docs"]
+        #expect(restored.libraryBookmarks == [expected])
+    }
+
     @Test func deletedProfilePrunesClosedTabsFavoritesAndArchive() async throws {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let work = try #require(settings.addProfile(name: "Work"))
@@ -487,6 +528,8 @@ struct PCodeBrowserSpacesTests {
         await settle()
 
         registry.addFavorite(from: favTab.id)
+        registry.saveBookmark(url: URL(string: "https://work.example/")!, title: "Work", profileID: work.id, projectPath: nil)
+        #expect(registry.libraryBookmarks.count == 1)
         #expect(registry.archive([archTab.id]) == 1)
         global.closeTab(closedTab.id)
         await settle()
@@ -498,6 +541,7 @@ struct PCodeBrowserSpacesTests {
         await settle()
         #expect(registry.favorites.isEmpty)
         #expect(registry.archive.isEmpty)
+        #expect(registry.libraryBookmarks.isEmpty)
         #expect(registry.closedTabs.isEmpty)
     }
 

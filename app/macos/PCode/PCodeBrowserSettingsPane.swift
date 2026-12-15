@@ -128,6 +128,15 @@ struct PCodeBrowserSettingsPane: View {
                 .pickerStyle(.menu)
             }
 
+            Section("History") {
+                Toggle(isOn: Binding(get: { store.saveAgentHistory }, set: { store.setSaveAgentHistory($0) })) {
+                    PCodeSettingLabel(
+                        "Save agent browsing history",
+                        detail: "Save page URLs and titles separately for each profile, without address bar suggestions. "
+                            + "Turning this off keeps past visits. Clear them in Profiles.")
+                }
+            }
+
             Section("Downloads") {
                 Toggle(isOn: Binding(get: { store.autoSaveDownloads }, set: { store.setAutoSaveDownloads($0) })) {
                     PCodeSettingLabel(

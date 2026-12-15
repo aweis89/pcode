@@ -16,6 +16,24 @@ struct PCodeBrowserPaletteTests {
         PCodeBrowserHistoryEntry(url: url, title: title, lastVisit: Date(timeIntervalSince1970: 0), visitCount: 1)
     }
 
+    @Test @MainActor func projectBookmarksSwitchWithContextAndStayInProfile() throws {
+        let registry = PCodeBrowserRegistry(file: nil)
+        let profile = UUID()
+        let shared = try #require(registry.saveBookmark(url: URL(string: docs.url)!, title: "Docs", profileID: profile,
+                                                        projectPath: nil))
+        let local = try #require(registry.saveBookmark(url: URL(string: pinned.url)!, title: "Inbox", profileID: profile,
+                                                       projectPath: "/one", folder: "Alerts", tags: ["watch"]))
+        let rows = PCodeBrowserPaletteView.bookmarkRows(registry: registry, profileID: profile, project: "/one")
+        #expect(rows.map(\.id) == [local.id, shared.id])
+        #expect(PCodeBrowserPaletteView.bookmarkRows(registry: registry, profileID: profile, project: "/two").map(\.id) == [shared.id])
+        #expect(PCodeBrowserPaletteView.bookmarkRows(registry: registry, profileID: UUID(), project: "/one").isEmpty)
+        let empty = Palette(query: "", mode: .all, tabs: [], saved: rows, history: [], engine: engine)
+        #expect(empty.items == [.newBlankTab, .saved(rows[0]), .saved(rows[1])])
+        let query = Palette(query: "alerts watch", mode: .all, tabs: [], saved: rows, history: [], engine: engine)
+        #expect(query.action([]) == .restore(.project, local.id))
+        #expect(registry.suggestionBoosts(profileID: profile, project: "/two")[local.url] == nil)
+    }
+
     @Test func savedResultsRestoreByIdentityAndReplaceDuplicateHistory() {
         for source in [Palette.Saved.Source.pin, .recent, .archive] {
             let row = Palette.Saved(source: source, id: UUID(), title: "Handbook", url: docs.url,

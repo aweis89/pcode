@@ -539,6 +539,92 @@ struct PCodeBrowserSettingsTests {
         PCodeBrowserHistory(directory: directory ?? temporaryDirectory(), cap: cap, saveDelay: 60, now: clock.now)
     }
 
+    @Test @MainActor func agentHistoryIsOptInAndTrialTabsNeverRecord() throws {
+        let legacy = try JSONDecoder().decode(PCodeBrowserSettings.self, from: Data("{}".utf8))
+        #expect(!legacy.saveAgentHistory)
+        let suite = "pcode.test.agent-history.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = PCodeBrowserSettingsStore(defaults: defaults)
+        let history = makeHistory()
+        let tab = PCodeBrowserTab(history: history, settings: settings)
+        let url = URL(string: "https://example.com/")!
+        tab.recordCommittedPage(url, byAgent: true)
+        #expect(history.agentHistory.entries(profileID: tab.historyProfileID).isEmpty)
+        #expect(history.entries(profileID: tab.historyProfileID).isEmpty)
+        settings.setSaveAgentHistory(true)
+        #expect(PCodeBrowserSettingsStore(defaults: defaults).saveAgentHistory)
+
+        let trial = PCodeBrowserSettingsStore(defaults: defaults, bitwardenTrial: true)
+        trial.setSaveAgentHistory(true)
+        let trialTab = PCodeBrowserTab(history: history, settings: trial)
+        trialTab.recordCommittedPage(url, byAgent: true)
+        trialTab.recordCommittedPage(url, byAgent: false)
+        #expect(history.agentHistory.entries(profileID: trialTab.historyProfileID).isEmpty)
+        #expect(history.entries(profileID: trialTab.historyProfileID).isEmpty)
+    }
+
+    @Test @MainActor func agentNavigationAndLateTitlesStaySeparate() async throws {
+        let server = try await LocalHTTPServer(pages: ["/agent": "<title>Initial</title>"])
+        defer { server.stop() }
+        let (store, settings, _) = PCodeBrowserProfileTrustTests.makeStore()
+        settings.setSaveAgentHistory(true)
+        let tab = store.activeTab
+        let profile = tab.historyProfileID
+        let history = store.history
+        let url = URL(string: "http://localhost:\(server.port)/agent")!
+        let result = await store.performRPCAction("navigate", params: ["url": url.absoluteString])
+        try #require(result["ok"] as? Bool == true)
+        try await PCodeBrowserProfileTrustTests.waitUntil {
+            history.agentHistory.entries(profileID: profile).first?.title == "Initial"
+        }
+        #expect(history.agentHistory.entries(profileID: profile).first?.title == "Initial")
+        #expect(history.entries(profileID: profile).isEmpty)
+        #expect(history.suggestions(for: "agent", profileID: profile).isEmpty)
+
+        history.record(url: url, title: "User", profileID: profile)
+        _ = try await tab.webView.evaluateJavaScript("document.title = 'Ready'")
+        try await PCodeBrowserProfileTrustTests.waitUntil {
+            history.agentHistory.entries(profileID: profile).first?.title == "Ready"
+        }
+        let visits = history.agentHistory.entries(profileID: profile)
+        #expect(visits.map(\.title) == ["Ready"])
+        #expect(visits.first?.visitCount == 1)
+        settings.setSaveAgentHistory(false)
+        _ = try await tab.webView.evaluateJavaScript("document.title = 'Private'")
+        try await PCodeBrowserProfileTrustTests.waitUntil { tab.pageTitle == "Private" }
+        #expect(tab.pageTitle == "Private")
+        tab.recordCommittedPage(url, byAgent: true)
+        #expect(history.agentHistory.entries(profileID: profile) == visits)
+        #expect(history.entries(profileID: profile).map(\.title) == ["User"])
+    }
+
+    @Test @MainActor func agentHistoryPersistsAndClearsIndependentlyAndWithProfile() {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let history = makeHistory(directory: directory)
+        let work = UUID(), home = UUID()
+        let url = URL(string: "https://example.com/")!
+        history.record(url: url, title: "User", profileID: work)
+        history.agentHistory.record(url: url, title: "Agent", profileID: work)
+        history.agentHistory.record(url: url, title: "Home", profileID: home)
+        history.flush(synchronously: true)
+        history.agentHistory.flush(synchronously: true)
+
+        let reloaded = makeHistory(directory: directory)
+        #expect(reloaded.agentHistory.entries(profileID: work).map(\.title) == ["Agent"])
+        reloaded.agentHistory.clear(profileID: work)
+        #expect(reloaded.entries(profileID: work).map(\.title) == ["User"])
+        #expect(makeHistory(directory: directory).agentHistory.entries(profileID: work).isEmpty)
+        reloaded.agentHistory.record(url: url, title: "New", profileID: work)
+        reloaded.agentHistory.flush(synchronously: true)
+        makeHistory(directory: directory).clearAllHistory(profileID: work)
+        let cleared = makeHistory(directory: directory)
+        #expect(cleared.entries(profileID: work).isEmpty)
+        #expect(cleared.agentHistory.entries(profileID: work).isEmpty)
+        #expect(cleared.agentHistory.entries(profileID: home).map(\.title) == ["Home"])
+    }
+
     @Test @MainActor func historyDedupesByURLAndSkipsNonHTTP() {
         let history = makeHistory()
         let profile = UUID()
@@ -576,6 +662,22 @@ struct PCodeBrowserSettingsTests {
         history.record(url: URL(string: "https://a.com/")!, title: nil, profileID: profile)  // a is fresh again
         history.record(url: URL(string: "https://d.com/")!, title: nil, profileID: profile)
         #expect(Set(history.entries(profileID: profile).map(\.url)) == ["https://a.com/", "https://c.com/", "https://d.com/"])
+    }
+
+    @Test @MainActor func rankingDecaysOldVisitsAndRewardsSavedPagesWithinMatchTier() {
+        var time = Date()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let history = PCodeBrowserHistory(directory: directory, now: { time })
+        defer { history.flush(synchronously: true); try? FileManager.default.removeItem(at: directory) }
+        let profile = UUID()
+        let old = URL(string: "https://docs.example.com/old")!
+        let new = URL(string: "https://docs.example.com/new")!
+        for _ in 0..<8 { history.record(url: old, title: nil, profileID: profile) }
+        time.addTimeInterval(90 * 86_400)
+        history.record(url: new, title: nil, profileID: profile)
+        #expect(history.suggestions(for: "docs", profileID: profile).first?.url == new.absoluteString)
+        let boosted = history.suggestions(for: "docs", profileID: profile, boosts: [old.absoluteString: 2, "https://docs.org": 5])
+        #expect(boosted.map(\.url) == [old.absoluteString, new.absoluteString])
     }
 
     @Test @MainActor func suggestionsRankByMatchThenVisitsThenRecency() {

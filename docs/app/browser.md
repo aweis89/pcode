@@ -167,11 +167,21 @@ Before the agent opens or acts on an untrusted host, Pcode shows a confirmation 
 - Select text on a page or in a PDF, then right-click and choose **Ask Agent About Selection** to preview it in the panel. It isn't sent until you submit a question. To ask about a web page element instead, use the pointer tool, click the element, and review the captured snippet. Press Esc to cancel.
 - Right-click a link and choose **Peek Link** to preview it in a popover using the tab's profile, then **Open** to load it in the tab.
 
+## Browser Library
+
+Press `⌘T` and type `bookmark` on a web page. Choose **Bookmark for This Project** to keep the link with the active project, or **Bookmark for All Projects** to share it across projects within this browser profile. Open `⌘T` again and the current project's bookmarks appear first below **New Blank Tab**, followed by shared links when space permits. Type to search the full set by title, address, folder or tag. Switching projects changes which links appear without opening tabs or contacting any site.
+
+Type `library` in `⌘T` to open **Browser Library**, or press `⌘Y` to go directly to its **History** section. Use the profile picker to switch collections. In **Bookmarks**, choose **All projects** to see links from other projects. Select multiple bookmarks and click **Edit** to replace folders or comma-separated tags in one go. **Pins & Favourites** and **Archive** let you open, remove or copy selected pages to bookmarks. HTML export includes saved links and folders but omits project paths, tags and profile assignments. Imported links still arrive as pinned tabs.
+
+For equally good text matches in address suggestions, frequent visits carry less weight as they age. Favourites, shared bookmarks and especially current-project bookmarks get a boost. Saving a link doesn't add it to your browsing history.
+
+**Agent History** is separate and off by default. Enable **Settings > Browser > History > Save agent browsing history** to record future agent visits by profile. They never count toward address suggestions. Turning recording off leaves previously recorded pages available to search or delete. Clearing a history section in the Library clears just that section; **Clear Browsing History** in profile settings clears both.
+
 ## Clean history, console debugging, and native auth
 
 Each session's tabs stay alive in the background when you switch inspector tabs or sessions (a globe icon on the sidebar row marks sessions with an active or waiting browser; see [projects and sessions](sessions.md)).
 
-- Per-profile history records only pages you navigate to yourself (agent navigations are skipped, up to 5,000 entries), stripping URL fragments, credentials, and token-like query parameters (`code`, `token`, `auth`, `otp`, `*_token`). Local addresses (`localhost`, `*.localhost`, IPv4, bracketed IPv6) default to `http://`, and `javascript:` URLs search instead of executing.
+- Per-profile history records only pages you navigate to yourself (up to 5,000 entries, with optional agent history kept separately), stripping URL fragments, credentials, and token-like query parameters (`code`, `token`, `auth`, `otp`, `*_token`). Local addresses (`localhost`, `*.localhost`, IPv4, bracketed IPv6) default to `http://`, and `javascript:` URLs search instead of executing.
 - Open **⋯ → Show Console** for `console.*` logs, uncaught JS errors, unhandled rejections, and failed `fetch`/XHR requests on the current page (up to 200 per tab, cleared on navigation). Bearer tokens, API keys, query strings, and fragments are scrubbed; clearing the drawer also clears what `browser_console_logs` reads. For full DOM and network inspection, right-click any page for **Inspect Element** or attach from Safari's **Develop** menu.
 - To check a mobile or tablet layout without resizing the window, pick a size from the device button in the toolbar (or **⋯ → Viewport**): **Responsive**, **Mobile** (390×844) or **Tablet** (820×1180). The page is laid out at exactly that CSS size, centered in the pane, and scrolls if the pane is smaller. The size shows above the page; click its **×** to go back to Responsive. Each tab keeps its own setting until you change it or quit. Mobile also sends an iPhone user agent, which sites that pick a layout by user agent only see after a reload.
 - Sized OAuth and SSO popups open in their own window, macOS Keychain client certificates work for mTLS logins, and external app links (`slack://`, `mailto:`, authenticators) prompt before handoff.
