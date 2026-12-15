@@ -91,6 +91,14 @@ def test_conductor_and_side_prompts_render_compact_markdown():
     assert "▌ Line 1" in rendered
     assert "▌ Line 2" in rendered
 
+    job_buf = StringIO()
+    Console(file=job_buf, width=80, color_system=None).print(
+        TaskPrompt("[j1] Run tests → exit 1 after 2s. Last output:\n**not markdown**", source="job")
+    )
+    # pcode wrote a job wake-up, not the user: labelled, and its output stays literal.
+    assert job_buf.getvalue().startswith("▌ Job finished\n▌ [j1] Run tests")
+    assert "▌ **not markdown**" in job_buf.getvalue()
+
     side_buf = StringIO()
     Console(file=side_buf, width=80, color_system=None).print(
         TaskPrompt("**Decision:** use `TaskPrompt`.", source="side")

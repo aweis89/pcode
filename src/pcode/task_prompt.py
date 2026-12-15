@@ -4,7 +4,8 @@ Prompts typed by the user stay literal except for balanced single-line
 inline `` `code` `` spans. Prompts authored by an agent (``source="side"``
 from ``/btw`` or ``source="conductor"`` from Conductor) render as compact
 Markdown under the same quote rail so headings, lists, blockquotes and
-inline code read cleanly in scrollback.
+inline code read cleanly in scrollback. A job wake-up (``source="job"``)
+stays literal but gets a header, so it never reads as the user's message.
 """
 
 from dataclasses import dataclass
@@ -23,6 +24,8 @@ MARKDOWN_PROMPT_SOURCES = frozenset({"side", "conductor"})
 PROMPT_HEADERS = {
     "side": "From side thread",
     "conductor": "From Conductor",
+    # A turn a finished background job started (`job_notices.WAKE_SOURCE`).
+    "job": "Job finished",
 }
 
 

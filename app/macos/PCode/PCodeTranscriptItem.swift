@@ -71,7 +71,8 @@ struct PCodeTranscriptItem: Identifiable {
     /// True for main conversation turn prompts (eligible for `reconcilePromptTurnIDs`);
     /// false for side prompts, steering/`!command` prompts, and local pre-attach stand-ins.
     let isMainTurnPrompt: Bool
-    /// Origin of this prompt (`""` for user, `"side"` for `/btw`, `"conductor"` for Conductor).
+    /// Origin of this prompt (`""` for user, `"side"` for `/btw`, `"conductor"` for Conductor,
+    /// `"job"` for a turn a finished background job started).
     let promptSource: String
     /// True when this main-thread prompt or steering message originated from a side thread
     /// (tinted like a side thread with a "From side thread" header while keeping main-turn actions).
@@ -81,6 +82,8 @@ struct PCodeTranscriptItem: Identifiable {
         switch source {
         case "side": return "From side thread"
         case "conductor": return "From Conductor"
+        // pcode wrote this prompt, not the user: label it so it never reads as theirs.
+        case "job": return "Job finished"
         default: return ""
         }
     }

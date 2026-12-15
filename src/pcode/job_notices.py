@@ -13,6 +13,10 @@ from pydantic_ai.messages import UserPromptPart
 from pcode.jobs import JobRegistry, format_duration
 from pcode.steering import run_request
 
+# The `source` a job wake-up turn is journaled under. pcode wrote that prompt,
+# not the user, so replays label it instead of quoting it as theirs.
+WAKE_SOURCE = "job"
+
 # A failed job's tail rides along with its notice: the model fetches it nearly
 # every time, and a request saved is worth more than the bytes. A success is
 # usually acted on without reading, so it stays a handle.

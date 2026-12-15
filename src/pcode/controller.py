@@ -3561,7 +3561,9 @@ class SessionController:
                 changed = bool(self.report_finished_jobs())
                 prompt = self.wake_prompt() if self.live_task is None else None
                 if prompt is not None:
-                    self.submit(prompt, "wake")
+                    from pcode.job_notices import WAKE_SOURCE
+
+                    self.submit(prompt, "wake", source=WAKE_SOURCE)
             # Refresh even while busy so the footer count stays current.
             if self.refresh_jobs() or changed:
                 self.view.redraw()

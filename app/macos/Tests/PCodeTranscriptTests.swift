@@ -7780,6 +7780,39 @@ struct PCodeTranscriptTests {
         #expect(PCodeLiveTranscriptController.echoedPrompt(rpcSteer!) == nil)
     }
 
+    /// A turn a finished background job started is pcode's prompt, not the user's: live and
+    /// on reload it carries a "Job finished" label rather than reading as a typed message.
+    @Test @MainActor func jobWakePromptIsLabelledNotTheUsers() {
+        let notice = "[j1] Run tests → exit 1 after 2s. Last output:\nboom"
+        let rpcTurn = PCodeHostEventDecoder.decodeRPCCall(
+            method: "turn_started", args: [notice], kwargs: ["echo": false, "source": "job"])
+        #expect(rpcTurn == .turnStarted(
+            prompt: notice, isSide: false, runID: "", continuation: nil, source: "job"))
+
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        PCodeTranscriptEventReducer(documentView: doc).apply(rpcTurn!, reveal: false)
+        #expect(doc.items.count == 1)
+        if case .prompt(let label, _, _) = doc.items.first?.payload {
+            #expect(label == "Job finished")
+        } else {
+            Issue.record("Expected job wake prompt item")
+        }
+
+        let journal = """
+        {"kind": "turn_started", "prompt": "[j1] Run tests → exit 0 after 2s.", "run_id": "w1", "source": "job"}
+        {"kind": "turn_completed", "run_id": "w1"}
+        """
+        let prompts = PCodeTranscriptItem.flatten(
+            turns: PCodeTranscriptLoader.parseTranscript(Data(journal.utf8))
+        ).filter { $0.kind == .prompt }
+        #expect(prompts.count == 1)
+        if case .prompt(let label, _, _) = prompts.first?.payload { #expect(label == "Job finished") }
+    }
+
     @Test @MainActor func conductorPromptSourcePropagatesAndRendersCompactMarkdown() {
         let rpcTurn = PCodeHostEventDecoder.decodeRPCCall(
             method: "turn_started",
