@@ -219,7 +219,7 @@ struct PCodeBrowserPalette: Equatable {
         var counts: [Saved.Source: Int] = [:]
         let matches = saved.filter { row in
             guard counts[row.source, default: 0] < Self.tabLimit,
-                  Self.isStrong(terms: terms, texts: [PCodeBrowserHistory.displayURL(row.url), row.title] + row.details)
+                  Self.isStrong(terms: terms, texts: [row.url, PCodeBrowserHistory.displayURL(row.url), row.title] + row.details)
             else { return false }
             counts[row.source, default: 0] += 1
             return true

@@ -184,8 +184,7 @@ extension PCodeWorkspace {
             if let spaceID = closed.spaceID { browserRegistry.move([tab.id], toSpace: spaceID) }
             if let customTitle = closed.customTitle { browserRegistry.rename(tab.id, to: customTitle) }
             if closed.pinned { browserRegistry.setPinned([tab.id], true) }
-            browserFocusStore = nil
-            openGlobalBrowser()
+            showRestoredBrowserTab(tab)
             return true
         }
         return false

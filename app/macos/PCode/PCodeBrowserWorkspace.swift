@@ -111,7 +111,7 @@ extension PCodeWorkspace {
     /// A closed pinned tab reopens in place.
     func reopenPinnedBrowserTab(_ id: UUID) {
         guard let tab = browserRegistry.reopen(id) else { return }
-        showBrowserTab(tab.id)
+        showRestoredBrowserTab(tab)
     }
 
     func openBrowserFavorite(_ id: UUID, newTab: Bool = false) {
@@ -121,6 +121,10 @@ extension PCodeWorkspace {
 
     func restoreArchivedBrowserTab(_ id: UUID) {
         guard let tab = browserRegistry.restoreArchived(id) else { return }
+        showRestoredBrowserTab(tab)
+    }
+
+    func showRestoredBrowserTab(_ tab: PCodeBrowserTab) {
         if let space = browserRegistry.entries.first(where: { $0.id == tab.id })?.spaceID {
             browserRegistry.selectSpace(space)
         }

@@ -27,6 +27,9 @@ struct PCodeBrowserPaletteTests {
             #expect(!palette.items.contains(.history(entry)))
             #expect(palette.action([]) == .restore(source, row.id))
             #expect(palette.commandReturnHintLabel == nil)
+            let pasted = Palette(query: row.url, mode: .all, tabs: [], saved: [row], history: [], engine: engine)
+            #expect(pasted.items.contains(.saved(row)))
+            #expect(pasted.selectedItem == .open(URL(string: row.url)!))
             let tabs = Palette(query: "hand", mode: .tabs, tabs: [], saved: [row], history: [], engine: engine)
             #expect(tabs.items == [.newBlankTab])
         }
