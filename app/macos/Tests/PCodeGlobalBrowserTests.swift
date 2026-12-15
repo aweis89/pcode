@@ -75,7 +75,8 @@ struct PCodeGlobalBrowserTests {
         defer { store.teardown() }
         let tab = store.activeTab
         tab.currentURLString = "https://example.org/"
-        store.beginFill()
+        store.credentialProviders = [.onePassword]
+        store.beginFill(from: .onePassword)
         #expect(store.isFetchingCredentials)
         #expect(!store.canAutomaticallySwitchTabs)
         store.setAgentAllowed(true, for: tab)
@@ -364,7 +365,8 @@ struct PCodeGlobalBrowserTests {
         global.listItems = { _, _ in [] }
         let tab = global.activeTab
         tab.currentURLString = "https://example.com/login"
-        global.beginFill()
+        global.credentialProviders = [.onePassword]
+        global.beginFill(from: .onePassword)
 
         #expect(!tab.isPausedByUser)
         #expect(!tab.isWaitingForHuman)

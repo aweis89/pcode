@@ -242,17 +242,16 @@ struct PCodeCredentialProviderTests {
     }
 
     @Test
-    @MainActor
-    func bitwardenUnlockPromptExplainsUpgradeOrFallback() {
-        let upgradeMsg = PCodeBitwardenUnlockPrompt.informativeText(for: .unsupportedVersion("2026.8.0"))
-        #expect(upgradeMsg.contains("2026.8.0"))
-        #expect(upgradeMsg.contains("2026.10.0+"))
-
-        let unavailableDefault = PCodeBitwardenUnlockPrompt.informativeText(for: .unavailable(nil))
-        #expect(unavailableDefault.contains("Bitwarden Desktop 2026.9.0+"))
-
-        let unavailableDetail = PCodeBitwardenUnlockPrompt.informativeText(for: .unavailable("IPC socket error"))
-        #expect(unavailableDetail.contains("IPC socket error"))
+    func biometricFailureOffersManualSignInInsteadOfRequestingVaultPassword() throws {
+        #expect(PCodeBitwardenBiometricResult.unlocked.failureMessage == nil)
+        let upgrade = try #require(PCodeBitwardenBiometricResult.unsupportedVersion("2026.8.0").failureMessage)
+        #expect(upgrade.contains("2026.10.0+"))
+        for detail: String? in [nil, "IPC socket error"] {
+            let message = try #require(PCodeBitwardenBiometricResult.unavailable(detail).failureMessage)
+            #expect(message.contains(detail ?? "Bitwarden Desktop"))
+            #expect(message.contains("sign in manually"))
+            #expect(!message.contains("master password"))
+        }
     }
 
     @Test
@@ -369,6 +368,34 @@ struct PCodeCredentialProviderTests {
             contentWorld: .page
         )
         return (raw as? String) ?? ""
+    }
+
+    @Test @MainActor
+    func choosingBitwardenForOTPDoesNotConsultOrReuseOnePassword() async throws {
+        let store = try await loadPage("""
+        <form><input id="otp" autocomplete="one-time-code"><button>Verify</button></form>
+        """)
+        defer { store.teardown() }
+        store.credentialProviders = [.onePassword, .bitwarden]
+        let key = PCodeInspectorBrowserStore.fillMemoryKey(host: "example.com", profileID: store.activeTab.historyProfileID)
+        store.lastFilledItemByHost[key] = PCodeCredentialItem(
+            provider: .onePassword, itemID: "other", title: "Other", username: "other", urls: ["https://example.com"])
+        var lookups: [PCodeCredentialProviderKind] = []
+        store.listItems = { provider, _ in
+            lookups.append(provider)
+            return []
+        }
+        store.fetchSecret = { _, _, _ in
+            Issue.record("Unexpected fetch from a different vault")
+            throw PCodeCredentialError.itemDoesNotMatchPage
+        }
+        store.beginFill(from: .bitwarden)
+        for _ in 0..<100 where store.isFetchingCredentials {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(!store.isFetchingCredentials)
+        #expect(lookups == [.bitwarden])
+        #expect(try await pageValue(store, "otp") == "")
     }
 
     @Test @MainActor

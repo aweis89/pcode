@@ -22,6 +22,34 @@ struct PCodeBrowserSettingsPane: View {
     /// Detected browser bookmark files, loaded once off the main thread.
     @State private var bookmarkLocations: [PCodeBrowserBookmarkLocation] = []
 
+    @State private var installedProviders: [PCodeCredentialProviderKind] = []
+
+    private var passwordsSection: some View {
+        Section {
+            ForEach(PCodeCredentialProviderKind.allCases, id: \.self) { provider in
+                LabeledContent {
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text(installedProviders.contains(provider) ? "CLI detected" : "CLI not found")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Link("Setup guide", destination: provider == .bitwarden
+                            ? URL(string: "https://bitwarden.com/help/cli/")!
+                            : URL(string: "https://developer.1password.com/docs/cli/app-integration/")!)
+                            .accessibilityLabel("\(provider.displayName) setup guide")
+                    }
+                } label: {
+                    PCodeSettingLabel(provider.displayName, detail: provider == .bitwarden
+                        ? "Sign in to the Bitwarden CLI (bw) in your own terminal. For Touch ID, use CLI 2026.10.0+ and enable biometrics in Bitwarden Desktop 2026.9.0+."
+                        : "Install the 1Password CLI (op) and enable CLI integration in the 1Password desktop app.")
+                }
+            }
+        } header: {
+            Text("Passwords & Login")
+        } footer: {
+            Text("Sign in manually or use the key on a login page. Fill pauses the agent on that tab and reads matching credentials through the selected CLI. Bitwarden’s session key stays in memory. Never enter your vault password in Pcode. Restart Pcode after installing a CLI.")
+                .settingsFooter()
+        }
+    }
+
     var body: some View {
         Form {
             Section("Profiles") {
@@ -152,6 +180,9 @@ struct PCodeBrowserSettingsPane: View {
             searchSection
 
             bookmarksSection
+
+            passwordsSection
+                .onAppear { installedProviders = PCodeCredentialService.availableProviders() }
 
             Section("Extensions") {
                 PCodeBrowserExtensionsSettingsView(store: store)

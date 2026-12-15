@@ -905,6 +905,11 @@ struct PCodeBrowserExtensionTests {
         defer { try? FileManager.default.removeItem(at: copy) }
         try FileManager.default.copyItem(at: URL(fileURLWithPath: source), to: copy)
         let env = ProcessInfo.processInfo.environment
+        // Opt in with TEST_RUNNER_PCODE_EXTENSION_PROBE_SIGNIN=1 for a fresh Bitwarden
+        // build. Verify the login UI without entering or submitting any account data.
+        let checkSignIn = env["PCODE_EXTENSION_PROBE_SIGNIN"] == "1"
+        var reachedSignIn = false
+        defer { #expect(!checkSignIn || reachedSignIn) }
         // PCODE_EXTENSION_PROBE_PERSISTENT=1 uses a persistent controller, as real profiles do.
         let host = env["PCODE_EXTENSION_PROBE_PERSISTENT"] == "1"
             ? PCodeBrowserExtensionHost(
@@ -1025,7 +1030,26 @@ struct PCodeBrowserExtensionTests {
                     }
                     """, in: popup))")
             }
-            if let email = env["PCODE_EXTENSION_PROBE_LOGIN"], !email.isEmpty {
+            if checkSignIn {
+                for _ in 0..<30 {
+                    let state = await Self.evaluate("""
+                        const visible = e => e.getClientRects().length && !e.disabled;
+                        const fields = document.querySelectorAll('input[type=email], input[formcontrolname=email]');
+                        if ([...fields].some(e => visible(e) && !e.readOnly)) return 'ready';
+                        const login = [...document.querySelectorAll('button, a')].find(e =>
+                            visible(e) && /^log ?in$/i.test(e.innerText.trim()));
+                        if (login) login.click();
+                        return 'waiting';
+                        """, in: popup, timeout: 2)
+                    if state == "ready" {
+                        reachedSignIn = true
+                        break
+                    }
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                }
+                log("sign-in field ready=\(reachedSignIn)")
+                #expect(tab.isAgentBlocked(for: .extensionPopover))
+            } else if let email = env["PCODE_EXTENSION_PROBE_LOGIN"], !email.isEmpty {
                 try await Self.probeLogin(popup, email: email, log: log)
             }
             if env["PCODE_EXTENSION_PROBE_RELOAD"] == "1" {

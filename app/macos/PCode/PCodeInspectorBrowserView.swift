@@ -391,7 +391,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
     }
 
     private var handoffFillButton: some View {
-        Button { store.beginFill() } label: { Label(fillLabel, systemImage: "key.fill") }
+        PCodeBrowserFillControl(store: store) { Label(fillLabel, systemImage: "key.fill") }
             .buttonStyle(.bordered)
             .fixedSize()
             .disabled(store.isFetchingCredentials)
@@ -550,12 +550,44 @@ enum PCodeBrowserFill {
     @MainActor static func label(_ store: PCodeInspectorBrowserStore) -> String {
         store.credentialProviders.count == 1
             ? "Fill from \(store.credentialProviders[0].displayName)"
-            : "Fill"
+            : "Fill from…"
     }
 
     /// A fill button earns a toolbar slot only while the page has something to fill.
     @MainActor static func showsInline(_ store: PCodeInspectorBrowserStore) -> Bool {
         !store.credentialProviders.isEmpty && (store.canFill || store.isFetchingCredentials)
+    }
+}
+
+/// Choose a vault before disclosing the site or triggering an unlock prompt.
+private struct PCodeBrowserFillControl<Content: View>: View {
+    @ObservedObject var store: PCodeInspectorBrowserStore
+    @ViewBuilder let label: () -> Content
+
+    var body: some View {
+        if store.credentialProviders.count > 1 {
+            Menu {
+                PCodeBrowserProviderActions(store: store)
+            } label: { label() }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        } else if let provider = store.credentialProviders.first {
+            Button { store.beginFill(from: provider) } label: { label() }
+        }
+    }
+}
+
+private struct PCodeBrowserProviderActions: View {
+    @ObservedObject var store: PCodeInspectorBrowserStore
+
+    var body: some View {
+        ForEach(store.credentialProviders, id: \.self) { provider in
+            Button { store.beginFill(from: provider) } label: {
+                Label("Fill from \(provider.displayName)", systemImage: "key.fill")
+            }
+            .disabled(!store.canFill)
+        }
     }
 }
 
@@ -566,9 +598,7 @@ struct PCodeBrowserFillButton: View {
 
     var body: some View {
         let label = PCodeBrowserFill.label(store)
-        Button {
-            store.beginFill()
-        } label: {
+        PCodeBrowserFillControl(store: store) {
             Group {
                 if store.isFetchingCredentials {
                     ProgressView()
@@ -701,12 +731,7 @@ struct PCodeBrowserPageMenuItems: View {
 
         if includeFill && !store.credentialProviders.isEmpty {
             Divider()
-            Button {
-                store.beginFill()
-            } label: {
-                Label(PCodeBrowserFill.label(store), systemImage: "key.fill")
-            }
-            .disabled(!store.canFill)
+            PCodeBrowserProviderActions(store: store)
         }
     }
 }

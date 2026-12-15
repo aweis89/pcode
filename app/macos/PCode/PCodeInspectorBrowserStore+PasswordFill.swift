@@ -12,8 +12,8 @@ extension PCodeInspectorBrowserStore {
         return !isFetchingCredentials && (lower.hasPrefix("http://") || lower.hasPrefix("https://"))
     }
 
-    func beginFill() {
-        guard canFill else { return }
+    func beginFill(from provider: PCodeCredentialProviderKind) {
+        guard canFill, credentialProviders.contains(provider) else { return }
         let tab = activeTab
         let expectedCommittedURL = tab.committedURL
         if isAgentAllowed(tab) {
@@ -25,11 +25,12 @@ extension PCodeInspectorBrowserStore {
         }
         credentialChoices = []
         isFetchingCredentials = true
-        fillStatus = "Looking up logins…"
+        fillStatus = "Looking up logins in \(provider.displayName)…"
         let generation = fillGeneration
         Task { @MainActor [weak self] in
             await self?.lookUpCredentials(
                 in: tab,
+                provider: provider,
                 generation: generation,
                 expectedCommittedURL: expectedCommittedURL
             )
@@ -286,6 +287,7 @@ extension PCodeInspectorBrowserStore {
 
     private func lookUpCredentials(
         in tab: PCodeBrowserTab,
+        provider: PCodeCredentialProviderKind,
         generation: Int,
         expectedCommittedURL: URL?
     ) async {
@@ -307,30 +309,24 @@ extension PCodeInspectorBrowserStore {
 
         // OTP step of a login we just filled: reuse that item instead of listing again (still
         // through the picker for a cross-site frame).
-        let remembered = form.otp && !form.password
-            ? lastFilledItemByHost[Self.fillMemoryKey(host: target.host, profileID: tab.historyProfileID)] : nil
+        let previous = lastFilledItemByHost[Self.fillMemoryKey(host: target.host, profileID: tab.historyProfileID)]
+        let remembered = form.otp && !form.password && previous?.provider == provider ? previous : nil
 
         var items: [PCodeCredentialItem] = []
-        var errors: [String] = []
         if remembered == nil {
-            for provider in credentialProviders {
-                do {
-                    items += try await listItemsUnlockingIfNeeded(
-                        provider,
-                        pageURL: target.url,
-                        generation: generation
-                    )
-                } catch {
-                    errors.append(error.localizedDescription)
-                }
+            do {
+                items = try await listItemsUnlockingIfNeeded(provider, pageURL: target.url, generation: generation)
+            } catch {
                 guard generation == fillGeneration else { return }
+                fillStatus = error.localizedDescription
+                return
             }
             guard generation == fillGeneration else { return }
         }
         let plan = Self.planFill(items: items, target: target, remembered: remembered)
         switch plan.action {
         case .none:
-            fillStatus = errors.first ?? "No saved logins match \(label)."
+            fillStatus = "No logins in \(provider.displayName) match \(label)."
         case .fill(let item):
             await fill(item, target: target, in: tab, generation: generation)
         case .choose:
@@ -354,15 +350,9 @@ extension PCodeInspectorBrowserStore {
             // Try native Bitwarden Desktop biometric unlock (bw 2026.10.0+) first.
             let biometricResult = await PCodeCredentialService.shared.tryUnlockBitwardenWithBiometrics()
             guard generation == fillGeneration else { return [] }
-            if biometricResult == .unlocked {
-                return try await listItems(provider, pageURL)
+            if let message = biometricResult.failureMessage {
+                throw PCodeCredentialError.commandFailed(.bitwarden, message)
             }
-            guard let password = PCodeBitwardenUnlockPrompt.askForPassword(after: biometricResult) else {
-                throw PCodeCredentialError.bitwardenLocked
-            }
-            guard generation == fillGeneration else { return [] }
-            try await PCodeCredentialService.shared.unlockBitwarden(password: password)
-            guard generation == fillGeneration else { return [] }
             return try await listItems(provider, pageURL)
         }
     }

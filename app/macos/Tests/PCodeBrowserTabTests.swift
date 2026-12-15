@@ -689,7 +689,7 @@ struct PCodeBrowserTabTests {
     /// Clicks Fill and waits for the lookup (and any automatic fill) to finish.
     @MainActor
     private func runFill(_ store: PCodeInspectorBrowserStore) async throws {
-        store.beginFill()
+        store.beginFill(from: .onePassword)
         try await waitWhileFetching(store)
     }
 
@@ -716,8 +716,11 @@ struct PCodeBrowserTabTests {
             fetches += 1
             return PCodeCredentialSecret(username: "octocat", password: "hunter2-cross", totp: "")
         }
-        store.credentialProviders = [.onePassword]
-        store.listItems = { _, _ in [exact] }
+        store.credentialProviders = [.bitwarden, .onePassword]
+        store.listItems = { provider, _ in
+            #expect(provider == .onePassword)
+            return [exact]
+        }
 
         // One login saved for exactly the frame's host still only opens the picker.
         try await runFill(store)
