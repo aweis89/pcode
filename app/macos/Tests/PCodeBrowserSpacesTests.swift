@@ -212,6 +212,19 @@ struct PCodeBrowserSpacesTests {
         registry.selectSpace(personal)
         #expect(registry.favorites.map(\.id) == [dropped.id])
 
+        // A favourite's tab belongs to its favourite's space, not the one it opened in.
+        let sourceEntry = try #require(registry.entries.first { $0.id == source.id })
+        #expect(sourceEntry.spaceID == personal)
+        #expect(registry.owningSpace(of: sourceEntry) == work.id)
+        registry.setFavoriteShared(mine.id, true)
+        #expect(registry.owningSpace(of: sourceEntry) == nil)
+        registry.setFavoriteShared(mine.id, false)
+        #expect(registry.owningSpace(of: sourceEntry) == personal)
+        let plain = tab(global, "https://example.org/plain")
+        await settle()
+        let plainEntry = try #require(registry.entries.first { $0.id == plain.id })
+        #expect(registry.owningSpace(of: plainEntry) == plainEntry.spaceID)
+
         // A deleted space's favourites move to its neighbour, like its tabs.
         registry.deleteSpace(work.id)
         #expect(Set(registry.favorites.map(\.id)) == Set([mine.id, dropped.id, workFavorite.id]))

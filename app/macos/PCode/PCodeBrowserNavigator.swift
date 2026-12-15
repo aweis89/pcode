@@ -193,10 +193,7 @@ struct PCodeBrowserNavigator: View {
         // Opening a tab from another space (search, the switcher) brings its space along.
         // Only a newly opened tab: moving the current tab to another space leaves you here.
         .onChange(of: selected?.id) { _, _ in
-            // A favourite's tab follows its favourite's space; a shared one has none.
-            guard let selected, selected.sessionID == nil,
-                  let owner = selected.favoriteID.map({ id in registry.allFavorites.first { $0.id == id }?.spaceID })
-                      ?? selected.spaceID,
+            guard let selected, let owner = registry.owningSpace(of: selected),
                   owner != registry.activeSpaceID else { return }
             registry.selectSpace(owner)
         }
