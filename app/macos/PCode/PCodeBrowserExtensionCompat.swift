@@ -26,7 +26,19 @@ enum PCodeBrowserExtensionCompat {
 
     static var shimSource: String { shimSource(includeNotifications: true) }
 
-    static func shimSource(includeNotifications: Bool) -> String {
+    static func shimSource(includeNotifications: Bool, bitwardenFirefox: Bool = false) -> String {
+        // The SDK defines [Symbol.dispose] methods as its modules load. Install the
+        // keys before either bundle runs, not after TypeScript's `using` throws.
+        // MV2 still constructs MV3 injection options before selecting tabs.executeScript.
+        // Supply just the enum, never a script execution method or permission.
+        let labCompatibility = bitwardenFirefox ? """
+          for (const key of ['dispose', 'asyncDispose']) {
+            if (Symbol[key] === undefined) {
+              Object.defineProperty(Symbol, key, { value: Symbol.for('Symbol.' + key) });
+            }
+          }
+          defineMissing(globalThis.chrome, 'scripting', { ExecutionWorld: executionWorld });
+        """ : ""
         let notificationsLine = includeNotifications
             ? "        defineMissing(space, 'notifications', notifications);\n"
             : ""
@@ -92,6 +104,7 @@ enum PCodeBrowserExtensionCompat {
             onChanged: event(),
           };
           const executionWorld = { ISOLATED: 'ISOLATED', MAIN: 'MAIN' };
+        \(labCompatibility)
           const webNavEvents = {
             onCreatedNavigationTarget: event(),
             onHistoryStateUpdated: event(),
@@ -285,7 +298,11 @@ enum PCodeBrowserExtensionCompat {
         let required = Set(((manifest["permissions"] as? [Any]) ?? []).compactMap { $0 as? String })
         let optional = Set(((manifest["optional_permissions"] as? [Any]) ?? []).compactMap { $0 as? String })
         guard !required.union(optional).isDisjoint(with: shimmedPermissions) else { return }
-        let source = shimSource(includeNotifications: required.contains("notifications"))
+        let browserSettings = manifest["browser_specific_settings"] as? [String: Any]
+        let firefox = browserSettings?["gecko"] as? [String: Any]
+        let bitwardenFirefox = manifest["manifest_version"] as? Int == 2
+            && firefox?["id"] as? String == "{446900e4-71c2-419f-a6a7-df9c091e268b}"
+        let source = shimSource(includeNotifications: required.contains("notifications"), bitwardenFirefox: bitwardenFirefox)
         try source.write(to: folder.appendingPathComponent(shimFile), atomically: true, encoding: .utf8)
         if let background = manifest["background"] as? [String: Any] {
             if let worker = background["service_worker"] as? String {

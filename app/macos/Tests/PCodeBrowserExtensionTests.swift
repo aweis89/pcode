@@ -628,6 +628,51 @@ struct PCodeBrowserExtensionTests {
         #expect(store.tabs.count == 1)
     }
 
+    @Test func bitwardenMV2LoadsDisposalKeysBeforeSDKAndSuppliesOnlyExecutionWorld() async throws {
+        let folder = try Self.makeTabDriver()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manifest = folder.appendingPathComponent("manifest.json")
+        let shim = folder.appendingPathComponent(PCodeBrowserExtensionCompat.shimFile)
+        func source(_ id: String, version: Int = 2) throws -> String {
+            try """
+            {"manifest_version": \(version), "name": "Lab", "version": "1", "permissions": ["storage"],
+             "browser_specific_settings": {"gecko": {"id": "\(id)"}}}
+            """.write(to: manifest, atomically: true, encoding: .utf8)
+            try PCodeBrowserExtensionCompat.patch(folder)
+            return try String(contentsOf: shim, encoding: .utf8)
+        }
+        let id = "{446900e4-71c2-419f-a6a7-df9c091e268b}"
+        let other = try source("another-addon")
+        #expect(try source(id, version: 3) == other)
+        let bitwarden = try source(id)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: .zero, configuration: config)
+        let result = try await view.callAsyncJavaScript("""
+            function apply(globalThis, Symbol, console) { \(bitwarden) }
+            function unrelated(globalThis, Symbol, console) { \(other) }
+            const space = {chrome: {}};
+            const symbols = {for: Symbol.for};
+            unrelated(space, symbols, {});
+            if (symbols.dispose || space.chrome.scripting) return 'unexpected global patch';
+            apply(space, symbols, {});
+            if (typeof symbols.dispose !== 'symbol' || typeof symbols.asyncDispose !== 'symbol') return 'missing keys';
+            let released = false;
+            class Ref { [symbols.dispose]() { released = true; } }
+            apply(space, symbols, {});
+            new Ref()[symbols.dispose]();
+            if (!released) return 'SDK cleanup failed';
+            const api = space.chrome.scripting;
+            if (api.ExecutionWorld.MAIN !== 'MAIN' || api.ExecutionWorld.ISOLATED !== 'ISOLATED' || api.executeScript) return 'bad enum';
+            const key = Symbol('native');
+            const native = {for: Symbol.for, dispose: key};
+            const existing = {chrome: {scripting: {ExecutionWorld: {MAIN: 'existing'}}}};
+            apply(existing, native, {});
+            return native.dispose === key && existing.chrome.scripting.ExecutionWorld.MAIN === 'existing' ? 'ok' : 'overwrote native';
+            """, contentWorld: .page)
+        #expect(result as? String == "ok")
+    }
+
     @Test func compatShimPatchesOnlyExtensionsThatAskForNotifications() throws {
         let classic = try Self.makeTabDriver()
         try PCodeBrowserExtensionCompat.patch(classic)

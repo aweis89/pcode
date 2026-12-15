@@ -43,4 +43,13 @@ Verify a nonzero pass count in the `.xcresult`. The test installs a copy, starts
 
 The ten-minute run retained a Swift reference to the first popup, so it measures **reopen**, not destruction or a browser restart. The shorter runs used a weak reference and checked the reopened popover was actually shown. The probes found the agent block active, rejected snapshot/screenshot/click, and reported no WebKit extension errors. The signed-in content script and vault are untested. This is encouraging compared with the Chrome-specific workaround, but is not an end-to-end sign-in result.
 
+## Locked popup after sign-in
+
+On the Firefox 2026.11.1 test profile, reopening the popup after submitting the login showed a persistent locked spinner. A working email field on a fresh install did not catch this. Diagnostics pointed to two missing WebKit features:
+
+- `Symbol.dispose` was absent when the SDK registered resources. Bitwarden's generated TypeScript `using` helper threw during unlock. Provide missing disposal symbols **before** the SDK loads in the popup and background; do not replace native implementations.
+- The MV2 background accessed `chrome.scripting.ExecutionWorld` when constructing MV3 options. Provide the enum only, not an execution method or additional permissions.
+
+After the compatibility change the same profile, without clearing storage, displayed a password field on two virtual-display launches. The second check verified an editable `bit-master-password-lock` input with no visible spinner. Neither error recurred. This verifies rendering only: authenticated unlock, sync and a dummy fill still need separate confirmation. Do not log field values, account names or screenshots of the signed-in popup.
+
 Keep any future extension option off by default and scoped to an explicitly selected profile. Require actual disposable-account results, an upgrade test, and agent isolation during and after filling before proposing a merge. Keep native Fill independently selectable; never enable two simultaneous providers by default.
