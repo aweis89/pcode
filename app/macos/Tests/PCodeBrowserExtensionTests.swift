@@ -12,8 +12,10 @@ import WebKit
 struct PCodeBrowserExtensionTests {
     @Test func catalogSeparatesWorkingBuildsFromIssuesAndUntestedPicks() {
         typealias Pick = PCodeBrowserExtensionPick
-        #expect(Pick.picks(matching: .tested).map(\.name) == ["Bitwarden", "Dark Reader"])
-        #expect(Pick.picks(matching: .issues).map(\.name) == ["uBlock Origin"])
+        #expect(Pick.picks(matching: .tested).map(\.name) == [
+            "Bitwarden", "Dark Reader", "Refined GitHub", "Tranquility Reader",
+        ])
+        #expect(Pick.picks(matching: .issues).map(\.name) == ["uBlock Origin Lite", "uBlock Origin"])
         #expect(Pick.picks(matching: .untested).allSatisfy { $0.result == nil })
         #expect(Pick.picks(matching: .all).allSatisfy { $0.releases.scheme == "https" })
     }

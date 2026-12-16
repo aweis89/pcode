@@ -10,7 +10,7 @@ import WebKit
 /// each browser profile gets one `WKWebExtensionController` bound to that profile's website
 /// data store, and every unpacked extension (a folder or ZIP with a `manifest.json`) under
 /// `~/Library/Application Support/<bundle id>/browser-extensions/<profile id>/` loads into it.
-/// Settings installs copies there, unpacking a `.zip` or `.crx` into a folder
+/// Settings installs copies there, unpacking a `.zip`, `.xpi` or `.crx` into a folder
 /// (`PCodeBrowserExtensionArchive`); ZIPs left there by older installs still load in place.
 /// Nothing is bundled or downloaded.
 ///
@@ -598,7 +598,7 @@ extension PCodeBrowserExtensionHost {
         return result
     }
 
-    /// Copies a folder, or unpacks a `.zip` or `.crx` into a new folder, in the profile's managed
+    /// Copies a folder, or unpacks a `.zip`, `.xpi` or `.crx` into a new folder, in the profile's managed
     /// folder after asking for its permissions. Archives are unpacked so `PCodeBrowserExtensionCompat`
     /// can patch them; ZIPs installed before this still load in place. Returns the new
     /// extension's id, or nil if the user refused (nothing is kept).

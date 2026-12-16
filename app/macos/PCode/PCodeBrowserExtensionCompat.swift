@@ -15,7 +15,7 @@ import Foundation
 /// sub-namespace wrappers are pinned via a global symbol so
 /// GC doesn't collect and recreate them without the added properties. Nothing else is touched,
 /// a folder already patched is left as is, and ZIPs (which WebKit reads in place) are skipped.
-/// Installing unpacks `.zip` and `.crx` archives into folders (`PCodeBrowserExtensionArchive`), so
+/// Installing unpacks `.zip`, `.xpi` and `.crx` archives into folders (`PCodeBrowserExtensionArchive`), so
 /// only ZIPs from older installs or dropped into the managed folder by hand go unpatched.
 enum PCodeBrowserExtensionCompat {
     static let shimFile = "__pcode_compat.js"
