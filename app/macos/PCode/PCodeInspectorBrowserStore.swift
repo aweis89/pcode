@@ -85,6 +85,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// Installed password-manager CLIs. Resolved once, on first use. Tests set it.
     lazy var installedCredentialProviders: [PCodeCredentialProviderKind] = PCodeCredentialService.availableProviders()
     var credentialProviders: [PCodeCredentialProviderKind] {
+        guard settings.loginBoundary == nil else { return [] }
         let choice = settings.settings.effectiveLoginChoice
         guard choice != .manual else { return [] }
         return choice.providers(available: installedCredentialProviders)
@@ -276,7 +277,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     var pageHasLoginForm: Bool { activeTab.pageHasLoginForm }
 
     func isAgentAllowed(_ tab: PCodeBrowserTab) -> Bool {
-        guard !settings.isBitwardenIsolated else { return false }
+        guard !settings.isBitwardenIsolated, settings.loginBoundary == nil else { return false }
         // Inside a browser-assistant action only its grant counts: pane consent neither
         // widens nor narrows it, and the grant is invisible outside that call tree.
         if let grant = Self.assistantGrant {
@@ -289,6 +290,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     func setAgentAllowed(_ allowed: Bool, for tab: PCodeBrowserTab) {
         guard supportsAgent, !retired, self.tab(withID: tab.id) === tab, !tab.isClosed else { return }
+        if settings.loginBoundary?.source === tab && !allowed { settings.loginBoundary?.stop() }
         if allowed {
             guard profile(for: tab).allowAgent else { return }
             if isFetchingCredentials || pendingFill?.tabID == tab.id {
@@ -307,6 +309,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     }
 
     private func revokeAccess(to tab: PCodeBrowserTab, paneOnly: Bool = false) {
+        if settings.loginBoundary?.source === tab { settings.loginBoundary?.stop() }
         if requiresTabConsent { tabConsent[tab.id] = nil }
         if !paneOnly || agentScopes[tab.id]?.assistantGrant == nil {
             tab.revokeAgentAccess()

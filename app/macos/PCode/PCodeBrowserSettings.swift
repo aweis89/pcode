@@ -677,6 +677,12 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     private var dataStores: [UUID: WKWebsiteDataStore] = [:]
     /// Owned by a separate settings instance, never the global profile registry.
     let bitwardenStore: WKWebsiteDataStore?
+    let browserTabs = NSHashTable<PCodeBrowserTab>.weakObjects()
+    var loginEpoch = UUID()
+    @Published var loginBoundary: PCodeBrowserAuthHandoff?
+    var protectsAgentLogin: Bool {
+        !isBitwardenIsolated && defaults.string(forKey: "BitwardenProfileID").flatMap(UUID.init(uuidString:)) != nil
+    }
     private let protectedSites: WKWebsiteDataStore?
     lazy var downloadList: PCodeBrowserDownloadList = isBitwardenIsolated ? PCodeBrowserDownloadList(file: nil) : .shared
     var isBitwardenIsolated: Bool { bitwardenStore != nil }

@@ -668,7 +668,7 @@ final class PCodeBrowserAssistant: ObservableObject {
     private var backgroundTabOrigin: (store: PCodeInspectorBrowserStore, profileID: UUID)? {
         guard let id = source.currentTabID(), let store = locate(id), let tab = store.tab(withID: id) else { return nil }
         let profile = store.profile(for: tab)
-        return profile.allowAgent ? (store, profile.id) : nil
+        return profile.allowAgent && store.settings.loginBoundary == nil ? (store, profile.id) : nil
     }
 
     var canOpenBackgroundTab: Bool { backgroundTabOrigin != nil }
@@ -1365,7 +1365,7 @@ final class PCodeBrowserAssistant: ObservableObject {
     }
 
     private func tabRef(_ id: UUID) -> TabRef? {
-        guard let tab = locate(id)?.tab(withID: id) else { return nil }
+        guard let tab = locate(id)?.tab(withID: id), tab.settings.loginBoundary == nil else { return nil }
         let url = URL(string: tab.currentURLString)
         let title = tab.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let host = url?.host ?? ""
@@ -1377,7 +1377,7 @@ final class PCodeBrowserAssistant: ObservableObject {
 
     /// What the backend's `tabs` sees: only shared tabs, with credential-free URLs.
     private func describe(_ id: UUID) -> [String: Any]? {
-        guard let store = locate(id), let tab = store.tab(withID: id), store.profile(for: tab).allowAgent else { return nil }
+        guard let store = locate(id), let tab = store.tab(withID: id), store.settings.loginBoundary == nil, store.profile(for: tab).allowAgent else { return nil }
         var info: [String: Any] = [
             "id": id.uuidString,
             "title": PCodeInspectorBrowserStore.sanitizeAgentText(tab.pageTitle),

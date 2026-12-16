@@ -139,6 +139,14 @@ On macOS 15.4 or later, click the **blue shield** next to the address bar. If hi
 4. In protected browsing, click the shield to open Bitwarden for the active page. With **Use This Profile**, Pcode starts at the current HTTPS site’s home page. It does not replay forms, links containing credentials or sign-in callbacks. Navigate to the login page if needed. Otherwise you start on a blank tab.
 5. Choose **Done** to return to your original tabs. Reload a page to pick up the new website login. This does not copy form fields or transfer vault access. With **Keep Separate**, logins stay in Bitwarden’s own browser storage.
 
+#### When an agent reaches sign-in
+
+With a saved Bitwarden profile, Pcode checks for login pages, password and verification fields, and popups during browser actions. When it detects sign-in, it pauses browser tools across regular tabs, including other sessions. Choose **Sign in with Bitwarden** in the requesting tab. Pcode opens the HTTPS site root in separate protected storage, even if you normally use **Use This Profile**. You may need to find the sign-in link again. Finish login, Touch ID and any second factor yourself.
+
+Return to the original site, close other protected tabs and popups, then choose **Review & Resume…**. Check the preview for private information before choosing **Resume agent**. Only that text goes to the requesting agent. It cannot operate the signed-in page, take screenshots or receive subsequent changes. **Stay paused** shares nothing. **Done** ends the handoff and restores normal browser permissions without transferring the login. It cannot retract text you already shared.
+
+If the page still has sign-in fields, embedded frames, a query string, or a different origin, keep working manually. Detection can miss custom sign-in flows. Never enter credentials on an agent-controlled tab.
+
 Bitwarden controls vault locking. **Done** is not sign-out. Pcode verifies the Firefox package on each open and keeps vault storage separate from website sessions. The protected view excludes browser agent tools, CLI Fill and regular history. Enabling Model Access closes it. The clipboard and local account are still shared.
 
 To restore automation, turn on agent control in **Settings → Profiles** for the relevant profile. This closes its protected view. Agents may then use sites you signed in to; sign out first if that is not intended.

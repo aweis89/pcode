@@ -1,0 +1,101 @@
+import Foundation
+import Testing
+import WebKit
+@testable import Ghostty
+
+/// In-memory HTML only, with no credential provider, persistent website data, or real site.
+@MainActor
+struct PCodeBrowserAuthPageTests {
+    private func makeTab() -> PCodeBrowserTab {
+        PCodeBrowserTab(
+            dataStore: .nonPersistent(),
+            history: PCodeBrowserProfileTrustTests.makeHistory(),
+            settings: PCodeBrowserProfileTrustTests.makeSettings()
+        )
+    }
+
+    private func load(_ tab: PCodeBrowserTab, _ html: String, at url: String = "https://fixture.invalid/home") async throws {
+        let previous = tab.documentSerial
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, html, base: url)
+        for _ in 0..<100 {
+            if tab.documentSerial != previous, tab.committedURL?.absoluteString == url,
+               !tab.isLoading, !tab.webView.isLoading { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        Issue.record("Fixture did not finish committing")
+    }
+
+    @Test func onlyAStableCommittedDocumentCanResume() async throws {
+        let tab = makeTab()
+        defer { tab.teardown() }
+        #expect(await tab.isSafeForSignedInRead() == false)
+        #expect(!tab.hasWebView)
+        try await load(tab, "<main><input type=search><a href='/login'>Sign in</a></main>")
+        #expect(await tab.isSafeForSignedInRead())
+        #expect(await tab.needsAuthenticationHandoff() == false)
+        tab.userLoadInFlight = true
+        #expect(await tab.isSafeForSignedInRead() == false)
+        tab.userLoadInFlight = false
+        tab.pendingNavigationChecks = 1
+        #expect(await tab.isSafeForSignedInRead() == false)
+        tab.pendingNavigationChecks = 0
+        #expect(await tab.isSafeForSignedInRead())
+        _ = try await tab.webView.evaluateJavaScript("history.pushState({}, '', '/sign-in')")
+        #expect(await tab.isSafeForSignedInRead() == false)
+        #expect(await tab.needsAuthenticationHandoff())
+    }
+
+    @Test func loginStepsAreDetectedWithoutReadingValues() async throws {
+        let tab = makeTab()
+        defer { tab.teardown() }
+        for html in [
+            "<input hidden autocomplete=username>",
+            "<form><input type=email><button>Continue</button></form>",
+            "<input type=hidden name=password>",
+            "<input autocomplete=one-time-code>",
+            "<label>Verification code<input></label>",
+            "<input name=2fa_code>",
+            "<iframe srcdoc='<input type=password>'></iframe>",
+            """
+            <div id=host></div><script>
+            document.getElementById('host').attachShadow({mode:'open'}).innerHTML='<input hidden name=otp>';
+            Document.prototype.querySelectorAll = () => [];
+            Element.prototype.matches = () => false;
+            </script>
+            """
+        ] {
+            try await load(tab, html)
+            #expect(await tab.isSafeForSignedInRead() == false, "\(html)")
+            #expect(await tab.needsAuthenticationHandoff(), "\(html)")
+        }
+    }
+
+    @Test func notEveryBlockedReadIsALoginPrompt() async throws {
+        let tab = makeTab()
+        defer { tab.teardown() }
+        for html in [
+            "<iframe srcdoc='<p>Video</p>'></iframe>",
+            "<dialog open>Preferences</dialog>",
+            "<div aria-modal=true>Choose language</div>",
+            "<form><input type=email><button>Subscribe</button></form>"
+        ] {
+            try await load(tab, html)
+            #expect(await tab.isSafeForSignedInRead() == false, "\(html)")
+            #expect(await tab.needsAuthenticationHandoff() == false, "\(html)")
+        }
+    }
+
+    @Test func denyInsecureAndIntermediateRoutesEvenWithoutForms() async throws {
+        let tab = makeTab()
+        defer { tab.teardown() }
+        for url in [
+            "http://fixture.invalid/home", "https://fixture.invalid/home?code=example",
+            "https://fixture.invalid/home#access_token=example", "https://fixture.invalid/oauth2/authorize",
+            "https://fixture.invalid/redirect", "https://fixture.invalid/call%62ack",
+            "https://fixture.invalid/auth", "https://fixture.invalid/challenge"
+        ] {
+            try await load(tab, "<p>Waiting</p>", at: url)
+            #expect(await tab.isSafeForSignedInRead() == false, "\(url)")
+        }
+    }
+}
