@@ -1213,6 +1213,7 @@ struct PCodeSidebarActionRowStyle: ButtonStyle {
         let active: Bool
         @State private var hovering = false
         @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.isEnabled) private var enabled
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: PCodeSidebarActionRow.cornerRadius, style: .continuous)
@@ -1228,11 +1229,13 @@ struct PCodeSidebarActionRowStyle: ButtonStyle {
                     .clipShape(shape)
                 }
                 .contentShape(shape)
+                .opacity(enabled ? 1 : 0.4)
                 .onHover { hovering = $0 }
         }
 
         private var fill: Color {
             let base: Color = colorScheme == .dark ? .white : .black
+            if !enabled { return prominent ? base.opacity(colorScheme == .dark ? 0.055 : 0.045) : .clear }
             if configuration.isPressed { return base.opacity(colorScheme == .dark ? 0.13 : 0.11) }
             if hovering { return base.opacity(colorScheme == .dark ? 0.095 : 0.08) }
             if prominent { return base.opacity(colorScheme == .dark ? 0.055 : 0.045) }
@@ -1246,7 +1249,7 @@ struct PCodeSidebarActionRowStyle: ButtonStyle {
 /// nil means no session is selected and ⌘N falls back to choosing a project.
 /// The label never truncates: the project name shrinks first and drops out entirely
 /// when the sidebar is too narrow to show a useful part of it. The ⌘N hint always
-/// holds its space and only fades in on hover, so hovering never shifts the name.
+/// holds its space and only appears on hover, so hovering never shifts the name.
 struct PCodeSidebarNewConversationButton: View {
     var project: String? = nil
     let action: () -> Void

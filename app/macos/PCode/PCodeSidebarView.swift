@@ -45,6 +45,7 @@ struct PCodeSidebarView: View {
                         PCodeSidebarActionRow.icon(PCodeConductor.systemImage)
                         Text("Conductor")
                             .font(PCodeSidebarActionRow.labelFont)
+                            .lineLimit(1)
                             .foregroundStyle(Color.primary.opacity(0.9))
                         Spacer()
                         if workspace.isConductorRunning {
