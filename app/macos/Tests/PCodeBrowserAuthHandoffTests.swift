@@ -193,6 +193,27 @@ struct PCodeBrowserAuthHandoffTests {
         #expect(!other.isAgentBlocked)
     }
 
+    @Test func anotherOwnersLoginDoesNotMaskOrCreatePaneConsent() {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let history = PCodeBrowserProfileTrustTests.makeHistory()
+        let store = PCodeInspectorBrowserStore(settings: settings, history: history)
+        let pane = PCodeInspectorBrowserStore(requiresTabConsent: true, settings: settings, history: history)
+        defer { store.teardown(); pane.teardown() }
+        let shared = pane.activeTab
+        let refused = pane.newTab()
+        pane.setAgentAllowed(true, for: shared)
+        #expect(pane.isAgentAllowed(shared))
+        let boundary = PCodeBrowserAuthHandoff(store: store, source: store.activeTab,
+                                               origin: URL(string: "https://fixture.invalid/")!, request: UUID())
+        boundary.start()
+        pane.stopPaneSharing()
+        pane.setAgentAllowed(true, for: refused)
+        #expect(settings.loginBoundary === boundary)
+        boundary.stop()
+        #expect(!pane.isAgentAllowed(shared))
+        #expect(!pane.isAgentAllowed(refused))
+    }
+
     @Test func queuedWorkDoesNotSurviveCancellation() async throws {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let store = PCodeInspectorBrowserStore(settings: settings, history: PCodeBrowserProfileTrustTests.makeHistory())

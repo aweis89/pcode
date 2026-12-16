@@ -15,7 +15,11 @@ struct PCodeBrowserLoginBanner: View {
                 Text("Turn off Model Access and close any debug socket to continue securely.")
             } else {
                 Text("Agent requests \(boundary.origin.absoluteString). Open the site in your profile to review one page. Sign in only in the protected Bitwarden view.")
-                if let error = browser.error { Text(error).foregroundStyle(.orange) }
+                if browser.profileID == nil {
+                    Text("To sign in again, cancel this request, set up Bitwarden using the blue shield, then retry.")
+                } else if let error = browser.error {
+                    Text(error).foregroundStyle(.orange)
+                }
             }
             HStack {
                 Button("Cancel") { boundary.stop() }

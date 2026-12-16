@@ -279,13 +279,8 @@ extension PCodeWorkspace {
             composer.sendSessionCommand(PCodeBrowserSharePicker.disconnectExternalCommand)
             return toast(PCodeBrowserSharePicker.disconnectExternalMessage)
         case .stop:
-            // The active handoff temporarily hides pane grants from isAgentAllowed.
-            if let boundary = pane.browserStore.settings.loginBoundary,
-               boundary.owner == pane.browserStore.storeID { boundary.stop() }
             // Stop means the agent loses every tab in this pane now, whatever the host says.
-            for tab in pane.browserStore.tabs where pane.browserStore.isAgentAllowed(tab) {
-                pane.browserStore.setAgentAllowed(false, for: tab)
-            }
+            pane.browserStore.stopPaneSharing()
             composer.setBrowserPaneEnabled(false) { failure in
                 toast(PCodeBrowserSharePicker.outcomeMessage(failure, title: "", enabling: false))
             }

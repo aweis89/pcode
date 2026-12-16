@@ -288,11 +288,18 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             && (tabConsent[tab.id] ?? !requiresTabConsent) && profile(for: tab).allowAgent
     }
 
+    func stopPaneSharing() {
+        // Consult stored consent, not the temporary denial during another owner's login.
+        if let boundary = settings.loginBoundary, boundary.owner == storeID { boundary.stop() }
+        for tab in tabs where tabConsent[tab.id] ?? !requiresTabConsent {
+            setAgentAllowed(false, for: tab)
+        }
+    }
+
     func setAgentAllowed(_ allowed: Bool, for tab: PCodeBrowserTab) {
         guard supportsAgent, !retired, self.tab(withID: tab.id) === tab, !tab.isClosed else { return }
-        if settings.loginBoundary?.source === tab && !allowed { settings.loginBoundary?.stop() }
         if allowed {
-            guard profile(for: tab).allowAgent else { return }
+            guard settings.loginBoundary == nil, profile(for: tab).allowAgent else { return }
             if isFetchingCredentials || pendingFill?.tabID == tab.id {
                 tab.beginAuthControl(
                     reason: "Finish filling credentials before resuming agent control.",
@@ -309,7 +316,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     }
 
     private func revokeAccess(to tab: PCodeBrowserTab, paneOnly: Bool = false) {
-        if settings.loginBoundary?.source === tab { settings.loginBoundary?.stop() }
+        if let boundary = settings.loginBoundary, boundary.source === tab, !paneOnly || boundary.owner == storeID {
+            boundary.stop()
+        }
         if requiresTabConsent { tabConsent[tab.id] = nil }
         if !paneOnly || agentScopes[tab.id]?.assistantGrant == nil {
             tab.revokeAgentAccess()
