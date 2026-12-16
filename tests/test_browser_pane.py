@@ -366,6 +366,16 @@ def _pinning_tools(responses):
     return tools, fake_action
 
 
+def test_protected_login_returns_reviewed_text_instead_of_action_output():
+    page = {"ok": True, "tab_id": "A", "read_only": True, "elements": "Account overview"}
+    tools, _ = _pinning_tools([page, page, page])
+    nav = asyncio.run(tools["browser_navigate"].function("https://fixture.invalid/"))
+    shot = asyncio.run(tools["browser_screenshot"].function())
+    new = asyncio.run(tools["browser_new_tab"].function("https://fixture.invalid/"))
+    expected = "User-reviewed page text only (no interactive access):\nAccount overview"
+    assert nav == shot == new == expected
+
+
 def test_pane_snapshot_filters_find_and_annotated_screenshot():
     page = {"ok": True, "tab_id": "A", "elements": "@e1 Save", "text": "Save"}
     tools, rpc = _pinning_tools([page, page, {"ok": True, "png_base64": "cG5n"}])

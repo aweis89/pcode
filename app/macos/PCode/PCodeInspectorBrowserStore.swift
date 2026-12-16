@@ -729,6 +729,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 "active": tab.id == activeTabID,
             ]
         }
+        // A tab can redirect to a login between actions. Tab management is
+        // synchronous and can't safely inspect a document for auth challenges.
+        if settings.protectsAgentLogin { return ["id": tab.id.uuidString, "active": tab.id == activeTabID, "agent_allowed": true] }
         let isExtensionPage = tab.isExtensionPageWebView
             || PCodeBrowserExtensions.isExtensionPage(URL(string: tab.currentURLString))
         var info: [String: Any] = [

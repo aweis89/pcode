@@ -341,6 +341,31 @@ struct PCodeBrowserAssistantTests {
     }
 
     @Test @MainActor
+    func loginInvalidatesHeldAndPendingAssistantActions() throws {
+        let store = makeStore()
+        let tab = store.activeTab
+        let (assistant, transport) = makeAssistant([store])
+        defer { assistant.shutdown(); store.teardown() }
+        assistant.warmUp()
+        assistant.receive(.ready(protocol: 1, model: nil, error: nil))
+        assistant.ask(tabIDs: [tab.id], prompt: "Go")
+        assistant.submit()
+        let turn = try #require(assistant.activeTurnID)
+        let params = ["tab_id": tab.id.uuidString]
+        assistant.receive(.browserAction(callID: "approve", turnID: turn, action: "click", params: params))
+        assistant.pause()
+        assistant.receive(.browserAction(callID: "held", turnID: turn, action: "snapshot", params: params))
+        let handoff = PCodeBrowserAuthHandoff(store: store, source: tab, origin: URL(string: "https://fixture.invalid/")!, request: UUID())
+        handoff.start()
+        handoff.stop()
+        assistant.resume()
+        assistant.respond(.request)
+        for id in ["held", "approve"] { #expect(transport.results(id).first?["blocked"] as? Bool == true) }
+        assistant.receive(.browserAction(callID: "fresh", turnID: turn, action: "click", params: params))
+        #expect(assistant.pendingApproval?.id == "fresh")
+    }
+
+    @Test @MainActor
     func pauseHoldsActionsAndCancelEndsAccess() async throws {
         let store = makeStore()
         let shared = store.activeTab

@@ -544,6 +544,8 @@ final class PCodeBrowserAssistant: ObservableObject {
     private var grant: PCodeBrowserAssistantGrant?
     private var approvedForRequest = false
     /// Page-changing actions behind the one shown in `pendingApproval`.
+    // Capture before the pause and approval queues, not when the RPC finally runs.
+    private var callEpochs: [String: UUID] = [:]
     private var approvalQueue: [(approval: Approval, params: [String: Any])] = []
     private var pendingParams: [String: Any] = [:]
     /// Actions that arrived while paused, run in order on Resume.
@@ -1123,6 +1125,12 @@ final class PCodeBrowserAssistant: ObservableObject {
         let params = pendingParams
         pendingApproval = nil
         pendingParams = [:]
+        if choice != .deny, let raw = params["tab_id"] as? String, let id = UUID(uuidString: raw),
+           callEpochs[approval.id] != locate(id)?.settings.loginEpoch {
+            reply(callID: approval.id, PCodeBrowserAuthHandoff.blocked)
+            showNextApproval()
+            return
+        }
         switch choice {
         case .deny:
             reply(callID: approval.id, ["ok": false, "denied": true, "error": "The user declined this action."])
@@ -1281,6 +1289,7 @@ final class PCodeBrowserAssistant: ObservableObject {
         pendingParams = [:]
         approvalQueue.removeAll()
         held.removeAll()
+        callEpochs.removeAll()
         humanWaits.removeAll()
         isPaused = false
     }
@@ -1306,10 +1315,17 @@ final class PCodeBrowserAssistant: ObservableObject {
             reply(callID: callID, ["ok": false, "error": "That tab isn't shared with this request. Shared tabs: \(allowed)."])
             return
         }
-        guard locate(tabID) != nil else {
+        guard let store = locate(tabID) else {
             reply(callID: callID, ["ok": false, "error": "Browser tab \(raw) was closed.", "tab_closed": true])
             return
         }
+        let epoch = store.settings.loginEpoch
+        guard callEpochs[callID, default: epoch] == epoch,
+              store.settings.loginBoundary == nil || action == "snapshot" else {
+            reply(callID: callID, PCodeBrowserAuthHandoff.blocked)
+            return
+        }
+        callEpochs[callID] = epoch
         if isPaused {
             held.append((callID, turnID, action, params))
             return
@@ -1344,15 +1360,19 @@ final class PCodeBrowserAssistant: ObservableObject {
         }
         if action == "request_human" { humanWaits.insert(callID) }
         Task { @MainActor [weak self] in
-            let result = await store.performAssistantAction(action, params: params, grant: grant)
-            self?.humanWaits.remove(callID)
-            // Cancelled or superseded meanwhile: the backend no longer waits for it.
             guard let self, !grant.isRevoked, self.activeTurnID == turnID else { return }
+            let result = self.callEpochs[callID] == store.settings.loginEpoch
+                ? await store.performAssistantAction(action, params: params, grant: grant)
+                : PCodeBrowserAuthHandoff.blocked
+            self.humanWaits.remove(callID)
+            // Cancelled or superseded meanwhile: the backend no longer waits for it.
+            guard !grant.isRevoked, self.activeTurnID == turnID else { return }
             self.reply(callID: callID, result)
         }
     }
 
     private func reply(callID: String, _ result: [String: Any]) {
+        callEpochs[callID] = nil
         let safe = JSONSerialization.isValidJSONObject(result)
             ? result : ["ok": false, "error": "The page returned a result the app couldn't send."]
         write(PCodeBrowserAssistantWire.browserResult(callID: callID, result: safe))
@@ -1366,6 +1386,10 @@ final class PCodeBrowserAssistant: ObservableObject {
 
     private func tabRef(_ id: UUID) -> TabRef? {
         guard let tab = locate(id)?.tab(withID: id), tab.settings.loginBoundary == nil else { return nil }
+        if tab.settings.protectsAgentLogin {
+            return TabRef(id: id, title: "Browser tab", host: "", url: "",
+                          agentAllowed: locate(id)?.profile(for: tab).allowAgent ?? false)
+        }
         let url = URL(string: tab.currentURLString)
         let title = tab.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let host = url?.host ?? ""
@@ -1378,6 +1402,7 @@ final class PCodeBrowserAssistant: ObservableObject {
     /// What the backend's `tabs` sees: only shared tabs, with credential-free URLs.
     private func describe(_ id: UUID) -> [String: Any]? {
         guard let store = locate(id), let tab = store.tab(withID: id), store.settings.loginBoundary == nil, store.profile(for: tab).allowAgent else { return nil }
+        if store.settings.protectsAgentLogin { return ["id": id.uuidString, "active": source.currentTabID() == id] }
         var info: [String: Any] = [
             "id": id.uuidString,
             "title": PCodeInspectorBrowserStore.sanitizeAgentText(tab.pageTitle),
