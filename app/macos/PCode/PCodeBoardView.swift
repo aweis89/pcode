@@ -1047,53 +1047,60 @@ struct PCodeSidebarBacklogSection: View {
                         let isBlocked = !blockers.isEmpty
                         let isHovered = hoveredTaskID == task.id
                         let isPeeked = peekTarget.isPeeked(taskID: task.id, projectPath: projectPath)
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(isBlocked ? Color.orange : Color.secondary.opacity(0.45))
-                                .frame(width: 6, height: 6)
-                            Text(task.title)
-                                .font(.system(size: 12))
-                                .foregroundStyle(isPeeked ? .primary : .secondary)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            if isHovered {
-                                Button {
-                                    workspace.peek.dismiss(restoreFocus: false)
-                                    workspace.startTask(task, projectPath: projectPath)
-                                } label: {
-                                    Image(systemName: isBlocked ? "lock.fill" : "play.fill")
-                                        .font(.system(size: 9.5))
-                                        .foregroundStyle(isBlocked ? Color.orange.opacity(0.75) : Color.accentColor)
+                        Button {
+                            workspace.peek.dismiss(restoreFocus: false)
+                            workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(isBlocked ? Color.orange : Color.secondary.opacity(0.45))
+                                    .frame(width: 6, height: 6)
+                                Text(task.title)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(isPeeked ? .primary : .secondary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if isHovered {
+                                    Button {
+                                        workspace.peek.dismiss(restoreFocus: false)
+                                        workspace.startTask(task, projectPath: projectPath)
+                                    } label: {
+                                        Image(systemName: isBlocked ? "lock.fill" : "play.fill")
+                                            .font(.system(size: 9.5))
+                                            .foregroundStyle(isBlocked ? Color.orange.opacity(0.75) : Color.accentColor)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isBlocked)
+                                    .help(
+                                        isBlocked
+                                            ? "Blocked by: \(blockers.map(\.title).joined(separator: ", "))"
+                                            : "Start in a new worktree session"
+                                    )
                                 }
-                                .buttonStyle(.plain)
-                                .disabled(isBlocked)
-                                .help(
-                                    isBlocked
-                                        ? "Blocked by: \(blockers.map(\.title).joined(separator: ", "))"
-                                        : "Start in a new worktree session"
-                                )
                             }
+                            .padding(.leading, PCodeSidebarLayout.rowTitleInset)
+                            .padding(.trailing, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                isHovered || isPeeked ? Color.primary.opacity(0.06) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 5)
+                            )
+                            // Same peeked-row outline as the sidebar.
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 5)
+                                    .strokeBorder(PCodePeekStyle.outline, lineWidth: 1.5)
+                                    .opacity(isPeeked ? 1 : 0)
+                                    .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: isPeeked)
+                                    .allowsHitTesting(false)
+                            }
+                            .contentShape(Rectangle())
                         }
-                        .padding(.leading, PCodeSidebarLayout.rowTitleInset)
-                        .padding(.trailing, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            isHovered || isPeeked ? Color.primary.opacity(0.06) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 5)
-                        )
-                        // Same peeked-row outline as the sidebar.
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 5)
-                                .strokeBorder(PCodePeekStyle.outline, lineWidth: 1.5)
-                                .opacity(isPeeked ? 1 : 0)
-                                .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: isPeeked)
-                                .allowsHitTesting(false)
-                        }
+                        .buttonStyle(PCodeSidebarRowButtonStyle())
+                        .focusable(false)
                         .matchedGeometryEffect(
                             id: Self.launchGeometryID(taskID: task.id, fallback: task.id),
                             in: launchNamespace
                         )
-                        .contentShape(Rectangle())
                         .onHover { hovering in
                             if hovering { hoveredTaskID = task.id }
                             else if hoveredTaskID == task.id { hoveredTaskID = nil }
@@ -1102,10 +1109,6 @@ struct PCodeSidebarBacklogSection: View {
                         .onDisappear {
                             if hoveredTaskID == task.id { hoveredTaskID = nil }
                             workspace.peek.rowHoverEnded(taskID: task.id, projectPath: projectPath)
-                        }
-                        .onTapGesture {
-                            workspace.peek.dismiss(restoreFocus: false)
-                            workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task)
                         }
                         .contextMenu {
                             Button("Peek") {

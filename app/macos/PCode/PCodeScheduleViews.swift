@@ -78,46 +78,47 @@ struct PCodeSidebarScheduleSection: View {
     @ViewBuilder private func row(_ schedule: PCodeSchedule) -> some View {
         let isHovered = hoveredID == schedule.id
         let label = PCodeScheduleStore.nextRunLabel(schedule, now: now)
-        HStack(spacing: PCodeSidebarLayout.rowStatusGap) {
-            statusMark(schedule)
-                .frame(width: PCodeSidebarLayout.rowStatusSlot, height: PCodeSidebarLayout.rowStatusSlot)
-            Text(schedule.title)
-                .font(.system(size: 12))
-                .foregroundStyle(isHovered ? .primary : .secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if !label.isEmpty {
-                Text(label)
-                    .font(.caption)
-                    .foregroundStyle(Color.secondary.opacity(0.78))
+        Button {
+            workspace.presentSchedule(schedule, projectPath: projectPath)
+        } label: {
+            HStack(spacing: PCodeSidebarLayout.rowStatusGap) {
+                statusMark(schedule)
+                    .frame(width: PCodeSidebarLayout.rowStatusSlot, height: PCodeSidebarLayout.rowStatusSlot)
+                Text(schedule.title)
+                    .font(.system(size: 12))
+                    .foregroundStyle(isHovered ? .primary : .secondary)
                     .lineLimit(1)
-                    .fixedSize()
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !label.isEmpty {
+                    Text(label)
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary.opacity(0.78))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
             }
+            .padding(.leading, PCodeSidebarLayout.rowPadding)
+            .padding(.trailing, 8)
+            .padding(.vertical, 3)
+            .opacity(schedule.enabled ? 1 : 0.55)
+            .background(
+                isHovered ? Color.primary.opacity(0.06) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 5)
+            )
+            .contentShape(Rectangle())
         }
-        .padding(.leading, PCodeSidebarLayout.rowPadding)
-        .padding(.trailing, 8)
-        .padding(.vertical, 3)
-        .opacity(schedule.enabled ? 1 : 0.55)
-        .background(
-            isHovered ? Color.primary.opacity(0.06) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 5)
-        )
-        .contentShape(Rectangle())
+        .buttonStyle(PCodeSidebarRowButtonStyle())
+        .focusable(false)
         .onHover { hovering in
             if hovering { hoveredID = schedule.id } else if hoveredID == schedule.id { hoveredID = nil }
         }
         .onDisappear {
             if hoveredID == schedule.id { hoveredID = nil }
         }
-        .onTapGesture {
-            workspace.presentSchedule(schedule, projectPath: projectPath)
-        }
         .help(PCodeScheduleStore.detail(schedule, now: now))
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Schedule: \(schedule.title)")
         .accessibilityValue(Self.accessibilityState(schedule, label: label))
-        .accessibilityAddTraits(.isButton)
         .contextMenu { menu(schedule) }
     }
 

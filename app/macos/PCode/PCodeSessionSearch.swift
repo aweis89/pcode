@@ -599,6 +599,7 @@ struct PCodeSessionSearchPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusable(false)
         .help(tab.url)
         .id(PCodeSessionSearchModel.Rows.Target.tab(tab.id).id)
     }
@@ -652,38 +653,39 @@ private struct PCodeSessionSearchResultRow: View {
     @State private var hovering = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(PCodeSessionSearchModel.highlighted(row.title, words: words))
-                .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.85))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if let subtitle {
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        Button { onOpen(row.turns.first?.turnID) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(PCodeSessionSearchModel.highlighted(row.title, words: words))
+                    .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.85))
                     .lineLimit(1)
-            }
-            ForEach(row.turns, id: \.turnID) { turn in
-                PCodeSessionSearchSnippet(text: PCodeSessionSearchModel.highlighted(turn.snippet, words: words)) {
-                    onOpen(turn.turnID)
+                    .truncationMode(.tail)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                ForEach(row.turns, id: \.turnID) { turn in
+                    PCodeSessionSearchSnippet(text: PCodeSessionSearchModel.highlighted(turn.snippet, words: words)) {
+                        onOpen(turn.turnID)
+                    }
                 }
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(
+                        isSelected
+                            ? Color.accentColor.opacity(0.22)
+                            : (hovering ? Color.primary.opacity(0.06) : Color.clear))
+            )
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(
-                    isSelected
-                        ? Color.accentColor.opacity(0.22)
-                        : (hovering ? Color.primary.opacity(0.06) : Color.clear))
-        )
-        .contentShape(Rectangle())
-        .onTapGesture { onOpen(row.turns.first?.turnID) }
+        .buttonStyle(PCodeSidebarRowButtonStyle())
+        .focusable(false)
         .onHover { hovering = $0 }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -693,21 +695,24 @@ private struct PCodeSessionSearchSnippet: View {
     @State private var hovering = false
 
     var body: some View {
-        Text(text)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(2)
-            .truncationMode(.tail)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(hovering ? Color.primary.opacity(0.08) : Color.primary.opacity(0.03)))
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onOpen)
-            .onHover { hovering = $0 }
-            .help("Open at this turn")
+        Button(action: onOpen) {
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(hovering ? Color.primary.opacity(0.08) : Color.primary.opacity(0.03)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PCodeSidebarRowButtonStyle())
+        .focusable(false)
+        .onHover { hovering = $0 }
+        .help("Open at this turn")
     }
 }
 

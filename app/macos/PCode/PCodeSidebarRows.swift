@@ -279,7 +279,7 @@ private struct PCodeDraftPaneRow<Actions: View>: View {
     }
 }
 
-/// A session row's click target. The row draws its own hover, selected and Peek states,
+/// A sidebar row's click target. The row draws its own hover, selected and Peek states,
 /// so pressing changes nothing.
 struct PCodeSidebarRowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { configuration.label }
@@ -437,7 +437,8 @@ struct PCodeSessionRow<Actions: View>: View {
 
     /// What VoiceOver says of the row's state, e.g. "Unread, running".
     static func stateDescription(
-        unread: Bool, activity: PCodeSessionPane.Activity?, attention: PCodeSessionAttention? = nil
+        unread: Bool, activity: PCodeSessionPane.Activity?, attention: PCodeSessionAttention? = nil,
+        trafficHelp: String? = nil
     ) -> String {
         var parts: [String] = []
         if unread { parts.append("Unread") }
@@ -447,6 +448,7 @@ struct PCodeSessionRow<Actions: View>: View {
         case .failed?: parts.append("Failed")
         case .idle?, nil: break
         }
+        if let trafficHelp, !trafficHelp.isEmpty { parts.append(trafficHelp) }
         return parts.joined(separator: ", ")
     }
 
@@ -485,7 +487,6 @@ struct PCodeSessionRow<Actions: View>: View {
                             .font(.system(size: isNested ? 11 : 13, weight: .medium))
                             .foregroundStyle(Color.accentColor)
                             .help(traffic.help)
-                            .accessibilityLabel(traffic.help)
                     }
                     if hasOrphanForkBadge {
                         Image(systemName: "arrow.triangle.branch")
@@ -589,9 +590,14 @@ struct PCodeSessionRow<Actions: View>: View {
         // inside still take their own clicks.
         Button(action: onSelect) { rowContent }
         .buttonStyle(PCodeSidebarRowButtonStyle())
+        // A click opens the session; it must not pull the keyboard off the composer or add
+        // every sidebar row to the Tab focus graph.
+        .focusable(false)
         .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
         .accessibilityValue(
-            Self.stateDescription(unread: unread, activity: activity, attention: attention))
+            Self.stateDescription(
+                unread: unread, activity: activity, attention: attention, trafficHelp: traffic?.help))
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .accessibilityActions { accessibilityRowActions }
         .onHover { inside in
             hoverChanged(inside)
@@ -616,7 +622,6 @@ struct PCodeSessionRow<Actions: View>: View {
             }
         }
         .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: unread)
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 
     @ViewBuilder private func hoverFadeGradient(contentWidth: CGFloat, compact: Bool) -> some View {

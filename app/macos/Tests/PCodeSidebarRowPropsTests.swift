@@ -426,6 +426,69 @@ struct PCodeSidebarRowPropsTests {
         #expect(selections(clicking: activity, drift: 12) == 1)
     }
 
+    /// Trailing buttons inside the row's label (such as the resting collapsed fork pill)
+    /// must still intercept their own clicks rather than triggering the outer row button.
+    @Test(.timeLimit(.minutes(1)))
+    func trailingButtonInsideRowTakesItsOwnClick() throws {
+        var selected = 0
+        var toggled = 0
+        let entry = PCodeSidebarForkTree.Entry(
+            row: .recent(try makeInfo("parent")),
+            depth: 0,
+            isFork: false,
+            directChildCount: 2,
+            totalDescendantCount: 2,
+            isCollapsed: true,
+            collapseControl: .manual(count: 2, isCollapsed: true),
+            parentTitle: nil
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 40),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(
+            rootView: PCodeSessionRow(
+                title: "Session",
+                activity: .idle,
+                forkEntry: entry,
+                onSelect: { selected += 1 },
+                onToggleForkCollapse: { toggled += 1 }
+            ) { EmptyView() }
+                .frame(width: 240, height: 40))
+        window.orderBack(nil)
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        func click(x: CGFloat) {
+            for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: x, y: 20), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+                else { return }
+                window.sendEvent(event)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        // Resting fork pill sits flush right inside trailing padding (rowPadding = 6).
+        click(x: 222)
+        #expect(toggled == 1)
+        #expect(selected == 0)
+
+        // Clicking the title area still selects the row without toggling forks.
+        click(x: 80)
+        #expect(selected == 1)
+        #expect(toggled == 1)
+    }
+
+    @Test func stateDescriptionIncludesTrafficHelp() {
+        let value = PCodeSessionRow<EmptyView>.stateDescription(
+            unread: true, activity: .running, trafficHelp: "Sent message to worker")
+        #expect(value == "Unread, Running, Sent message to worker")
+    }
+
     @Test func needsYouUsesRequestTimeRatherThanLastAnswer() throws {
         let source = FakeSource()
         let row = PCodeSidebarRow.recent(try makeInfo("q"))
