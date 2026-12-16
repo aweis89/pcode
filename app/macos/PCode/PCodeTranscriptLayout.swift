@@ -72,7 +72,13 @@ struct PCodeTranscriptLayoutEngine {
     }
 
     @discardableResult
-    mutating func append(id: String, height: CGFloat, spacingAfter: CGFloat, measured: Bool = true) -> Int {
+    mutating func append(
+        id: String,
+        height: CGFloat,
+        spacingAfter: CGFloat,
+        measured: Bool = true,
+        minHeight: CGFloat = 0
+    ) -> Int {
         let y: CGFloat
         if let last = entries.last {
             y = last.yOffset + last.height + last.spacingAfter
@@ -87,7 +93,7 @@ struct PCodeTranscriptLayoutEngine {
             height: h,
             spacingAfter: spacing,
             isMeasured: measured,
-            minHeight: 0))
+            minHeight: minHeight))
         if !measured { mayHaveUnmeasured = true }
         totalHeight = roundToPixel(y + h + spacing + bottomPadding)
         return entries.count - 1
@@ -123,28 +129,40 @@ struct PCodeTranscriptLayoutEngine {
         totalHeight = roundToPixel(max(topPadding + bottomPadding, totalHeight + delta))
     }
 
-    /// Replace an entry's ID/spacing in place (e.g. when a streaming block changes kind)
-    /// and mark it unmeasured while preserving its current height until re-measured.
-    mutating func replaceEntry(at index: Int, id: String, spacingAfter: CGFloat) {
+    /// Replace an entry's ID/spacing in place (e.g. when a streaming block changes kind or
+    /// a projection reorders surviving rows). When `height` is nil, preserves the slot's
+    /// current height until re-measured; pass the surviving item's prior `(height, measured,
+    /// minHeight)` to carry measurements across reorders without losing shrink-hold state.
+    mutating func replaceEntry(
+        at index: Int,
+        id: String,
+        height: CGFloat? = nil,
+        spacingAfter: CGFloat,
+        measured: Bool = false,
+        minHeight: CGFloat? = nil
+    ) {
         guard entries.indices.contains(index) else { return }
         let old = entries[index]
+        let newHeight = height.map { roundToPixel(max(0, $0)) } ?? old.height
         let newSpacing = roundToPixel(max(0, spacingAfter))
-        let spacingDelta = newSpacing - old.spacingAfter
+        let delta = (newHeight + newSpacing) - (old.height + old.spacingAfter)
         entries[index] = Entry(
             id: id,
             yOffset: old.yOffset,
-            height: old.height,
+            height: newHeight,
             spacingAfter: newSpacing,
-            isMeasured: false,
-            minHeight: old.minHeight)
-        mayHaveUnmeasured = true
-        if abs(spacingDelta) > 0.0001 {
+            isMeasured: measured,
+            minHeight: minHeight ?? old.minHeight)
+        if !measured {
+            mayHaveUnmeasured = true
+        }
+        if abs(delta) > 0.0001 {
             if index + 1 < entries.count {
                 for i in (index + 1)..<entries.count {
-                    entries[i].yOffset += spacingDelta
+                    entries[i].yOffset += delta
                 }
             }
-            totalHeight = roundToPixel(max(topPadding + bottomPadding, totalHeight + spacingDelta))
+            totalHeight = roundToPixel(max(topPadding + bottomPadding, totalHeight + delta))
         }
     }
 
@@ -155,11 +173,13 @@ struct PCodeTranscriptLayoutEngine {
         id: String,
         height: CGFloat,
         spacingAfter: CGFloat,
-        measured: Bool = true
+        measured: Bool = true,
+        minHeight: CGFloat = 0
     ) -> Int {
         let clampedIndex = min(max(0, index), entries.count)
         if clampedIndex == entries.count {
-            return append(id: id, height: height, spacingAfter: spacingAfter, measured: measured)
+            return append(
+                id: id, height: height, spacingAfter: spacingAfter, measured: measured, minHeight: minHeight)
         }
         let y = entries[clampedIndex].yOffset
         let h = roundToPixel(max(0, height))
@@ -172,7 +192,7 @@ struct PCodeTranscriptLayoutEngine {
                 height: h,
                 spacingAfter: spacing,
                 isMeasured: measured,
-                minHeight: 0),
+                minHeight: minHeight),
             at: clampedIndex)
         if !measured { mayHaveUnmeasured = true }
         for i in (clampedIndex + 1)..<entries.count {

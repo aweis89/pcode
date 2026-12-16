@@ -7200,12 +7200,19 @@ struct PCodeTranscriptTests {
                 command: "grep missing", exitCode: 1)
             #expect(PCodeToolCardView.collapsedExitTag(for: failedCall) == "exit 2")
             #expect(PCodeToolCardView.collapsedExitTag(for: nonZeroCall) == "exit 1")
-            func metaExitColor(_ text: String, tintsExit: Bool) -> NSColor? {
-                let meta = PCodeToolCardView.metaAttributedText(text, tintsExit: tintsExit, theme: theme)
-                return meta.attribute(.foregroundColor, at: meta.length - 1, effectiveRange: nil) as? NSColor
+            func metaExitColor(_ call: PCodePeekToolCall) -> NSColor? {
+                let card = PCodeToolCardView(frame: .zero)
+                _ = card.configure(
+                    call: call, isExpanded: false,
+                    attributedText: PCodeToolCardView.attributedText(
+                        for: call, isExpanded: false, typography: snap, theme: theme),
+                    width: 640, theme: theme, selectedRange: nil, onToggle: {})
+                let attr = card.metaLabel.attributedStringValue
+                guard attr.length > 0 else { return nil }
+                return attr.attribute(.foregroundColor, at: attr.length - 1, effectiveRange: nil) as? NSColor
             }
-            #expect(metaExitColor("j1 · exit 2", tintsExit: true) == theme.toolFailureForeground)
-            #expect(metaExitColor("exit 1", tintsExit: false) == PCodeToolRowHeader.metaColor(theme))
+            #expect(metaExitColor(failedCall) == theme.toolFailureForeground)
+            #expect(metaExitColor(nonZeroCall) == PCodeToolRowHeader.metaColor(theme))
             for expanded in [true] {
                 let failedAttr = PCodeToolCardView.attributedText(
                     for: failedCall, isExpanded: expanded, typography: snap, theme: theme)

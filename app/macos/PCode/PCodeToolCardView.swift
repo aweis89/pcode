@@ -190,7 +190,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     /// Right padding of an expanded card's text.
     private static let expandedTrailingPad: CGFloat = 12
     /// Text width a collapsed row keeps before its trailing metadata gives way.
-    private static let minCollapsedTextWidth: CGFloat = 48
+    static let minCollapsedTextWidth: CGFloat = 48
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -783,10 +783,11 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             + (showsCopy ? copyWidth + header.controlGap : 0)
 
         let textX = header.textX
-        // Reserve controls on rows with a clock or metadata so hovering never moves either.
-        let reserveControls: CGFloat = (lastHovered || durationWidth != nil) ? controlsWidth : 0
+        // Reserve controls on rows with a visible clock or resting metadata so hovering never moves either.
+        let reserveControls: CGFloat = (lastHovered || durationWidth != nil || restingMeta != nil) ? controlsWidth : 0
         // Metadata gives way before the row's text does: it narrows (a model name truncates),
-        // then goes, once the text would be left less than `minCollapsedTextWidth`.
+        // then falls back to its shorter resting tag (e.g. "exit 2"), then goes, once the text
+        // would be left less than `minCollapsedTextWidth`.
         let metaRoom = floor(header.maxTextWidth(
             rowWidth: width, metaWidth: 0, durationWidth: durationWidth, controlsWidth: reserveControls)
             - Self.minCollapsedTextWidth)
@@ -795,10 +796,21 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             if isExpanded { return intrinsic }
             return metaRoom >= PCodeDelegateModelBadgeView.minimumWidth ? min(intrinsic, metaRoom) : nil
         }
-        let metaLabelWidth: CGFloat? = badgeIdentity != nil ? nil : metaText.flatMap { text in
-            let needed = header.metaWidth(text)
-            return isExpanded || needed <= metaRoom ? needed : nil
-        }
+        let resolvedMeta: (hovered: String, resting: String?, width: CGFloat)? = {
+            guard badgeIdentity == nil, let metaText else { return nil }
+            let fullWidth = header.metaWidth(metaText)
+            if isExpanded || fullWidth <= metaRoom {
+                return (metaText, restingMeta, fullWidth)
+            }
+            if let restingMeta {
+                let restingWidth = header.metaWidth(restingMeta)
+                if restingWidth <= metaRoom {
+                    return (restingMeta, restingMeta, restingWidth)
+                }
+            }
+            return nil
+        }()
+        let metaLabelWidth = resolvedMeta?.width
         let metaWidth = badgeWidth ?? metaLabelWidth
         let maxTextWidth = header.maxTextWidth(
             rowWidth: width,
@@ -876,9 +888,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             modelBadgeView.reset()
         }
 
-        if let metaText, metaLabelWidth != nil, let metaFrame = layout.metaFrame {
+        if let resolvedMeta, let metaFrame = layout.metaFrame {
             metaLabel.frame = metaFrame
-            metaTexts = (hovered: metaText, resting: restingMeta)
+            metaTexts = (hovered: resolvedMeta.hovered, resting: resolvedMeta.resting)
         } else {
             metaTexts = nil
         }

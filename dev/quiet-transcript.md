@@ -57,7 +57,7 @@ Background jobs and sub-agents never join a group (`PCodeToolGrouper.isGroupable
 - Output order: a `Commands` heading and the settled jobs, a `Sub-agents` heading and the settled sub-agents, one rollup (`work-group-digest-<anchor>`, `PCodeToolGroupPayload.isDigest`) holding every step's entries and notes, then everything still running or held open, in start order.
 - The rollup's ID extends `workGroupIDPrefix`, so auto-open, live settle and reveal treat it as a collapsed work group. `groupIDByRawItemID` points every hidden row at it.
 - Expanded, the rollup shows the original pills in order one level deeper, with a `.note(tone: .timelineMarker)` row (`marker-<id>`) where each listed job or sub-agent ran. The sections stay where they are.
-- Height: running rows stack flush under the rollup (`stacksFlush` in `PCodeTranscriptView`), so a row leaving that tail for its section leaves the stretch exactly as tall as it was. The one exception is the first row to settle into an empty section, which adds that section's heading.
+- Height: running rows stack flush under the rollup (`stacksFlush` in `PCodeTranscriptView`), so a row leaving that tail for an existing section leaves the stretch as tall as it was. Adding a section's first heading or a marker inside an expanded rollup only grows the stretch downward; nothing shrinks above visible prose.
 
 ### Rows that do not count as tool calls
 
