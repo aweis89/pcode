@@ -27,11 +27,11 @@ struct PCodeBitwardenProfileSetting: View {
             if access.mode != .off || !profile.allowed {
                 Text("Turn off Model access to Pcode and close any debug socket to use Bitwarden.")
             } else {
-                Text("Click the blue shield to fill passwords. Agents and CLI Fill stay out of protected browsing.")
+                Text("Set up Bitwarden once. The blue shield uses the current tab’s profile for website logins. Agents and CLI Fill stay out of protected browsing.")
                     .foregroundStyle(.secondary)
                 if let choice = profile.websiteChoice, let id = UUID(uuidString: choice) {
                     HStack {
-                        Text("Website sessions: \(PCodeBrowserSettingsStore.shared.profile(id: id)?.name ?? "Unavailable")")
+                        Text("Last website profile: \(PCodeBrowserSettingsStore.shared.profile(id: id)?.name ?? "Unavailable")")
                         Spacer()
                         Button("Ask next time") { profile.resetWebsiteChoice() }
                             .disabled(profile.busy || profile.embedded != nil)
@@ -141,7 +141,9 @@ struct PCodeBitwardenToolbar: View {
     private var label: String {
         if signInElsewhere { return "Bitwarden is open in another tab. Return or switch sign-in…" }
         if inProfile { return "Open Bitwarden" }
-        return profile.profileID == nil ? "Set up Bitwarden" : "Open Bitwarden"
+        let action = profile.profileID == nil ? "Set up Bitwarden" : "Open Bitwarden"
+        guard let site = tab.settings.profile(id: tab.historyProfileID) else { return action }
+        return "\(action) — \(site.name)"
     }
 
     var body: some View {

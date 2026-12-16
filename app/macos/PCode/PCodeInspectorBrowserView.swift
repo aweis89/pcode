@@ -314,7 +314,8 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 }
             }
 
-            if #available(macOS 15.4, *), scopeMode?.pane == nil && (scopeMode != nil || settings.bitwardenStore?.isPersistent == true) {
+            // Links opened beside a session use its tab's profile, just like full Browser.
+            if #available(macOS 15.4, *), scopeMode != nil || settings.bitwardenStore?.isPersistent == true {
                 PCodeBitwardenToolbar(tab: tab)
             }
             if #available(macOS 15.4, *), settings.isBitwardenIsolated {

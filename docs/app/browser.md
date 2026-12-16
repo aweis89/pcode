@@ -137,7 +137,9 @@ You never need to paste a password, 2FA code, or session cookie into chat:
 
 ### Use Bitwarden in the main browser
 
-On macOS 15.4 or later, click the **blue shield** next to the address bar. If hidden, use **⋯ → Pin Bitwarden**. The first click offers setup, not an automatic install. Turn off **Settings → General → Model access to Pcode** and close any debug socket first. General extension support can stay off.
+Set up Bitwarden once, not separately for each profile or space. Website logins belong to the tab’s profile. A link opened beside a conversation uses that session’s profile, which can differ from the space’s **Profile for New Tabs**. Hover over the shield or open **⋯** to check which profile you’ll use. Switching profiles can prompt you to confirm again.
+
+On macOS 15.4 or later, click the **blue shield** next to the address bar, including in a split beside a conversation. If hidden, use **⋯ → Pin Bitwarden**. The first click offers setup, not an automatic install. Turn off **Settings → General → Model access to Pcode** and close any debug socket first. General extension support can stay off.
 
 1. For Touch ID, enable browser integration and Touch ID in Bitwarden Desktop first. Select **Allow Bitwarden Desktop pairing for Touch ID** during setup.
 2. Choose **Use This Profile** to use your existing website logins. If agent control is on, it stays on with **page approval**. All tabs in that profile now require approval before the agent can use a page. This restriction survives restarting Pcode, changing the website session choice and removing Bitwarden. It does not enable agent control if you turned it off. Cancel if you don’t want to share this profile. Review the extension permissions before approving.
