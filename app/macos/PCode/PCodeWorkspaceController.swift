@@ -123,7 +123,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
                         self.workspace.showBrowserPalette()
                         return true
                     }
-                    guard !self.workspace.showingBoard, let pane = self.workspace.selectedPane,
+                    guard self.workspace.spaceLayout.focused == .sessions, let pane = self.workspace.selectedPane,
                           pane.inspectorState.isOpen, pane.inspectorState.activeTab == .browser else { return false }
                     self.workspace.newContextualBrowserTab(beside: pane)
                     return true
@@ -303,6 +303,14 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         if workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut {
             MainActor.assumeIsolated {
                 workspace.dismissGlobalBrowser()
+            }
+            return
+        }
+        if workspace.spaceLayout.focused == .terminal {
+            if let surface = workspace.terminalPane?.shell?.surface {
+                workspace.ghostty.requestClose(surface: surface)
+            } else {
+                workspace.spaceLayout.remove(.terminal)
             }
             return
         }

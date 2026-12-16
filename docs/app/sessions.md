@@ -9,9 +9,13 @@ Pcode.app tracks sessions across every repository in one sidebar, grouped by wha
 
 ## Work side by side
 
-Choose **Sessions**, **Browser**, or **Board** at the top of the sidebar (`⌃⌘1`, `⌃⌘2`, `⌃⌘3`). When the sidebar is hidden, the same icons appear beside the window controls. Option-click another space to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a space that’s already visible focuses it; choosing a third replaces the focused pane.
+Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the sidebar (`⌃⌘1` through `⌃⌘4`). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. Option-click another space to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a space that’s already visible focuses it; choosing a third replaces the focused pane.
 
-To jump to a space from any app, set a [global shortcut](shortcuts.md#global-shortcuts) for it, or open `pcode://space/sessions`, `pcode://space/browser`, or `pcode://space/board`. Pcode comes to the front on that space, launching first if it isn't running. Bind `open pcode://space/board` to a global hotkey in Hammerspoon, Raycast, or Shortcuts. For example, in Hammerspoon:
+**Use the same shell below, beside, or instead of a session.** Press `⌘J` for the drawer below your session. Press `⌃⌥⌘4` to move the live shell beside it, or `⌃⌘4` from an unsplit session to give it the whole workspace. Use the maximize button if you're already split. With Terminal focused, press `⌘J` or click the dock button to move it back below its session. Moving the shell preserves running commands and scrollback.
+
+In a Sessions and Terminal split, selecting another session shows that session’s shell. Click the pin in Terminal to keep watching the same shell instead. Closing the space leaves the shell running; closing its owning session ends it.
+
+To jump to a space from any app, set a [global shortcut](shortcuts.md#global-shortcuts) for it, or open `pcode://space/sessions`, `pcode://space/browser`, `pcode://space/board`, or `pcode://space/terminal`. Pcode comes to the front on that space, launching first if it isn't running. Bind `open pcode://space/board` to a global hotkey in Hammerspoon, Raycast, or Shortcuts. For example, in Hammerspoon:
 
 ```lua
 hs.hotkey.bind({"cmd", "alt", "ctrl"}, "b", function()
@@ -19,7 +23,7 @@ hs.hotkey.bind({"cmd", "alt", "ctrl"}, "b", function()
 end)
 ```
 
-Hover in the gap between panes to reveal the resize handle. Drag to resize or double-click for equal widths. The layout menu next to the notification bell lets you swap sides, maximize one pane, or restore the split. Press `⌃⌘\` to keep just the focused space and again to reopen the pair. The split shortcuts are `⌃⌥⌘1`, `⌃⌥⌘2`, and `⌃⌥⌘3`. Clicking a web link in a session opens Browser beside it when links open in Pcode Browser (see [open links from a session](browser.md#open-links-from-a-session)).
+Hover in the gap between panes to reveal the resize handle. Drag to resize or double-click for equal widths. The layout menu next to the notification bell lets you swap sides, maximize one pane, or restore the split. Press `⌃⌘\` to keep just the focused space and again to reopen the pair. The split shortcuts are `⌃⌥⌘1` through `⌃⌥⌘4`. Clicking a web link in a session opens Browser beside it when links open in Pcode Browser (see [open links from a session](browser.md#open-links-from-a-session)).
 
 ## Sidebar views
 

@@ -6,8 +6,8 @@ For terminal prompt bindings and `/bind`, see [keybindings](../keybindings.md).
 
 ## Global shortcuts
 
-Settings › Keyboard Shortcuts › Global lets you give Sessions, Browser, and
-Board each a shortcut that works from any app. Press it and Pcode comes to the
+Settings › Keyboard Shortcuts › Global lets you give Sessions, Browser, Board,
+and Terminal each a shortcut that works from any app. Press it and Pcode comes to the
 front on that page. None are set by default. Each needs two of `⌘`, `⌥` and
 `⌃`, so it can't take over a standard key like `⌘C`. A global shortcut beats the
 same keys in every other app; Settings warns you if macOS refuses one because
@@ -29,7 +29,7 @@ first use of the gesture.
 | Gesture | Action |
 | --- | --- |
 | `⌘`-click a sidebar session | Open it alongside the current session |
-| Swipe left or right over the sidebar or top tabs | Switch between Sessions, Browser and Board. Reverse before lifting to cancel. |
+| Swipe left or right over the sidebar or top tabs | Switch between Sessions, Browser, Board and Terminal. Reverse before lifting to cancel. |
 | Swipe over the browser space dots | Switch browser spaces |
 | Swipe left on an Inbox card | Reveal task actions |
 | Pinch in the transcript | Adjust text size |
@@ -45,7 +45,9 @@ first use of the gesture.
 | `⌘I` | Show or hide the inspector (or reveal it behind a side thread) |
 | `⇧⌘F` | Expand the inspector to full width, or restore the split |
 | `⌥⌘1` / `⌥⌘2` / `⌥⌘3` | Open inspector to **Files**, **Activity**, or **Browser** |
-| `⌘J` | Show or hide the built-in shell under the current session |
+| `⌃⌘1`–`4` | Show Sessions, Browser, Board, or Terminal |
+| `⌃⌥⌘1`–`4` | Split with Sessions, Browser, Board, or Terminal |
+| `⌘J` | Toggle the shell drawer or move the focused Terminal back below its session |
 | `⇧⌘U` | Open or close **Plan Usage** |
 | `⌥⌘K` | Show or hide **Conductor** |
 | `⌥⌘B` | Show or hide the **Task Board** |

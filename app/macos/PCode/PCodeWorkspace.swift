@@ -45,6 +45,7 @@ final class PCodeWorkspace: ObservableObject {
         didSet {
             if selected != oldValue {
                 pendingSplit = nil
+                hideDrawerForTerminalSpace()
                 if selected == alongsideID || selected == nil { alongsideID = nil }
             }
         }
@@ -65,6 +66,7 @@ final class PCodeWorkspace: ObservableObject {
     @Published var spaceLayout = PCodeSpaceLayout() {
         didSet {
             if spaceLayout.focused != .sessions { peekPromotion = nil }
+            hideDrawerForTerminalSpace()
             if oldValue.fractionKey != spaceLayout.fractionKey, spaceLayout.right != nil {
                 spaceFraction = UserDefaults.standard.object(forKey: spaceLayout.fractionKey) as? Double ?? 0.5
             }
@@ -98,6 +100,21 @@ final class PCodeWorkspace: ObservableObject {
     private var linkLayoutReturnWatch: AnyCancellable?
     // Commands target the focused space; mounting uses the visible pair.
     var showingGlobalBrowser: Bool { spaceLayout.focused == .browser }
+    @Published var pinnedTerminalID: UUID? {
+        didSet { hideDrawerForTerminalSpace() }
+    }
+    var terminalPane: PCodeSessionPane? {
+        if let pinnedTerminalID, let pane = panes.first(where: { $0.id == pinnedTerminalID }) { return pane }
+        return selectedPane
+    }
+
+    // A Ghostty NSView can have only one parent. Move it, never mirror it.
+    private func hideDrawerForTerminalSpace() {
+        if spaceLayout.visible.contains(.terminal), let pane = terminalPane, pane.shellVisible {
+            pane.shellVisible = false
+        }
+    }
+
     var showingBoard: Bool { spaceLayout.focused == .board }
     var browserOwnsSidebar: Bool {
         spaceLayout.visible.contains(.browser) && !spaceLayout.visible.contains(.sessions)
@@ -1897,7 +1914,7 @@ final class PCodeWorkspace: ObservableObject {
         {
             return
         }
-        let showingSessionPane = !showingBoard && !isGlobalBrowserFullWidth
+        let showingSessionPane = spaceLayout.focused == .sessions
         if let previous,
            let window,
            let prevView = previous as? NSView,
@@ -1924,7 +1941,7 @@ final class PCodeWorkspace: ObservableObject {
     /// `PCodeConductorBtwPolicy`: whether `pane`'s `/btw` side card may open now.
     @MainActor
     func btwWillOpen(in pane: PCodeSessionPane, explicit: Bool) -> Bool {
-        let paneVisible = !showingBoard && !isGlobalBrowserFullWidth && selectedPane === pane
+        let paneVisible = spaceLayout.focused == .sessions && selectedPane === pane
         switch PCodeConductorBtwPolicy.decision(
             conductorDocked: showingConductor && !isConductorPoppedOut,
             paneVisible: paneVisible,
@@ -5162,9 +5179,11 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
         let peekedPaneID = peek.target?.paneID
+        let visibleShell = spaceLayout.visible.contains(.terminal) ? terminalPane?.shell : nil
         for pane in panes {
-            let visible = isVisible && (pane.id == selected || pane.id == peekedPaneID)
+            let sessionVisible = pane.id == selected || pane.id == peekedPaneID
             for view in pane.surfaces {
+                let visible = isVisible && (sessionVisible || view === visibleShell)
                 // Always sent: a new surface's flag starts false while its
                 // renderer starts visible, so comparing would skip hiding it.
                 guard let surface = view.surface else { continue }
@@ -6372,7 +6391,8 @@ final class PCodeWorkspace: ObservableObject {
         // After SwiftUI has put the pane's views in the window.
         let skipFocus = suppressNextSelectFocus
         DispatchQueue.main.async { [weak self, weak pane] in
-            guard let self, let pane, self.selectedPane === pane, !skipFocus, !self.isConductorSplitOverlay else {
+            guard let self, let pane, self.selectedPane === pane, self.spaceLayout.focused == .sessions,
+                  !skipFocus, !self.isConductorSplitOverlay else {
                 return
             }
             pane.focusInput()
@@ -6515,6 +6535,7 @@ final class PCodeWorkspace: ObservableObject {
         peek.clearHover(paneID: pane.id)
         let wasSelected = (selected == pane.id)
         panes[index] = fresh
+        if pinnedTerminalID == pane.id { pinnedTerminalID = fresh.id }
         if let surface = pane.surface { PCode.retire(surface) }
         pane.detachAgentHandlers()
         pane.composer?.stop()
@@ -6577,6 +6598,7 @@ final class PCodeWorkspace: ObservableObject {
             cancelDwell()
         }
         panes.remove(at: index)
+        if pinnedTerminalID == pane.id { pinnedTerminalID = nil }
         PCodeParkedTranscripts.shared.remove(pane)
         let shouldStopHost = stopHost && !restarting
         let hostID = pane.hostID ?? pane.lastHostID ?? pane.hostStatus?.hostID ?? pane.launchHostID
@@ -6700,7 +6722,37 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func toggleShell() {
+        if spaceLayout.visible.contains(.terminal),
+           spaceLayout.focused == .terminal || terminalPane === selectedPane {
+            dockTerminal()
+            return
+        }
         guard !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
+        spaceLayout.activate(.sessions)
+        ensureShell(for: pane)
+        guard let shell = pane.shell else { return }
+        pane.shellVisible.toggle()
+        syncOcclusion()
+        if pane.shellVisible {
+            DispatchQueue.main.async { Ghostty.moveFocus(to: shell) }
+        } else {
+            DispatchQueue.main.async { pane.focusInput() }
+        }
+    }
+
+    func dockTerminal() {
+        guard let pane = terminalPane else { return }
+        spaceLayout.dockTerminal()
+        pinnedTerminalID = nil
+        if pane !== selectedPane { select(pane) }
+        pane.shellVisible = true
+        syncOcclusion()
+        if let shell = pane.shell {
+            DispatchQueue.main.async { Ghostty.moveFocus(to: shell) }
+        }
+    }
+
+    func ensureShell(for pane: PCodeSessionPane) {
         if pane.shell == nil {
             var config = Ghostty.SurfaceConfiguration()
             config.workingDirectory = pane.directory
@@ -6737,13 +6789,6 @@ final class PCodeWorkspace: ObservableObject {
             PCode.applyColorScheme(to: shell)
             applyCurrentFontSize(to: shell)
             pane.setShell(shell)
-        }
-        pane.shellVisible.toggle()
-        syncOcclusion()
-        if pane.shellVisible, let shell = pane.shell {
-            DispatchQueue.main.async { Ghostty.moveFocus(to: shell) }
-        } else {
-            DispatchQueue.main.async { pane.focusInput() }
         }
     }
 
@@ -6995,10 +7040,14 @@ final class PCodeWorkspace: ObservableObject {
 
     private func surfaceClosed(_ view: Ghostty.SurfaceView, processAlive: Bool) {
         if let pane = panes.first(where: { $0.shell === view }) {
+            if terminalPane === pane {
+                spaceLayout.remove(.terminal)
+                pinnedTerminalID = nil
+            }
             pane.shellVisible = false
             pane.setShell(nil)
             view.freeSurface()
-            pane.focusInput()
+            if spaceLayout.focused == .sessions { selectedPane?.focusInput() }
             return
         }
         guard let pane = panes.first(where: { $0.surface === view }) else { return }

@@ -26,6 +26,30 @@ struct PCodeSpaceLayoutTests {
         }
     }
 
+    @Test func dockingTerminalReturnsToSessionsWithoutLosingOtherSpaces() {
+        var solo = PCodeSpaceLayout()
+        solo.activate(.terminal)
+        solo.dockTerminal()
+        #expect(solo.visible == [.sessions])
+
+        for neighbor in [PCodeSpace.sessions, .browser, .board] {
+            for left in [true, false] {
+                var layout = PCodeSpaceLayout()
+                layout.activate(neighbor)
+                layout.split(with: .terminal, onLeft: left)
+                layout.maximize()
+                layout.dockTerminal()
+                #expect(layout.focused == .sessions)
+                if neighbor == .sessions {
+                    #expect(layout.visible == [.sessions])
+                    #expect(layout.reopen(boardEnabled: true) == .terminal)
+                } else {
+                    #expect(layout.visible == (left ? [.sessions, neighbor] : [neighbor, .sessions]))
+                }
+            }
+        }
+    }
+
     @Test func draggingEitherEdgeAndResizing() {
         var layout = PCodeSpaceLayout()
         layout.split(with: .browser, onLeft: true)

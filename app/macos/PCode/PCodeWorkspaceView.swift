@@ -181,7 +181,8 @@ private struct PCodeWorkspaceShortcutKeys: View {
     /// Back/Forward, Next/Previous Unread, Browser History and Insert File are caught by
     /// the navigation monitor, their menu items, or the composer instead.
     static let actions: [PCodeShortcutAction] = [
-        .showSessions, .showBrowser, .splitSessions, .splitBrowser, .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
+        .showSessions, .showBrowser, .showTerminal, .splitSessions, .splitBrowser, .splitTerminal,
+        .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
         .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession,
         .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .conversationTree,
         .inspectorBrowser, .findBrowserTab, .toggleGlobalBrowser, .toggleConductor, .quickOpenFile,
@@ -456,6 +457,15 @@ struct PCodeWorkspaceView: View {
         PCodeSpacePanes(workspace: workspace) { space in
             switch space {
             case .sessions: sessionsPane
+            case .terminal:
+                if let pane = workspace.terminalPane {
+                    PCodeTerminalSpace(workspace: workspace, pane: pane)
+                        .id(pane.id)
+                        .pcodeInsetPanel(background: ghostty.config.backgroundColor,
+                                         isDark: !NSColor(ghostty.config.backgroundColor).isLightColor)
+                } else {
+                    Text("Open a session to use its terminal.").foregroundStyle(.secondary)
+                }
             case .board:
                 PCodeBoardView(workspace: workspace)
                     .pcodeInsetPanel(background: ghostty.config.backgroundColor,
@@ -718,6 +728,51 @@ private struct PCodePaneStartupOverlay: View {
     }
 }
 
+private struct PCodeTerminalSpace: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var pane: PCodeSessionPane
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(pane.title.isEmpty ? pane.directory : pane.title)
+                    .lineLimit(1).truncationMode(.middle).help(pane.directory)
+                Spacer()
+                let pinned = workspace.pinnedTerminalID == pane.id
+                Button {
+                    workspace.pinnedTerminalID = pinned ? nil : pane.id
+                } label: { Image(systemName: pinned ? "pin.fill" : "pin") }
+                .help(pinned ? "Follow the selected session" : "Keep this terminal when switching sessions")
+                Button { workspace.dockTerminal() } label: { Image(systemName: "rectangle.bottomthird.inset.filled") }
+                    .help("Move terminal below its session")
+            }
+            .font(.system(size: 12, weight: .medium)).buttonStyle(.borderless)
+            .padding(.horizontal, 10).frame(height: 28)
+            Divider()
+            if let shell = pane.shell {
+                Ghostty.SurfaceWrapper(surfaceView: shell, isSplit: false)
+                    .id(ObjectIdentifier(shell))
+                    .onAppear { focusShell() }
+                    .onChange(of: workspace.spaceLayout.focused) { _ in focusShell() }
+            } else {
+                Spacer()
+            }
+        }
+        .onAppear {
+            workspace.ensureShell(for: pane)
+            workspace.syncOcclusion()
+        }
+    }
+
+    private func focusShell() {
+        DispatchQueue.main.async {
+            guard workspace.spaceLayout.focused == .terminal, workspace.terminalPane === pane,
+                  let shell = pane.shell else { return }
+            Ghostty.moveFocus(to: shell)
+        }
+    }
+}
+
 /// A session: pcode's terminal with everything pcode lays over it, and the bottom shell.
 struct PCodeSessionPaneView: View {
     @ObservedObject var pane: PCodeSessionPane
@@ -822,7 +877,7 @@ enum PCodeDestinationLayout {
     }
 
     static func compactWidth(sidebarVisible: Bool, boardEnabled: Bool) -> CGFloat {
-        sidebarVisible ? 0 : toggleWidth * (boardEnabled ? 3 : 2) + dividerWidth
+        sidebarVisible ? 0 : toggleWidth * CGFloat(PCodeSpace.available(boardEnabled: boardEnabled).count) + dividerWidth
     }
 }
 

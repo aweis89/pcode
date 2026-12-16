@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum PCodeSpace: String, CaseIterable {
-    case sessions, browser, board
+    case sessions, browser, board, terminal
     static func available(boardEnabled: Bool) -> [Self] {
         allCases.filter { boardEnabled || $0 != .board }
     }
@@ -14,6 +14,7 @@ enum PCodeSpace: String, CaseIterable {
         case .sessions: .showSessions
         case .browser: .showBrowser
         case .board: .showBoard
+        case .terminal: .showTerminal
         }
     }
 }
@@ -102,6 +103,17 @@ struct PCodeSpaceLayout: Equatable {
         keep(space == left ? right ?? .sessions : left)
     }
 
+    /// Docking keeps an unrelated neighbor and restores Sessions even from a maximized shell.
+    mutating func dockTerminal() {
+        if left == .sessions || right == .sessions {
+            remove(.terminal)
+        } else {
+            activate(.terminal)
+            activate(.sessions)
+            maximized = false
+        }
+    }
+
     func reopen(boardEnabled: Bool) -> PCodeSpace {
         if let previous, boardEnabled || (previous.0 != .board && previous.1 != .board) {
             if previous.0 == focused { return previous.1 }
@@ -124,6 +136,9 @@ extension PCodeWorkspace {
         switch space {
         case .board: openBoard(for: effectiveBoardProjectPath)
         case .browser: openGlobalBrowser()
+        case .terminal:
+            if showingBoard { leaveNavigationLocation() }
+            spaceLayout.activate(.terminal)
         case .sessions:
             if showingBoard { leaveNavigationLocation() }
             spaceLayout.activate(.sessions)
