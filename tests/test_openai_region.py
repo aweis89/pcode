@@ -304,3 +304,76 @@ def test_a_saved_host_outside_openai_is_ignored(monkeypatch):
     run_turns(handle, [])
 
     assert hosts == ["api.openai.com"] * 2
+
+
+def learn_then_restart(monkeypatch):
+    _, handle = recorder()
+    run_turns(handle, [])
+    fresh_process(monkeypatch)
+
+
+def test_any_refusal_from_a_saved_host_falls_back_to_the_default(monkeypatch):
+    learn_then_restart(monkeypatch)
+    hosts = []
+
+    def handle(request):
+        hosts.append(request.url.host)
+        if request.url.host != "api.openai.com":
+            body = {"error": {"message": "Incorrect API key", "code": "invalid_api_key"}}
+            return httpx2.Response(401, json=body)
+        return reply(request, "api.openai.com")
+
+    notices = []
+    run_turns(handle, notices)
+
+    assert hosts == ["us.api.openai.com", "api.openai.com", "api.openai.com"]
+    assert len(notices) == 1
+    assert json.loads(openai_region._store_path().read_text()) == {}
+
+
+def test_a_message_naming_the_refusing_host_first_is_not_followed_back_to_it(monkeypatch):
+    learn_then_restart(monkeypatch)
+    hosts = []
+    message = "Requests to us.api.openai.com are not allowed; make your request to api.openai.com"
+
+    def handle(request):
+        hosts.append(request.url.host)
+        if request.url.host != "api.openai.com":
+            body = {"error": {"message": message, "code": "incorrect_hostname"}}
+            return httpx2.Response(401, json=body)
+        return reply(request, "api.openai.com")
+
+    run_turns(handle, [])
+
+    assert hosts == ["us.api.openai.com", "api.openai.com", "api.openai.com"]
+
+
+def test_an_explicit_default_base_url_beats_a_saved_host(monkeypatch):
+    learn_then_restart(monkeypatch)
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    hosts, handle = recorder(accepts="api.openai.com")
+
+    run_turns(handle, [])
+
+    assert hosts == ["api.openai.com"] * 2
+
+
+def test_a_corrupt_store_is_ignored_and_replaced():
+    path = openai_region._store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[not json")
+    hosts, handle = recorder()
+
+    run_turns(handle, [])
+
+    assert hosts == ["api.openai.com", "us.api.openai.com", "us.api.openai.com"]
+    assert "us.api.openai.com" in path.read_text()
+
+
+def test_learning_one_keys_host_leaves_another_keys_clients_alone():
+    other = track(OpenAIChatModel("m", provider=OpenAIProvider(api_key="another")))
+    hosts, handle = recorder()
+
+    run_turns(handle, [])
+
+    assert str(other.client.base_url) == "https://api.openai.com/v1/"
