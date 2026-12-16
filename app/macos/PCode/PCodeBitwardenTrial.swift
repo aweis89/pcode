@@ -30,7 +30,7 @@ final class PCodeBitwardenSession {
     struct Sites {
         let settings: PCodeBrowserSettingsStore
         let id: UUID
-        let name: String
+        var name: String { settings.profile(id: id)?.name ?? "Unavailable" }
         let data: WKWebsiteDataStore
         let start: URL?
 
@@ -44,11 +44,9 @@ final class PCodeBitwardenSession {
         init?(_ tab: PCodeBrowserTab) {
             let settings = tab.settings
             let id = tab.historyProfileID
-            guard Self.eligible(tab), settings.isHumanOnly(id),
-                  let profile = settings.profile(id: id) else { return nil }
+            guard Self.eligible(tab), settings.isHumanOnly(id) else { return nil }
             self.settings = settings
             self.id = id
-            name = profile.name
             data = tab.dataStore
             start = Self.siteRoot(tab.committedURL)
         }
@@ -187,11 +185,13 @@ final class PCodeBitwardenBrowser: ObservableObject {
     func presentRequestedPopup(in store: PCodeInspectorBrowserStore) async {
         guard let id = pendingPopup, store === embedded else { return }
         defer { if pendingPopup == id { pendingPopup = nil } }
-        for _ in 0..<40 {
+        // Give the initial site a chance to commit for matching logins, but
+        // still open the vault when a slow or failed navigation hasn't committed.
+        for attempt in 0...40 {
             guard !Task.isCancelled, store === embedded, store.activeTabID == id, allowed else { return }
             let tab = store.activeTab
             if tab.webView.window?.isKeyWindow == true, !tab.extensionActions.isEmpty,
-               session?.sites?.start == nil || tab.committedURL != nil {
+               session?.sites?.start == nil || tab.committedURL != nil || attempt == 40 {
                 PCodeBitwardenToolbar.showPopup(for: tab)
                 return
             }

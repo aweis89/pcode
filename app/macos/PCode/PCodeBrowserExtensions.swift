@@ -106,8 +106,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     let directory: URL?
     private let persistent: Bool
     private let isolatedStore: WKWebsiteDataStore?
-    private let sites: PCodeBitwardenSession.Sites?
-    var protectedProfileName: String? { sites?.name }
+    let sites: PCodeBitwardenSession.Sites?
     private(set) var desktopLink: PCodeBitwardenDesktopLink?
     let decisions: PCodeBrowserExtensionDecisions
     /// Asks the user about permissions. Tests answer without UI.

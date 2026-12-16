@@ -139,7 +139,13 @@ struct PCodeBrowserTitleBarTests {
     func commandLFocusesTheFieldOnlyWhenEnabled() async throws {
         let store = PCodeBrowserTabTests.makeStore()
         let tab = store.activeTab
-        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<title>One</title>", base: "http://localhost:3000/one")
+        let address = "http://localhost:3000/one"
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<title>One</title>", base: address)
+        // WebKit can finish before the URL observation reaches the tab model.
+        for _ in 0..<100 where tab.addressBarText != address {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(tab.addressBarText == address)
         let (window, field, coordinator) = makeField(tab)
         defer { coordinator.detach(); window.close() }
         coordinator.show(tab)

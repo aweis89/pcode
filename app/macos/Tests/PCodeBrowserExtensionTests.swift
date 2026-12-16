@@ -684,6 +684,8 @@ struct PCodeBrowserExtensionTests {
         #expect(!tab.webView.isInspectable && session.store.credentialProviders.isEmpty)
         #expect(session.store.transferTab(tab.id, to: source) == nil)
         #expect(session.host.controller(for: tab.historyProfileID, dataStore: .default()) == nil)
+        settings.renameProfile(id, to: "Renamed")
+        #expect(session.host.sites?.name == "Renamed")
         var revoked = false
         session.onAccessRevoked = { revoked = true }
         settings.setAllowAgent(true, forProfile: id)

@@ -63,11 +63,19 @@ struct PCodeBitwardenSessionControls: View {
     var body: some View {
         HStack(spacing: 10) {
             if let host = store.settings.extensionHost as? PCodeBrowserExtensionHost {
-                Label(host.protectedProfileName ?? "Separate session", systemImage: "lock.shield.fill")
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: 132, alignment: .trailing)
-                    .help("Protected browsing · Agent control and CLI Fill off")
+                Group {
+                    if let sites = host.sites {
+                        PCodeObserved(sites.settings) { _ in
+                            Label(sites.name, systemImage: "lock.shield.fill")
+                                .help("\(sites.name) · Agent control and CLI Fill off")
+                        }
+                    } else {
+                        Label("Separate session", systemImage: "lock.shield.fill")
+                    }
+                }
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .frame(maxWidth: 132, alignment: .trailing)
                 if let link = host.desktopLink {
                     PCodeObserved(link) { desktop in
                         Image(systemName: "touchid")
