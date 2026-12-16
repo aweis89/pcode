@@ -82,6 +82,11 @@ struct PCodeBrowserExtensionToolbar: View {
         return actions
     }
 
+    private struct PinMigration: Equatable {
+        let profile: UUID
+        let duplicates: [String]
+    }
+
     var body: some View {
         if offersBitwarden || Self.available(in: settings) {
             let actions = toolbarActions
@@ -119,28 +124,32 @@ struct PCodeBrowserExtensionToolbar: View {
                         }
                     }
                 }
-                Menu {
-                    items(actions, pinnable: pinnable, pinned: pinned, profile: profile)
-                } label: {
-                    Image(systemName: "puzzlepiece.extension")
-                        .font(titleBarSized ? PCodeChromeStyle.titleBarIconFont : .system(size: 11.5, weight: .medium))
+            }
+            Group {
+                if slots > 0 {
+                    Menu {
+                        items(actions, pinnable: pinnable, pinned: pinned, profile: profile)
+                    } label: {
+                        Image(systemName: "puzzlepiece.extension")
+                            .font(titleBarSized ? PCodeChromeStyle.titleBarIconFont : .system(size: 11.5, weight: .medium))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .frame(width: width, height: height)
+                    .pcodeTitleBarMenuChrome(active: false, cornerRadius: radius)
+                    .fixedSize()
+                    .help("Extensions")
+                    .accessibilityLabel("Extensions")
+                } else {
+                    Menu {
+                        items(actions, pinnable: pinnable, pinned: pinned, profile: profile)
+                    } label: {
+                        Label("Extensions", systemImage: "puzzlepiece.extension")
+                    }
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .frame(width: width, height: height)
-                .pcodeTitleBarMenuChrome(active: false, cornerRadius: radius)
-                .fixedSize()
-                .help("Extensions")
-                .accessibilityLabel("Extensions")
-                .onChange(of: duplicates, initial: true) { _, ids in
-                    pins.consolidateBitwardenPins(ids, profile: profile)
-                }
-            } else {
-                Menu {
-                    items(actions, pinnable: pinnable, pinned: pinned, profile: profile)
-                } label: {
-                    Label("Extensions", systemImage: "puzzlepiece.extension")
-                }
+            }
+            .onChange(of: PinMigration(profile: profile, duplicates: duplicates), initial: true) { _, migration in
+                pins.consolidateBitwardenPins(migration.duplicates, profile: migration.profile)
             }
         }
     }
