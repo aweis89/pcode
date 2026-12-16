@@ -118,10 +118,18 @@ struct PCodeBrowserSettingsPane: View {
                     PCodeSettingLabel(
                         "Open links in",
                         detail: store.openLinksIn == .pcode
-                            ? "Web links clicked in a session open in its browser tab, using that session's profile and matching space."
+                            ? "Web links clicked in a session open as that session's tabs, using its profile and matching space."
                             : "Web links clicked in a session open in your macOS default browser.")
                 }
                 .pickerStyle(.menu)
+                if store.opensWebLinksInPcode {
+                    Picker(selection: Binding(get: { store.sessionLinks }, set: { store.setSessionLinks($0) })) {
+                        ForEach(PCodeSessionLinkMode.allCases) { Text($0.label).tag($0) }
+                    } label: {
+                        PCodeSettingLabel("Session links", detail: store.sessionLinks.detail)
+                    }
+                    .pickerStyle(.menu)
+                }
                 if store.openLinksIn == .pcode {
                     Toggle(isOn: Binding(get: { store.routeTerminalOpen }, set: { store.setRouteTerminalOpen($0) })) {
                         PCodeSettingLabel(

@@ -424,15 +424,20 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// in the project's current profile, else in a new tab in that profile. The tab isn't
     /// activated while the agent is working, a handoff waits, or a fill is pending, since
     /// agent actions without a tab id land on the active tab.
+    /// `activate: false` opens a background tab, leaving the active one alone.
     @discardableResult
-    func openUserLink(_ url: URL) -> PCodeBrowserTab {
+    func openUserLink(_ url: URL, activate: Bool = true) -> PCodeBrowserTab {
         let profileID = profileForNewTab().id
         let reusable = isPristineBlank && (tabs[0].profileID ?? PCodeBrowserProfile.defaultID) == profileID
-        let busy = isAgentDriving || activeTab.isPausedOrWaiting || pendingFill != nil
-        let tab = reusable ? tabs[0] : newTab(profileID: profileID, activate: !busy)
+        let tab = reusable ? tabs[0] : newTab(profileID: profileID, activate: activate && canActivateUserLink)
         if reusable { selectTab(tab.id) }
         tab.open(url)
         return tab
+    }
+
+    /// Whether a link the user clicked may become the active tab.
+    var canActivateUserLink: Bool {
+        !(isAgentDriving || activeTab.isPausedOrWaiting || pendingFill != nil)
     }
 
     /// True when the store has only its initial untouched blank placeholder tab and no

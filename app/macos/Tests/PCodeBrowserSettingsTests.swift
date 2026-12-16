@@ -424,6 +424,20 @@ struct PCodeBrowserSettingsTests {
         }
     }
 
+    @Test @MainActor func backgroundUserLinksLeaveTheActiveTabAlone() throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(project: "/proj")
+        defer { store.teardown() }
+        let first = store.openUserLink(URL(string: "https://example.com/one")!)
+        #expect(store.canActivateUserLink)
+        let background = store.openUserLink(URL(string: "https://example.com/two")!, activate: false)
+        #expect(background !== first)
+        #expect(store.activeTabID == first.id)
+        #expect(store.tabs.count == 2)
+        store.isAgentDriving = true
+        #expect(!store.canActivateUserLink)
+        store.isAgentDriving = false
+    }
+
     @Test @MainActor func aBlankTabInAnOldProfileIsNotReused() throws {
         guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
         let (store, settings, _) = PCodeBrowserProfileTrustTests.makeStore(project: "/proj")

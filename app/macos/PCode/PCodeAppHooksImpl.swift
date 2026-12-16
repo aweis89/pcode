@@ -164,10 +164,14 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
                   let pane = workspace.pane(for: surface),
                   workspace.panes.contains(where: { $0 === pane })
             else { return false }
+            // Read the keys now: by the deferred open they may be up.
+            let disposition = PCodeLinkDisposition.forClick(NSEvent.modifierFlags, inTerminal: true)
             // Called with the renderer mutex held, as `openLocalFile` is. Already
             // claimed, so the deferred open must not re-check the setting and drop it.
             DispatchQueue.main.async {
-                if !pane.openWebLink(url, checkSetting: false) { NSWorkspace.shared.open(url) }
+                if !pane.openWebLink(url, checkSetting: false, disposition: disposition) {
+                    NSWorkspace.shared.open(url)
+                }
             }
             return true
         }

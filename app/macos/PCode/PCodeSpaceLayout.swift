@@ -51,6 +51,25 @@ struct PCodeSpaceLayout: Equatable {
         focused = space
     }
 
+    /// Shows `space` beside `anchor` without moving `anchor` or its focus: unsplit, `space`
+    /// takes the right; split, it replaces whatever is opposite `anchor`.
+    mutating func place(_ space: PCodeSpace, beside anchor: PCodeSpace) {
+        guard space != anchor else { return }
+        maximized = false
+        if right != nil, anchor == right {
+            left = space
+        } else {
+            left = anchor
+            right = space
+        }
+        focused = anchor
+    }
+
+    /// Same panes in the same places, whichever one has focus.
+    func sameArrangement(as other: Self) -> Bool {
+        left == other.left && right == other.right && maximized == other.maximized
+    }
+
     mutating func swapSides() {
         guard let right else { return }
         self.right = left
