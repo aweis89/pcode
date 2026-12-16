@@ -170,6 +170,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     private var showsCopy = false
     /// Re-runs the last `configure` (hover changes the text's room; the live clock grew).
     private var relayout: (() -> Void)?
+    /// The trailing slot's text while hovered and at rest, when the slot is laid out.
+    private var metaTexts: (hovered: String, resting: String?)?
     /// Characters in the live clock as last laid out, and the time `updateLiveElapsed` asked for.
     private var liveClockCharCount = 0
     private var clockNow: Date?
@@ -263,6 +265,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         lastHovered = hovered
         if !lastIsExpanded, onInspect != nil, currentCall?.isDelegate != true { relayout?() }
         updateHoverControls()
+        updateMetaLabel()
         if let theme = lastTheme, let call = currentCall {
             glyphView.configure(
                 status: Self.glyphStatus(for: call),
@@ -304,6 +307,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         elapsedLabel.stringValue = ""
         metaLabel.isHidden = true
         metaLabel.stringValue = ""
+        metaTexts = nil
         copyButton.cancelCopiedFlash()
         copyButton.isHidden = true
         inspectButton.isHidden = true
@@ -352,9 +356,30 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         call.collapsedSummaryText
     }
 
-    /// Metadata that rides in its own trailing slot ahead of the clock (`metaLabel`), so it
-    /// never truncates or shifts the row's text: the job id, and (collapsed) how many lines
-    /// expanding shows.
+    /// A collapsed row's first line. A bare `→ exit N` outcome is left off: the trailing
+    /// slot states it (`collapsedExitTag`), so failed rows line their codes up in a column.
+    static func collapsedHeadline(for call: PCodePeekToolCall) -> String {
+        let summary = collapsedSummary(for: call)
+        var line = summary.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? summary
+        if !call.isRunning, let code = call.exitCode, code != 0 {
+            let outcome = " → exit \(code)"
+            if line.hasSuffix(outcome) { line.removeLast(outcome.count) }
+        }
+        return line
+    }
+
+    /// A settled call's non-zero exit (`"exit 2"`) for its collapsed row's trailing slot,
+    /// unless the row's text already says so.
+    static func collapsedExitTag(for call: PCodePeekToolCall) -> String? {
+        guard !call.isRunning, !call.isDelegate, let code = call.exitCode, code != 0 else { return nil }
+        let tag = "exit \(code)"
+        return collapsedHeadline(for: call).contains(tag) ? nil : tag
+    }
+
+    /// Everything a row's trailing slot ahead of the clock (`metaLabel`) can show, which is
+    /// what it shows while hovered and the width it always keeps, so hovering never
+    /// truncates or shifts the row's text: the job id, (collapsed) how many lines expanding
+    /// shows, and a non-zero exit. At rest the row shows less (`restingMetaText`).
     static func trailingMetaText(for call: PCodePeekToolCall, isExpanded: Bool) -> String? {
         guard !call.isDelegate else { return nil }
         var parts: [String] = []
@@ -372,7 +397,41 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 parts.append(count == 1 ? "1 line" : "\(count) lines")
             }
         }
+        // Last, so it keeps its place beside the clock when hovering reveals the rest.
+        if !isExpanded, let exit = collapsedExitTag(for: call) { parts.append(exit) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// What the trailing slot shows while the row is not hovered: only what is news. A
+    /// running job shows its id (what `wait_for_job` and `stop_job` name), a settled row a
+    /// non-zero exit, and everything else waits for the pointer.
+    static func restingMetaText(for call: PCodePeekToolCall, isExpanded: Bool) -> String? {
+        guard !call.isDelegate else { return nil }
+        if isExpanded { return trailingMetaText(for: call, isExpanded: true) }
+        if call.isRunning { return call.isShellLike ? call.jobID : nil }
+        return collapsedExitTag(for: call)
+    }
+
+    /// The trailing slot's text. On a row whose glyph reports a failure (`tintsExit`), the
+    /// exit code wears the same muted failure tint; an ordinary tool's non-zero exit stays
+    /// plain metadata, as its glyph does.
+    static func metaAttributedText(
+        _ text: String, tintsExit: Bool, theme: PCodeTranscriptTheme
+    ) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .right
+        style.lineBreakMode = .byClipping
+        let out = NSMutableAttributedString(string: text, attributes: [
+            .font: PCodeToolRowHeader.durationFont,
+            .foregroundColor: PCodeToolRowHeader.metaColor(theme),
+            .paragraphStyle: style,
+        ])
+        let ns = text as NSString
+        let exit = ns.range(of: #"exit -?\d+$"#, options: .regularExpression)
+        if tintsExit, exit.location != NSNotFound {
+            out.addAttribute(.foregroundColor, value: theme.toolFailureForeground, range: exit)
+        }
+        return out
     }
 
     /// Number of lines in the expandable payload (output if present, otherwise multiline summary).
@@ -465,23 +524,13 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
               !call.isBackgroundJob || call.streamsOutput,
               call.showsLiveOutput(now: now)
         else { return nil }
+        // The shell's own preamble (direnv loading an `.envrc`) is not the command's output.
         guard let line = call.output.split(separator: "\n").last(where: {
-            !$0.trimmingCharacters(in: .whitespaces).isEmpty
+            let trimmed = $0.trimmingCharacters(in: .whitespaces)
+            return !trimmed.isEmpty && !trimmed.hasPrefix("direnv: ")
         }) else { return nil }
         let text = String(line).trimmingCharacters(in: .whitespaces)
         return text.count > 200 ? String(text.prefix(200)) + "…" : text
-    }
-
-    /// The host formats a delegation as `role · task → outcome`. Preserve named roles
-    /// and nontrivial outcomes, including a task that itself contains an arrow.
-    private static func delegateTitle(_ summary: String) -> String {
-        var title = summary.prefix { !$0.isNewline }.trimmingCharacters(in: .whitespaces)
-        for prefix in ["Sub-agent · ", "worker · "] where title.hasPrefix(prefix) {
-            title.removeFirst(prefix.count)
-        }
-        let completed = " → Completed"
-        if title.hasSuffix(completed) { title.removeLast(completed.count) }
-        return title.isEmpty || title == "worker" ? "Sub-agent" : title
     }
 
     private static func isStoppedDelegate(_ call: PCodePeekToolCall) -> Bool {
@@ -491,13 +540,15 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         }
     }
 
-    /// A successful delegate gets a checkmark. Ordinary tools stay quiet.
+    /// Sub-agents and background jobs are the rows a reader follows, so each reports how it
+    /// ended: a checkmark, or a failure for a job that exited non-zero. Ordinary tools stay
+    /// quiet, and their non-zero exits (grep found nothing) are only worth a look.
     static func glyphStatus(for call: PCodePeekToolCall) -> PCodeRowDisclosureGlyph.Status {
         if isEffectivelyRunning(call) { return .running }
         if isStoppedDelegate(call) { return .stopped }
         if call.failed { return .failed }
-        if call.exitedNonZero { return .attention }
-        return call.isDelegate ? .succeeded : .none
+        if call.exitedNonZero { return call.isBackgroundJob ? .failed : .attention }
+        return call.isDelegate || call.isBackgroundJob ? .succeeded : .none
     }
 
     /// Spoken status for accessibility.
@@ -547,7 +598,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         // Sub-agents render as one steady line when collapsed: live ticker while running,
         // nested tool count once settled. The task is the subject, not the tool name.
         if call.isDelegate && !isExpanded {
-            append(delegateTitle(summary), label, primary)
+            append(call.delegateTitle, label, primary)
             if let nested = call.nestedSummary, nested.totalCount > 0 {
                 if running {
                     if let ticker = nested.activeTicker, !ticker.isEmpty {
@@ -594,30 +645,24 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 ? theme.foreground.withAlphaComponent(0.84)
                 : theme.secondaryForeground.withAlphaComponent(0.85))
         } else if !isExpanded, !collapsedSummary.isEmpty {
-            let firstLine = collapsedSummary.split(separator: "\n", maxSplits: 1).first.map(String.init)
-                ?? collapsedSummary
+            let firstLine = collapsedHeadline(for: call)
             append(leadSeparator, nameFont, secondary)
-            append(firstLine, describes ? label : font, secondary)
+            // A stated purpose is the row's subject, so it reads a step clearer than a
+            // quoted command or a group's counts.
+            append(firstLine, describes ? label : font, describes ? primary : secondary)
         }
 
+        // Collapsed, a non-zero exit rides in the trailing slot (`collapsedExitTag`).
         let exitTagCode: Int? = {
-            guard !call.isRunning, let code = call.exitCode, code != 0 else { return nil }
-            let marker = "exit \(code)"
-            if (isExpanded ? summary : collapsedSummary).contains(marker) {
-                return nil
-            }
-            return code
+            guard isExpanded, !call.isRunning, let code = call.exitCode, code != 0 else { return nil }
+            return summary.contains("exit \(code)") ? nil : code
         }()
         if let code = exitTagCode {
             // Expanded, the tag stays on the header line, before the command.
             let tag = NSAttributedString(
                 string: " · exit \(code)",
-                attributes: [
-                    .font: describes && !isExpanded ? label : small,
-                    .foregroundColor: secondary,
-                    .paragraphStyle: style,
-                ])
-            if isExpanded, !summary.isEmpty {
+                attributes: [.font: small, .foregroundColor: secondary, .paragraphStyle: style])
+            if !summary.isEmpty {
                 let headerEnd = (out.string as NSString).range(of: "\n").location
                 out.insert(tag, at: headerEnd == NSNotFound ? out.length : headerEnd)
             } else {
@@ -643,9 +688,14 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                     .foregroundColor: PCodeToolRowHeader.separatorColor(theme),
                     .paragraphStyle: liveStyle,
                 ]))
+            // Quieter than the header it hangs under: it is a glimpse, not the subject.
             out.append(NSAttributedString(
                 string: latest,
-                attributes: [.font: font, .foregroundColor: secondary, .paragraphStyle: liveStyle]))
+                attributes: [
+                    .font: font,
+                    .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.78),
+                    .paragraphStyle: liveStyle,
+                ]))
         }
 
         // Lazy tool output rendering: only format/append output when expanded.
@@ -718,7 +768,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         // The row's trailing metadata, ahead of the clock: a sub-agent's model, or the job id
         // and line count. `precomputedMeta` is `.some(nil)` for a row known to have none.
         let badgeIdentity: PCodeWorkerIdentity? = call.isDelegate ? call.workerIdentity : nil
+        // The slot is laid out for all it can show (`metaText`), and shows less at rest.
         let metaText = precomputedMeta ?? Self.trailingMetaText(for: call, isExpanded: isExpanded)
+        let restingMeta = Self.restingMetaText(for: call, isExpanded: isExpanded)
         let wantsMeta = badgeIdentity != nil || metaText != nil
         // Beside metadata, a collapsed row's clock takes the standard slot (even before it
         // has a time to show), so stacked rows end their metadata on one edge.
@@ -826,13 +878,11 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         if let metaText, metaLabelWidth != nil, let metaFrame = layout.metaFrame {
             metaLabel.frame = metaFrame
-            metaLabel.stringValue = metaText
-            header.styleDuration(metaLabel, color: header.metaColor(theme))
-            metaLabel.isHidden = false
+            metaTexts = (hovered: metaText, resting: restingMeta)
         } else {
-            metaLabel.isHidden = true
-            metaLabel.stringValue = ""
+            metaTexts = nil
         }
+        updateMetaLabel()
 
         if let durationFrame = layout.durationFrame, let clockText {
             elapsedLabel.frame = durationFrame
@@ -930,6 +980,21 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     private func updateHoverControls() {
         inspectButton.isHidden = onInspect == nil || !lastHovered
         copyButton.isHidden = !showsCopy || !lastHovered
+    }
+
+    /// Show the trailing slot's text for the row's hover state, in the frame `configure` set.
+    private func updateMetaLabel() {
+        guard let theme = lastTheme, let texts = metaTexts,
+              let text = lastHovered ? texts.hovered : texts.resting
+        else {
+            metaLabel.isHidden = true
+            metaLabel.stringValue = ""
+            return
+        }
+        PCodeToolRowHeader.styleDuration(metaLabel, color: PCodeToolRowHeader.metaColor(theme))
+        let tintsExit = currentCall.map { Self.glyphStatus(for: $0) == .failed } ?? false
+        metaLabel.attributedStringValue = Self.metaAttributedText(text, tintsExit: tintsExit, theme: theme)
+        metaLabel.isHidden = false
     }
 
     private func applyLayerColors(animated: Bool = false) {
@@ -1297,9 +1362,14 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             if idx > 0 {
                 out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
             }
+            // A settled group is the quietest row in a stretch: the commands and sub-agents
+            // around it are what the reader follows, so its counts never outshine them.
             let color: NSColor
             switch part.role {
-            case .head: color = PCodeToolRowHeader.primaryColor(theme, running: running)
+            case .head:
+                color = running
+                    ? PCodeToolRowHeader.primaryColor(theme, running: true)
+                    : PCodeToolRowHeader.secondaryColor(theme)
             // The spinner says the group is live; its running count reads as the head does.
             case .running: color = PCodeToolRowHeader.secondaryColor(theme, running: true)
             case .category, .more, .failed: color = PCodeToolRowHeader.secondaryColor(theme)
@@ -1457,7 +1527,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         self.lastAbsorbPulse = payload.absorbPulse
         self.hasConfigured = true
 
-        let elapsedText = payload.formattedTotalElapsed
+        let elapsedText = payload.rowElapsedText
         let durationWidth = elapsedText.map(header.durationWidth)
         let controlsWidth = header.controlsWidth(count: onInspect != nil ? 1 : 0)
         let textWidth = header.maxTextWidth(

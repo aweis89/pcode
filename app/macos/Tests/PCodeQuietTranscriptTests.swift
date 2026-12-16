@@ -543,7 +543,7 @@ extension PCodeTranscriptTests {
         #expect(!settledBg.isRunning)
         #expect(settledBg.exitCode == 1)
         #expect(settledBg.exitedNonZero)
-        #expect(PCodeToolCardView.glyphStatus(for: settledBg) == .attention)
+        #expect(PCodeToolCardView.glyphStatus(for: settledBg) == .failed)
         #expect(abs(doc.layoutEngine.entries[2].height - bgHeightBefore) < 0.5)
         #expect(abs(doc.layoutEngine.entries[3].yOffset - answerYBefore) < 0.5)
 
@@ -1107,7 +1107,7 @@ extension PCodeTranscriptTests {
         #expect(payload.noteCount == 2)
         #expect(payload.totalCount == 10)
         // Edits are prioritized ahead of reads/shells on the collapsed summary, omitting `+N more`.
-        #expect(payload.plainSummaryText == "10 tools · 1 edit · 4 reads · 2 notes")
+        #expect(payload.plainSummaryText == "10 tools · 1 edit · 4 reads · 3 shells · 2 notes")
         #expect(payload.fullSummaryText == "10 tools · 1 edit · 4 reads · 3 shells · 2 searches · 2 notes")
 
         // Unread "New" divider targeting the first response item resolves onto the collapsed work group.

@@ -59,7 +59,7 @@ extension PCodeTranscriptTests {
         #expect(card.inspectButton.frame.minX > edge)
     }
 
-    @Test func groupSummaryNamesTheTopTwoKindsAndFoldsTheRest() {
+    @Test func groupSummaryPutsEditsFirstNamesThreeKindsAndFoldsTheRest() {
         var entries: [PCodeToolGroupEntry] = []
         var n = 0
         for (name, count) in [("shell", 5), ("edit_file", 3), ("read_file", 2), ("write_file", 1), ("search_files", 1)] {
@@ -69,14 +69,39 @@ extension PCodeTranscriptTests {
             }
         }
         let payload = PCodeToolGroupPayload(entries: entries, isExpanded: false)
-        #expect(payload.plainSummaryText == "12 tools · 5 shells · 3 edits · +3 more")
+        func shortRun(seconds: Double) -> PCodeToolGroupPayload {
+            PCodeToolGroupPayload(
+                entries: [Self.entry(301, "shell", elapsed: seconds), Self.entry(302, "shell", elapsed: seconds)],
+                isExpanded: false)
+        }
+        // What changed files leads, on every row, so stacked summaries compare at a glance.
+        #expect(payload.plainSummaryText == "12 tools · 3 edits · 1 write · 5 shells · +2 more")
         // The whole breakdown stays reachable (accessibility, the hover peek).
-        #expect(payload.fullSummaryText == "12 tools · 5 shells · 3 edits · 2 reads · 1 write · 1 search")
+        #expect(payload.fullSummaryText == "12 tools · 3 edits · 1 write · 5 shells · 2 reads · 1 search")
 
         // Exactly two kinds: nothing to fold.
         let two = PCodeToolGroupPayload(entries: Array(entries.prefix(8)), isExpanded: false)
-        #expect(two.plainSummaryText == "8 tools · 5 shells · 3 edits")
+        #expect(two.plainSummaryText == "8 tools · 3 edits · 5 shells")
         #expect(two.plainSummaryText == two.fullSummaryText)
+
+        // One kind past the limit is named: `+1 more` is no shorter than the kind it hides.
+        let four = PCodeToolGroupPayload(entries: Array(entries.prefix(11)), isExpanded: false)
+        #expect(four.plainSummaryText == "11 tools · 3 edits · 1 write · 5 shells · 2 reads")
+
+        // Plan and worker bookkeeping read as what they are for, not as raw tool names.
+        let bookkeeping = PCodeToolGroupPayload(
+            entries: [
+                Self.entry(201, "update_task_statuses"), Self.entry(202, "write_plan"),
+                Self.entry(203, "review_worker"), Self.entry(204, "shell"),
+            ],
+            isExpanded: false)
+        #expect(bookkeeping.plainSummaryText == "4 tools · 2 plan updates · 1 worker step · 1 shell")
+
+        // A group's summed tool time only shows once it is long enough to mean something.
+        #expect(shortRun(seconds: 0.4).rowElapsedText == nil)
+        #expect(shortRun(seconds: 0.4).formattedTotalElapsed == "0.8s")
+        #expect(shortRun(seconds: 40).rowElapsedText == "1m20s")
+        #expect(PCodePeekToolCall.formatDuration(303) == "5m03s")
 
         // One kind stays just the count.
         let shells = PCodeToolGroupPayload(entries: (1...10).map { Self.entry($0, "shell") }, isExpanded: false)
@@ -84,7 +109,7 @@ extension PCodeTranscriptTests {
 
         // Failures still show after the fold.
         let withFailure = PCodeToolGroupPayload(entries: entries + [Self.entry(99, "shell", failed: true)], isExpanded: false)
-        #expect(withFailure.plainSummaryText == "13 tools · 6 shells · 3 edits · +3 more · 1 failed")
+        #expect(withFailure.plainSummaryText == "13 tools · 3 edits · 1 write · 6 shells · +2 more · 1 failed")
 
         // The drawn text matches the capped summary exactly (Find and copy read the row).
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
@@ -229,7 +254,7 @@ extension PCodeTranscriptTests {
         let group = PCodeTranscriptItem(
             id: "g", payload: .toolGroup(PCodeToolGroupPayload(entries: entries, isExpanded: false)), spacingAfter: 4)
         let groupText = PCodeRowPeekContent.attributedText(for: group, typography: snap, theme: theme)?.string ?? ""
-        #expect(groupText.hasPrefix("4 tools · 1 shell · 1 read · 1 edit · 1 write"))
+        #expect(groupText.hasPrefix("4 tools · 1 edit · 1 write · 1 shell · 1 read"))
         #expect(groupText.contains("$ shell 1  1.2s"))
         #expect(groupText.contains("read read_file 2"))
         #expect(groupText.components(separatedBy: "\n").count == 5)
@@ -886,7 +911,7 @@ extension PCodeTranscriptTests {
             #expect(card.glyphView.frame.minX == header.glyphX)
         }
         let groupCard = PCodeToolGroupCardView()
-        let payload = PCodeToolGroupPayload(entries: [Self.entry(1, "shell"), Self.entry(2, "read_file")], isExpanded: false)
+        let payload = PCodeToolGroupPayload(entries: [Self.entry(1, "shell", elapsed: 6), Self.entry(2, "read_file", elapsed: 6)], isExpanded: false)
         _ = groupCard.configure(
             payload: payload,
             attributedText: PCodeToolGroupCardView.attributedText(for: payload, typography: snap, theme: theme),
@@ -966,6 +991,8 @@ extension PCodeTranscriptTests {
                 attributedText: PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme),
                 width: width, theme: theme, selectedRange: nil, onToggle: {})
         }
+        // Hovered, so the slot shows everything it keeps room for.
+        card.setHovered(true)
         #expect(render(520) == PCodeToolRowHeader.height)
         #expect(!card.metaLabel.isHidden)
         #expect(card.metaLabel.frame.width >= card.metaLabel.fittingSize.width)

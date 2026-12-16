@@ -63,7 +63,7 @@ struct PCodeDiffPayload: Equatable {
         }
         let mins = Int(elapsedSeconds) / 60
         let secs = Int(elapsedSeconds) % 60
-        return "\(mins)m\(secs)s"
+        return String(format: "%dm%02ds", mins, secs)
     }
 }
 
