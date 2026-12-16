@@ -207,6 +207,42 @@ struct PCodeOpenURLServerTests {
         #expect(fallbacks.count == 5)
     }
 
+    @Test func appURLNamesASpace() {
+        func space(_ s: String) -> PCodeSpace? { PCodeSystemURLHandler.space(from: URL(string: s)!) }
+        #expect(space("pcode://space/board") == .board)
+        #expect(space("pcode://space/Sessions") == .sessions)
+        #expect(space("PCODE://space/browser/") == .browser)
+        #expect(space("pcode://space/nope") == nil)
+        #expect(space("pcode://space/board/extra") == nil)
+        #expect(space("pcode://palette/board") == nil)
+        #expect(space("https://space/board") == nil)
+    }
+
+    @Test @MainActor func appURLQueuesLatestSpaceUntilWorkspaceExists() {
+        let handler = PCodeSystemURLHandler()
+        handler.workspaceModeEnabled = { true }
+        handler.workspace = { nil }
+        var shown: [PCodeSpace] = []
+        handler.showSpace = { space, _ in shown.append(space) }
+        var fallbacks: [URL] = []
+        handler.fallbackOpener = { fallbacks.append($0) }
+
+        handler.open(URL(string: "pcode://space/browser")!, fromSelf: false)
+        handler.open(URL(string: "pcode://space/board")!, fromSelf: false)
+        #expect(handler.pendingSpace == .board)
+        #expect(handler.pending.isEmpty)
+        #expect(fallbacks.isEmpty)
+        // Still no workspace: flushing keeps it queued.
+        handler.flushPending()
+        #expect(shown.isEmpty)
+        #expect(handler.pendingSpace == .board)
+
+        // Unknown app URLs are ignored, never handed to another browser.
+        handler.open(URL(string: "pcode://nope")!, fromSelf: false)
+        #expect(handler.pendingSpace == .board)
+        #expect(fallbacks.isEmpty)
+    }
+
     /// Without workspace mode no window ever flushes the queue.
     @Test @MainActor func systemURLHandlerFallsBackWithoutWorkspaceMode() {
         let handler = PCodeSystemURLHandler()

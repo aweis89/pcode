@@ -13,6 +13,10 @@ import Foundation
 /// they keep their session's profile. If one still arrives from our own
 /// process (when LaunchServices reports our PID as the sender), it gets the
 /// selected session's profile.
+///
+/// It also takes `pcode://space/<sessions|browser|board>` (declared by `brand.sh`
+/// for the release bundle ID only), which brings the workspace window forward on
+/// that space, so a global hotkey tool can run `open pcode://space/board`.
 @MainActor
 final class PCodeSystemURLHandler: NSObject {
     static let shared = PCodeSystemURLHandler()
@@ -21,6 +25,8 @@ final class PCodeSystemURLHandler: NSObject {
     /// `flushPending()` once it does. Capped so a burst can't grow unbounded.
     private(set) var pending: [PCodeOpenURLServer.Request] = []
     static let maxPending = 20
+    /// The latest `pcode://space/...` that arrived before the workspace window existed.
+    private(set) var pendingSpace: PCodeSpace?
 
     /// Overridable for tests.
     var workspaceModeEnabled: () -> Bool = { PCodeWorkspaceMode.enabled }
@@ -29,6 +35,9 @@ final class PCodeSystemURLHandler: NSObject {
         PCodeOpenURLServer.handleWorkspaceRequest(request, workspace: workspace)
     }
     var fallbackOpener: (URL) -> Void = { PCodeSystemURLHandler.openInOtherBrowser($0) }
+    var showSpace: (PCodeSpace, PCodeWorkspace) -> Void = { space, workspace in
+        PCodeSystemURLHandler.show(space, in: workspace)
+    }
 
     /// Called from `applicationWillFinishLaunching`, so the Get URL event that
     /// cold-launched the app reaches this handler and not AppKit's default.
@@ -50,6 +59,10 @@ final class PCodeSystemURLHandler: NSObject {
     }
 
     func open(_ url: URL, fromSelf: Bool) {
+        if url.scheme?.lowercased() == Self.appScheme {
+            openAppURL(url)
+            return
+        }
         guard PCodeBrowserLinkTarget.isWebLink(url) else { return }
         guard let workspace = workspace() else {
             // Without workspace mode no window ever flushes the queue, and a
@@ -70,10 +83,56 @@ final class PCodeSystemURLHandler: NSObject {
     }
 
     func flushPending() {
-        guard !pending.isEmpty, let workspace = workspace() else { return }
+        guard let workspace = workspace() else { return }
         let requests = pending
         pending.removeAll()
         for request in requests { deliver(request, to: workspace) }
+        if let space = pendingSpace {
+            pendingSpace = nil
+            showSpace(space, workspace)
+        }
+    }
+
+    static let appScheme = "pcode"
+
+    /// The space a `pcode://space/<name>` URL names, or nil for anything else.
+    nonisolated static func space(from url: URL) -> PCodeSpace? {
+        guard url.scheme?.lowercased() == appScheme, url.host?.lowercased() == "space" else { return nil }
+        let parts = url.path.split(separator: "/")
+        guard parts.count == 1 else { return nil }
+        return PCodeSpace(rawValue: parts[0].lowercased())
+    }
+
+    private func openAppURL(_ url: URL) {
+        guard let space = Self.space(from: url) else {
+            NSLog("pcode: unknown app URL %@", url.absoluteString)
+            NSSound.beep()
+            return
+        }
+        if let workspace = workspace() {
+            showSpace(space, workspace)
+        } else if workspaceModeEnabled() {
+            pendingSpace = space
+        }
+    }
+
+    /// Fronts the workspace window on `space`, the way its Show shortcut does.
+    private static func show(_ space: PCodeSpace, in workspace: PCodeWorkspace) {
+        let action: PCodeShortcutAction = switch space {
+        case .sessions: .showSessions
+        case .browser: .showBrowser
+        case .board: .showBoard
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = workspace.window {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        guard workspace.canPerform(action) else {
+            NSSound.beep()
+            return
+        }
+        workspace.perform(action)
     }
 
     private func deliver(_ request: PCodeOpenURLServer.Request, to workspace: PCodeWorkspace) {

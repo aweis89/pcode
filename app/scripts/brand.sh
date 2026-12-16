@@ -58,6 +58,18 @@ if ! plutil -p "$plist" | grep -q '"https"'; then
     pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes:0 string http"
     pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes:1 string https"
 fi
+# pcode://space/<name> (PCodeSystemURLHandler) lets global hotkey tools open a
+# workspace space. Only the release bundle ID claims it: LaunchServices picks
+# an arbitrary claimant, so a dev or test build would otherwise steal it.
+if [ "$bundle_id" = com.pcode.terminal ] && ! plutil -p "$plist" | grep -q '"pcode"'; then
+    n=$(array_count CFBundleURLTypes)
+    [ -n "$n" ] || { pb "Add :CFBundleURLTypes array"; n=0; }
+    pb "Add :CFBundleURLTypes:$n dict"
+    pb "Add :CFBundleURLTypes:$n:CFBundleURLName string Pcode app URL"
+    pb "Add :CFBundleURLTypes:$n:CFBundleTypeRole string Viewer"
+    pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes array"
+    pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes:0 string pcode"
+fi
 if ! plutil -p "$plist" | grep -q '"public.html"'; then
     n=$(array_count CFBundleDocumentTypes)
     [ -n "$n" ] || { pb "Add :CFBundleDocumentTypes array"; n=0; }
