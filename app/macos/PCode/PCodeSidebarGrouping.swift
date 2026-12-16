@@ -1197,19 +1197,18 @@ enum PCodeSidebarActionRow {
     }
 }
 
-/// One shape and fill scale for the sidebar action rows. `prominent` gives the
-/// primary action a resting fill; the others show a fill only on hover or when active.
+/// One shape and fill scale for the sidebar action rows. Rows rest unfilled: in the
+/// sidebar a resting fill means "you are here", so only `active` (a toggle that is on)
+/// gets one; hover and press add a transient fill.
 struct PCodeSidebarActionRowStyle: ButtonStyle {
-    var prominent = false
     var active = false
 
     func makeBody(configuration: Configuration) -> some View {
-        Row(configuration: configuration, prominent: prominent, active: active)
+        Row(configuration: configuration, active: active)
     }
 
     private struct Row: View {
         let configuration: Configuration
-        let prominent: Bool
         let active: Bool
         @State private var hovering = false
         @Environment(\.colorScheme) private var colorScheme
@@ -1235,10 +1234,9 @@ struct PCodeSidebarActionRowStyle: ButtonStyle {
 
         private var fill: Color {
             let base: Color = colorScheme == .dark ? .white : .black
-            if !enabled { return prominent ? base.opacity(colorScheme == .dark ? 0.055 : 0.045) : .clear }
+            if !enabled { return .clear }
             if configuration.isPressed { return base.opacity(colorScheme == .dark ? 0.13 : 0.11) }
             if hovering { return base.opacity(colorScheme == .dark ? 0.095 : 0.08) }
-            if prominent { return base.opacity(colorScheme == .dark ? 0.055 : 0.045) }
             return .clear
         }
     }
@@ -1285,7 +1283,7 @@ struct PCodeSidebarNewConversationButton: View {
                 .accessibilityHidden(true)
             }
         }
-        .buttonStyle(PCodeSidebarActionRowStyle(prominent: true))
+        .buttonStyle(PCodeSidebarActionRowStyle())
         .onHover { hovering = $0 }
         .help(project.map { "New conversation in \($0) (⌘N)" } ?? "Choose a project for a new conversation (⌘N)")
         .accessibilityLabel(project.map { "New Conversation in \($0 == "~" ? "Home" : $0)" } ?? "New Conversation")

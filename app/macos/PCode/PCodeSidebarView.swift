@@ -32,31 +32,9 @@ struct PCodeSidebarView: View {
                                spaces: PCodeSpace.available(boardEnabled: taskBoard.enabled),
                                compact: false)
             Divider()
-            if browserSidebarActive {
-                PCodeBrowserSidebarAddress(workspace: workspace, store: workspace.displayedBrowserStore)
-            } else {
-                PCodeSidebarNewConversationButton(project: workspace.selectedPane.map(workspace.projectName(for:))) {
-                    workspace.newSession()
-                }
-            }
-            if workspace.spaceLayout.visible.contains(.sessions) {
-                Button { workspace.toggleConductor() } label: {
-                    HStack(spacing: 8) {
-                        PCodeSidebarActionRow.icon(PCodeConductor.systemImage)
-                        Text("Conductor")
-                            .font(PCodeSidebarActionRow.labelFont)
-                            .lineLimit(1)
-                            .foregroundStyle(Color.primary.opacity(0.9))
-                        Spacer()
-                        if workspace.isConductorRunning {
-                            Circle().fill(Color.accentColor).frame(width: 6, height: 6)
-                                .accessibilityLabel("Running")
-                        }
-                    }
-                }
-                .buttonStyle(PCodeSidebarActionRowStyle(
-                    active: workspace.showingConductor || workspace.isConductorPoppedOut))
-                .help(PCodeShortcutAction.toggleConductor.help("Conductor"))
+            // Tighter than the header's 8pt so the action rows read as one group between the dividers.
+            VStack(spacing: 2) {
+                actionRows
             }
             if !browserSidebarActive {
                 Divider()
@@ -66,6 +44,36 @@ struct PCodeSidebarView: View {
         .padding(.horizontal, 10)
         .padding(.top, 8)
         .padding(.bottom, 6)
+    }
+
+    @ViewBuilder
+    private var actionRows: some View {
+        if browserSidebarActive {
+            PCodeBrowserSidebarAddress(workspace: workspace, store: workspace.displayedBrowserStore)
+        } else {
+            PCodeSidebarNewConversationButton(project: workspace.selectedPane.map(workspace.projectName(for:))) {
+                workspace.newSession()
+            }
+        }
+        if workspace.spaceLayout.visible.contains(.sessions) {
+            Button { workspace.toggleConductor() } label: {
+                HStack(spacing: 8) {
+                    PCodeSidebarActionRow.icon(PCodeConductor.systemImage)
+                    Text("Conductor")
+                        .font(PCodeSidebarActionRow.labelFont)
+                        .lineLimit(1)
+                        .foregroundStyle(Color.primary.opacity(0.9))
+                    Spacer()
+                    if workspace.isConductorRunning {
+                        Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                            .accessibilityLabel("Running")
+                    }
+                }
+            }
+            .buttonStyle(PCodeSidebarActionRowStyle(
+                active: workspace.showingConductor || workspace.isConductorPoppedOut))
+            .help(PCodeShortcutAction.toggleConductor.help("Conductor"))
+        }
     }
 
     private var sidebarHeaderRow: some View {
