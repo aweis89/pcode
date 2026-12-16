@@ -207,7 +207,6 @@ struct PCodeBrowserNavigator: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityAddTraits(.isHeader)
                         .help("Drop tabs here to take them out of their folder, or a link to open it")
-                        .modifier(looseTabDrop("tabs:"))
                 }
                 Button {
                     if searchExpanded { searchFocused = true } else { searchExpanded = true }
@@ -233,6 +232,7 @@ struct PCodeBrowserNavigator: View {
                 }
             }
             .background(Color.primary.opacity(searchExpanded ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 6))
+            .modifier(looseTabDrop("tabs:"))
             Button { workspace.newContextualBrowserTab() } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 12, weight: .medium))
