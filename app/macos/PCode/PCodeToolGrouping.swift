@@ -378,6 +378,10 @@ struct PCodeToolGroupPayload: Equatable {
     /// tool and note between its background commands and sub-agents, which are listed in
     /// their own sections beside it. Expanded, it is the stretch's timeline.
     let isDigest: Bool
+    /// A sectioned stretch's settled background commands, folded into their heading once
+    /// there are more than `PCodeToolGrouper.sectionListLimit` of them. The row reads as
+    /// the `Commands` heading it replaces; expanded, it lists the commands again.
+    let isCommandSection: Bool
 
     init(
         entries: [PCodeToolGroupEntry],
@@ -387,7 +391,8 @@ struct PCodeToolGroupPayload: Equatable {
         pinnedWindowEntryID: String? = nil,
         noteCount: Int = 0,
         workSteps: [WorkStep] = [],
-        isDigest: Bool = false
+        isDigest: Bool = false,
+        isCommandSection: Bool = false
     ) {
         self.entries = entries
         self.isExpanded = isExpanded
@@ -397,6 +402,7 @@ struct PCodeToolGroupPayload: Equatable {
         self.noteCount = noteCount
         self.workSteps = workSteps
         self.isDigest = isDigest
+        self.isCommandSection = isCommandSection
     }
 
     func pinningWindowEntry(_ id: String?) -> PCodeToolGroupPayload {
@@ -408,7 +414,8 @@ struct PCodeToolGroupPayload: Equatable {
             pinnedWindowEntryID: id,
             noteCount: noteCount,
             workSteps: workSteps,
-            isDigest: isDigest)
+            isDigest: isDigest,
+            isCommandSection: isCommandSection)
     }
 
     /// A row standing for a stretch of work with a timeline (`workSteps`), not one tool run.
@@ -436,8 +443,10 @@ struct PCodeToolGroupPayload: Equatable {
         return Array(entries.suffix(rows))
     }
 
+    /// A background command that exits non-zero failed at its job; a tool in a pill that
+    /// did (grep finding nothing) only has news.
     var failedCount: Int {
-        entries.reduce(0) { $0 + ($1.failed ? 1 : 0) }
+        entries.reduce(0) { $0 + ($1.failed || (isCommandSection && $1.exitedNonZero) ? 1 : 0) }
     }
 
     var succeededCount: Int {
@@ -467,6 +476,8 @@ struct PCodeToolGroupPayload: Equatable {
 
     /// The duration a group's own row shows; the hover peek keeps every total.
     var rowElapsedText: String? {
+        // Background commands overlap each other and the turn, so their sum times nothing.
+        guard !isCommandSection else { return nil }
         guard let total = totalElapsedSeconds, total >= Self.rowElapsedFloorSeconds else { return nil }
         return PCodePeekToolCall.formatDuration(total)
     }
@@ -528,6 +539,12 @@ struct PCodeToolGroupPayload: Equatable {
     /// summaries compare at a glance. Work groups omit `+N more` when capped and include
     /// the folded note count (`46 tools · 7 edits · 18 shells · 7 notes`).
     func summaryParts(capped: Bool) -> [SummaryPart] {
+        if isCommandSection {
+            return PCodeToolGrouper.sectionHeadingParts(
+                PCodeToolGrouper.commandSectionTitle,
+                [(totalCount - failedCount, "completed"), (failedCount, "failed")]
+            ).enumerated().map { SummaryPart(text: $1, role: $0 == 0 ? .head : .category) }
+        }
         let categories = prioritizedCategoryCounts
         var parts: [SummaryPart] = []
         func label(_ cat: CategoryCount) -> String { "\(cat.count) \(cat.label)" }
@@ -982,12 +999,12 @@ enum PCodeToolGrouper {
                         else { break }
                     } while true
                     if running + completed + unsuccessful > 1 {
-                        let counts = [(running, "running"), (completed, "completed"), (unsuccessful, "incomplete")]
-                            .compactMap { count, label in count > 0 ? "\(count) \(label)" : nil }
-                        let heading = (["Sub-agents"] + counts).joined(separator: "  ·  ")
+                        let heading = sectionHeading(
+                            agentSectionTitle,
+                            [(running, "running"), (completed, "completed"), (unsuccessful, "incomplete")])
                         out.insert(PCodeTranscriptItem(
                             id: "agents-\(item.id)", payload: .note(text: heading, tone: .agentHeading),
-                            spacingAfter: 4, depth: item.depth), at: start)
+                            spacingAfter: headingSpacingAfter, depth: item.depth), at: start)
                     }
                 } else if end > i + 1 {
                     // A non-delegate parent's nested calls (e.g. a workflow) stream into one
@@ -1506,6 +1523,24 @@ extension PCodeToolGrouper {
     /// headings would only add height.
     static let sectionChunkFloor = 3
 
+    /// The most settled commands a `Commands` section lists. Past this they fold into the
+    /// heading, which becomes a row that opens: a turn that ran a dozen commands would
+    /// otherwise push everything else off the screen with rows nobody is waiting on.
+    static let sectionListLimit = 3
+
+    /// Prefix of a folded `Commands` section's row. Like `digestIDPrefix` it extends
+    /// `workGroupIDPrefix`, so its hidden rows are found and revealed the same way.
+    static let commandSectionIDPrefix = workGroupIDPrefix + "commands-"
+
+    static let commandSectionTitle = "Commands"
+    static let agentSectionTitle = "Sub-agents"
+    /// What joins a heading's title and counts, as in every row's summary.
+    static let headingSeparator = " · "
+    /// Room above a section heading that follows another section's rows.
+    static let sectionGap: CGFloat = 10
+    /// A heading sits closer to its own rows than to whatever is above it.
+    static let headingSpacingAfter: CGFloat = 2
+
     private enum StretchRole: Equatable {
         /// A settled background command, or a settled sub-agent: listed in its section.
         case command, agent
@@ -1558,7 +1593,9 @@ extension PCodeToolGrouper {
         case .tool(let call, _) where call.isDelegate:
             role = call.isRunning || (call.nestedSummary?.runningCount ?? 0) > 0 ? .live(listed: true) : .agent
         case .tool(let call, _) where call.isBackgroundJob:
-            role = call.isRunning ? .live(listed: true) : .command
+            // Held: settled, but filing it now would fold its section above answer text on
+            // screen, so it waits below as if still running.
+            role = call.isRunning || heldOpenIDs.contains(head.id) ? .live(listed: true) : .command
         case .tool, .diff:
             role = items[index..<end].contains { isLive($0, heldOpenIDs: heldOpenIDs) } ? .live(listed: false) : .step
         default:
@@ -1576,10 +1613,13 @@ extension PCodeToolGrouper {
         return first.hasPrefix(toolGroupPrefix) ? String(first.dropFirst(toolGroupPrefix.count)) : first
     }
 
-    /// A section heading: its title, then how its rows ended.
-    private static func sectionHeading(_ title: String, _ counts: [(Int, String)]) -> String {
-        ([title] + counts.compactMap { count, label in count > 0 ? "\(count) \(label)" : nil })
-            .joined(separator: "  ·  ")
+    /// A section heading's pieces: its title, then how its rows ended.
+    static func sectionHeadingParts(_ title: String, _ counts: [(Int, String)]) -> [String] {
+        [title] + counts.compactMap { count, label in count > 0 ? "\(count) \(label)" : nil }
+    }
+
+    static func sectionHeading(_ title: String, _ counts: [(Int, String)]) -> String {
+        sectionHeadingParts(title, counts).joined(separator: headingSeparator)
     }
 
     /// The line marking, in an expanded rollup's timeline, where a command or sub-agent
@@ -1601,10 +1641,16 @@ extension PCodeToolGrouper {
     /// Expanding the rollup shows the stretch in order again, with a marker where each
     /// command and sub-agent ran.
     ///
+    /// A `Commands` section lists up to `sectionListLimit` commands. Past that the heading
+    /// becomes a row holding them all (`isCommandSection`), which opens like any group, so
+    /// a turn's finished commands cost one line. Sub-agents are always listed.
+    ///
     /// Rows only move within their own stretch. Moving a settled row from the running tail
-    /// into an existing section leaves the stretch's height alone; adding a section's first
+    /// into a listed section leaves the stretch's height alone; adding a section's first
     /// heading (or a marker inside an expanded rollup) only grows the stretch downward, so
-    /// visible prose below never moves upward.
+    /// visible prose below never moves upward. A command filing into a section that folds
+    /// does shorten the stretch: the document holds it in the tail (`heldOpenIDs`) while
+    /// that would move answer text on screen.
     static func sectionStretches(
         items: [PCodeTranscriptItem],
         expandedGroupIDs: Set<String>,
@@ -1778,27 +1824,66 @@ extension PCodeToolGrouper {
                 result.append(contentsOf: items[block.rows])
                 result[result.count - 1] = result[result.count - 1].withSpacingAfter(5)
             }
-            if !commands.isEmpty {
+            let commandSectionID = commandSectionIDPrefix + anchorID
+            let commandsExpanded = expandedGroupIDs.contains(commandSectionID)
+            // A command the reader has open keeps the list: folding would shut it under them.
+            let readerHasOneOpen = commands.contains { block in
+                if case .tool(_, true) = items[block.rows.lowerBound].payload { return true }
+                return false
+            }
+            if commands.count > sectionListLimit, commandsExpanded || !readerHasOneOpen {
+                // Too many to list: the heading becomes a row holding them.
+                result.append(PCodeTranscriptItem(
+                    id: commandSectionID,
+                    payload: .toolGroup(PCodeToolGroupPayload(
+                        entries: commands.compactMap { block in
+                            toolCall(of: block).map {
+                                PCodeToolGroupEntry(id: items[block.rows.lowerBound].id, content: .tool($0), depth: 0)
+                            }
+                        },
+                        isExpanded: commandsExpanded,
+                        absorbPulse: absorbPulses[commandSectionID] ?? 0,
+                        isCommandSection: true)),
+                    spacingAfter: commandsExpanded ? 4 : 5,
+                    revision: 0,
+                    depth: 0))
+                for block in commands {
+                    for row in block.rows {
+                        if commandsExpanded {
+                            result.append(items[row].withDepth(items[row].depth + 1))
+                        } else {
+                            hiddenIn[items[row].id] = commandSectionID
+                        }
+                    }
+                }
+                if commandsExpanded {
+                    result[result.count - 1] = result[result.count - 1].withSpacingAfter(5)
+                }
+            } else if !commands.isEmpty {
                 let failed = commands.filter { block in
                     toolCall(of: block).map { $0.failed || $0.exitedNonZero } ?? false
                 }.count
                 result.append(PCodeTranscriptItem(
                     id: "section-commands-\(anchorID)",
                     payload: .note(
-                        text: sectionHeading("Commands", [(commands.count - failed, "completed"), (failed, "failed")]),
+                        text: sectionHeading(
+                            commandSectionTitle, [(commands.count - failed, "completed"), (failed, "failed")]),
                         tone: .commandHeading),
-                    spacingAfter: 4))
+                    spacingAfter: headingSpacingAfter))
                 for block in commands { appendListed(block) }
             }
             if !agents.isEmpty {
+                if !commands.isEmpty {
+                    result[result.count - 1] = result[result.count - 1].withSpacingAfter(sectionGap)
+                }
                 let incomplete = agents.filter { toolCall(of: $0)?.failed ?? false }.count
                 result.append(PCodeTranscriptItem(
                     id: "section-agents-\(anchorID)",
                     payload: .note(
                         text: sectionHeading(
-                            "Sub-agents", [(agents.count - incomplete, "completed"), (incomplete, "incomplete")]),
+                            agentSectionTitle, [(agents.count - incomplete, "completed"), (incomplete, "incomplete")]),
                         tone: .agentHeading),
-                    spacingAfter: 4))
+                    spacingAfter: headingSpacingAfter))
                 for block in agents { appendListed(block) }
             }
 

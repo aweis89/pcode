@@ -2132,12 +2132,27 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
         }
 
+        // A background command settling files into its stretch's `Commands` section, and a
+        // long section is one folded row (`PCodeToolGrouper.sectionListLimit`), so the
+        // stretch gets shorter. Above answer text on screen that would pull the text up:
+        // the command waits where it is and files once nobody can see it move.
+        var commandFilesLive = false
+        if reveal, groupTools, !isNested, wasActiveBefore, !isActiveAfter,
+           case .tool(let call, _) = item.payload, call.isBackgroundJob
+        {
+            if minimumLiveCardSeconds > 0, foldWouldMoveVisibleAnswer(item.id) {
+                holdOpen(item.id, now: now)
+            } else {
+                commandFilesLive = true
+            }
+        }
+
         // Capture a visual snapshot right before a live active tool/diff (or waiting batch)
         // folds into a collapsed group.
         let foldSnapshot: FoldSnapshot? = if groupTools, !settlesInExpandedGroup {
             if !foldingBatchIDs.isEmpty {
                 captureFoldSnapshot(forRawItemIDs: foldingBatchIDs)
-            } else if settlesLive {
+            } else if settlesLive || commandFilesLive {
                 captureFoldSnapshot(for: item.id)
             } else {
                 nil
@@ -2237,7 +2252,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         // Grouped path: re-project and apply minimal diff.
         let revealIDs: Set<String> = (reveal && existingRawIdx == nil) ? [item.id] : []
-        let pulseRawID: String? = (settlesLive && !settlesInExpandedGroup && PCodeToolGrouper.isGroupable(item))
+        let pulseRawID: String? =
+            (settlesLive && !settlesInExpandedGroup && PCodeToolGrouper.isGroupable(item)) || commandFilesLive
             ? item.id
             : foldingBatchIDs.last
         let parentSettledWithChildren = reveal && hasRawNestedChildren && wasActiveBefore && !isActiveAfter
@@ -2433,7 +2449,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             case .tool, .diff, .toolGroup, .narration:
                 staysInStretch = true
             case .note(_, let tone):
-                staysInStretch = tone == .agentHeading || tone == .commandHeading
+                staysInStretch = tone.isHeading
             default:
                 staysInStretch = narrationIDByRawItemID[neighbor.id] != nil
             }
@@ -5647,6 +5663,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
         }
         if isListedInSection(at: index) {
+            // The last row of one section, ahead of the next one's heading.
+            if (index + 1) < items.count, case .note(_, let tone) = items[index + 1].payload, tone.isHeading {
+                return PCodeToolGrouper.sectionGap
+            }
             return 5
         }
         if let rawIdx = rawItemIndexByID[item.id], rawItems.indices.contains(rawIdx) {
@@ -5861,7 +5881,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 attributedText: attr,
                 width: width,
                 selectedRange: localSel,
-                tone: tone)
+                tone: tone,
+                typography: typography)
 
         case (let view as PCodeStatusRowView, .status(let status)):
             let attr = cachedStatusAttributedString(for: item.id, status: status)

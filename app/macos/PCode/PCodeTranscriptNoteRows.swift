@@ -19,17 +19,11 @@ enum PCodeNoteTone: String, Equatable {
     /// An error a later retry got past: kept for the record, drawn calm (`markErrorNotesResolved`).
     case resolvedError
 
-    /// The symbol a heading row hangs in the gutter; nil for every other note.
-    var headingSymbol: String? {
-        switch self {
-        case .agentHeading: return "arrow.triangle.branch"
-        case .commandHeading: return "terminal"
-        default: return nil
-        }
-    }
+    /// A section heading over a list of sub-agents or commands.
+    var isHeading: Bool { self == .agentHeading || self == .commandHeading }
 
     /// Rows the projection writes from the rows around them, rather than notes the host sent.
-    var isProjected: Bool { headingSymbol != nil || self == .timelineMarker }
+    var isProjected: Bool { isHeading || self == .timelineMarker }
 }
 
 final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
@@ -37,12 +31,6 @@ final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
 
     let itemKind: PCodeTranscriptItem.Kind = .note
     let textView = PCodeTextKit2BlockView()
-    private lazy var headingIcon: NSImageView = {
-        let icon = NSImageView()
-        addSubview(icon)
-        return icon
-    }()
-    private var headingSymbol: String?
 
     var primaryTextView: PCodeTextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
@@ -79,23 +67,9 @@ final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
         let color: NSColor
         switch tone {
         case .agentHeading, .commandHeading:
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineBreakMode = .byTruncatingTail
-            paragraph.minimumLineHeight = typography.lineHeight(scale: Self.fontScale)
-            let size = typography.proseNSFont(scale: Self.fontScale).pointSize
-            let heading = NSMutableAttributedString(string: text, attributes: [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular),
-                .foregroundColor: theme.secondaryForeground,
-                .paragraphStyle: paragraph,
-            ])
-            // The title is everything before the first count.
-            let title = text.range(of: "  ·  ").map { text.startIndex..<$0.lowerBound }
-                ?? text.startIndex..<text.endIndex
-            heading.addAttributes([
-                .font: NSFont.systemFont(ofSize: size, weight: .semibold),
-                .foregroundColor: theme.foreground.withAlphaComponent(0.84),
-            ], range: NSRange(title, in: text))
-            return heading
+            return PCodeToolRowHeader.sectionHeadingText(
+                parts: text.components(separatedBy: PCodeToolGrouper.headingSeparator),
+                typography: typography, theme: theme)
         case .timelineMarker:
             // One quiet line: it points at a row in the sections, it is not that row.
             let paragraph = NSMutableParagraphStyle()
@@ -183,23 +157,26 @@ final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
         attributedText: NSAttributedString,
         width: CGFloat,
         selectedRange: NSRange?,
-        tone: PCodeNoteTone = .info
+        tone: PCodeNoteTone = .info,
+        typography: PCodeTypographySnapshot? = nil
     ) -> CGFloat {
-        // A heading's text makes room for its symbol. Every other note, a timeline marker
-        // included, starts on the column the rows around it start on.
-        let symbol = tone.headingSymbol
-        let insets = NSEdgeInsets(top: 1, left: symbol != nil ? 22 : 4, bottom: 1, right: 4)
-        if symbol != nil || headingSymbol != nil {
-            if symbol != headingSymbol {
-                headingIcon.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-                headingSymbol = symbol
-            }
-            headingIcon.isHidden = symbol == nil
-        }
-        if symbol != nil, attributedText.length > 0 {
-            headingIcon.contentTintColor = attributedText.attribute(
-                .foregroundColor, at: 0, effectiveRange: nil) as? NSColor
-            headingIcon.frame = CGRect(x: 3, y: 1, width: 14, height: 16)
+        // Every note starts on the column the rows around it start on.
+        let insets = NSEdgeInsets(top: 1, left: PCodeProseRowView.textInsetX, bottom: 1, right: 4)
+        if tone.isHeading {
+            // A heading is a header line like the rows it heads: as tall, its text on the
+            // same baseline, so the list under it keeps one rhythm and the row a long
+            // `Commands` section folds into lands exactly where the heading was.
+            let header = PCodeToolRowHeader.self
+            let typography = typography ?? PCodeTypography.shared.snapshot
+            let textW = max(1, width - insets.left - insets.right)
+            let textH = textView.configure(attributedText: attributedText, width: textW)
+            textView.selectedRange = selectedRange
+            let height = max(header.height, textH + 4)
+            textView.frame = CGRect(
+                x: insets.left,
+                y: floor((height - textH) * 0.5) - header.baselineShift(of: textView, typography: typography),
+                width: textW, height: textH)
+            return height
         }
         let textW = max(1, width - insets.left - insets.right)
         let textH = textView.configure(attributedText: attributedText, width: textW)

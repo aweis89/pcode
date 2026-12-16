@@ -139,7 +139,7 @@ extension PCodeTranscriptTests {
         doc.upsertItem(agent(4, running: true))
         view.layoutSubtreeIfNeeded()
         #expect(doc.items.map(\.id) == ["before", "agents-agent-1", "agent-1", "agent-2", "agent-3", "answer", "agent-4"])
-        #expect(doc.items[1].plainText == "Sub-agents  ·  3 running")
+        #expect(doc.items[1].plainText == "Sub-agents · 3 running")
         let original = try #require(Self.screenY("answer", doc, view))
         for id in 1...3 {
             doc.upsertItem(agent(id, running: false, failed: id == 2))
@@ -147,7 +147,7 @@ extension PCodeTranscriptTests {
             let current = try #require(Self.screenY("answer", doc, view))
             #expect(abs(original - current) < 1)
         }
-        #expect(doc.items[1].plainText == "Sub-agents  ·  2 completed  ·  1 incomplete")
+        #expect(doc.items[1].plainText == "Sub-agents · 2 completed · 1 incomplete")
     }
 
     @Test @MainActor func streamingThumbTracksTheGlideAndReleasesOnManualScroll() throws {

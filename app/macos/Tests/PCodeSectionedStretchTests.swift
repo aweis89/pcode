@@ -87,8 +87,8 @@ extension PCodeTranscriptTests {
             "call-j3",
         ])
         #expect(items.allSatisfy { $0.depth == 0 })
-        #expect(Self.noteText(items[0]) == "Commands  ·  1 completed  ·  1 failed")
-        #expect(Self.noteText(items[3]) == "Sub-agents  ·  1 completed")
+        #expect(Self.noteText(items[0]) == "Commands · 1 completed · 1 failed")
+        #expect(Self.noteText(items[3]) == "Sub-agents · 1 completed")
 
         guard case .toolGroup(let digest) = items[5].payload else {
             Issue.record("the rollup is a tool group")
@@ -168,7 +168,7 @@ extension PCodeTranscriptTests {
             Self.sectionDigestID,
         ])
         #expect(running.count == settled.count)
-        #expect(Self.noteText(settled[0]) == "Commands  ·  2 completed  ·  1 failed")
+        #expect(Self.noteText(settled[0]) == "Commands · 2 completed · 1 failed")
 
         // A running sub-agent waits below too, and a call held in its running look stays out
         // of the rollup until it folds.
