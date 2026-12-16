@@ -17,6 +17,15 @@ struct PCodeGlobalHotkey: Codable, Equatable {
         if shortcut.shift { mods |= UInt32(shiftKey) }
         return mods
     }
+
+    /// What Carbon binds: the physical key and modifiers, not the label's character.
+    var binding: [UInt32] { [UInt32(keyCode), carbonModifiers] }
+
+    /// Two of ⌘⌥⌃, so a global chord can't take a standard key like ⌘C or ⌘W
+    /// from every app.
+    var isSafe: Bool {
+        [shortcut.command, shortcut.option, shortcut.control].filter { $0 }.count >= 2
+    }
 }
 
 /// Settings › Keyboard Shortcuts › Global: one hotkey per workspace space that
@@ -66,12 +75,13 @@ final class PCodeGlobalHotkeys: ObservableObject {
     /// Spaces other than `space` bound to the same chord.
     func conflicts(for space: PCodeSpace) -> [PCodeSpace] {
         guard let mine = hotkeys[space] else { return [] }
-        return PCodeSpace.allCases.filter { $0 != space && hotkeys[$0]?.shortcut == mine.shortcut }
+        return PCodeSpace.allCases.filter { $0 != space && hotkeys[$0]?.binding == mine.binding }
     }
 
     /// Install the Carbon handler and register the saved hotkeys. Called at launch.
     func start() {
-        guard live else { return }
+        // The test host shares the debug bundle's settings: don't grab keys system-wide.
+        guard live, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         if handler == nil {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
             InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
@@ -99,14 +109,15 @@ final class PCodeGlobalHotkeys: ObservableObject {
         guard !suspended else { return }
         var refused: Set<PCodeSpace> = []
         // Two spaces on one chord: only the first registers, and the UI flags the clash.
-        var taken: Set<PCodeShortcut> = []
+        var taken: Set<[UInt32]> = []
         for space in PCodeSpace.allCases {
-            guard let hotkey = hotkeys[space], taken.insert(hotkey.shortcut).inserted else { continue }
+            guard let hotkey = hotkeys[space], taken.insert(hotkey.binding).inserted else { continue }
             var ref: EventHotKeyRef?
             let status = RegisterEventHotKey(
                 UInt32(hotkey.keyCode), hotkey.carbonModifiers,
                 EventHotKeyID(signature: Self.signature, id: Self.id(for: space)),
-                GetApplicationEventTarget(), 0, &ref)
+                // Exclusive, so a chord another app already holds fails here and Settings says so.
+                GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &ref)
             if status == noErr, let ref { refs[space] = ref } else { refused.insert(space) }
         }
         failed = refused
@@ -132,8 +143,8 @@ final class PCodeGlobalHotkeys: ObservableObject {
         else { return [:] }
         var result: [PCodeSpace: PCodeGlobalHotkey] = [:]
         for (id, hotkey) in raw {
-            // Unknown spaces come from another build; hand-edited chords must still need ⌘ or ⌃.
-            guard let space = PCodeSpace(rawValue: id), hotkey.shortcut.isUsable else { continue }
+            // Unknown spaces come from another build; hand-edited chords must still be safe.
+            guard let space = PCodeSpace(rawValue: id), hotkey.shortcut.isUsable, hotkey.isSafe else { continue }
             result[space] = hotkey
         }
         return result

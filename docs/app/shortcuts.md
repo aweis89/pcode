@@ -8,9 +8,10 @@ For terminal prompt bindings and `/bind`, see [keybindings](../keybindings.md).
 
 Settings › Keyboard Shortcuts › Global lets you give Sessions, Browser, and
 Board each a shortcut that works from any app. Press it and Pcode comes to the
-front on that page. None are set by default. A global shortcut beats the same
-keys in every other app, so pick a chord nothing else uses; Settings warns you
-if macOS refuses one because another app already holds it. Reusing a page's
+front on that page. None are set by default. Each needs two of `⌘`, `⌥` and
+`⌃`, so it can't take over a standard key like `⌘C`. A global shortcut beats the
+same keys in every other app; Settings warns you if macOS refuses one because
+another app already holds it. Reusing a page's
 own in-app shortcut (`⌃⌘1` for Sessions, say) is fine.
 
 ## Navigation and gestures

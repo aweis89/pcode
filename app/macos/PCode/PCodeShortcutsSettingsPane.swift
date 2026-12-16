@@ -23,17 +23,20 @@ struct PCodeShortcutsSettingsPane: View {
                     "Click a shortcut, then press the new keys. It needs ⌘ or ⌃. "
                         + "Esc cancels; Delete leaves the action with no shortcut.")
             }
-            Section {
-                ForEach(PCodeSpace.allCases, id: \.self) { space in
-                    globalRow(space)
+            // They open workspace spaces, which only exist in workspace mode.
+            if PCodeWorkspaceMode.enabled {
+                Section {
+                    ForEach(PCodeSpace.allCases, id: \.self) { space in
+                        globalRow(space)
+                    }
+                } header: {
+                    Text("Global")
+                } footer: {
+                    Text("These work from any app, bringing Pcode forward on that page. "
+                        + "They need two of ⌘, ⌥ and ⌃, and take priority over the same keys in other apps.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-            } header: {
-                Text("Global")
-            } footer: {
-                Text("These work from any app, bringing Pcode forward on that page. "
-                    + "They take priority over the same keys in other apps, and in Pcode.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             ForEach(PCodeShortcutAction.Group.allCases) { group in
                 Section {
@@ -82,8 +85,10 @@ struct PCodeShortcutsSettingsPane: View {
                     shortcut: globals.hotkey(for: space)?.shortcut,
                     isRecording: binding(.global(space)),
                     onRecord: { shortcut, keyCode in
-                        globals.set(shortcut.flatMap { s in keyCode.map { PCodeGlobalHotkey(shortcut: s, keyCode: $0) } },
-                                    for: space)
+                        guard let shortcut, let keyCode else { return globals.set(nil, for: space) }
+                        let hotkey = PCodeGlobalHotkey(shortcut: shortcut, keyCode: keyCode)
+                        guard hotkey.isSafe else { return NSSound.beep() }
+                        globals.set(hotkey, for: space)
                     })
                 // Same slot as the other rows' reset button, so the keycaps line up.
                 Button {
@@ -116,6 +121,9 @@ struct PCodeShortcutsSettingsPane: View {
         }
         if !actions.isEmpty {
             return "Replaces " + actions.map(\.title).joined(separator: ", ") + " in Pcode"
+        }
+        if let title = store.foreignMenuItemTitle(for: hotkey.shortcut) {
+            return "Replaces the menu shortcut for \(title)"
         }
         return nil
     }
