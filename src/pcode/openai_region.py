@@ -23,8 +23,9 @@ the sub-agent menu resolved at startup.
 The host is learned per API key and saved under the state dir (keyed by a
 truncated hash, never the key), so a new process, such as a session woken from
 hibernation, starts on the right host instead of paying the 401 again. A saved
-host can go stale (the key moved project or region): the regional host then
-rejects it naming another host, and `follow` drops or replaces the entry.
+host can go stale (the key moved project or region): when the regional host
+refuses the key, `follow` moves to another region it names or else drops the
+entry and goes back to the default host.
 """
 
 import hashlib
@@ -43,8 +44,6 @@ from pydantic_ai.models.wrapper import WrapperModel
 DEFAULT_HOST = "api.openai.com"
 DEFAULT_URL = f"https://{DEFAULT_HOST}/v1"
 _REGIONAL = re.compile(r"\b((?:[a-z0-9-]+\.)+api\.openai\.com)\b")
-# The default host named on its own, not as the tail of a regional one.
-_DEFAULT_NAMED = re.compile(r"(?<![\w.-])api\.openai\.com\b")
 STORE = "openai-regions.json"
 
 # Regional URL by key id, learned or loaded in this process; key ids already
@@ -57,16 +56,30 @@ _clients: weakref.WeakSet = weakref.WeakSet()
 _lock = threading.Lock()
 
 
-def regional_host(error: BaseException) -> str | None:
-    """The regional host an `incorrect_hostname` rejection names, if it is one to trust."""
+def regional_host(error: BaseException, exclude: set[str] = frozenset()) -> str | None:
+    """The regional host an `incorrect_hostname` rejection names, if it is one to trust.
+
+    Hosts in `exclude` (the ones that just refused) are skipped: a message may
+    name the rejecting host before the one to use.
+    """
     message = _rejection(error)
-    match = _REGIONAL.search(message) if message is not None else None
-    return match.group(1) if match else None
+    if message is None:
+        return None
+    for match in _REGIONAL.finditer(message):
+        if match.group(1) not in exclude:
+            return match.group(1)
+    return None
 
 
 def wrong_host(error: BaseException) -> bool:
-    """Whether `error` is OpenAI's `incorrect_hostname` rejection."""
-    return _rejection(error) is not None
+    """Whether `error` may mean pcode sent an OpenAI request to the wrong host.
+
+    An `incorrect_hostname` rejection, or any 401/403, which is what a saved
+    regional host that went stale may answer instead.
+    """
+    return isinstance(error, ModelHTTPError) and (
+        _rejection(error) is not None or error.status_code in (401, 403)
+    )
 
 
 def is_regional_url(url: object) -> bool:
@@ -88,7 +101,8 @@ def is_regional_url(url: object) -> bool:
 def track[M: Model | str](model: M) -> M:
     """Remember an OpenAI model's client, repointed already if its key's region is known."""
     client = _our_client(model)
-    if client is not None:
+    # A user's `OPENAI_BASE_URL`, even the default one, pins the host.
+    if client is not None and not os.environ.get("OPENAI_BASE_URL", "").strip():
         with _lock:
             _clients.add(client)
             if url := _known_url(_key_id(client)):
@@ -99,15 +113,21 @@ def track[M: Model | str](model: M) -> M:
 def follow(error: BaseException, models: list[Model | str | None]) -> str | None:
     """Repoint `models`' OpenAI key at the host `error` names; that host, if any moved.
 
-    Usually the default host naming a regional one. A saved regional host that
-    went stale names another region, or the default host, which drops the entry.
+    Usually the default host naming a regional one. A regional host pcode chose
+    that refuses the key (it went stale) either names another region, which is
+    followed, or anything else at all, which sends the key back to the default
+    host: a stale saved entry must never strand a key across restarts. The
+    runtime follows at most once per turn, so this cannot loop.
     """
-    if (host := regional_host(error)) is not None:
-        return host if use_regional_host(host, models) else None
-    message = _rejection(error)
-    if message is None or not _DEFAULT_NAMED.search(message):
+    if not wrong_host(error):
         return None
-    return DEFAULT_HOST if _forget(models) else None
+    clients = [client for model in models if (client := _our_client(model)) is not None]
+    current = {urlsplit(str(client.base_url)).hostname or "" for client in clients}
+    if (host := regional_host(error, exclude=current)) is not None:
+        return host if use_regional_host(host, models) else None
+    if any(is_regional_url(client.base_url) for client in clients):
+        return DEFAULT_HOST if _forget(models) else None
+    return None
 
 
 def use_regional_host(host: str, models: list[Model | str | None]) -> bool:
@@ -128,18 +148,19 @@ def use_regional_host(host: str, models: list[Model | str | None]) -> bool:
         for key_id in ids:
             _regional[key_id] = url
             _checked.add(key_id)
+            _save(key_id, host)
         _repoint(ids, url)
-    for key_id in ids:
-        _save(key_id, host)
     return True
 
 
 def _forget(models: list[Model | str | None]) -> bool:
     """Send a key back to the default host after its regional host refused it."""
     ids = {
-        _key_id(client)
+        key_id
         for model in models
-        if (client := _our_client(model)) is not None and is_regional_url(client.base_url)
+        if (client := _our_client(model)) is not None
+        and is_regional_url(client.base_url)
+        and (key_id := _key_id(client))
     }
     if not ids or os.environ.get("OPENAI_BASE_URL", "").strip():
         return False
@@ -147,9 +168,8 @@ def _forget(models: list[Model | str | None]) -> bool:
         for key_id in ids:
             _regional.pop(key_id, None)
             _checked.add(key_id)
+            _save(key_id, None)
         _repoint(ids, DEFAULT_URL)
-    for key_id in ids:
-        _save(key_id, None)
     return True
 
 
@@ -162,7 +182,13 @@ def _repoint(ids: set[str], url: str) -> None:
 def _key_ids(models: list[Model | str | None]) -> set[str]:
     if os.environ.get("OPENAI_BASE_URL", "").strip():
         return set()
-    return {_key_id(client) for model in models if (client := _our_client(model)) is not None}
+    # A keyless client cannot authenticate anyway, and sharing "" would tie
+    # every keyless client to one host.
+    return {
+        key_id
+        for model in models
+        if (client := _our_client(model)) is not None and (key_id := _key_id(client))
+    }
 
 
 def _rejection(error: BaseException) -> str | None:
@@ -244,7 +270,7 @@ def _our_client(model: Model | str | None):
         if provider is None or provider.name != "openai":
             return None
         client = provider.client
-        if urlsplit(str(client.base_url)).hostname == DEFAULT_HOST:
+        if str(client.base_url).rstrip("/") == DEFAULT_URL:
             return client
         with _lock:
             ours = client in _clients
