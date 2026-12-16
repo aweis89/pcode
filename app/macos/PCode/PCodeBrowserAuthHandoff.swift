@@ -192,7 +192,11 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         waiter = nil
     }
 
+    private var reviewEpoch = UUID()
+
     func pauseReview() {
+        // A tab switch can also occur during an async preview or a modal confirmation.
+        reviewEpoch = UUID()
         guard sharing else { return }
         sharing = false
         controls = nil
@@ -221,6 +225,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     /// navigation history. The person reviews exactly what the agent will get.
     func review(_ page: PCodeBrowserTab, confirm: (String) -> Bool) async {
         guard !checking, !sharing, !acting else { return }
+        let epoch = reviewEpoch
         checking = true
         defer { checking = false }
         problem = "Finish sign-in and verification, close popups and extra tabs, then return to \(origin.host ?? "the original site") on a page without forms or URL parameters."
@@ -240,10 +245,10 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
             guard let preview = await readOnlyPreview(page) else { return }
             text = preview
         }
-        guard await eligible(page), page.documentSerial == serial, page.committedURL == url else { return }
+        guard await eligible(page), epoch == reviewEpoch, page.documentSerial == serial, page.committedURL == url else { return }
         problem = nil
         guard confirm(text) else { return }
-        guard await eligible(page), page.documentSerial == serial, page.committedURL == url else {
+        guard await eligible(page), epoch == reviewEpoch, page.documentSerial == serial, page.committedURL == url else {
             problem = "The page changed. Review it again before resuming."
             return
         }

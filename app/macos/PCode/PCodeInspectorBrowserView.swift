@@ -177,6 +177,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
 
             if #available(macOS 15.4, *), let boundary = PCodeBitwardenBrowser.shared.login, boundary.destination === store {
                 PCodeBrowserLoginReview(boundary: boundary, tab: tab)
+                    .onDisappear { if boundary.destination === store { boundary.pauseReview() } }
                 Divider()
             } else if #available(macOS 15.4, *), let boundary = settings.loginBoundary, boundary.source === tab {
                 PCodeBrowserLoginBanner(boundary: boundary)

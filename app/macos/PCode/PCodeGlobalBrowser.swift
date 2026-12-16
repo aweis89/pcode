@@ -44,7 +44,10 @@ struct PCodeBrowserSidebarAddress: View {
                 PCodeBrowserProfileSurface(source: store.activeTab) {
                     ordinaryAddress
                 } vault: { protectedStore in
-                    PCodeBrowserAddressField(tab: protectedStore.activeTab, compactAtRest: true)
+                    PCodeBrowserAddressField(tab: protectedStore.activeTab, compactAtRest: true,
+                                             commandLEnabled: { [weak workspace = workspace] in
+                                                 workspace?.browserAddressShortcutEnabled == true
+                                             })
                         .frame(minHeight: 28).padding(.horizontal, 9)
                 }
             }

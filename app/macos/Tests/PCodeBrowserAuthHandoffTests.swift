@@ -101,6 +101,19 @@ struct PCodeBrowserAuthHandoffTests {
         #expect(count == 1)
         await boundary.review(page) { _ in true }
         try #require(boundary.sharing)
+        let alternate = store.newTab()
+        #expect(!boundary.sharing && boundary.current)
+        let hidden = await store.performRPCAction("snapshot", params: [:])
+        #expect(hidden["blocked"] as? Bool == true)
+        store.selectTab(tab.id)
+        await boundary.review(page) { _ in
+            store.selectTab(alternate.id)
+            store.selectTab(tab.id)
+            return true
+        }
+        #expect(!boundary.sharing)
+        await boundary.review(page) { _ in true }
+        try #require(boundary.sharing)
         settings.setAllowAgent(false, forProfile: profile.id)
         let revoked = await store.performRPCAction("snapshot", params: [:])
         #expect(revoked["ok"] as? Bool == false)

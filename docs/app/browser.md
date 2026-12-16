@@ -152,7 +152,7 @@ On a shared profile Pcode pauses before opening or reading a site for the agent,
 1. Check the requested site. Choose **Sign in with Bitwarden** and complete login, Touch ID and any second factor yourself. Pcode starts at the HTTPS site root. If the shared profile is already signed in, choose **Review site** instead and navigate to the page you want to share.
 2. Return to the original site, close popups and extra tabs, and choose **Close Bitwarden & Review…**. Pcode closes the vault view and reloads the page in a fresh browser view without extensions, using the same website storage. Unsaved page state does not transfer.
 3. Choose **Review & Resume…**. Check the visible text and controls for private information before choosing **Resume agent**. Only the requesting agent receives this preview. It can scroll or request a click on a listed link or button. Check the action and destination before choosing **Allow once**. Even an ordinary button may change your account.
-4. Review again after an action or navigation. The agent cannot type, fill forms, submit via keyboard, inspect network activity or take screenshots. **Done** or **Stop sharing** ends access but cannot retract text already shared.
+4. Review again after an action, navigation or switching away from the tab. The agent cannot type, fill forms, submit via keyboard, inspect network activity or take screenshots. **Done** or **Stop sharing** ends access but cannot retract text already shared.
 
 **Keep Separate** still offers a text-only preview, with no interactive access or shared website session.
 

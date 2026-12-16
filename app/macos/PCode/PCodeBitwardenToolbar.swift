@@ -137,7 +137,9 @@ struct PCodeBitwardenToolbar: View {
     var titleBarSized = false
 
     private var inProfile: Bool { tab.settings.bitwardenStore?.isPersistent == true }
+    private var signInElsewhere: Bool { !inProfile && profile.embedded != nil }
     private var label: String {
+        if signInElsewhere { return "Finish sign-in in the other tab first" }
         if inProfile { return "Open Bitwarden" }
         return profile.profileID == nil ? "Set up Bitwarden" : "Open Bitwarden"
     }
@@ -147,7 +149,7 @@ struct PCodeBitwardenToolbar: View {
             EmptyView()
         } else if menu {
             Button(label, systemImage: "shield.lefthalf.filled", action: invoke)
-                .disabled(profile.busy)
+                .disabled(profile.busy || signInElsewhere)
             Button(profile.pinned ? "Unpin Bitwarden" : "Pin Bitwarden", systemImage: profile.pinned ? "pin.slash" : "pin") {
                 profile.pinned.toggle()
             }
@@ -177,7 +179,7 @@ struct PCodeBitwardenToolbar: View {
             )
             .accessibilityLabel(label)
             .help(label)
-            .disabled(profile.busy)
+            .disabled(profile.busy || signInElsewhere)
             .contextMenu {
                 Button("Unpin Bitwarden") { profile.pinned = false }
             }

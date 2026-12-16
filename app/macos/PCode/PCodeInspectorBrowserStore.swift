@@ -49,7 +49,14 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// Tabs owned by this browser store in display order.
     /// Never empty: closing or transferring the last tab replaces it with a lazy blank tab.
     @Published private(set) var tabs: [PCodeBrowserTab] = []
-    @Published private(set) var activeTabID: UUID
+    @Published private(set) var activeTabID: UUID {
+        didSet {
+            if oldValue != activeTabID, let boundary = settings.loginBoundary,
+               boundary.store === self, boundary.source?.id == oldValue {
+                boundary.pauseReview()
+            }
+        }
+    }
 
     private var extensionWindows: [ObjectIdentifier: AnyObject] = [:]
 
