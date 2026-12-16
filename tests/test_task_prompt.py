@@ -99,6 +99,12 @@ def test_conductor_and_side_prompts_render_compact_markdown():
     assert job_buf.getvalue().startswith("▌ Job finished\n▌ [j1] Run tests")
     assert "▌ **not markdown**" in job_buf.getvalue()
 
+    scheduled = StringIO()
+    Console(file=scheduled, width=80, color_system=None).print(
+        TaskPrompt("Check **status**", source="schedule")
+    )
+    assert scheduled.getvalue().startswith("▌ Scheduled follow-up\n▌ Check **status**")
+
     side_buf = StringIO()
     Console(file=side_buf, width=80, color_system=None).print(
         TaskPrompt("**Decision:** use `TaskPrompt`.", source="side")

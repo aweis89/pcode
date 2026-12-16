@@ -7831,14 +7831,14 @@ struct PCodeTranscriptTests {
         #expect(PCodeLiveTranscriptController.echoedPrompt(rpcSteer!) == nil)
     }
 
-    /// A turn a finished background job started is pcode's prompt, not the user's: live and
-    /// on reload it carries a "Job finished" label rather than reading as a typed message.
-    @Test @MainActor func jobWakePromptIsLabelledNotTheUsers() {
-        let notice = "[j1] Run tests → exit 1 after 2s. Last output:\nboom"
+    @Test(arguments: ["job", "schedule"]) @MainActor
+    func automatedPromptIsLabelledLiveAndOnReload(source: String) {
+        let expected = source == "job" ? "Job finished" : "Scheduled follow-up"
+        let notice = source == "job" ? "[j1] Run tests → exit 0 after 2s." : "Check status"
         let rpcTurn = PCodeHostEventDecoder.decodeRPCCall(
-            method: "turn_started", args: [notice], kwargs: ["echo": false, "source": "job"])
+            method: "turn_started", args: [notice], kwargs: ["echo": false, "source": source])
         #expect(rpcTurn == .turnStarted(
-            prompt: notice, isSide: false, runID: "", continuation: nil, source: "job"))
+            prompt: notice, isSide: false, runID: "", continuation: nil, source: source))
 
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
@@ -7848,20 +7848,24 @@ struct PCodeTranscriptTests {
         PCodeTranscriptEventReducer(documentView: doc).apply(rpcTurn!, reveal: false)
         #expect(doc.items.count == 1)
         if case .prompt(let label, _, _) = doc.items.first?.payload {
-            #expect(label == "Job finished")
+            #expect(label == expected)
         } else {
-            Issue.record("Expected job wake prompt item")
+            Issue.record("Expected automated prompt item")
         }
 
         let journal = """
-        {"kind": "turn_started", "prompt": "[j1] Run tests → exit 0 after 2s.", "run_id": "w1", "source": "job"}
+        {"kind": "turn_started", "prompt": "\(notice)", "run_id": "w1", "source": "\(source)"}
         {"kind": "turn_completed", "run_id": "w1"}
         """
         let prompts = PCodeTranscriptItem.flatten(
             turns: PCodeTranscriptLoader.parseTranscript(Data(journal.utf8))
         ).filter { $0.kind == .prompt }
         #expect(prompts.count == 1)
-        if case .prompt(let label, _, _) = prompts.first?.payload { #expect(label == "Job finished") }
+        if case .prompt(let label, _, _) = prompts.first?.payload {
+            #expect(label == expected)
+        } else {
+            Issue.record("Expected restored automated prompt item")
+        }
     }
 
     @Test @MainActor func conductorPromptSourcePropagatesAndRendersCompactMarkdown() {
