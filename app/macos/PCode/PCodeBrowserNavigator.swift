@@ -76,6 +76,8 @@ struct PCodeBrowserNavigator: View {
     @ObservedObject var registry: PCodeBrowserRegistry
     let selectedID: UUID?
     @State private var query = ""
+    @State private var searchExpanded = false
+    @FocusState private var searchFocused: Bool
     @State private var dropTarget: String?
     @State private var selection = PCodeBrowserTabSelection()
     @State private var collapsedGroups: Set<String> = []
@@ -117,28 +119,7 @@ struct PCodeBrowserNavigator: View {
         let ctx = Rows(visible: shown, order: shown + registry.entries.map(\.id))
         VStack(spacing: 8) {
             if !registry.favorites.isEmpty { favoritesGrid }
-            HStack(spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(.tertiary)
-                    TextField("Search tabs", text: $query).textFieldStyle(.plain).font(.system(size: 12))
-                    if !query.isEmpty {
-                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear search")
-                    }
-                }
-                .padding(.horizontal, 7)
-                .frame(height: 24)
-                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6))
-                Button { workspace.newContextualBrowserTab() } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 12, weight: .medium))
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
-                .help("New tab")
-                .accessibilityLabel("New tab")
-            }
+            tabsHeader
             if !selection.isEmpty { selectionBar(ctx) }
             ScrollViewReader { proxy in
                 ScrollView {
@@ -162,6 +143,9 @@ struct PCodeBrowserNavigator: View {
                         if searching && matches.isEmpty && closedPins.isEmpty {
                             Text("No matching tabs").foregroundStyle(.secondary).padding(8)
                         } else {
+                            if !pinnedItems.isEmpty && (!searching || !list.loose.isEmpty) {
+                                sectionHeading("Unpinned").modifier(looseTabDrop("unpinned:"))
+                            }
                             tabList(list, ctx, searching: searching)
                         }
                     }
@@ -194,6 +178,75 @@ struct PCodeBrowserNavigator: View {
             guard let selected, let owner = registry.owningSpace(of: selected),
                   owner != registry.activeSpaceID else { return }
             registry.selectSpace(owner)
+        }
+    }
+
+    private func looseTabDrop(_ key: String) -> TabDrop {
+        TabDrop(key: key, dropTarget: $dropTarget, registry: registry) { ids in
+            registry.move(ids, toFolder: nil)
+            registry.setPinned(ids, false)
+        } openLink: { url in
+            registry.openLink(url)
+        }
+    }
+
+    private func closeSearch() {
+        query = ""
+        searchFocused = false
+        searchExpanded = false
+    }
+
+    private var tabsHeader: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                if !searchExpanded {
+                    Text("Tabs")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                        .help("Drop tabs here to take them out of their folder, or a link to open it")
+                        .modifier(looseTabDrop("tabs:"))
+                }
+                Button {
+                    if searchExpanded { searchFocused = true } else { searchExpanded = true }
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .help("Search tabs (⇧⌘L)")
+                .accessibilityLabel("Search tabs")
+                if searchExpanded {
+                    TextField("Search tabs", text: $query)
+                        .textFieldStyle(.plain).font(.system(size: 12))
+                        .focused($searchFocused)
+                        .onAppear { searchFocused = true }
+                        .onExitCommand { closeSearch() }
+                    Button(action: closeSearch) { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary).padding(.trailing, 7)
+                        .help("Close tab search").accessibilityLabel("Close tab search")
+                }
+            }
+            .background(Color.primary.opacity(searchExpanded ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 6))
+            Button { workspace.newContextualBrowserTab() } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
+            .help("New tab")
+            .accessibilityLabel("New tab")
+        }
+        .frame(height: 24)
+        .animation(.easeInOut(duration: 0.15), value: searchExpanded)
+        .onChange(of: searchFocused || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) { _, active in
+            if !active { closeSearch() }
         }
     }
 
@@ -256,14 +309,6 @@ struct PCodeBrowserNavigator: View {
     @ViewBuilder
     private func tabList(_ list: PCodeBrowserTabList, _ ctx: Rows, searching: Bool) -> some View {
         if !searching || !list.loose.isEmpty {
-            sectionHeading("Tabs")
-                .help("Drop tabs here to take them out of their folder, or a link to open it")
-                .modifier(TabDrop(key: "tabs:", dropTarget: $dropTarget, registry: registry) { ids in
-                    registry.move(ids, toFolder: nil)
-                    registry.setPinned(ids, false)
-                } openLink: { url in
-                    registry.openLink(url)
-                })
             rows(list.loose, ctx, reorderable: true)
         }
         ForEach(list.folders, id: \.key) { folder in
