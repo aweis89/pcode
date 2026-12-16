@@ -18,11 +18,11 @@ struct PCodeBrowserExtensionAuditTests {
         "tranquility-1": "0effa816ae196eca8f2403c62738b182e6e7ce26477bafda8f27d3f958996330",
     ]
 
+    @available(macOS 15.4, *)
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PCODE_EXTENSION_AUDIT"]?.isEmpty == false),
           arguments: digests.keys.sorted())
     func publisherBuild(_ slug: String) async throws {
-        guard #available(macOS 15.4, *), let root = ProcessInfo.processInfo.environment["PCODE_EXTENSION_AUDIT"],
-              !root.isEmpty else { return }
+        let root = try #require(ProcessInfo.processInfo.environment["PCODE_EXTENSION_AUDIT"])
         let bytes = try Data(contentsOf: URL(fileURLWithPath: root).appendingPathComponent(slug + ".xpi"))
         let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         try #require(Self.digests[slug] == hash)
