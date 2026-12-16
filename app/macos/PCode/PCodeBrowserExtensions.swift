@@ -140,7 +140,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     func controller(for profileID: UUID, dataStore: WKWebsiteDataStore) -> WKWebExtensionController? {
         guard isActive else { return nil }
         if let isolatedStore {
-            // No shared controller, profile folders or other private tabs in a trial.
+            // Exactly one dedicated store. Never attach to a regular or private tab.
             guard dataStore === isolatedStore, dataStore.isPersistent == persistent, directory == nil,
                   !persistent || (dataStore.identifier != nil && dataStore.identifier != profileID),
                   profileID == PCodeBrowserProfile.defaultID else { return nil }
@@ -164,8 +164,8 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     }
 
     /// Unloads a deleted profile's extensions and lets go of its controller, which holds the
-    /// profile's data store (WebKit can't remove a store that is still in use). WebKit has no
-    /// API to wipe a persistent controller's extension storage, so that is left on disk.
+    /// profile's data store. Releasing a controller alone doesn't clear its saved
+    /// extension data. The dedicated Bitwarden profile clears that on removal.
     func removeController(for profileID: UUID, forgetPermissions: Bool = true) {
         if controllers[profileID] != nil { stopDesktopLink() }
         epochs[profileID, default: 0] += 1
@@ -243,6 +243,12 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         }
         let context = WKWebExtensionContext(for: extensionValue)
         context.uniqueIdentifier = id
+        // WebKit generates a fresh origin for each context. The stable controller
+        // ID covers browser.storage, but not origin-keyed IndexedDB/localStorage.
+        if let identifier = isolatedStore?.identifier,
+           let origin = URL(string: "webkit-extension://\(identifier.uuidString.lowercased())/") {
+            context.baseURL = origin
+        }
         context.isInspectable = isolatedStore == nil
         if isolatedStore != nil && !persistent { context.hasAccessToPrivateData = true }
         Self.apply(record, to: context)

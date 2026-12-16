@@ -681,7 +681,11 @@ struct PCodeBrowserExtensionTests {
             #expect(popup.configuration.websiteDataStore.identifier == id)
             let marker = await Self.evaluate("return (await browser.storage.local.get('pcodeTestMarker')).pcodeTestMarker || 'absent'", in: popup)
             #expect(marker == (pass == 1 ? "saved" : "absent"))
+            let originMarker = await Self.evaluate("return localStorage.getItem('pcodeOriginTest') || 'absent'", in: popup)
+            #expect(originMarker == (pass == 1 ? "saved" : "absent"))
             if pass == 0 {
+                let originSaved = await Self.evaluate("localStorage.setItem('pcodeOriginTest','saved'); return 'done'", in: popup)
+                #expect(originSaved == "done")
                 let saved = await Self.evaluate("await browser.storage.local.set({pcodeTestMarker:'saved'}); return 'done'", in: popup)
                 #expect(saved == "done")
             }
