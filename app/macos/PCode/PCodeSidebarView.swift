@@ -42,18 +42,19 @@ struct PCodeSidebarView: View {
             if workspace.spaceLayout.visible.contains(.sessions) {
                 Button { workspace.toggleConductor() } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: PCodeConductor.systemImage)
+                        PCodeSidebarActionRow.icon(PCodeConductor.systemImage)
                         Text("Conductor")
+                            .font(PCodeSidebarActionRow.labelFont)
+                            .foregroundStyle(Color.primary.opacity(0.9))
                         Spacer()
                         if workspace.isConductorRunning {
                             Circle().fill(Color.accentColor).frame(width: 6, height: 6)
                                 .accessibilityLabel("Running")
                         }
                     }
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 8).frame(height: 26).contentShape(Rectangle())
                 }
-                .buttonStyle(PCodeChromeToggleStyle(active: workspace.showingConductor || workspace.isConductorPoppedOut))
+                .buttonStyle(PCodeSidebarActionRowStyle(
+                    active: workspace.showingConductor || workspace.isConductorPoppedOut))
                 .help(PCodeShortcutAction.toggleConductor.help("Conductor"))
             }
             if !browserSidebarActive {

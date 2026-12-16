@@ -1178,6 +1178,69 @@ enum PCodeSidebarMotion {
 
 // MARK: - Sidebar UI pieces
 
+/// Shared geometry for the full-width action rows at the top of the sidebar
+/// (New Conversation, Conductor), so their icons, labels and edges line up.
+enum PCodeSidebarActionRow {
+    static let height: CGFloat = 28
+    static let horizontalPadding: CGFloat = 8
+    static let cornerRadius: CGFloat = 7
+    static let iconWidth: CGFloat = 16
+    static let iconFont = Font.system(size: 12, weight: .medium)
+    static let labelFont = Font.system(size: 12.5, weight: .medium)
+
+    /// Fixed-width icon column so glyphs of different widths start the label at the same x.
+    static func icon(_ systemName: String) -> some View {
+        Image(systemName: systemName)
+            .font(iconFont)
+            .foregroundStyle(Color.primary.opacity(0.82))
+            .frame(width: iconWidth)
+    }
+}
+
+/// One shape and fill scale for the sidebar action rows. `prominent` gives the
+/// primary action a resting fill; the others show a fill only on hover or when active.
+struct PCodeSidebarActionRowStyle: ButtonStyle {
+    var prominent = false
+    var active = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        Row(configuration: configuration, prominent: prominent, active: active)
+    }
+
+    private struct Row: View {
+        let configuration: Configuration
+        let prominent: Bool
+        let active: Bool
+        @State private var hovering = false
+        @Environment(\.colorScheme) private var colorScheme
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: PCodeSidebarActionRow.cornerRadius, style: .continuous)
+            configuration.label
+                .padding(.horizontal, PCodeSidebarActionRow.horizontalPadding)
+                .frame(maxWidth: .infinity)
+                .frame(height: PCodeSidebarActionRow.height)
+                .background {
+                    ZStack {
+                        if active { Color.accentColor.opacity(0.16) }
+                        fill
+                    }
+                    .clipShape(shape)
+                }
+                .contentShape(shape)
+                .onHover { hovering = $0 }
+        }
+
+        private var fill: Color {
+            let base: Color = colorScheme == .dark ? .white : .black
+            if configuration.isPressed { return base.opacity(colorScheme == .dark ? 0.13 : 0.11) }
+            if hovering { return base.opacity(colorScheme == .dark ? 0.095 : 0.08) }
+            if prominent { return base.opacity(colorScheme == .dark ? 0.055 : 0.045) }
+            return .clear
+        }
+    }
+}
+
 /// Full-width `+ New Conversation` button pinned at the top of the sidebar.
 /// `project` names where ⌘N will start the session, so the target is never a guess;
 /// nil means no session is selected and ⌘N falls back to choosing a project.
@@ -1188,16 +1251,13 @@ struct PCodeSidebarNewConversationButton: View {
     var project: String? = nil
     let action: () -> Void
     @State private var hovering = false
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                Image(systemName: "plus")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Color.primary.opacity(0.82))
+                PCodeSidebarActionRow.icon("plus")
                 Text("New Conversation")
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(PCodeSidebarActionRow.labelFont)
                     .foregroundStyle(Color.primary.opacity(0.9))
                     .fixedSize()
                 Spacer(minLength: 4)
@@ -1221,29 +1281,8 @@ struct PCodeSidebarNewConversationButton: View {
                 }
                 .accessibilityHidden(true)
             }
-            .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity)
-            .frame(height: 31)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(
-                        colorScheme == .dark
-                            ? Color.white.opacity(hovering ? 0.095 : 0.055)
-                            : Color.black.opacity(hovering ? 0.08 : 0.045)
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(
-                        colorScheme == .dark
-                            ? Color.white.opacity(hovering ? 0.14 : 0.08)
-                            : Color.black.opacity(hovering ? 0.14 : 0.08),
-                        lineWidth: 0.75
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PCodeSidebarActionRowStyle(prominent: true))
         .onHover { hovering = $0 }
         .help(project.map { "New conversation in \($0) (⌘N)" } ?? "Choose a project for a new conversation (⌘N)")
         .accessibilityLabel(project.map { "New Conversation in \($0 == "~" ? "Home" : $0)" } ?? "New Conversation")
