@@ -36,7 +36,7 @@ With **Open Links In** set to **Pcode Browser**, a web link clicked in a session
 - If the session's browser sidepanel is open, the link opens in it.
 - Otherwise Browser opens beside Sessions. In a narrow window, or when Sessions isn't showing, Browser takes the whole window instead.
 
-Your conversation keeps the keyboard, so you can read the page and keep typing. If a link put Browser beside Sessions, closing the tabs it opened puts the previous layout back. Once you resize, swap or rearrange the panes, the layout stays yours. Press `⌃⌘\` to switch between the focused space and the pair at any time.
+When the page opens beside your conversation, the conversation keeps the keyboard, so you can read the page and keep typing. A Browser in its own window comes forward without taking the keyboard. If a link changed the layout, by opening Browser beside Sessions or full width, closing the tabs links opened there puts the previous layout back. Once you resize, swap or rearrange the panes, the layout stays yours. Press `⌃⌘\` to switch between the focused space and the pair at any time.
 
 | Click | Opens |
 | --- | --- |
@@ -45,7 +45,7 @@ Your conversation keeps the keyboard, so you can read the page and keep typing. 
 | `⇧`-click | In Browser, full width |
 | `⌥`-click | In the session's browser sidepanel |
 
-In the terminal you already hold `⌘` to click a link, so there `⌘`-click opens as a plain click does. Right-click a link in the transcript for the same choices, plus **Open in Default Browser** and **Copy Link**. While the agent is driving the session's browser, links open in the background so they don't land under the agent. To move a page from the sidepanel into Browser beside Sessions without reloading it, click the split button in the sidepanel's toolbar.
+In the terminal you already hold `⌘` to click a link, so there `⌘`-click opens as a plain click does. Right-click a link in the transcript for the same choices, plus **Open in Default Browser** and **Copy Link**. While the agent is driving the session's browser, links open as inactive tabs in the session sidepanel, so they don't land under the agent. To move a page from the sidepanel into Browser beside Sessions without reloading it, click the split button in the sidepanel's toolbar.
 
 ## Tabs, folders, and sessions
 

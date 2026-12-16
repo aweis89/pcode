@@ -32,10 +32,12 @@ struct PCodeSessionLinkRoutingTests {
         // From the setting, a Browser already on screen is used as is.
         #expect(PCodeLinkPresentation.resolve(.fullWidth, in: context(browser: true), explicit: false) == .visibleBrowser)
         #expect(PCodeLinkPresentation.resolve(.fullWidth, in: context(), explicit: false) == .fullWidth)
-        // The agent is driving: the link can't become the active tab.
-        #expect(PCodeLinkPresentation.resolve(.automatic, in: context(canActivate: false)) == .background)
-        #expect(PCodeLinkPresentation.resolve(.fullWidth, in: context(canActivate: false)) == .background)
+        // The agent is driving: the link can't become the active tab, so it's listed in the
+        // session's sidepanel instead of vanishing.
+        #expect(PCodeLinkPresentation.resolve(.automatic, in: context(browser: true, canActivate: false)) == .inspector)
+        #expect(PCodeLinkPresentation.resolve(.fullWidth, in: context(canActivate: false)) == .inspector)
         #expect(PCodeLinkPresentation.resolve(.sessionPreview, in: context(canActivate: false)) == .inspector)
+        #expect(PCodeLinkPresentation.resolve(.background, in: context(canActivate: false)) == .background)
     }
 
     @Test func clickModifiers() {
@@ -90,6 +92,35 @@ struct PCodeSessionLinkRoutingTests {
 
         #expect(pending.restoring(liveTabIDs: [second, UUID()]) == nil)
         #expect(pending.restoring(liveTabIDs: [UUID()]) == before)
+    }
+
+    @Test func chainedLinksKeepTheOriginalLayoutToReturnTo() throws {
+        let original = PCodeSpaceLayout()
+        var beside = original
+        beside.place(.browser, beside: .sessions)
+        let first = UUID(), second = UUID(), third = UUID()
+
+        // A link into a Browser that was already showing isn't tracked.
+        #expect(PCodeLinkLayoutReturn.after(nil, before: beside, now: beside, adding: first) == nil)
+
+        let split = try #require(PCodeLinkLayoutReturn.after(nil, before: original, now: beside, adding: first))
+        #expect(split.restore == original && split.tabIDs == [first])
+
+        // Another link into the same split joins it.
+        let joined = try #require(PCodeLinkLayoutReturn.after(split, before: beside, now: beside, adding: second))
+        #expect(joined.tabIDs == [first, second])
+
+        // Going full width from there still returns to the original single pane.
+        var full = beside
+        full.keep(.browser)
+        let widened = try #require(PCodeLinkLayoutReturn.after(joined, before: beside, now: full, adding: third))
+        #expect(widened.restore == original && widened.tabIDs == [first, second, third])
+
+        // Once the person rearranged things, a stale return doesn't carry over.
+        var swapped = beside
+        swapped.swapSides()
+        let fresh = try #require(PCodeLinkLayoutReturn.after(split, before: swapped, now: full, adding: third))
+        #expect(fresh.restore == swapped && fresh.tabIDs == [third])
     }
 
     @Test func sessionLinksSettingRoundTripsAndDefaults() throws {

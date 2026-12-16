@@ -26,7 +26,9 @@ enum PCodeSessionLinkMode: String, Codable, CaseIterable, Identifiable, Sendable
         case .automatic:
             "Opens in the Browser pane if one is showing, else puts Browser beside Sessions. "
                 + "⌘-click opens in the background, ⇧-click full width, ⌥-click in the session sidepanel."
-        case .browser: "Switches to Browser for every link. ⌥-click still previews in the session sidepanel."
+        case .browser:
+            "Switches to Browser for every link, or uses the Browser that's already showing. "
+                + "⌥-click still previews in the session sidepanel."
         case .sidepanel: "Opens in the session's own browser panel. ⇧-click still opens Browser full width."
         }
     }
@@ -92,12 +94,13 @@ extension PCodeLinkPresentation {
     static func resolve(
         _ disposition: PCodeLinkDisposition, in context: PCodeLinkLayoutContext, explicit: Bool = true
     ) -> Self {
-        // The inspector lists the new tab even when it can't be made active.
-        if disposition == .sessionPreview { return .inspector }
-        if disposition == .background || !context.canActivate { return .background }
+        if disposition == .background { return .background }
+        // A tab that can't be made active still shows up in the inspector's tab list, as
+        // feedback that the click did something.
+        if disposition == .sessionPreview || !context.canActivate { return .inspector }
         switch disposition {
         case .sessionPreview, .background:
-            return .background
+            return .inspector
         case .fullWidth:
             // Don't drag a Browser the person put in its own window back into this one.
             if context.browserPoppedOut || (!explicit && context.browserVisible) { return .visibleBrowser }
@@ -118,6 +121,17 @@ struct PCodeLinkLayoutReturn: Equatable {
     var restore: PCodeSpaceLayout
     var applied: PCodeSpaceLayout
     var tabIDs: Set<UUID>
+
+    /// What to remember after a link opened tab `id` and moved the layout from `before` to
+    /// `now`. A return that still held for `before` carries on (keeping its original layout
+    /// to go back to, with the new tab added); a layout the link didn't change is the
+    /// person's own and isn't tracked.
+    static func after(_ pending: Self?, before: PCodeSpaceLayout, now: PCodeSpaceLayout, adding id: UUID) -> Self? {
+        let base = pending?.holds(for: before) == true ? pending : nil
+        let restore = base?.restore ?? before
+        guard !restore.sameArrangement(as: now) else { return nil }
+        return Self(restore: restore, applied: now, tabIDs: (base?.tabIDs ?? []).union([id]))
+    }
 
     /// Whether `layout` is still the one the link made.
     func holds(for layout: PCodeSpaceLayout) -> Bool { applied.sameArrangement(as: layout) }
@@ -153,67 +167,61 @@ extension PCodeWorkspace {
             disposition ?? PCodeBrowserSettingsStore.shared.sessionLinks.disposition,
             in: linkLayoutContext(for: pane), explicit: disposition != nil)
         let tab = pane.browserStore.openUserLink(url, activate: presentation != .background)
+        let before = spaceLayout
+        // Changing the layout below drops a pending return, so hold on to it for merging.
+        let pending = linkLayoutReturn
+        var next = before
         switch presentation {
         case .background:
-            break
+            return true
         case .inspector:
+            // The Browser can't keep this session's web view while the inspector shows it.
+            if displayedBrowserStore === pane.browserStore { browserFocusStore = nil }
             openBrowser(for: pane)
+            return true
         case .visibleBrowser:
-            let before = spaceLayout
-            showBrowserTab(tab.id)
-            if before.focused == .sessions, !isGlobalBrowserPoppedOut {
-                // Reveal, don't take over: the person is likely mid-conversation.
-                spaceLayout = before
-                selectedPane?.focusInput()
-            }
-            if linkLayoutReturn?.holds(for: spaceLayout) == true { linkLayoutReturn?.tabIDs.insert(tab.id) }
-            closeInspectorBrowser(of: pane)
+            break
         case .besideSessions:
-            let before = spaceLayout
-            var next = before
             next.place(.browser, beside: .sessions)
-            showBrowserTab(tab.id)
-            spaceLayout = next
-            selectedPane?.focusInput()
-            closeInspectorBrowser(of: pane)
-            rememberLinkLayout(restore: before, tabID: tab.id)
         case .fullWidth:
-            let before = spaceLayout
-            showBrowserTab(tab.id)
-            spaceLayout.keep(.browser)
-            closeInspectorBrowser(of: pane)
-            rememberLinkLayout(restore: before, tabID: tab.id)
+            next.keep(.browser)
         }
+        // The inspector lets go of the web view so the Browser can mount it.
+        closeInspectorBrowser(of: pane)
+        showInBrowser(tab.id, of: pane.browserStore)
+        spaceLayout = next
+        // Reveal, don't take over: the person is likely mid-conversation.
+        if next.focused == .sessions { selectedPane?.focusInput() }
+        linkLayoutReturn = PCodeLinkLayoutReturn.after(pending, before: before, now: spaceLayout, adding: tab.id)
         return true
     }
 
     /// Moves a tab showing in a session's inspector into a Browser pane beside Sessions,
     /// without reloading it.
     func promoteInspectorTab(_ id: UUID, from pane: PCodeSessionPane) {
+        guard let entry = browserRegistry.entries.first(where: { $0.id == id }) else { return }
         var next = spaceLayout
-        if !next.visible.contains(.browser) { next.place(.browser, beside: .sessions) }
-        // The inspector lets go of the web view so the Browser can mount it.
+        if !isGlobalBrowserPoppedOut, !next.visible.contains(.browser) { next.place(.browser, beside: .sessions) }
         pane.inspectorState.isOpen = false
-        showBrowserTab(id)
-        if !isGlobalBrowserPoppedOut { spaceLayout = next }
+        showInBrowser(id, of: entry.store)
+        spaceLayout = next
     }
 
-    /// A session's inspector can't show the tab the Browser pane now has, so don't leave it
+    /// Points the Browser at `id` and brings it on screen, leaving the layout and the keyboard
+    /// to the caller. Unlike `showBrowserTab`, works for a tab the registry hasn't listed yet.
+    private func showInBrowser(_ id: UUID, of store: PCodeInspectorBrowserStore) {
+        store.selectTab(id)
+        browserFocusStore = store === globalBrowserStore ? nil : store
+        browserRegistry.touch(id)
+        revealGlobalBrowserInPlace()
+    }
+
+    /// A session's inspector can't show the tab the Browser is about to, so don't leave it
     /// on a "Show Here" placeholder.
     private func closeInspectorBrowser(of pane: PCodeSessionPane) {
         let inspector = pane.inspectorState
-        guard inspector.isOpen, inspector.activeTab == .browser, displayedBrowserStore === pane.browserStore else { return }
+        guard inspector.isOpen, inspector.activeTab == .browser else { return }
         inspector.isOpen = false
-    }
-
-    private func rememberLinkLayout(restore: PCodeSpaceLayout, tabID: UUID) {
-        guard !restore.sameArrangement(as: spaceLayout) else { return }
-        if var existing = linkLayoutReturn, existing.holds(for: spaceLayout) {
-            existing.tabIDs.insert(tabID)
-            linkLayoutReturn = existing
-        } else {
-            linkLayoutReturn = PCodeLinkLayoutReturn(restore: restore, applied: spaceLayout, tabIDs: [tabID])
-        }
     }
 
     /// Called when Browser tabs come and go: once every tab a link-made layout opened is

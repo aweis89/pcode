@@ -1209,6 +1209,14 @@ final class PCodeWorkspace: ObservableObject {
         presentGlobalBrowser()
     }
 
+    /// Shows what the Browser has focused without touching the layout or the keyboard: a
+    /// popped-out Browser comes forward but doesn't become key. The caller lays out panes.
+    @MainActor
+    func revealGlobalBrowserInPlace() {
+        endBitwardenProfile()
+        presentGlobalBrowser(activateSpace: false)
+    }
+
     @MainActor
     private func endBitwardenProfile() {
         if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.embedded != nil {
@@ -1217,11 +1225,11 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor
-    func presentGlobalBrowser() {
+    func presentGlobalBrowser(activateSpace: Bool = true) {
         peek.dismiss(restoreFocus: false)
         showingDirectoryPicker = false
         if isGlobalBrowserPoppedOut, let controller = globalBrowserWindowController {
-            controller.present()
+            if activateSpace { controller.present() } else { controller.window?.orderFront(nil) }
             return
         }
         if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.embedded != nil {
@@ -1238,7 +1246,7 @@ final class PCodeWorkspace: ObservableObject {
                 }
             }
         }
-        spaceLayout.activate(.browser)
+        if activateSpace { spaceLayout.activate(.browser) }
         window?.makeKeyAndOrderFront(nil)
     }
 
