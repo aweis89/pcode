@@ -19,12 +19,21 @@ tell pcode's choice from the user's. Instead pcode passes each OpenAI model it
 builds through `track`, which repoints it now if the host is already known, or
 later when it is learned. That covers models built before the 401 too, such as
 the sub-agent menu resolved at startup.
+
+The host is learned per API key and saved under the state dir (keyed by a
+truncated hash, never the key), so a new process, such as a session woken from
+hibernation, starts on the right host instead of paying the 401 again. A saved
+host can go stale (the key moved project or region): the regional host then
+rejects it naming another host, and `follow` drops or replaces the entry.
 """
 
+import hashlib
+import json
 import os
 import re
 import threading
 import weakref
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from pydantic_ai.exceptions import ModelHTTPError
@@ -32,11 +41,17 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.wrapper import WrapperModel
 
 DEFAULT_HOST = "api.openai.com"
+DEFAULT_URL = f"https://{DEFAULT_HOST}/v1"
 _REGIONAL = re.compile(r"\b((?:[a-z0-9-]+\.)+api\.openai\.com)\b")
+# The default host named on its own, not as the tail of a regional one.
+_DEFAULT_NAMED = re.compile(r"(?<![\w.-])api\.openai\.com\b")
+STORE = "openai-regions.json"
 
-# The regional API URL once learned, and every default-host OpenAI client
-# pcode built, so learning it repoints all of them at once.
-_regional_url: str | None = None
+# Regional URL by key id, learned or loaded in this process; key ids already
+# looked up on disk (found or not); and every OpenAI client pcode tracks, so
+# learning a host repoints all of that key's clients at once.
+_regional: dict[str, str] = {}
+_checked: set[str] = set()
 _clients: weakref.WeakSet = weakref.WeakSet()
 # Isolated workers resolve models on another thread.
 _lock = threading.Lock()
@@ -44,12 +59,14 @@ _lock = threading.Lock()
 
 def regional_host(error: BaseException) -> str | None:
     """The regional host an `incorrect_hostname` rejection names, if it is one to trust."""
-    if not isinstance(error, ModelHTTPError) or not isinstance(error.body, dict):
-        return None
-    if error.body.get("code") != "incorrect_hostname":
-        return None
-    match = _REGIONAL.search(str(error.body.get("message", "")).lower())
+    message = _rejection(error)
+    match = _REGIONAL.search(message) if message is not None else None
     return match.group(1) if match else None
+
+
+def wrong_host(error: BaseException) -> bool:
+    """Whether `error` is OpenAI's `incorrect_hostname` rejection."""
+    return _rejection(error) is not None
 
 
 def is_regional_url(url: object) -> bool:
@@ -69,40 +86,155 @@ def is_regional_url(url: object) -> bool:
 
 
 def track[M: Model | str](model: M) -> M:
-    """Remember an OpenAI model's client, repointed already if the region is known."""
-    client = _default_openai_client(model)
+    """Remember an OpenAI model's client, repointed already if its key's region is known."""
+    client = _our_client(model)
     if client is not None:
         with _lock:
             _clients.add(client)
-            if _regional_url is not None:
-                client.base_url = _regional_url
+            if url := _known_url(_key_id(client)):
+                client.base_url = url
     return model
 
 
+def follow(error: BaseException, models: list[Model | str | None]) -> str | None:
+    """Repoint `models`' OpenAI key at the host `error` names; that host, if any moved.
+
+    Usually the default host naming a regional one. A saved regional host that
+    went stale names another region, or the default host, which drops the entry.
+    """
+    if (host := regional_host(error)) is not None:
+        return host if use_regional_host(host, models) else None
+    message = _rejection(error)
+    if message is None or not _DEFAULT_NAMED.search(message):
+        return None
+    return DEFAULT_HOST if _forget(models) else None
+
+
 def use_regional_host(host: str, models: list[Model | str | None]) -> bool:
-    """Send pcode's OpenAI requests to `host` from now on; whether any client moved.
+    """Send this key's OpenAI requests to `host` from now on; whether any client moved.
 
     `models` are the failed turn's, tracked here in case nothing built them
     through `track`. Nothing changes when the user chose a base URL or none of
-    those models is on the default host, since then the retry would only fail
+    those models is pcode's OpenAI client, since then the retry would only fail
     the same way.
     """
-    global _regional_url
-    if os.environ.get("OPENAI_BASE_URL", "").strip():
-        return False
-    if not any(_default_openai_client(model) for model in models):
+    url = f"https://{host}/v1"
+    ids = _key_ids(models)
+    if not ids:
         return False
     for model in models:
         track(model)
     with _lock:
-        _regional_url = f"https://{host}/v1"
-        for client in list(_clients):
-            client.base_url = _regional_url
+        for key_id in ids:
+            _regional[key_id] = url
+            _checked.add(key_id)
+        _repoint(ids, url)
+    for key_id in ids:
+        _save(key_id, host)
     return True
 
 
-def _default_openai_client(model: Model | str | None):
-    """The model's OpenAI client if it targets the default host."""
+def _forget(models: list[Model | str | None]) -> bool:
+    """Send a key back to the default host after its regional host refused it."""
+    ids = {
+        _key_id(client)
+        for model in models
+        if (client := _our_client(model)) is not None and is_regional_url(client.base_url)
+    }
+    if not ids or os.environ.get("OPENAI_BASE_URL", "").strip():
+        return False
+    with _lock:
+        for key_id in ids:
+            _regional.pop(key_id, None)
+            _checked.add(key_id)
+        _repoint(ids, DEFAULT_URL)
+    for key_id in ids:
+        _save(key_id, None)
+    return True
+
+
+def _repoint(ids: set[str], url: str) -> None:
+    for client in list(_clients):
+        if _key_id(client) in ids:
+            client.base_url = url
+
+
+def _key_ids(models: list[Model | str | None]) -> set[str]:
+    if os.environ.get("OPENAI_BASE_URL", "").strip():
+        return set()
+    return {_key_id(client) for model in models if (client := _our_client(model)) is not None}
+
+
+def _rejection(error: BaseException) -> str | None:
+    """The lowercased message of an `incorrect_hostname` rejection."""
+    if not isinstance(error, ModelHTTPError) or not isinstance(error.body, dict):
+        return None
+    if error.body.get("code") != "incorrect_hostname":
+        return None
+    return str(error.body.get("message", "")).lower()
+
+
+def _key_id(client) -> str:
+    """A stable, non-reversible id for the client's API key ("" when it has none)."""
+    key = getattr(client, "api_key", None)
+    if not isinstance(key, str) or not key:
+        return ""
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def _known_url(key_id: str) -> str | None:
+    """The key's regional URL, read from disk the first time it is asked for."""
+    if key_id and key_id not in _checked:
+        _checked.add(key_id)
+        if host := _load().get(key_id):
+            _regional[key_id] = f"https://{host}/v1"
+    return _regional.get(key_id)
+
+
+def _store_path() -> Path:
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    return state / "pcode" / STORE
+
+
+def _load() -> dict[str, str]:
+    try:
+        data = json.loads(_store_path().read_text())
+    except OSError, ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    # The file is ours, but only a regional host is ever worth sending a key to.
+    return {
+        k: v
+        for k, v in data.items()
+        if isinstance(k, str) and isinstance(v, str) and _REGIONAL.fullmatch(v)
+    }
+
+
+def _save(key_id: str, host: str | None) -> None:
+    """Record (or with `host=None`, drop) a key's regional host; best effort."""
+    if not key_id:
+        return
+    from pcode.preferences import write_json
+
+    data = _load()
+    if data.get(key_id) == host or (host is None and key_id not in data):
+        return
+    if host is None:
+        del data[key_id]
+    else:
+        data[key_id] = host
+    path = _store_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, data)
+    except OSError:
+        pass
+
+
+def _our_client(model: Model | str | None):
+    """The model's OpenAI client if pcode chose its host: the default one, or a
+    regional one pcode repointed it to."""
     while isinstance(model, WrapperModel):
         model = model.wrapped
     if not isinstance(model, Model):
@@ -112,8 +244,10 @@ def _default_openai_client(model: Model | str | None):
         if provider is None or provider.name != "openai":
             return None
         client = provider.client
-        if urlsplit(str(client.base_url)).hostname != DEFAULT_HOST:
-            return None
+        if urlsplit(str(client.base_url)).hostname == DEFAULT_HOST:
+            return client
+        with _lock:
+            ours = client in _clients
+        return client if ours and is_regional_url(client.base_url) else None
     except Exception:
         return None
-    return client

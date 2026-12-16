@@ -79,7 +79,10 @@ from pcode.native_results import (
     drop_unreadable_results,
     unreadable_native_results,
 )
-from pcode.openai_region import regional_host, track, use_regional_host
+from pcode.openai_region import DEFAULT_HOST as OPENAI_DEFAULT_HOST
+from pcode.openai_region import follow as follow_region
+from pcode.openai_region import track
+from pcode.openai_region import wrong_host as wrong_openai_host
 from pcode.plan_preview import StreamingPlanPreview
 from pcode.planning import SizedPlanItem
 from pcode.preferences import SETTINGS, load_preferences, parse_token_count
@@ -1493,8 +1496,11 @@ class AgentRuntime:
                             send = None
                         continue_kind = "checkpoint" if send is None else "retry"
                         recovering(
-                            f"This OpenAI project only accepts requests at {host}, so pcode "
-                            "now sends them there. Retrying…"
+                            "This OpenAI key's saved regional host refused it, so pcode "
+                            f"sends its requests to {host} again. Retrying…"
+                            if host == OPENAI_DEFAULT_HOST
+                            else f"This OpenAI project only accepts requests at {host}, so "
+                            "pcode now sends them there. Retrying…"
                         )
                         continue
                     if self.context.checkpoint.messages is not None and not self.recovery_blocked:
@@ -1740,8 +1746,7 @@ class AgentRuntime:
 
     def _follow_region(self, error: BaseException, chosen: TurnModel | None) -> str | None:
         """The regional host this turn's OpenAI requests now go to, if the error named one."""
-        host = regional_host(error)
-        if host is None:
+        if not wrong_openai_host(error):
             return None
         if isinstance(self.agent.model, str):
             from pydantic_ai.models import infer_model
@@ -1752,7 +1757,7 @@ class AgentRuntime:
             except Exception:
                 return None
         turn = chosen.model.model if chosen and chosen.model else None
-        return host if use_regional_host(host, [self.agent.model, turn]) else None
+        return follow_region(error, [self.agent.model, turn])
 
     async def _turn(
         self,
