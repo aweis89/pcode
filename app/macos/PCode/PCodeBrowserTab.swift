@@ -956,8 +956,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     private func makeWebView(_ config: WKWebViewConfiguration) -> WKWebView {
-        config.websiteDataStore = dataStore
         let isExtensionPageView = isExtensionPageWebView
+        // Extension pages (including options and pop-out vaults) always use
+        // vault storage. Only ordinary pages may reuse the site's cookies.
+        config.websiteDataStore = isExtensionPageView ? settings.bitwardenStore ?? dataStore : dataStore
         // Keep the controller's extension runtime UA on extension-page tabs (so pop-outs and
         // onboarding pages match their background/popup), while ordinary web tabs stay Safari.
         if !isExtensionPageView {

@@ -6,8 +6,11 @@ as a fallback. Recommended does not mean installed, enabled, paired with Desktop
 or shared with an agent without the user's consent.
 
 **Implemented for evaluation:** [the pinned Bitwarden shield](../docs/app/browser.md#use-bitwarden-in-the-main-browser)
-opens a dedicated persistent profile inside Browser. CLI Fill is a separate
-fallback for regular tabs. Do not connect the vault profile to agent tools.
+opens a protected view inside Browser. With explicit approval, website tabs
+can use an existing profile’s cookies while agent control is off for that
+profile. The extension controller, vault storage and tab registry stay separate.
+Re-enabling agent control closes the view before the grant takes effect; it
+does not sign out of websites. CLI Fill remains a fallback for regular tabs.
 
 **Next validation:** test a real account across app restart, lock, sleep and
 Desktop reconnect. A synthetic extension storage marker survived reopening and

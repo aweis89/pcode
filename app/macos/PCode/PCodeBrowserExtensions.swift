@@ -106,6 +106,8 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     let directory: URL?
     private let persistent: Bool
     private let isolatedStore: WKWebsiteDataStore?
+    private let sites: PCodeBitwardenSession.Sites?
+    var protectedProfileName: String? { sites?.name }
     private(set) var desktopLink: PCodeBitwardenDesktopLink?
     let decisions: PCodeBrowserExtensionDecisions
     /// Asks the user about permissions. Tests answer without UI.
@@ -127,7 +129,9 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     private var errorObservers: [ObjectIdentifier: AnyCancellable] = [:]
 
     init(directory: URL?, persistent: Bool, decisions: PCodeBrowserExtensionDecisions,
-         isolatedStore: WKWebsiteDataStore? = nil, prompter: @escaping PCodeBrowserExtensionPrompter) {
+         isolatedStore: WKWebsiteDataStore? = nil, sites: PCodeBitwardenSession.Sites? = nil,
+         prompter: @escaping PCodeBrowserExtensionPrompter) {
+        self.sites = sites
         self.isolatedStore = isolatedStore
         self.directory = directory
         self.persistent = persistent
@@ -140,20 +144,20 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     func controller(for profileID: UUID, dataStore: WKWebsiteDataStore) -> WKWebExtensionController? {
         guard isActive else { return nil }
         if let isolatedStore {
-            // Exactly one dedicated store. Never attach to a regular or private tab.
-            guard dataStore === isolatedStore, dataStore.isPersistent == persistent, directory == nil,
-                  !persistent || (dataStore.identifier != nil && dataStore.identifier != profileID),
+            // The dedicated controller is never installed in registered tabs.
+            guard dataStore === (sites?.data ?? isolatedStore), dataStore.isPersistent == persistent, directory == nil,
+                  !persistent || (isolatedStore.identifier != nil && isolatedStore.identifier != profileID),
                   profileID == PCodeBrowserProfile.defaultID else { return nil }
         } else if !dataStore.isPersistent { return nil }
         if let existing = controllers[profileID] { return existing }
         let config: WKWebExtensionController.Configuration = persistent
             ? .init(identifier: isolatedStore?.identifier ?? profileID)
             : .nonPersistent()
-        config.defaultWebsiteDataStore = dataStore
+        config.defaultWebsiteDataStore = isolatedStore ?? dataStore
         // Background pages and popups need the same browser identification as the tab.
         // A fresh configuration: none of the tab's message handlers or agent scripts.
         let viewConfig = WKWebViewConfiguration()
-        viewConfig.websiteDataStore = dataStore
+        viewConfig.websiteDataStore = isolatedStore ?? dataStore
         viewConfig.applicationNameForUserAgent = PCodeBrowserExtensions.runtimeUserAgentSuffix
         config.webViewConfiguration = viewConfig
         let controller = WKWebExtensionController(configuration: config)
@@ -331,6 +335,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     ) async -> PCodeBrowserExtensionDecisions.Record? {
         let fingerprint = Self.fingerprint(extensionValue) + (pairDesktop ? "|bitwarden-desktop" : "")
             + (isolatedStore != nil && persistent ? "|verified-\(PCodeBitwardenSession.version)" : "")
+            + (sites.map { "|sites-\($0.id.uuidString)" } ?? "")
         if let record = decisions.record(id, profileID: profileID), record.consented,
            record.fingerprint == fingerprint, isolatedStore == nil || record.allowed {
             return record
@@ -348,7 +353,9 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
             permissions.insert(.nativeMessaging)
             items.insert("Exchange unlock data with the signed Bitwarden Desktop connector for this \(persistent ? "profile" : "trial")", at: 0)
         }
-        if isolatedStore != nil {
+        if let sites {
+            items.insert("Use website sessions from “\(sites.name)” in the protected view. The extension can read pages and use the shared clipboard.", at: 0)
+        } else if isolatedStore != nil {
             items.insert(persistent
                 ? "Access the Bitwarden profile’s tabs, cookies and site data. This approval persists until revoked."
                 : "Access the private tabs, cookies and site data in this temporary trial window only", at: 0)

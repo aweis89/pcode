@@ -725,6 +725,14 @@ final class PCodeProfileStore: ObservableObject {
         onDelete(id)
     }
 
+    /// Reusing a signed-in website store requires a durable opt-out. `save`
+    /// is best effort, so an in-memory change alone is not sufficient.
+    func isHumanOnly(_ id: UUID) -> Bool {
+        guard config.profile(id: id)?.allowAgent == false else { return false }
+        guard let fileURL else { return true }
+        return Self.loadIfReadable(from: fileURL)?.profile(id: id)?.allowAgent == false
+    }
+
     func setAllowAgent(_ allow: Bool, forProfile id: UUID) {
         update { cfg in
             guard let index = cfg.profiles.firstIndex(where: { $0.id == id }) else { return }

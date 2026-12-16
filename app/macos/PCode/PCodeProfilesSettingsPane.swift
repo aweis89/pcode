@@ -218,7 +218,19 @@ struct PCodeProfilesSettingsPane: View {
                 "Allow agent to control this profile's browser tabs",
                 isOn: Binding(
                     get: { store.profile(id: selectedProfile.id)?.allowAgent ?? true },
-                    set: { store.setAllowAgent($0, forProfile: selectedProfile.id) }
+                    set: { allow in
+                        let id = selectedProfile.id
+                        if #available(macOS 15.4, *), allow,
+                           PCodeBitwardenBrowser.shared.websiteChoice == id.uuidString {
+                            let alert = NSAlert()
+                            alert.messageText = "Allow agent control of signed-in tabs?"
+                            alert.informativeText = "This closes protected browsing. Agents may use sites you signed in to with Bitwarden in this profile. They cannot open the vault."
+                            alert.addButton(withTitle: "Cancel")
+                            alert.addButton(withTitle: "Allow Agent Control")
+                            guard alert.runModal() == .alertSecondButtonReturn else { return }
+                        }
+                        store.setAllowAgent(allow, forProfile: id)
+                    }
                 )
             )
             .toggleStyle(.switch)

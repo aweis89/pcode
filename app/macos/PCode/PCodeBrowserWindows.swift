@@ -195,32 +195,32 @@ struct PCodeBrowserWindowContent: View {
                 .foregroundStyle(.secondary)
                 .help("New Tab (⌘T)")
                 .accessibilityLabel("New Tab")
+                if #available(macOS 15.4, *), store.settings.bitwardenStore?.isPersistent == true {
+                    Divider().frame(height: 15)
+                    PCodeBitwardenSessionControls(store: store)
+                }
             }
             .padding(.horizontal, 6)
             .frame(height: 30)
             .background(Color.primary.opacity(0.025))
             Divider()
-            if #available(macOS 15.4, *), store.settings.isBitwardenIsolated {
+            if #available(macOS 15.4, *), store.settings.bitwardenStore?.isPersistent == false {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Label(store.settings.bitwardenStore?.isPersistent == true ? "Bitwarden · Human only" : "Temporary · Agents and native Fill off", systemImage: "lock.shield")
+                        Label("Temporary · Agents and native Fill off", systemImage: "lock.shield")
                             .font(.callout)
                         if let host = store.settings.extensionHost as? PCodeBrowserExtensionHost, let link = host.desktopLink {
                             PCodeBitwardenDesktopStatus(link: link)
                         }
                     }
                     Spacer()
-                    if store.settings.bitwardenStore?.isPersistent == true {
-                        Button("Return to regular tabs") { PCodeBitwardenBrowser.shared.end() }
-                    } else {
-                        Button("Open Bitwarden") {
-                            let tab = store.activeTab
-                            guard let context = tab.extensionActions.first else { NSSound.beep(); return }
-                            tab.performExtensionAction(context)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        Button("End trial") { PCodeBitwardenBrowser.shared.end() }
+                    Button("Open Bitwarden") {
+                        let tab = store.activeTab
+                        guard let context = tab.extensionActions.first else { NSSound.beep(); return }
+                        tab.performExtensionAction(context)
                     }
+                    .buttonStyle(.borderedProminent)
+                    Button("End trial") { PCodeBitwardenBrowser.shared.end() }
                 }
                 .padding(8)
                 Divider()

@@ -110,7 +110,7 @@ struct PCodeBrowserTitleBarChrome: View {
         PCodeBrowserProfileSurface {
             ordinaryBrowser
         } vault: { _ in
-            Label("Bitwarden profile · Human only", systemImage: "lock.shield")
+            Label("Bitwarden · Protected browsing", systemImage: "lock.shield")
                 .foregroundStyle(.secondary)
         }
     }

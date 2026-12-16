@@ -629,6 +629,115 @@ struct PCodeBrowserExtensionTests {
         #expect(store.tabs.count == 1)
     }
 
+    @Test func bitwardenRequiresSavedProfileConsentAndClosesBeforeAgentAccess() throws {
+        guard #available(macOS 15.4, *) else { return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("profiles.json")
+        let profiles = PCodeProfileStore(fileURL: file, configDirURL: dir, onDelete: { _ in })
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = PCodeBrowserSettingsStore(defaults: defaults, profileStore: profiles, profileDeleted: { _ in })
+        let id = PCodeBrowserProfile.defaultID
+        let source = PCodeBrowserTab(settings: settings)
+        defer { source.teardown() }
+        #expect(PCodeBitwardenSession.Sites(source) == nil)
+        settings.setAllowAgent(false, forProfile: id)
+        let approved = try #require(PCodeBitwardenSession.Sites(source))
+        let session = try PCodeBitwardenSession(profile: UUID(), sites: approved)
+        defer { session.close() }
+        var closedBeforeGrant = false
+        session.onAccessRevoked = { closedBeforeGrant = profiles.profile(id: id)?.allowAgent == false }
+        profiles.setAllowAgent(true, forProfile: id)
+        #expect(closedBeforeGrant && !session.host.isActive)
+        settings.setAllowAgent(false, forProfile: id)
+        try FileManager.default.removeItem(at: file)
+        #expect(!settings.isHumanOnly(id))
+        #expect(PCodeBitwardenSession.Sites(source) == nil)
+    }
+
+    @Test func bitwardenWebsiteSessionsRequireHumanControl() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let id = try #require(settings.addProfile(name: "Example")?.id)
+        let source = PCodeInspectorBrowserStore(settings: settings)
+        defer { source.teardown() }
+        let original = source.newTab(profileID: id)
+        #expect(PCodeBitwardenSession.Sites(original) == nil)
+        settings.setAllowAgent(false, forProfile: id)
+        let privateTab = PCodeBrowserTab(dataStore: .nonPersistent(), profileID: id, settings: settings)
+        defer { privateTab.teardown() }
+        #expect(PCodeBitwardenSession.Sites(privateTab) == nil)
+        let sites = try #require(PCodeBitwardenSession.Sites(original))
+        #expect(PCodeBitwardenSession.Sites.siteRoot(URL(string: "https://example.test:8443/auth/callback?x=1#test"))?.absoluteString == "https://example.test:8443/")
+        #expect(PCodeBitwardenSession.Sites.siteRoot(URL(string: "http://example.test/login")) == nil)
+        #expect(PCodeBitwardenSession.Sites.siteRoot(URL(string: "https://user@example.test/")) == nil)
+        let vault = UUID()
+        let session = try PCodeBitwardenSession(profile: vault, sites: sites)
+        defer { session.close() }
+        let tab = session.store.activeTab
+        #expect(tab.dataStore === original.dataStore)
+        #expect(tab.webView.configuration.webExtensionController?.configuration.identifier == vault)
+        #expect(original.webView.configuration.webExtensionController == nil)
+        #expect(!session.store.isAgentAllowed(tab) && !source.isAgentAllowed(original))
+        #expect(!tab.webView.isInspectable && session.store.credentialProviders.isEmpty)
+        #expect(session.store.transferTab(tab.id, to: source) == nil)
+        #expect(session.host.controller(for: tab.historyProfileID, dataStore: .default()) == nil)
+        var revoked = false
+        session.onAccessRevoked = { revoked = true }
+        settings.setAllowAgent(true, forProfile: id)
+        #expect(revoked && tab.isClosed && !session.host.isActive)
+        #expect(!original.isClosed)
+        #expect(throws: PCodeBitwardenSession.Failure.self) { try PCodeBitwardenSession(profile: vault, sites: sites) }
+        await PCodeBitwardenBrowser.clearStorage(vault)
+    }
+
+    @Test func bitwardenSharesOnlyWebsiteSessionsOnVirtualDisplay() async throws {
+        guard #available(macOS 15.4, *), let path = ProcessInfo.processInfo.environment["PCODE_BITWARDEN_TRIAL_ZIP"] else { return }
+        let screen = try #require(PCodeTestDisplay.screen)
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let id = try #require(settings.addProfile(name: "Example")?.id)
+        settings.setAllowAgent(false, forProfile: id)
+        let source = PCodeInspectorBrowserStore(settings: settings)
+        defer { source.teardown() }
+        let original = source.newTab(profileID: id)
+        let cookie = try #require(HTTPCookie(properties: [.name: "pcodeTest", .value: "before", .domain: "example.test", .path: "/"]))
+        await original.dataStore.httpCookieStore.setCookie(cookie)
+        let prompts = PromptCounter(answer: true)
+        let vault = UUID()
+        let sites = try #require(PCodeBitwardenSession.Sites(original))
+        let session = try PCodeBitwardenSession(profile: vault, sites: sites, prompter: prompts.prompter)
+        defer { session.close() }
+        try await session.load(Data(contentsOf: URL(fileURLWithPath: path)))
+        let tab = session.store.activeTab
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 960, height: 600), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = NSHostingView(rootView: PCodeBrowserWindowContent(store: session.store))
+        PCodeTestDisplay.show(panel)
+        defer { panel.orderOut(nil) }
+        try #require(panel.screen == screen)
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<input type=password>", base: "https://example.test/login")
+        try await Task.sleep(for: .seconds(2))
+        let context = try #require(tab.extensionActions.first)
+        #expect(prompts.requests.first?.items.contains { $0.contains("Example") } == true)
+        let cookies = await tab.webView.configuration.websiteDataStore.httpCookieStore.allCookies()
+        #expect(cookies.contains { $0.name == "pcodeTest" && $0.value == "before" })
+        PCodeBitwardenToolbar.showPopup(for: tab)
+        try await waitUntil { context.action(for: tab)?.popupPopover?.isShown == true }
+        let popup = try #require(context.action(for: tab)?.popupWebView)
+        #expect(popup.configuration.websiteDataStore.identifier == vault)
+        let active = await Self.evaluate("return (await browser.tabs.query({active:true,currentWindow:true})).some(t => t.url === 'https://example.test/login') ? 'yes' : 'no'", in: popup)
+        #expect(active == "yes")
+        let updated = try #require(HTTPCookie(properties: [.name: "pcodeTest", .value: "after", .domain: "example.test", .path: "/"]))
+        await tab.webView.configuration.websiteDataStore.httpCookieStore.setCookie(updated)
+        settings.setAllowAgent(true, forProfile: id)
+        #expect(!context.isLoaded && tab.isClosed)
+        await PCodeBitwardenBrowser.clearStorage(vault)
+        let remaining = await original.dataStore.httpCookieStore.allCookies()
+        #expect(remaining.contains { $0.name == "pcodeTest" && $0.value == "after" })
+        await original.dataStore.httpCookieStore.deleteCookie(updated)
+    }
+
     @Test func persistentBitwardenUsesDedicatedStoresAndBlocksTransfers() async throws {
         guard #available(macOS 15.4, *) else { return }
         let id = UUID()

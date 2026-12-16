@@ -672,6 +672,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     private var dataStores: [UUID: WKWebsiteDataStore] = [:]
     /// Owned by a separate settings instance, never the global profile registry.
     let bitwardenStore: WKWebsiteDataStore?
+    private let protectedSites: WKWebsiteDataStore?
     lazy var downloadList: PCodeBrowserDownloadList = isBitwardenIsolated ? PCodeBrowserDownloadList(file: nil) : .shared
     var isBitwardenIsolated: Bool { bitwardenStore != nil }
     /// `PCodeBrowserExtensionHost` (macOS 15.4+) when extensions are opted in, else nil.
@@ -708,9 +709,12 @@ final class PCodeBrowserSettingsStore: ObservableObject {
         profileStore: PCodeProfileStore? = nil,
         isolatedBitwarden: Bool = false,
         bitwardenProfile: UUID? = nil,
+        protectedSites: WKWebsiteDataStore? = nil,
         profileDeleted: (@MainActor (UUID) -> Void)? = nil
     ) {
         self.defaults = defaults
+        precondition(protectedSites == nil || (isolatedBitwarden && bitwardenProfile != nil))
+        self.protectedSites = protectedSites
         if #available(macOS 15.4, *), let bitwardenProfile {
             precondition(isolatedBitwarden && bitwardenProfile != PCodeBrowserProfile.defaultID)
             self.bitwardenStore = WKWebsiteDataStore(forIdentifier: bitwardenProfile)
@@ -848,6 +852,24 @@ final class PCodeBrowserSettingsStore: ObservableObject {
         }
     }
 
+    func isHumanOnly(_ id: UUID) -> Bool {
+        if let profileStore { return profileStore.isHumanOnly(id) }
+        return profile(id: id)?.allowAgent == false
+    }
+
+    /// Observe the incoming value, not objectWillChange's stale snapshot. Close
+    /// the protected browser before control can be granted to an agent again.
+    func observeAgentAccess(_ id: UUID, revoke: @escaping () -> Void) -> AnyCancellable {
+        if let profileStore {
+            return profileStore.$config.sink { config in
+                if config.profile(id: id)?.allowAgent != false { revoke() }
+            }
+        }
+        return $settings.sink { settings in
+            if settings.profile(id: id)?.allowAgent != false { revoke() }
+        }
+    }
+
     func setAllowAgent(_ allow: Bool, forProfile id: UUID) {
         if let profileStore {
             profileStore.setAllowAgent(allow, forProfile: id)
@@ -885,7 +907,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     /// one profile share one object). Default, unknown profiles and every
     /// profile on macOS < 14 get `.default()`.
     func dataStore(for profileID: UUID) -> WKWebsiteDataStore {
-        if let bitwardenStore { return bitwardenStore }
+        if let bitwardenStore { return protectedSites ?? bitwardenStore }
         guard profileID != PCodeBrowserProfile.defaultID, profile(id: profileID) != nil else {
             return .default()
         }

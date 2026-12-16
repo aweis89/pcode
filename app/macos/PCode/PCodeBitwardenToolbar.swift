@@ -15,25 +15,37 @@ struct PCodeBitwardenProfileSetting: View {
                 if profile.busy {
                     ProgressView().controlSize(.small)
                 } else if profile.embedded != nil {
-                    Button("Close profile") { profile.end() }
+                    Button("Done") { profile.end() }
                 } else {
-                    Button(profile.profileID == nil ? "Set up…" : "Open profile") { profile.openProfile() }
+                    Button(profile.profileID == nil ? "Set up…" : "Open Bitwarden") {
+                        profile.openProfile(from: PCodeWorkspaceController.existing?.workspace.displayedBrowserStore.activeTab)
+                    }
                         .disabled(profile.controller != nil)
                 }
             }
             if access.mode != .off || !profile.allowed {
                 Text("Turn off Model access to Pcode and close any debug socket to use Bitwarden.")
             } else {
-                Text("Click the blue shield in Browser for a persistent, human-only profile. Regular tabs, agent tools and CLI Fill stay separate.")
+                Text("Click the blue shield to fill passwords. Agents and CLI Fill stay out of protected browsing.")
+                    .foregroundStyle(.secondary)
+                if let choice = profile.websiteChoice {
+                    HStack {
+                        Text(choice == "separate" ? "Website sessions: separate" : "Website sessions: \(UUID(uuidString: choice).flatMap { PCodeBrowserSettingsStore.shared.profile(id: $0)?.name } ?? "Unavailable")")
+                        Spacer()
+                        Button("Ask next time") { profile.resetWebsiteChoice() }
+                            .disabled(profile.busy || profile.embedded != nil)
+                    }
+                }
             }
             Toggle("Pin Bitwarden in Browser", isOn: $profile.pinned)
             if profile.profileID != nil {
                 Toggle("Allow Bitwarden Desktop pairing for Touch ID", isOn: $profile.paired)
                     .disabled(profile.busy || profile.embedded != nil)
-                Text("Close the profile to change pairing. Sign out in Bitwarden before removing the profile. Removing local data does not delete a synced vault.")
+                Text("Choose Done before changing pairing. Sign out in Bitwarden before removing local data. Synced items and regular browser logins are kept.")
+                    .foregroundStyle(.secondary)
                 Button("Remove local profile…", role: .destructive) { confirmRemoval = true }
                     .disabled(profile.busy)
-                    .confirmationDialog("Remove the Bitwarden profile, including local site and extension data? Unsynced changes may be lost.", isPresented: $confirmRemoval) {
+                    .confirmationDialog("Remove local Bitwarden data? Existing browser profiles keep their website sessions. Unsynced changes may be lost.", isPresented: $confirmRemoval) {
                         Button("Remove profile", role: .destructive) { profile.removeProfile() }
                         Button("Cancel", role: .cancel) {}
                     }
@@ -41,6 +53,39 @@ struct PCodeBitwardenProfileSetting: View {
         }
         .font(.callout)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+@available(macOS 15.4, *)
+struct PCodeBitwardenSessionControls: View {
+    let store: PCodeInspectorBrowserStore
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let host = store.settings.extensionHost as? PCodeBrowserExtensionHost {
+                Label(host.protectedProfileName ?? "Separate session", systemImage: "lock.shield.fill")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 132, alignment: .trailing)
+                    .help("Protected browsing · Agent control and CLI Fill off")
+                if let link = host.desktopLink {
+                    PCodeObserved(link) { desktop in
+                        Image(systemName: "touchid")
+                            .foregroundStyle(desktop.state == .connected ? Color.green : desktop.state == .unavailable ? Color.orange : Color.secondary)
+                            .help(desktop.state.rawValue)
+                            .accessibilityLabel(desktop.state.rawValue)
+                    }
+                }
+            }
+            Button { PCodeBitwardenBrowser.shared.end() } label: {
+                Label("Done", systemImage: "checkmark")
+            }
+            .controlSize(.small)
+            .help("Close Bitwarden and return to your tabs")
+            .accessibilityLabel("Return to regular tabs")
+        }
+        .font(.callout)
+        .padding(.leading, 5)
     }
 }
 
@@ -70,7 +115,7 @@ struct PCodeBitwardenToolbar: View {
     private var inProfile: Bool { tab.settings.bitwardenStore?.isPersistent == true }
     private var label: String {
         if inProfile { return "Open Bitwarden" }
-        return profile.profileID == nil ? "Set up Bitwarden" : "Switch to Bitwarden profile"
+        return profile.profileID == nil ? "Set up Bitwarden" : "Open Bitwarden"
     }
 
     var body: some View {
@@ -105,7 +150,7 @@ struct PCodeBitwardenToolbar: View {
     }
 
     private func invoke() {
-        guard inProfile else { profile.openProfile(); return }
+        guard inProfile else { profile.openProfile(from: tab); return }
         Self.showPopup(for: tab)
     }
 

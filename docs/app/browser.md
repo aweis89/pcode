@@ -114,13 +114,17 @@ You never need to paste a password, 2FA code, or session cookie into chat:
 
 On macOS 15.4 or later, click the **blue shield** next to the address bar. If hidden, use **⋯ → Pin Bitwarden**. The first click offers setup, not an automatic install. Turn off **Settings → General → Model access to Pcode** and close any debug socket first. General extension support can stay off.
 
-1. For Touch ID, enable browser integration and Touch ID in Bitwarden Desktop first. Select **Allow Bitwarden Desktop pairing for Touch ID** during setup. Review the extension permissions before approving. Pcode verifies the Firefox package before loading it, including on subsequent opens.
-2. Sign in through Bitwarden’s popup, not a website or an agent prompt. For biometrics, use the same account as Desktop and enable biometrics in the extension. Keep page-load autofill off. Test with a disposable account first: this WebKit integration is experimental.
-3. Browse in the **Bitwarden · Human only** profile. Click the shield there to open the actual extension for the current tab. Use **Return to regular tabs** to close this profile. Switching does not move the current URL, cookies or login into another profile. Open the site in the Bitwarden profile, not in an agent tab.
+1. For Touch ID, enable browser integration and Touch ID in Bitwarden Desktop first. Select **Allow Bitwarden Desktop pairing for Touch ID** during setup.
+2. Choose **Use This Profile** to keep your current website logins. This turns off agent control for **all tabs in that profile**, even after you leave protected browsing. Choose **Keep Separate** instead to leave your regular tabs and their agent permissions unchanged. Review the extension permissions before approving.
+3. Sign in through Bitwarden’s popup, not a website or an agent prompt. Use the same account as Desktop and enable biometrics in the extension. Keep page-load autofill off. Test with a disposable account first: this WebKit integration is experimental.
+4. In protected browsing, click the shield to open Bitwarden for the active page. With **Use This Profile**, Pcode starts at the current HTTPS site’s home page. It does not replay forms, links containing credentials or sign-in callbacks. Navigate to the login page if needed. Otherwise you start on a blank tab.
+5. Choose **Done** to return to your original tabs. Reload a page to pick up the new website login. This does not copy form fields or transfer vault access. With **Keep Separate**, logins stay in Bitwarden’s own browser storage.
 
-The installation, approvals, website data and extension storage persist across restarts. Reopen with the shield. Bitwarden controls vault locking. Switching profiles is not signing out. The profile does not participate in agent tab lists, native Fill or regular tab history. Enabling Model Access closes it. This is not OS isolation: the clipboard and local account are shared.
+Bitwarden controls vault locking. **Done** is not sign-out. Pcode verifies the Firefox package on each open and keeps vault storage separate from website sessions. The protected view excludes browser agent tools, CLI Fill and regular history. Enabling Model Access closes it. The clipboard and local account are still shared.
 
-In **Settings → Browser → Passwords & Login**, close the profile to change Desktop pairing. To start over, sign out in the extension, then choose **Remove local profile**. This clears the profile’s WebKit data and local approval, not synced items in Bitwarden or files you downloaded.
+To restore automation, turn on agent control in **Settings → Profiles** for the relevant profile. This closes its protected view. Agents may then use sites you signed in to; sign out first if that is not intended.
+
+In **Settings → Browser → Passwords & Login**, choose **Ask next time** to change the website session choice. Close protected browsing before changing Desktop pairing. To start over, sign out in the extension, then choose **Remove local profile**. This clears Bitwarden’s local extension data, separate website storage and approvals. It does not clear regular website sessions, synced vault items or downloads.
 
 ### Optional native Fill for regular tabs
 
