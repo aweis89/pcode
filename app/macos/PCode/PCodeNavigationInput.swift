@@ -77,7 +77,11 @@ final class PCodeSwipeRegion: NSView {
 
     static func region(at event: NSEvent) -> PCodeSwipeRegion? {
         // The browser space bar is nested inside the workspace sidebar.
-        regions.allObjects.filter { $0.contains(event) }.max { $0.kind.rawValue < $1.kind.rawValue }
+        guard let region = regions.allObjects.filter({ $0.contains(event) }).max(by: { $0.kind.rawValue < $1.kind.rawValue }) else { return nil }
+        // A split pane can cover a non-hitting sidebar marker. Let the actual
+        // page own the entire gesture, even before its direction is known.
+        guard !PCodeNavigationSwipe.reserved(PCodeNavigationSwipe.hitView(at: event), forScroll: false) else { return nil }
+        return region
     }
 
     private static func cancel() {
@@ -260,6 +264,12 @@ struct PCodeNavigationSwipe {
         return dx > 0 ? .back : .forward
     }
 
+    @MainActor static func hitView(at event: NSEvent) -> NSView? {
+        guard let root = event.window?.contentView else { return nil }
+        let point = event.locationInWindow
+        return root.hitTest(root.superview?.convert(point, from: nil) ?? point)
+    }
+
     @MainActor static func reserved(_ hit: NSView?, forScroll: Bool, boardDirection: PCodeNavigationDirection? = nil) -> Bool {
         var view = hit
         while let current = view {
@@ -347,8 +357,7 @@ private struct PCodeNavigationInput: NSViewRepresentable {
             guard let direction, let workspace = activeWorkspace, direction.available(in: workspace) else { return false }
             if event.type != .keyDown {
                 let point = event.locationInWindow
-                guard let root = window.contentView else { return false }
-                let hit = root.hitTest(root.superview?.convert(point, from: nil) ?? point)
+                guard let hit = PCodeNavigationSwipe.hitView(at: event) else { return false }
                 guard !PCodeNavigationSwipe.reserved(hit, forScroll: event.type == .scrollWheel,
                                                     boardDirection: workspace.showingBoard ? direction : nil) else { return false }
                 if event.type == .scrollWheel {

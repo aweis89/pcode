@@ -1,3 +1,5 @@
+import AppKit
+import WebKit
 import CoreGraphics
 import Foundation
 import Testing
@@ -5,6 +7,27 @@ import Testing
 
 @Suite
 struct PCodeSidebarTests {
+    @MainActor @Test func splitPagesKeepHistorySwipesOverSidebarMarkers() throws {
+        let frame = NSRect(x: 0, y: 0, width: 600, height: 300)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let root = try #require(window.contentView)
+        let marker = PCodeSwipeRegion(frame: frame)
+        marker.kind = .workspace
+        root.addSubview(marker)
+        for x in [200, 400] {
+            root.addSubview(WKWebView(frame: NSRect(x: CGFloat(x), y: 0, width: 200, height: 300)))
+        }
+        func region(_ x: CGFloat) throws -> PCodeSwipeRegion? {
+            let event = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: NSPoint(x: x, y: 150),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 0, pressure: 0))
+            return PCodeSwipeRegion.region(at: event)
+        }
+        #expect(try region(100) === marker)
+        #expect(try region(300) == nil)
+        #expect(try region(500) == nil)
+    }
+
     @Test func swipeLocksVerticalAndDiagonalScrollOutOfRowActions() {
         for x: CGFloat in [0, 5, -7] {
             var swipe = PCodeSidebarSwipe()
