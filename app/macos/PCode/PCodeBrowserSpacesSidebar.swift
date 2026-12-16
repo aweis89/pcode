@@ -357,9 +357,20 @@ struct PCodeBrowserSpaceBar: View {
                 .lineLimit(1).truncationMode(.tail)
                 .contextMenu { spaceMenu(active) }
             Spacer(minLength: 4)
-            ForEach(registry.spaces) { space in
-                dot(space, active: space.id == (preview ?? active).id)
+            HStack(spacing: 6) {
+                ForEach(registry.spaces) { space in
+                    dot(space, active: space.id == (preview ?? active).id)
+                }
             }
+            .frame(height: 24)
+            .background(PCodeSwipeMarker(kind: .browser, owner: workspace, scrub: { amount, ended in
+                if ended {
+                    if abs(amount) >= 0.5, let next = registry.adjacentSpace(amount > 0 ? 1 : -1) {
+                        workspace.switchBrowserSpace(next.id)
+                    }
+                    swipe = 0
+                } else { swipe = amount }
+            }))
             Button(action: newSpace) {
                 Image(systemName: "plus").frame(width: 18, height: 18).contentShape(Rectangle())
             }
@@ -368,14 +379,6 @@ struct PCodeBrowserSpaceBar: View {
         .buttonStyle(.plain)
         .font(.system(size: 11, weight: .medium))
         .frame(height: 24)
-        .background(PCodeSwipeMarker(kind: .browser, scrub: { amount, ended in
-            if ended {
-                if abs(amount) >= 0.5, let next = registry.adjacentSpace(amount > 0 ? 1 : -1) {
-                    workspace.switchBrowserSpace(next.id)
-                }
-                swipe = 0
-            } else { swipe = amount }
-        }))
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: (preview ?? active).id)
     }
 

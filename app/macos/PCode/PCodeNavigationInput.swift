@@ -46,6 +46,7 @@ final class PCodeSwipeRegion: NSView {
     private static weak var revealed: PCodeSwipeRegion?
     private static var gesture = PCodeSidebarSwipe()
     var setOpen: (Bool) -> Void = { _ in }
+    weak var owner: PCodeWorkspace?
     var kind: PCodeSwipeMarker.Kind = .inbox
     var scrub: (CGFloat, Bool) -> Void = { _, _ in }
 
@@ -108,7 +109,7 @@ final class PCodeSwipeRegion: NSView {
             if tracking !== revealed { dismiss() }
         }
         guard let row = tracking, row.window === event.window else { return event }
-        if event.phase.contains(.cancelled) {
+        if event.phase.contains(.cancelled) || (row.owner.map { !$0.allowsSidebarSwipe(in: event.window) } ?? false) {
             cancel()
             return gesture.horizontal == true ? nil : event
         }
@@ -132,6 +133,16 @@ final class PCodeSwipeRegion: NSView {
     }
 }
 
+extension PCodeWorkspace {
+    @MainActor func allowsSidebarSwipe(in window: NSWindow?) -> Bool {
+        guard let window, window.isKeyWindow, window.attachedSheet == nil, NSApp.modalWindow == nil,
+              !showingDirectoryPicker, !showingQuickAddTask, !sessionSearchActive,
+              PCode.keyboardPicker(in: window) == nil, PCode.keyboardOverlay(in: window) == nil
+        else { return false }
+        return true
+    }
+}
+
 final class PCodeSpaceSwipeProgress: ObservableObject {
     @Published var amount: CGFloat = 0
 }
@@ -139,11 +150,12 @@ final class PCodeSpaceSwipeProgress: ObservableObject {
 struct PCodeSwipeMarker: NSViewRepresentable {
     enum Kind: Int { case workspace, inbox, browser }
     let kind: Kind
+    var owner: PCodeWorkspace? = nil
     var setOpen: (Bool) -> Void = { _ in }
     var scrub: (CGFloat, Bool) -> Void = { _, _ in }
 
     static func workspace(_ workspace: PCodeWorkspace) -> Self {
-        Self(kind: .workspace, scrub: { amount, ended in
+        Self(kind: .workspace, owner: workspace, scrub: { amount, ended in
             let spaces = PCodeSpace.available(boardEnabled: PCodeTaskBoardVisibility.shared.enabled)
             guard let index = spaces.firstIndex(of: workspace.spaceLayout.focused) else {
                 workspace.spaceSwipe.amount = 0
@@ -161,6 +173,7 @@ struct PCodeSwipeMarker: NSViewRepresentable {
 
     func makeNSView(context: Context) -> PCodeSwipeRegion { PCodeSwipeRegion() }
     func updateNSView(_ view: PCodeSwipeRegion, context: Context) {
+        view.owner = owner
         view.kind = kind
         view.setOpen = setOpen
         view.scrub = scrub
@@ -307,12 +320,9 @@ private struct PCodeNavigationInput: NSViewRepresentable {
         }
 
         private var activeWorkspace: PCodeWorkspace? {
-            guard let workspace, let window, window === workspace.window, window.isKeyWindow,
-                  window.attachedSheet == nil, NSApp.modalWindow == nil,
-                  window.contentView?.subviews.contains(where: { $0 is PCodeWorkspacePreview }) != true,
-                  !workspace.showingDirectoryPicker, !workspace.showingQuickAddTask,
-                  !workspace.peek.isShowing, !workspace.sessionSearchActive,
-                  PCode.keyboardPicker(in: window) == nil, PCode.keyboardOverlay(in: window) == nil
+            guard let workspace, let window, window === workspace.window,
+                  workspace.allowsSidebarSwipe(in: window), !workspace.peek.isShowing,
+                  window.contentView?.subviews.contains(where: { $0 is PCodeWorkspacePreview }) != true
             else { return nil }
             return workspace
         }
