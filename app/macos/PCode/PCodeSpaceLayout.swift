@@ -152,7 +152,7 @@ extension PCodeWorkspace {
         next.split(with: space, onLeft: onLeft)
         guard next != spaceLayout else { return }
         if space == .browser && isGlobalBrowserPoppedOut { dockGlobalBrowser() }
-        else if !spaceLayout.visible.contains(space) { activateSpace(space) }
+        else if space == .sessions || !spaceLayout.visible.contains(space) { activateSpace(space) }
         spaceLayout = next
     }
 

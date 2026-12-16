@@ -7040,6 +7040,8 @@ final class PCodeWorkspace: ObservableObject {
 
     private func surfaceClosed(_ view: Ghostty.SurfaceView, processAlive: Bool) {
         if let pane = panes.first(where: { $0.shell === view }) {
+            let responder = view.window?.firstResponder as? NSView
+            let hadFocus = responder === view || responder?.isDescendant(of: view) == true
             if terminalPane === pane {
                 spaceLayout.remove(.terminal)
                 pinnedTerminalID = nil
@@ -7047,7 +7049,7 @@ final class PCodeWorkspace: ObservableObject {
             pane.shellVisible = false
             pane.setShell(nil)
             view.freeSurface()
-            if spaceLayout.focused == .sessions { selectedPane?.focusInput() }
+            if hadFocus && spaceLayout.focused == .sessions { selectedPane?.focusInput() }
             return
         }
         guard let pane = panes.first(where: { $0.surface === view }) else { return }
