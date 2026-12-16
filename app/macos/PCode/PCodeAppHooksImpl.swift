@@ -11,7 +11,10 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     var replacesTerminalWindows: Bool { PCodeWorkspaceMode.enabled }
 
     func applicationWillFinishLaunching() {
-        MainActor.assumeIsolated { PCodeSystemURLHandler.shared.install() }
+        MainActor.assumeIsolated {
+            PCodeSystemURLHandler.shared.install()
+            PCodeGlobalHotkeys.shared.start()
+        }
     }
 
     /// As the default browser Pcode is also macOS's handler for HTML files,

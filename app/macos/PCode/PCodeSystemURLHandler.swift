@@ -118,11 +118,7 @@ final class PCodeSystemURLHandler: NSObject {
 
     /// Fronts the workspace window on `space`, the way its Show shortcut does.
     private static func show(_ space: PCodeSpace, in workspace: PCodeWorkspace) {
-        let action: PCodeShortcutAction = switch space {
-        case .sessions: .showSessions
-        case .browser: .showBrowser
-        case .board: .showBoard
-        }
+        let action = space.showAction
         NSApp.unhide(nil)
         NSApp.activate(ignoringOtherApps: true)
         // A popped-out Browser comes forward on its own; the main window stays put.

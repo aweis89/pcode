@@ -7,8 +7,14 @@ struct PCodeShortcutsSettingsPane: View {
     static let tab = "shortcuts"
 
     @ObservedObject private var store = PCodeShortcutStore.shared
-    /// The action whose recorder is listening, if any.
-    @State private var recording: PCodeShortcutAction?
+    @ObservedObject private var globals = PCodeGlobalHotkeys.shared
+    /// The recorder that is listening, if any.
+    @State private var recording: Recorder?
+
+    private enum Recorder: Hashable {
+        case action(PCodeShortcutAction)
+        case global(PCodeSpace)
+    }
 
     var body: some View {
         Form {
@@ -16,6 +22,18 @@ struct PCodeShortcutsSettingsPane: View {
                 PCodeSettingLabel(
                     "Click a shortcut, then press the new keys. It needs ⌘ or ⌃. "
                         + "Esc cancels; Delete leaves the action with no shortcut.")
+            }
+            Section {
+                ForEach(PCodeSpace.allCases, id: \.self) { space in
+                    globalRow(space)
+                }
+            } header: {
+                Text("Global")
+            } footer: {
+                Text("These work from any app, bringing Pcode forward on that page. "
+                    + "They take priority over the same keys in other apps, and in Pcode.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             ForEach(PCodeShortcutAction.Group.allCases) { group in
                 Section {
@@ -43,7 +61,63 @@ struct PCodeShortcutsSettingsPane: View {
             }
         }
         .formStyle(.grouped)
-        .onDisappear { recording = nil }
+        .onChange(of: recording) { _, now in globals.suspended = now != nil }
+        .onDisappear {
+            recording = nil
+            globals.suspended = false
+        }
+    }
+
+    private func binding(_ recorder: Recorder) -> Binding<Bool> {
+        Binding(
+            get: { recording == recorder },
+            set: { recording = $0 ? recorder : (recording == recorder ? nil : recording) })
+    }
+
+    private func globalRow(_ space: PCodeSpace) -> some View {
+        let bound = globals.hotkey(for: space) != nil
+        return LabeledContent {
+            HStack(spacing: 6) {
+                PCodeShortcutRecorder(
+                    shortcut: globals.hotkey(for: space)?.shortcut,
+                    isRecording: binding(.global(space)),
+                    onRecord: { shortcut, keyCode in
+                        globals.set(shortcut.flatMap { s in keyCode.map { PCodeGlobalHotkey(shortcut: s, keyCode: $0) } },
+                                    for: space)
+                    })
+                // Same slot as the other rows' reset button, so the keycaps line up.
+                Button {
+                    globals.set(nil, for: space)
+                } label: {
+                    Image(systemName: "xmark.circle")
+                }
+                .buttonStyle(.borderless)
+                .help("Remove")
+                .opacity(bound ? 1 : 0)
+                .disabled(!bound)
+            }
+        } label: {
+            PCodeSettingLabel("Show \(space.rawValue.capitalized)", detail: globalWarning(for: space), detailColor: .orange)
+        }
+    }
+
+    private func globalWarning(for space: PCodeSpace) -> String? {
+        guard let hotkey = globals.hotkey(for: space) else { return nil }
+        let clashes = globals.conflicts(for: space)
+        if !clashes.isEmpty {
+            return "Also used by Show " + clashes.map { $0.rawValue.capitalized }.joined(separator: ", ")
+        }
+        if globals.failed.contains(space) {
+            return "macOS refused it; another app may already use it"
+        }
+        // The matching Show action does the same thing, so sharing its keys is fine.
+        let actions = PCodeShortcutAction.allCases.filter {
+            $0 != space.showAction && store.shortcut(for: $0) == hotkey.shortcut
+        }
+        if !actions.isEmpty {
+            return "Replaces " + actions.map(\.title).joined(separator: ", ") + " in Pcode"
+        }
+        return nil
     }
 
     private func row(_ action: PCodeShortcutAction) -> some View {
@@ -51,10 +125,8 @@ struct PCodeShortcutsSettingsPane: View {
             HStack(spacing: 6) {
                 PCodeShortcutRecorder(
                     shortcut: store.shortcut(for: action),
-                    isRecording: Binding(
-                        get: { recording == action },
-                        set: { recording = $0 ? action : (recording == action ? nil : recording) }),
-                    onRecord: { store.set($0, for: action) })
+                    isRecording: binding(.action(action)),
+                    onRecord: { shortcut, _ in store.set(shortcut, for: action) })
                 Button {
                     store.reset(action)
                 } label: {
@@ -75,7 +147,13 @@ struct PCodeShortcutsSettingsPane: View {
         if !clashes.isEmpty {
             return "Also used by " + clashes.map(\.title).joined(separator: ", ")
         }
-        if let shortcut = store.shortcut(for: action), let title = store.foreignMenuItemTitle(for: shortcut) {
+        guard let shortcut = store.shortcut(for: action) else { return nil }
+        if let space = PCodeSpace.allCases.first(where: {
+            $0.showAction != action && globals.hotkey(for: $0)?.shortcut == shortcut
+        }) {
+            return "Taken by the global Show \(space.rawValue.capitalized) shortcut"
+        }
+        if let title = store.foreignMenuItemTitle(for: shortcut) {
             return "Also the menu shortcut for \(title)"
         }
         return nil
@@ -86,7 +164,8 @@ struct PCodeShortcutsSettingsPane: View {
 private struct PCodeShortcutRecorder: View {
     let shortcut: PCodeShortcut?
     @Binding var isRecording: Bool
-    let onRecord: (PCodeShortcut?) -> Void
+    /// The chord (nil to unbind) and the key code it was typed with.
+    let onRecord: (PCodeShortcut?, UInt16?) -> Void
     @State private var monitor: Any?
     @State private var resignObserver: NSObjectProtocol?
 
@@ -128,9 +207,9 @@ private struct PCodeShortcutRecorder: View {
             if event.keyCode == 53, mods.isEmpty {  // Escape
                 finish()
             } else if (event.keyCode == 51 || event.keyCode == 117), mods.isEmpty {  // Delete, Forward Delete
-                finish(recording: nil)
+                finish(recording: nil, keyCode: nil)
             } else if let chord = PCodeShortcut.recorded(from: event) {
-                finish(recording: chord)
+                finish(recording: chord, keyCode: event.keyCode)
             } else {
                 NSSound.beep()
             }
@@ -145,9 +224,9 @@ private struct PCodeShortcutRecorder: View {
     }
 
     /// As `finish()`, saving `chord` (nil leaves the action unbound).
-    private func finish(recording chord: PCodeShortcut?) {
+    private func finish(recording chord: PCodeShortcut?, keyCode: UInt16?) {
         stop()
-        onRecord(chord)
+        onRecord(chord, keyCode)
         isRecording = false
     }
 

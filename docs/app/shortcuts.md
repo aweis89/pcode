@@ -4,6 +4,15 @@ Pcode.app-specific shortcuts, grouped by area. Standard macOS keys (`⌘Q`, `⌘
 `⌘C`/`⌘V`, `⌘F`, `⌘+`/`⌘-`) and standard list/picker navigation work as usual.
 For terminal prompt bindings and `/bind`, see [keybindings](../keybindings.md).
 
+## Global shortcuts
+
+Settings › Keyboard Shortcuts › Global lets you give Sessions, Browser, and
+Board each a shortcut that works from any app. Press it and Pcode comes to the
+front on that page. None are set by default. A global shortcut beats the same
+keys in every other app, so pick a chord nothing else uses; Settings warns you
+if macOS refuses one because another app already holds it. Reusing a page's
+own in-app shortcut (`⌃⌘1` for Sessions, say) is fine.
+
 ## Navigation and gestures
 
 Open the Task Board from a session, then open a different session from a card.

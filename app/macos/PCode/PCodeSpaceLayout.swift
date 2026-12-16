@@ -7,6 +7,15 @@ enum PCodeSpace: String, CaseIterable {
     }
 
     static let dragType = "app.pcode.workspace-space"
+
+    /// The shortcut action that shows this space.
+    var showAction: PCodeShortcutAction {
+        switch self {
+        case .sessions: .showSessions
+        case .browser: .showBrowser
+        case .board: .showBoard
+        }
+    }
 }
 
 /// Focus drives command routing. Visibility drives mounting, so a click in the

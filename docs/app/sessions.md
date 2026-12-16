@@ -11,7 +11,7 @@ Pcode.app tracks sessions across every repository in one sidebar, grouped by wha
 
 Choose **Sessions**, **Browser**, or **Board** at the top of the sidebar (`⌃⌘1`, `⌃⌘2`, `⌃⌘3`). When the sidebar is hidden, the same icons appear beside the window controls. Option-click another space to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a space that’s already visible focuses it; choosing a third replaces the focused pane.
 
-To jump to a space from anywhere, open `pcode://space/sessions`, `pcode://space/browser`, or `pcode://space/board`. Pcode comes to the front on that space, launching first if it isn't running. Bind `open pcode://space/board` to a global hotkey in Hammerspoon, Raycast, or Shortcuts. For example, in Hammerspoon:
+To jump to a space from any app, set a [global shortcut](shortcuts.md#global-shortcuts) for it, or open `pcode://space/sessions`, `pcode://space/browser`, or `pcode://space/board`. Pcode comes to the front on that space, launching first if it isn't running. Bind `open pcode://space/board` to a global hotkey in Hammerspoon, Raycast, or Shortcuts. For example, in Hammerspoon:
 
 ```lua
 hs.hotkey.bind({"cmd", "alt", "ctrl"}, "b", function()
