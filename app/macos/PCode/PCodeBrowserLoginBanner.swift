@@ -30,16 +30,16 @@ struct PCodeBrowserLoginBanner: View {
                         browser.openReview(boundary, url: boundary.suggestedPage ?? boundary.origin)
                     }
                         .lineLimit(1)
-                        .disabled(!browser.allowed || browser.busy || browser.embedded != nil)
+                        .disabled(!browser.allowed || browser.busy || browser.reviewBrowser != nil)
                 } else {
                     Button("Keep Separate (no shared login)") { browser.openLogin(boundary) }
-                        .disabled(!browser.allowed || browser.busy || browser.session != nil)
+                        .disabled(!browser.allowed || browser.busy || browser.loginSession != nil)
                 }
                 Button("Sign in with Bitwarden", systemImage: "shield.lefthalf.filled") {
                     browser.openLogin(boundary, share: true)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!browser.allowed || browser.busy || browser.session != nil || browser.profileID == nil)
+                .disabled(!browser.allowed || browser.busy || browser.loginSession != nil || browser.profileID == nil)
             }
         }
         .font(.callout).controlSize(.small).padding(10).background(.orange.opacity(0.09))
@@ -74,7 +74,7 @@ struct PCodeBrowserLoginReview: View {
                 if boundary.interactive {
                     Button("Review changes") { boundary.pauseReview() }
                 }
-                Button("Stop sharing") { PCodeBitwardenBrowser.shared.finish() }
+                Button("Stop sharing") { if let store = boundary.destination { PCodeBitwardenBrowser.shared.finish(in: store) } }
             } else {
                 if boundary.interactive {
                     Menu("Options") {

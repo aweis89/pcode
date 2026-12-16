@@ -145,7 +145,7 @@ On macOS 15.4 or later, click the **blue shield** next to the address bar, inclu
 2. Choose **Use This Profile** to use your existing website logins. If agent control is on, it stays on with **page approval**. All tabs in that profile now require approval before the agent can use a page. This restriction survives restarting Pcode, changing the website session choice and removing Bitwarden. It does not enable agent control if you turned it off. Cancel if you don’t want to share this profile. Review the extension permissions before approving.
 3. Sign in through Bitwarden’s popup, not a website or an agent prompt. Use the same account as Desktop and enable biometrics in the extension. Keep page-load autofill off. Test with a disposable account first: this WebKit integration is experimental.
 4. Sign in in the same tab. The shield opens Bitwarden for the current page. Pcode starts at the HTTPS site’s home page to avoid replaying forms, links containing credentials or sign-in callbacks. Navigate to the login page if needed. Browser automation pauses while you sign in.
-5. Choose **Done**. Pcode closes Bitwarden and opens the site’s home page in the original tab using the same profile’s cookies, including in **Default**. This does not copy form fields, tab-only state or vault access, and it does not resume an agent.
+5. Choose **Done**. Pcode closes that tab’s protected view and opens the site’s home page in the original tab using the same profile’s cookies, including in **Default**. This does not copy form fields, tab-only state or vault access, and it does not resume an agent.
 
 #### When an agent reaches sign-in
 
@@ -160,9 +160,13 @@ On a shared profile Pcode pauses before opening or reading a site for the agent,
 
 If your session expires, use **Options → Sign in again…**. Pages with login fields, embedded frames, query strings other than `?page=2`-style pagination, or a different origin still require manual navigation. Detection can miss custom sign-in flows. Never enter credentials on an agent-controlled tab.
 
-If the shield is already open in another tab, click it to return there or switch sign-in to this tab. Switching discards the previous protected view. Bitwarden’s **System** appearance follows macOS, not the terminal theme. Its **Set as default password manager** checkbox relies on a browser privacy API that WebKit doesn’t provide. It cannot change macOS AutoFill settings.
+You can sign in independently in several tabs, including tabs beside a conversation or in different spaces and profiles. Each shield opens a protected view in that tab. Opening the popup elsewhere can dismiss the previous popup, but leaves its page intact. Tabs in one profile share website cookies; different profiles keep separate cookies. The same verified extension can see all the protected tabs. **Done** or closing one tab doesn’t close the others.
 
-Bitwarden controls vault locking. **Done** is not sign-out. Pcode verifies the Firefox package on each open and keeps vault storage separate from website sessions. The protected view excludes browser agent tools, CLI Fill and regular history. Enabling Model Access closes it. The clipboard and local account are still shared.
+Browser automation stays paused until all manual sign-ins finish. Starting a manual sign-in invalidates any active agent preview. Review again before resuming. Only one agent handoff is active at a time.
+
+Bitwarden’s **System** appearance follows macOS, not the terminal theme. Its **Set as default password manager** checkbox relies on a browser privacy API that WebKit doesn’t provide. It cannot change macOS AutoFill settings.
+
+Bitwarden controls vault locking. **Done** is not sign-out. Pcode verifies the Firefox package when starting the shared vault and keeps vault storage separate from website sessions. The protected view excludes browser agent tools, CLI Fill and regular history. Enabling Model Access closes it. The clipboard and local account are still shared.
 
 If a previous version switched agent control off, it stays off. To use page approval, sign out of sensitive sites first, turn on agent control in **Settings → Profiles**, then choose **Use This Profile** before sharing a tab. For unrestricted automation use a different profile without shared website logins.
 
@@ -187,7 +191,7 @@ Desktop pairing is experimental and **off by default**. It uses Bitwarden’s ow
 2. When Bitwarden shows **New permission needed**, click **Continue**, then review Pcode’s prompt and choose **Allow** to pair. Bitwarden will lock and reload. Alternatively, enable **Allow Bitwarden Desktop pairing for Touch ID** in **Passwords & Login** before opening the shield and approve the Desktop permission there. To turn pairing off, choose **Done** and clear that setting.
 3. Sign into the extension with the same account. In Bitwarden's extension settings, enable **Unlock with biometrics**. Complete Bitwarden’s approval prompts, then lock (don't log out of) the extension and try unlocking it with Touch ID.
 
-**Desktop connected** indicates a transport connection, not a successful biometric unlock. Desktop must be running. Touch ID cannot replace initial sign-in or two-factor verification. Choose **Done** to disconnect. Native Bitwarden Fill in regular tabs remains a separate Touch ID option.
+**Desktop connected** indicates a transport connection, not a successful biometric unlock. Desktop must be running. Touch ID cannot replace initial sign-in or two-factor verification. Choose **Done** in the last Bitwarden tab to disconnect. Native Bitwarden Fill in regular tabs remains a separate Touch ID option.
 
 ### Agent pinned to its tab
 

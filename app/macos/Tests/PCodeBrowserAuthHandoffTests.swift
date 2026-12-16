@@ -124,6 +124,17 @@ struct PCodeBrowserAuthHandoffTests {
         _ = try await page.webView.evaluateJavaScript("document.querySelector('input').remove()")
         await boundary.review(page) { _ in true }
         try #require(boundary.sharing)
+        // A manual sign-in in a sibling pane invalidates the fixed preview.
+        // Finishing that sign-in must not resume a grant or stop this handoff.
+        try #require(PCodeBitwardenBrowser.shared.beginSignIn(from: other))
+        #expect(!boundary.sharing && boundary.current && settings.manualSignIn)
+        await boundary.review(page) { _ in Issue.record("Offered review during sibling authentication"); return true }
+        PCodeBitwardenBrowser.shared.end(sourceID: other.id)
+        #expect(!settings.manualSignIn && settings.loginPaused && boundary.current && !boundary.sharing)
+        let stale = await store.performRPCAction("snapshot", params: [:])
+        #expect(stale["blocked"] as? Bool == true)
+        await boundary.review(page) { _ in true }
+        try #require(boundary.sharing)
         let alternate = store.newTab()
         #expect(!boundary.sharing && boundary.current)
         let hidden = await store.performRPCAction("snapshot", params: [:])

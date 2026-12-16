@@ -59,7 +59,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     private var approvedURL: URL?
     private var approvedText: String?
     private var controls: PCodeBrowserSharedPage?
-    private var acting = false
+    private(set) var acting = false
     var scoped: Bool {
         guard let source else { return false }
         return source.settings.requiresPageApproval(source.historyProfileID)
@@ -107,7 +107,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     }
 
     private func permitsInteraction(_ page: PCodeBrowserTab) -> Bool {
-        guard current, scoped, interactive, let source, let destination,
+        guard current, scoped, interactive, let source, !source.settings.manualSignIn, let destination,
               destination.activeTab === page, destination.tabs.count == 1, !destination.retired,
               !page.isClosed, !page.isAgentBlocked, page.dataStore === source.dataStore,
               destination.settings.reviewBoundary === self,
@@ -232,12 +232,12 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
 
     private func eligible(_ page: PCodeBrowserTab) async -> Bool {
         if interactive && !permitsInteraction(page) { return false }
-        guard current, let destination, destination.activeTab === page,
+        guard store?.settings.manualSignIn == false, current, let destination, destination.activeTab === page,
               destination.settings.isBitwardenIsolated, page.dataStore === destination.settings.bitwardenStore,
               !destination.supportsAgent, destination.tabs.count == 1, !page.isAgentBlocked,
               Self.root(page.committedURL) == origin,
               await page.isSafeForSignedInRead() else { return false }
-        return current && self.destination === destination && destination.activeTab === page && destination.tabs.count == 1
+        return store?.settings.manualSignIn == false && current && self.destination === destination && destination.activeTab === page && destination.tabs.count == 1
             && (!interactive || permitsInteraction(page))
             && Self.root(page.committedURL) == origin
     }
@@ -246,6 +246,10 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     /// navigation history. The person reviews exactly what the agent will get.
     func review(_ page: PCodeBrowserTab, includeOffscreen: Bool = false, confirm: (String) -> Bool) async {
         guard !checking, !sharing, !acting else { return }
+        guard store?.settings.manualSignIn == false else {
+            problem = "Choose Done in the other sign-in tabs before resuming the agent."
+            return
+        }
         let epoch = reviewEpoch
         checking = true
         defer { checking = false }

@@ -150,7 +150,7 @@ extension PCodeWorkspace {
                 return true
             }
             if event.charactersIgnoringModifiers == "w" {
-                if vault.tabs.count == 1 { PCodeBitwardenBrowser.shared.end() }
+                if vault.tabs.count == 1 { PCodeBitwardenBrowser.shared.end(sourceID: displayedBrowserStore.activeTab.id) }
                 else { vault.closeTab(vault.activeTabID) }
                 return true
             }

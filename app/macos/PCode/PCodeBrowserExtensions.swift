@@ -113,6 +113,9 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     let directory: URL?
     private let persistent: Bool
     private let isolatedStore: WKWebsiteDataStore?
+    // Only registered human-only settings may attach a website view to the vault.
+    // A normal tab can have the same website store, so data identity alone is insufficient.
+    var protectedStores: [ObjectIdentifier: WKWebsiteDataStore] = [:]
     let sites: PCodeBitwardenSession.Sites?
     private(set) var desktopLink: PCodeBitwardenDesktopLink?
     var requestPairing: (@MainActor (WKWebExtensionContext) async -> PCodeBitwardenSession.Pairing?)?
@@ -149,11 +152,12 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     }
 
     /// The profile's controller, created (and its installed extensions loaded) on first use.
-    func controller(for profileID: UUID, dataStore: WKWebsiteDataStore) -> WKWebExtensionController? {
+    func controller(for profileID: UUID, dataStore: WKWebsiteDataStore, owner: PCodeBrowserSettingsStore? = nil) -> WKWebExtensionController? {
         guard isActive else { return nil }
         if let isolatedStore {
             // The dedicated controller is never installed in registered tabs.
-            guard dataStore === (sites?.data ?? isolatedStore), dataStore.isPersistent == persistent, directory == nil,
+            guard let owner, owner.bitwardenStore === isolatedStore, protectedStores[ObjectIdentifier(owner)] === dataStore,
+                  dataStore.isPersistent == persistent, directory == nil,
                   !persistent || (isolatedStore.identifier != nil && isolatedStore.identifier != profileID),
                   profileID == PCodeBrowserProfile.defaultID else { return nil }
         } else if !dataStore.isPersistent { return nil }
@@ -869,6 +873,9 @@ extension PCodeBrowserTab: WKWebExtensionTab {
     func performExtensionAction(_ context: WKWebExtensionContext) {
         guard let window = window(for: context) as? PCodeBrowserExtensionWindow, window.active === self else { return }
         // A different pane may have become active since this tab was selected.
+        if settings.isBitwardenIsolated, let host = settings.extensionHost as? PCodeBrowserExtensionHost {
+            host.dismissOtherVaultPopups(keeping: window)
+        }
         window.focus()
         guard let action = context.action(for: self), action.isEnabled else { return }
         if window.isPresentingPopup {
@@ -1174,6 +1181,13 @@ extension PCodeBrowserExtensionHost {
         focusedWindow(controller)
     }
 
+    func dismissOtherVaultPopups(keeping active: PCodeBrowserExtensionWindow) {
+        guard isolatedStore != nil else { return }
+        for window in windows.allObjects where window !== active && window.controller === active.controller {
+            if let tab = window.active { window.dismissPopup(for: tab) }
+        }
+    }
+
     func focusedWindow(_ controller: WKWebExtensionController) -> PCodeBrowserExtensionWindow? {
         windows.allObjects.filter { $0.controller === controller && $0.active != nil }.max { $0.lastFocus < $1.lastFocus }
     }
@@ -1183,6 +1197,7 @@ extension PCodeBrowserExtensionHost {
         guard controller === context.webExtensionController, action.webExtensionContext === context, action.presentsPopup,
               let tab = (action.associatedTab ?? context.focusedWindow?.activeTab?(for: context)) as? PCodeBrowserTab,
               let window = tab.window(for: context) as? PCodeBrowserExtensionWindow,
+              isolatedStore == nil || window === focusedWindow(controller),
               let popup = action.popupPopover, window.present(popup, for: tab, context: context, webView: action.popupWebView) else {
             throw CocoaError(.userCancelled)
         }

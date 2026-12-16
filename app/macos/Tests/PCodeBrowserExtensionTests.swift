@@ -795,13 +795,98 @@ struct PCodeBrowserExtensionTests {
         let blocked = await store.performRPCAction("snapshot", params: [:])
         #expect(blocked["ok"] as? Bool == false)
         _ = try await page.webView.evaluateJavaScript("document.cookie = 'fixture=active; Path=/; Secure'")
-        browser.finish()
+        browser.finish(in: session.store)
         try await waitUntil { view.window === panel && view.title == "Signed in" }
         #expect(fixture.loads == 2)
         #expect(view.window === panel && view.title == "Signed in")
         #expect(store.activeTab === original && original.webView === view && page.isClosed)
         #expect(settings.requiresPageApproval(original.historyProfileID) && !settings.loginPaused)
         _ = try await view.evaluateJavaScript("document.cookie = 'fixture=; Max-Age=0; Path=/; Secure'")
+        await PCodeBitwardenBrowser.clearStorage(id)
+    }
+
+    @Test func concurrentBitwardenSplitUsesOneVaultAndIndependentProfiles() async throws {
+        guard #available(macOS 15.4, *), let path = ProcessInfo.processInfo.environment["PCODE_BITWARDEN_TRIAL_ZIP"] else { return }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let settings = PCodeBrowserSettingsStore(defaults: Self.makeDefaults(), approvalDirectory: root)
+        let profile = try #require(settings.addProfile(name: "Second")?.id)
+        defer { settings.deleteProfile(profile) }
+        settings.setAllowAgent(false, forProfile: profile)
+        let source = PCodeInspectorBrowserStore(settings: settings, history: PCodeBrowserProfileTrustTests.makeHistory())
+        defer { source.teardown() }
+        let a = source.activeTab
+        let b = source.newTab(profileID: profile)
+        let manager = PCodeBitwardenBrowser.shared
+        let id = UUID()
+        let prompts = PromptCounter(answer: true)
+        let first = try PCodeBitwardenSession(profile: id, sites: #require(PCodeBitwardenSession.Sites(sharing: a)), prompter: prompts.prompter)
+        defer { manager.end(); first.close() }
+        try #require(manager.beginSignIn(from: a))
+        try await first.load(Data(contentsOf: URL(fileURLWithPath: path)))
+        try manager.mount(first)
+        let left = first.store.activeTab
+        let base = "https://\(UUID().uuidString.lowercased()).test"
+        try await PCodeBrowserProfileTrustTests.loadAsUser(left, "<title>A</title><input>", base: base + "/a")
+        _ = try await left.webView.evaluateJavaScript("document.querySelector('input').value='draft'; document.cookie='fixture=A; Secure'")
+        let serial = left.documentSerial
+        let second = try PCodeBitwardenSession(profile: id, sites: #require(PCodeBitwardenSession.Sites(b)), sharing: first.vault)
+        defer { second.close() }
+        try #require(manager.beginSignIn(from: b))
+        try manager.mount(second)
+        let right = second.store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(right, "<title>B</title><input>", base: base + "/b")
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 590), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = NSHostingView(rootView: HStack {
+            PCodeInspectorBrowserView(store: source, tab: a)
+            PCodeInspectorBrowserView(store: source, tab: b)
+        })
+        PCodeTestDisplay.show(panel)
+        defer { panel.orderOut(nil) }
+        try await waitUntil { left.webView.window === panel && right.webView.window === panel }
+        let context = try #require(left.extensionActions.first)
+        try #require(right.extensionActions.first === context)
+        #expect(first.store.settings.bitwardenStore === second.store.settings.bitwardenStore)
+        #expect(left.dataStore === a.dataStore && right.dataStore === b.dataStore && a.dataStore !== b.dataStore)
+        #expect(first.host.controller(for: a.historyProfileID, dataStore: a.dataStore, owner: settings) == nil)
+        #expect(!first.store.supportsAgent && !second.store.supportsAgent && settings.manualSignIn)
+        #expect(await Self.evaluate("return document.cookie", in: right.webView) == "")
+        #expect(await Self.evaluate("return document.querySelector('input').value", in: left.webView) == "draft")
+        source.selectTab(a.id)
+        source.selectTab(b.id)
+        #expect(left.documentSerial == serial && manager.inlineStore(for: a) === first.store)
+        #expect(manager.inlineStore(for: b) === second.store)
+        // Simulate a lock transition with a harmless test marker, never a vault key.
+        // Exercise the real publisher popup, currentWindow routing and extension storage.
+        try await Task.sleep(for: .seconds(2))
+        for (tab, route, before, after) in [(left, "/a", "none", "open"), (right, "/b", "open", "locked"), (left, "/a", "locked", "locked")] {
+            if context.action(for: tab)?.popupPopover?.isShown != true { PCodeBitwardenToolbar.showPopup(for: tab) }
+            try await waitUntil { context.action(for: tab)?.popupPopover?.isShown == true }
+            let popup = try #require(context.action(for: tab)?.popupWebView)
+            let result = await Self.evaluate("""
+                const tabs = await browser.tabs.query({active:true,currentWindow:true});
+                const state = (await browser.storage.local.get('fixtureLock')).fixtureLock || 'none';
+                await browser.storage.local.set({fixtureLock:'\(after)'});
+                return tabs.length === 1 && tabs[0].url.endsWith('\(route)') ? state : 'wrong tab';
+                """, in: popup)
+            #expect(result == before)
+        }
+        _ = try await left.webView.evaluateJavaScript("document.cookie='fixture=; Max-Age=0; Secure'")
+        let sibling = source.newTab(profileID: profile, activate: false)
+        let third = try PCodeBitwardenSession(profile: id, sites: #require(PCodeBitwardenSession.Sites(sibling)), sharing: first.vault)
+        defer { third.close() }
+        try #require(manager.beginSignIn(from: sibling))
+        try manager.mount(third)
+        #expect(third.store.activeTab.dataStore === right.dataStore && third.store !== second.store)
+        manager.finish(in: third.store)
+        #expect(!right.isClosed && !left.isClosed && settings.manualSignIn)
+        source.closeTab(a.id)
+        #expect(left.isClosed && !right.isClosed && context.isLoaded && settings.manualSignIn)
+        #expect(manager.inlineStore(for: b) === second.store && !source.isAgentAllowed(b))
+        #expect((await source.performRPCAction("snapshot", params: [:]))["ok"] as? Bool == false)
+        manager.finish(in: second.store)
+        #expect(right.isClosed && !context.isLoaded && !settings.loginPaused && !manager.hasProtectedTabs)
+        #expect(settings.requiresPageApproval(a.historyProfileID) && settings.isHumanOnly(profile))
         await PCodeBitwardenBrowser.clearStorage(id)
     }
 

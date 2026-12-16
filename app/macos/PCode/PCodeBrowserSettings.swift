@@ -684,10 +684,16 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     @Published private(set) var manualSignIn = false
     var loginPaused: Bool { manualSignIn || loginBoundary != nil }
 
-    func setManualSignIn(_ active: Bool) {
-        guard active != manualSignIn else { return }
+    private var manualSources = Set<UUID>()
+    func setManualSignIn(_ active: Bool, source: UUID) {
+        if active {
+            manualSources.insert(source)
+            loginBoundary?.pauseReview()
+        } else {
+            manualSources.remove(source)
+        }
         loginEpoch = UUID()
-        manualSignIn = active
+        manualSignIn = !manualSources.isEmpty
         for tab in browserTabs.allObjects {
             if active { tab.revokeAgentAccess() }
             tab.objectWillChange.send()
@@ -775,6 +781,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
         isolatedBitwarden: Bool = false,
         bitwardenProfile: UUID? = nil,
         protectedSites: WKWebsiteDataStore? = nil,
+        sharedVault: WKWebsiteDataStore? = nil,
         approvalDirectory: URL? = nil,
         reviewStore: WKWebsiteDataStore? = nil,
         profileDeleted: (@MainActor (UUID) -> Void)? = nil
@@ -789,7 +796,8 @@ final class PCodeBrowserSettingsStore: ObservableObject {
             self.bitwardenStore = reviewStore
         } else if #available(macOS 15.4, *), let bitwardenProfile {
             precondition(isolatedBitwarden && bitwardenProfile != PCodeBrowserProfile.defaultID)
-            self.bitwardenStore = WKWebsiteDataStore(forIdentifier: bitwardenProfile)
+            precondition(sharedVault == nil || sharedVault?.identifier == bitwardenProfile)
+            self.bitwardenStore = sharedVault ?? WKWebsiteDataStore(forIdentifier: bitwardenProfile)
         } else {
             self.bitwardenStore = isolatedBitwarden ? .nonPersistent() : nil
         }

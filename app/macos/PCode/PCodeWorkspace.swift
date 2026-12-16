@@ -1236,7 +1236,7 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     private func endBitwardenProfile() {
-        if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.source != nil {
+        if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.hasProtectedTabs {
             PCodeBitwardenBrowser.shared.end()
         }
     }
@@ -1249,7 +1249,7 @@ final class PCodeWorkspace: ObservableObject {
             if activateSpace { controller.present() } else { controller.window?.orderFront(nil) }
             return
         }
-        if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.embedded != nil {
+        if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.inlineStore(for: displayedBrowserStore.activeTab) != nil {
             browserPalette = nil
         } else if displayedBrowserStore.activeTab.isPlaceholder, displayedBrowserStore.canAutomaticallySwitchTabs {
             if let last = browserRegistry.entries.first(where: { $0.canAutomaticallySelect }) {
@@ -1308,7 +1308,6 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     func dismissGlobalBrowser() {
         guard showingGlobalBrowser else { return }
-        endBitwardenProfile()
         clearGlobalBrowserSplit()
         spaceLayout.remove(.browser)
         guard spaceLayout.focused == .sessions else { return }
@@ -1364,7 +1363,6 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     private func globalBrowserWindowDidClose() {
-        endBitwardenProfile()
         globalBrowserWindowController = nil
         clearGlobalBrowserSplit()
         if browserPalette?.poppedOut == true { browserPalette = nil }

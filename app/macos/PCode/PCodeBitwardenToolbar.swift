@@ -14,8 +14,8 @@ struct PCodeBitwardenProfileSetting: View {
                 Spacer()
                 if profile.busy {
                     ProgressView().controlSize(.small)
-                } else if profile.embedded != nil {
-                    Button("Done") { profile.finish() }
+                } else if profile.hasProtectedTabs {
+                    Text("Choose Done in each protected tab")
                 } else {
                     Button(profile.profileID == nil ? "Set up…" : "Open Bitwarden") {
                         guard let workspace = PCodeWorkspaceController.existing?.workspace else { return }
@@ -34,14 +34,14 @@ struct PCodeBitwardenProfileSetting: View {
                         Text("Last website profile: \(PCodeBrowserSettingsStore.shared.profile(id: id)?.name ?? "Unavailable")")
                         Spacer()
                         Button("Ask next time") { profile.resetWebsiteChoice() }
-                            .disabled(profile.busy || profile.embedded != nil)
+                            .disabled(profile.busy || profile.hasProtectedTabs)
                     }
                 }
             }
             Toggle("Pin Bitwarden in Browser", isOn: $profile.pinned)
             if profile.profileID != nil {
                 Toggle("Allow Bitwarden Desktop pairing for Touch ID", isOn: $profile.paired)
-                    .disabled(profile.busy || profile.embedded != nil)
+                    .disabled(profile.busy || profile.hasProtectedTabs)
                 Text("Choose Done before changing pairing. Sign out in Bitwarden before removing local data. Synced items and regular browser logins are kept.")
                     .foregroundStyle(.secondary)
                 Button("Remove local profile…", role: .destructive) { confirmRemoval = true }
@@ -65,7 +65,7 @@ struct PCodeBitwardenSessionControls: View {
         HStack(spacing: 10) {
             if let host = store.settings.extensionHost as? PCodeBrowserExtensionHost {
                 Group {
-                    if let sites = host.sites {
+                    if let sites = PCodeBitwardenBrowser.shared.session(for: store)?.sites {
                         PCodeObserved(sites.settings) { _ in
                             Label(sites.name, systemImage: "lock.shield.fill")
                                 .help(sites.scoped ? "Agent paused during sign-in. Review a page to resume." : "\(sites.name) · Agent control and CLI Fill off")
@@ -96,7 +96,7 @@ struct PCodeBitwardenSessionControls: View {
                 } label: { Label("\(store.tabs.count)", systemImage: "square.on.square") }
                 .fixedSize()
             }
-            Button { PCodeBitwardenBrowser.shared.finish() } label: {
+            Button { PCodeBitwardenBrowser.shared.finish(in: store) } label: {
                 Label("Done", systemImage: "checkmark")
             }
             .controlSize(.small)
@@ -137,9 +137,7 @@ struct PCodeBitwardenToolbar: View {
     var titleBarSized = false
 
     private var inProfile: Bool { tab.settings.bitwardenStore?.isPersistent == true }
-    private var signInElsewhere: Bool { !inProfile && profile.embedded != nil }
     private var label: String {
-        if signInElsewhere { return "Bitwarden is open in another tab. Return or switch sign-in…" }
         if inProfile { return "Open Bitwarden" }
         let action = profile.profileID == nil ? "Set up Bitwarden" : "Open Bitwarden"
         guard let site = tab.settings.profile(id: tab.historyProfileID) else { return action }
@@ -190,25 +188,6 @@ struct PCodeBitwardenToolbar: View {
 
     private func invoke() {
         guard inProfile else {
-            if signInElsewhere, let original = profile.source, let active = profile.embedded {
-                let alert = NSAlert()
-                alert.messageText = "Bitwarden is already open in another tab"
-                alert.informativeText = "Switching ends the previous sign-in or review. Unsaved changes may be lost. No page or agent permissions transfer."
-                alert.addButton(withTitle: "Cancel")
-                alert.addButton(withTitle: "Switch to This Tab")
-                let workspace = PCodeWorkspaceController.existing?.workspace
-                if workspace?.browserRegistry.entries.contains(where: { $0.tab === original }) == true {
-                    alert.addButton(withTitle: "Return to Sign-In")
-                }
-                let choice = alert.runModal()
-                guard profile.source === original, profile.embedded === active, !tab.isClosed else { return }
-                if choice == .alertThirdButtonReturn {
-                    workspace?.showRestoredBrowserTab(original)
-                    return
-                }
-                guard choice == .alertSecondButtonReturn else { return }
-                profile.end()
-            }
             profile.openProfile(from: tab)
             return
         }

@@ -901,7 +901,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         guard #available(macOS 15.4, *) else { return false }
         if config.webExtensionController != nil { return true }
         guard let host = settings.extensionHost as? PCodeBrowserExtensionHost,
-              let controller = host.controller(for: historyProfileID, dataStore: dataStore)
+              let controller = host.controller(for: historyProfileID, dataStore: dataStore, owner: settings)
         else { return false }
         config.webExtensionController = controller
         return true
@@ -911,7 +911,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     func requiredExtensionContext(for url: URL) -> AnyObject? {
         guard #available(macOS 15.4, *), PCodeBrowserExtensions.isExtensionPage(url) else { return nil }
         let controller = _webView?.configuration.webExtensionController
-            ?? (settings.extensionHost as? PCodeBrowserExtensionHost)?.controller(for: historyProfileID, dataStore: dataStore)
+            ?? (settings.extensionHost as? PCodeBrowserExtensionHost)?.controller(for: historyProfileID, dataStore: dataStore, owner: settings)
         return controller?.extensionContext(for: url)
     }
 
@@ -1132,8 +1132,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// Cancel a pending navigation, resolve any handoff/pause waiters, close popups, and drop WebKit handlers.
     func teardown() {
-        if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.source === self {
-            PCodeBitwardenBrowser.shared.end()
+        if #available(macOS 15.4, *), !settings.isBitwardenIsolated {
+            PCodeBitwardenBrowser.shared.end(sourceID: id)
         }
         if settings.loginBoundary?.source === self { settings.loginBoundary?.stop() }
         settings.browserTabs.remove(self)
