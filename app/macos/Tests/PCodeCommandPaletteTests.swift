@@ -83,6 +83,12 @@ struct PCodeCommandPaletteTests {
         #expect(settings.items.contains(.setting(.shortcuts)))
     }
 
+    @Test func terminalSpaceCommandsAreSearchable() {
+        let palette = Palette(query: "> terminal", sources: sources)
+        #expect(palette.items.contains(.command(.shortcut(.showTerminal))))
+        #expect(palette.items.contains(.command(.shortcut(.splitTerminal))))
+    }
+
     @Test func commandsListUnboundActionsAndExcludeThePaletteItself() {
         #expect(Palette.Command.all.first == .newSession)
         #expect(Palette.Command.all.contains(.archivedSessions))

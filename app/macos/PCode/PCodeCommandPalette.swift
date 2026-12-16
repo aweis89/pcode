@@ -90,7 +90,7 @@ struct PCodeCommandPalette: Equatable {
                 case .togglePlan: return "checklist"
                 case .insertFile: return "at"
                 case .commandPalette: return "command"
-                case .toggleShell: return "terminal"
+                case .toggleShell, .showTerminal: return "terminal"
                 case .toggleSidebarAutoHide: return "sidebar.left"
                 case .toggleInspector, .expandInspector: return "sidebar.right"
                 case .inspectorFiles: return "doc.text"
@@ -98,7 +98,8 @@ struct PCodeCommandPalette: Equatable {
                 case .conversationTree: return "point.3.connected.trianglepath.dotted"
                 case .inspectorBrowser, .toggleGlobalBrowser: return "globe"
                 case .showSessions, .showBrowser, .showBoard, .splitSessions,
-                     .splitBrowser, .splitBoard, .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace: return "rectangle.split.2x1"
+                     .splitBrowser, .splitBoard, .splitTerminal, .toggleSpaceSplit,
+                     .focusLeftSpace, .focusRightSpace: return "rectangle.split.2x1"
                 case .toggleBoard: return "rectangle.split.3x1"
                 case .findBrowserTab: return "square.on.square"
                 case .browserHistory: return "clock"
@@ -428,9 +429,11 @@ extension PCodeWorkspace {
         case .showSessions: activateSpace(.sessions)
         case .showBrowser: activateSpace(.browser)
         case .showBoard: activateSpace(.board)
+        case .showTerminal: activateSpace(.terminal)
         case .splitSessions: splitWith(.sessions)
         case .splitBrowser: splitWith(.browser)
         case .splitBoard: splitWith(.board)
+        case .splitTerminal: splitWith(.terminal)
         case .toggleSpaceSplit: toggleSpaceSplit()
         case .focusLeftSpace: if spaceLayout.isSplit { activateSpace(spaceLayout.left) }
         case .focusRightSpace: if spaceLayout.isSplit, let right = spaceLayout.right { activateSpace(right) }

@@ -64,6 +64,7 @@ struct PCodeGlobalHotkeysTests {
     @Test func carbonModifiersAndIDsMap() {
         let mods = boardKey.carbonModifiers
         #expect(mods == UInt32(cmdKey) | UInt32(optionKey) | UInt32(controlKey))
+        #expect(PCodeGlobalHotkeys.space(forID: 4) == .terminal)
         for space in PCodeSpace.allCases {
             #expect(PCodeGlobalHotkeys.space(forID: PCodeGlobalHotkeys.id(for: space)) == space)
         }

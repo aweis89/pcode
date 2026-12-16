@@ -1,5 +1,43 @@
 import AppKit
 
+/// Workspace Terminal commands, independent of the selected session's shell drawer.
+private final class PCodeTerminalMenu: NSObject, NSMenuItemValidation {
+    static let shared = PCodeTerminalMenu()
+
+    func installInViewMenu(_ menu: NSMenu) {
+        guard !menu.items.contains(where: { $0.action == #selector(showTerminal(_:)) }) else { return }
+        let commands: [(PCodeShortcutAction, Selector)] = [
+            (.showTerminal, #selector(showTerminal(_:))),
+            (.splitTerminal, #selector(splitTerminal(_:))),
+        ]
+        for (offset, command) in commands.enumerated() {
+            let (action, selector) = command
+            let item = NSMenuItem(title: action.title, action: selector, keyEquivalent: "")
+            PCodeShortcutStore.shared.bind(item, to: action)
+            item.target = self
+            menu.insertItem(item, at: offset)
+        }
+    }
+
+    @objc private func showTerminal(_ sender: Any?) {
+        MainActor.assumeIsolated { PCodeWorkspaceController.existing?.workspace.perform(.showTerminal) }
+    }
+
+    @objc private func splitTerminal(_ sender: Any?) {
+        MainActor.assumeIsolated { PCodeWorkspaceController.existing?.workspace.perform(.splitTerminal) }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        MainActor.assumeIsolated {
+            guard let workspace = PCodeWorkspaceController.existing?.workspace else { return false }
+            let focused = workspace.spaceLayout.focused == .terminal
+            if item.action == #selector(splitTerminal(_:)) { return !focused }
+            item.state = focused ? .on : .off
+            return true
+        }
+    }
+}
+
 /// Rebrands and prunes Ghostty's nib-loaded and runtime AppKit menus for Pcode.
 enum PCodeMenu {
     private static let appRemovedActions: Set<String> = [
@@ -101,6 +139,7 @@ enum PCodeMenu {
 
             if let viewMenu = submenu(named: "View", in: menu) {
                 removeItems(in: viewMenu, actions: viewWorkspaceRemovedActions)
+                PCodeTerminalMenu.shared.installInViewMenu(viewMenu)
                 PCodeBoardMenu.shared.installInViewMenu(viewMenu)
                 PCodeGlobalBrowserMenu.shared.installInViewMenu(viewMenu)
                 PCodeConductorMenu.shared.installInViewMenu(viewMenu)

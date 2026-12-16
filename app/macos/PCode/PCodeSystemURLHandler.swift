@@ -14,7 +14,7 @@ import Foundation
 /// process (when LaunchServices reports our PID as the sender), it gets the
 /// selected session's profile.
 ///
-/// It also takes `pcode://space/<sessions|browser|board>` (declared by `brand.sh`
+/// It also takes `pcode://space/<sessions|browser|board|terminal>` (declared by `brand.sh`
 /// for the release bundle ID only), which brings the workspace window forward on
 /// that space, so a global hotkey tool can run `open pcode://space/board`.
 @MainActor
