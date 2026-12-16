@@ -209,22 +209,25 @@ extension PCodeTranscriptTests {
             #expect(doc.isHoldingSectionFold(id: Self.foldSectionID))
             #expect(try #require(Self.foldScreenY("answer", doc, scrollView)) >= before - 0.5)
             // Neither time nor an unrelated projection folds it while the answer is in view.
-            try await Task.sleep(nanoseconds: 100_000_000)
+            try await Task.sleep(nanoseconds: 200_000_000)
             doc.showThinking.toggle()
             doc.layoutSubtreeIfNeeded()
             #expect(doc.indexOfItem(id: Self.foldHeadingID) != nil)
             #expect(try #require(Self.foldScreenY("answer", doc, scrollView)) >= before - 0.5)
 
-            // The conversation moves on and the section scrolls out of view: it folds there.
+            // The conversation moves on and the section scrolls out of view: it folds there
+            // without pulling the visible answer upward.
             let filler = (1...40).map { "Line \($0) of a long later answer." }.joined(separator: "\n\n")
             doc.upsertItem(Self.foldAnswer("later", filler), reveal: false)
             doc.scrollToBottomAndPin()
             doc.layoutSubtreeIfNeeded()
             #expect(try #require(Self.foldScreenY("call-j4", doc, scrollView)) < -40)
-            try await Task.sleep(nanoseconds: 100_000_000)
+            let laterBefore = try #require(Self.foldScreenY("later", doc, scrollView))
+            try await Task.sleep(nanoseconds: 250_000_000)
             doc.layoutSubtreeIfNeeded()
             #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "answer", "later"])
             #expect(!doc.isHoldingSectionFold(id: Self.foldSectionID))
+            #expect(try #require(Self.foldScreenY("later", doc, scrollView)) >= laterBefore - 0.5)
         }
     }
 
@@ -246,19 +249,21 @@ extension PCodeTranscriptTests {
         #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "call-j6", "answer"])
         #expect(doc.items[0].plainText == "Commands · 5 completed")
         #expect(try #require(Self.foldScreenY("answer", doc, scrollView)) >= before - 0.5)
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await Task.sleep(nanoseconds: 200_000_000)
         doc.layoutSubtreeIfNeeded()
         #expect(doc.indexOfItem(id: "call-j6") != nil)
 
-        // Out of view, it joins.
+        // Out of view, it joins without pulling the visible answer upward.
         let filler = (1...40).map { "Line \($0) of a long later answer." }.joined(separator: "\n\n")
         doc.upsertItem(Self.foldAnswer("later", filler), reveal: false)
         doc.scrollToBottomAndPin()
         doc.layoutSubtreeIfNeeded()
-        try await Task.sleep(nanoseconds: 100_000_000)
+        let laterBefore = try #require(Self.foldScreenY("later", doc, scrollView))
+        try await Task.sleep(nanoseconds: 250_000_000)
         doc.layoutSubtreeIfNeeded()
         #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "answer", "later"])
         #expect(doc.items[0].plainText == "Commands · 6 completed")
+        #expect(try #require(Self.foldScreenY("later", doc, scrollView)) >= laterBefore - 0.5)
     }
 
     @Test @MainActor func aFinishedJobNoticeNeverFoldsItsSectionAboveAVisibleAnswer() throws {
@@ -363,5 +368,170 @@ extension PCodeTranscriptTests {
         doc.layoutSubtreeIfNeeded()
         #expect(doc.items.map(\.id)
             == [Self.foldSectionID, "call-j1", "call-j2", "call-j3", "call-j4", Self.foldDigestID])
+    }
+
+    @Test @MainActor func anOffscreenJobFinishingWhilePinnedFoldsWithoutMovingVisibleAnswer() throws {
+        let (window, scrollView, doc) = Self.foldDoc()
+        defer { window.contentView = nil }
+        let filler = (1...40).map { "Line \($0) of a long pinned answer." }.joined(separator: "\n\n")
+        doc.setItems(
+            Self.foldStretch(
+                (1...3).map { Self.foldJob("j\($0)") },
+                tail: [Self.foldJob("j4", running: true), Self.foldAnswer("later", filler)]),
+            pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.stickyBottom.shouldProgrammaticallyPin)
+        #expect(try #require(Self.foldScreenY("call-j4", doc, scrollView)) < -40)
+        let laterBefore = try #require(Self.foldScreenY("later", doc, scrollView))
+
+        // The 4th job finishes above the viewport while pinned to the bottom: it folds
+        // immediately, and the scroll origin shifts with it so visible answer text stays put.
+        doc.upsertItem(Self.foldJob("j4"), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "later"])
+        #expect(!doc.isHoldingSectionFold(id: Self.foldSectionID))
+        let laterAfter = try #require(Self.foldScreenY("later", doc, scrollView))
+        #expect(abs(laterAfter - laterBefore) <= 0.5)
+    }
+
+    @Test @MainActor func expandingAFoldedSectionReleasesTailHeldCommandsImmediately() throws {
+        let (window, scrollView, doc) = Self.foldDoc()
+        defer { window.contentView = nil }
+        doc.setItems(
+            Self.foldStretch(
+                (1...5).map { Self.foldJob("j\($0)") },
+                tail: [Self.foldJob("j6", running: true), Self.foldAnswer()]),
+            pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        let before = try #require(Self.foldScreenY("answer", doc, scrollView))
+
+        doc.upsertItem(Self.foldJob("j6"), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "call-j6", "answer"])
+        #expect(try #require(Self.foldScreenY("answer", doc, scrollView)) >= before - 0.5)
+
+        // Opening the folded section absorbs the tail-held command right into the open list.
+        doc.toggleExpansionForAccessibility(id: Self.foldSectionID)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id)
+            == [Self.foldSectionID, "call-j1", "call-j2", "call-j3", "call-j4", "call-j5", "call-j6",
+                Self.foldDigestID, "answer"])
+        #expect(doc.items[1...6].allSatisfy { $0.depth == 1 })
+    }
+
+    @Test @MainActor func aScrolledUpReaderHoldsAboveAnswerThenFoldsOffScreenWithoutShifting() async throws {
+        let (window, scrollView, doc) = Self.foldDoc()
+        defer { window.contentView = nil }
+        let filler = (1...40).map { "Line \($0) of a later answer." }.joined(separator: "\n\n")
+        doc.setItems(
+            Self.foldStretch(
+                (1...3).map { Self.foldJob("j\($0)") },
+                tail: [Self.foldJob("j4", running: true), Self.foldAnswer(), Self.foldAnswer("later", filler)]),
+            pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        // Scroll to the top so j1..j4 and `answer` are visible while scrolled up.
+        doc.unpinFromBottom()
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        let answerBefore = try #require(Self.foldScreenY("answer", doc, scrollView))
+
+        doc.upsertItem(Self.foldJob("j4"), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.isHoldingSectionFold(id: Self.foldSectionID))
+        #expect(try #require(Self.foldScreenY("answer", doc, scrollView)) >= answerBefore - 0.5)
+
+        // Scroll partway down past the commands (still scrolled up, reading `later`).
+        let j4Idx = try #require(doc.indexOfItem(id: "call-j4"))
+        let pastCommandsY = doc.layoutEngine.entries[j4Idx].yOffset + doc.layoutEngine.entries[j4Idx].height + 80
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: pastCommandsY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        let laterBefore = try #require(Self.foldScreenY("later", doc, scrollView))
+
+        try await Task.sleep(nanoseconds: 100_000_000)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "answer", "later"])
+        #expect(!doc.isHoldingSectionFold(id: Self.foldSectionID))
+        let laterAfter = try #require(Self.foldScreenY("later", doc, scrollView))
+        #expect(abs(laterAfter - laterBefore) <= 0.5)
+    }
+
+    @Test @MainActor func coalescingProjectionCatchUpFoldsFreshSectionAndHoldsDisplayedOne() throws {
+        let (window, scrollView, doc) = Self.foldDoc()
+        defer { window.contentView = nil }
+
+        // A fresh over-limit section arriving in a single catch-up batch folds immediately.
+        doc.coalescingProjection {
+            for item in Self.foldStretch((1...4).map { Self.foldJob("j\($0)") }, tail: [Self.foldAnswer()]) {
+                doc.upsertItem(item, reveal: false)
+            }
+        }
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "answer"])
+        #expect(!doc.isHoldingSectionFold(id: Self.foldSectionID))
+
+        // Settling a previously displayed 4th command inside a batch above visible answer holds.
+        doc.setItems(
+            Self.foldStretch(
+                (1...3).map { Self.foldJob("j\($0)") },
+                tail: [Self.foldJob("j4", running: true), Self.foldAnswer()]),
+            pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        let before = try #require(Self.foldScreenY("answer", doc, scrollView))
+        doc.coalescingProjection {
+            doc.upsertItem(Self.foldJob("j4"), reveal: false)
+        }
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.isHoldingSectionFold(id: Self.foldSectionID))
+        #expect(doc.items.map(\.id) == Self.foldListedIDs + [Self.foldDigestID, "answer"])
+        #expect(try #require(Self.foldScreenY("answer", doc, scrollView)) >= before - 0.5)
+    }
+
+    @Test @MainActor func sectioningWithMoreThanThreeAlreadySettledCommandsHoldsListAboveAnswer() throws {
+        let (window, scrollView, doc) = Self.foldDoc()
+        defer { window.contentView = nil }
+        // Only 2 tool chunks (`r0`, `r1`) so the stretch is not yet sectioned despite 4 settled commands.
+        let initial = [
+            Self.foldRead("r0"),
+            Self.foldJob("j1"), Self.foldJob("j2"), Self.foldJob("j3"), Self.foldJob("j4"),
+            Self.foldRead("r1"),
+            Self.foldJob("j5", running: true),
+            Self.foldAnswer(),
+        ]
+        doc.setItems(initial, pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.indexOfItem(id: Self.foldHeadingID) == nil)
+        #expect(doc.indexOfItem(id: Self.foldSectionID) == nil)
+
+        // Adding a third tool chunk after j5 triggers sectioning while `j1..j4` are on display
+        // above the visible answer: the section stays listed instead of folding them away.
+        doc.coalescingProjection {
+            doc.upsertItem(Self.foldJob("j5"), reveal: false)
+            doc.upsertItem(Self.foldRead("r2"), insertAt: initial.count - 1, reveal: false)
+        }
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.isHoldingSectionFold(id: Self.foldSectionID))
+        #expect(doc.indexOfItem(id: Self.foldHeadingID) != nil)
+        #expect(doc.indexOfItem(id: "call-j1") != nil)
+        #expect(doc.indexOfItem(id: "call-j5") != nil)
+    }
+
+    @Test @MainActor func togglingGroupToolsOnFoldsOverLimitCommandsImmediately() throws {
+        let (window, _, doc) = Self.foldDoc()
+        defer { window.contentView = nil }
+        doc.groupTools = false
+        doc.setItems(
+            Self.foldStretch((1...4).map { Self.foldJob("j\($0)") }, tail: [Self.foldAnswer()]),
+            pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.indexOfItem(id: "call-j1") != nil)
+
+        doc.groupTools = true
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "answer"])
+        #expect(!doc.isHoldingSectionFold(id: Self.foldSectionID))
     }
 }

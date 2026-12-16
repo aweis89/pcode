@@ -371,7 +371,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 revealNewIDs: [],
                 foldSnapshot: nil,
                 animateShift: true,
-                settlePresentationToggle: true)
+                settlePresentationToggle: true,
+                bypassCommandSectionHolds: true)
         }
     }
     /// When `true` (default), an assistant message followed by a tool row in the same turn
@@ -2371,7 +2372,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     // - a command about to join an already folded section keeps its row below the rollup
     //   (`tailHeldCommandIDs`), as if still running.
     //
-    // Every projection passes through `holdCommandSectionFolds`, whatever caused it, and
+    // Every projection passes through `projectRawItemsHoldingCommandSections`, whatever caused it, and
     // the holds are decided afresh each time from what the projection would do unhindered,
     // so no path folds rows the reader is looking at and nothing stays held by mistake. A
     // section that arrives over the limit (history, a catch-up) has nothing on display
@@ -2403,14 +2404,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return inUse || foldWouldMoveVisibleAnswer(firstShownID)
     }
 
-    /// Keep `projection` from folding commands that are on display into a `Commands`
+    /// Project `rawItems`, keeping commands that are on display from folding into a `Commands`
     /// section row while that would disturb the reader.
-    private func holdCommandSectionFolds(_ projection: inout PCodeToolGrouper.Projection) {
-        let hadHolds = !listedSectionIDs.isEmpty || !tailHeldCommandIDs.isEmpty
+    private func projectRawItemsHoldingCommandSections(
+        bypassCommandSectionHolds: Bool = false
+    ) -> PCodeToolGrouper.Projection {
         listedSectionIDs.removeAll(keepingCapacity: true)
         tailHeldCommandIDs.removeAll(keepingCapacity: true)
-        guard groupTools else { return }
-        if hadHolds { projection = projectRawItems() }
+        var projection = projectRawItems()
+        guard groupTools, !bypassCommandSectionHolds else { return projection }
 
         for item in projection.items {
             guard case .toolGroup(let payload) = item.payload,
@@ -2433,29 +2435,72 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 }
             }
         }
-        if !listedSectionIDs.isEmpty || !tailHeldCommandIDs.isEmpty { projection = projectRawItems() }
+        if !listedSectionIDs.isEmpty || !tailHeldCommandIDs.isEmpty {
+            projection = projectRawItems()
+        }
+        return projection
+    }
+
+    private var isSectionFoldCheckDeferred: Bool {
+        stickyBottom.isLiveScrolling || inLiveResize || isWidthSettling
+            || isSettlingBottom || isStreamingAnimationActive
     }
 
     /// Scrolling can take held commands out of the reader's way with nothing re-projecting,
     /// so look again once this layout pass is over (projecting inside one would re-enter it).
-    private func scheduleSectionFoldCheck() {
+    private func scheduleSectionFoldCheck(after delay: TimeInterval = 0) {
         guard !sectionFoldCheckPending, !listedSectionIDs.isEmpty || !tailHeldCommandIDs.isEmpty else { return }
         sectionFoldCheckPending = true
-        DispatchQueue.main.async { [weak self] in
+        let effectiveDelay = (delay > 0 || isSectionFoldCheckDeferred) ? max(delay, 0.15) : 0
+        let work: () -> Void = { [weak self] in
             guard let self else { return }
             self.sectionFoldCheckPending = false
-            guard !self.isReloadingHistory, self.projectionBatchDepth == 0 else { return }
-            let sectionCanFold = self.listedSectionIDs.contains { sectionID in
+            guard !self.isReloadingHistory, self.projectionBatchDepth == 0,
+                  !self.listedSectionIDs.isEmpty || !self.tailHeldCommandIDs.isEmpty
+            else { return }
+            if self.isSectionFoldCheckDeferred {
+                self.scheduleSectionFoldCheck(after: 0.15)
+                return
+            }
+            let viewportTop = self.enclosingScrollView?.contentView.bounds.origin.y ?? 0
+            var anyCanFold = false
+            var anyOnScreen = false
+            for sectionID in self.listedSectionIDs {
                 let headingID = PCodeToolGrouper.commandHeadingID(forSectionID: sectionID)
-                guard let headingIndex = self.itemIndexByID[headingID] else { return true }
-                return !self.commandFoldDisturbsReader(
-                    firstShownID: headingID, commandIDs: self.listedCommandIDs(underHeadingAt: headingIndex))
+                guard let headingIndex = self.itemIndexByID[headingID] else {
+                    anyCanFold = true
+                    continue
+                }
+                let commandIDs = self.listedCommandIDs(underHeadingAt: headingIndex)
+                if !self.commandFoldDisturbsReader(firstShownID: headingID, commandIDs: commandIDs) {
+                    anyCanFold = true
+                    let lastID = commandIDs.last ?? headingID
+                    if let idx = self.itemIndexByID[lastID],
+                       self.layoutEngine.entries.indices.contains(idx),
+                       self.layoutEngine.entries[idx].yOffset + self.layoutEngine.entries[idx].height > viewportTop + 0.5
+                    {
+                        anyOnScreen = true
+                    }
+                }
             }
-            let commandCanJoin = self.tailHeldCommandIDs.contains { id in
-                !self.commandFoldDisturbsReader(firstShownID: id, commandIDs: [id])
+            for id in self.tailHeldCommandIDs {
+                if !self.commandFoldDisturbsReader(firstShownID: id, commandIDs: [id]) {
+                    anyCanFold = true
+                    if let idx = self.itemIndexByID[id],
+                       self.layoutEngine.entries.indices.contains(idx),
+                       self.layoutEngine.entries[idx].yOffset + self.layoutEngine.entries[idx].height > viewportTop + 0.5
+                    {
+                        anyOnScreen = true
+                    }
+                }
             }
-            guard sectionCanFold || commandCanJoin else { return }
-            self.syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
+            guard anyCanFold else { return }
+            self.syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: anyOnScreen)
+        }
+        if effectiveDelay > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + effectiveDelay, execute: work)
+        } else {
+            DispatchQueue.main.async(execute: work)
         }
     }
 
@@ -2668,7 +2713,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         animateShift: Bool = false,
         animateExpandedGroupID: String? = nil,
         settlePresentationToggle: Bool = false,
-        isUserToggle: Bool = false
+        isUserToggle: Bool = false,
+        bypassCommandSectionHolds: Bool = false
     ) {
         // `reloadHistory` projects once, when it finishes.
         guard !isReloadingHistory else { return }
@@ -2679,8 +2725,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             validateRowPeek()
         }
         // First projection to discover target group ID for any absorb pulse.
-        var projection = projectRawItems()
-        holdCommandSectionFolds(&projection)
+        var projection = projectRawItemsHoldingCommandSections(bypassCommandSectionHolds: bypassCommandSectionHolds)
 
         // If a brand-new collapsed work group forms while the reader already has one of its
         // notes, inner tool groups, or visible level-1 tools expanded, auto-open the work group
@@ -2908,6 +2953,29 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let newMid = prefix..<(newCount - suffix)
         let newMidIDs = Set(newItems[newMid].map(\.id))
 
+        // While pinned to the bottom, a mutation wholly above the viewport shifts every
+        // visible suffix row without moving the viewport origin unless we report the shift
+        // to `applyDocumentHeight` as `pinnedShiftAbove` (otherwise a shrink turns into
+        // `bottomSlack` and pulls visible answer text upward).
+        let offscreenPinnedOldSuffixY: CGFloat?
+        if stickyBottom.shouldProgrammaticallyPin && !settlePresentationToggle,
+           suffix > 0,
+           let scrollView = enclosingScrollView,
+           layoutEngine.entries.indices.contains(oldCount - suffix)
+        {
+            let viewportTop = scrollView.contentView.bounds.origin.y
+            let aboveViewport: Bool
+            if !oldMid.isEmpty, layoutEngine.entries.indices.contains(oldMid.upperBound - 1) {
+                let lastOld = layoutEngine.entries[oldMid.upperBound - 1]
+                aboveViewport = lastOld.yOffset + lastOld.height <= viewportTop + 0.5
+            } else {
+                aboveViewport = layoutEngine.entries[oldCount - suffix].yOffset <= viewportTop + 0.5
+            }
+            offscreenPinnedOldSuffixY = aboveViewport ? layoutEngine.entries[oldCount - suffix].yOffset : nil
+        } else {
+            offscreenPinnedOldSuffixY = nil
+        }
+
         notifySearchContentWillChange()
         for idx in oldMid {
             let oldID = oldItems[idx].id
@@ -3031,7 +3099,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         invalidateSearchIndex()
         remapSelection(from: savedSelectionEndpoints)
 
-        // Compensate scroll origin when scrolled up and rows above the viewport changed height.
+        // Compensate scroll origin when scrolled up and rows above the viewport changed height,
+        // or when pinned to the bottom and the replaced slice sits wholly above the viewport.
         if let anchor = savedViewportAnchor,
            let newAnchorIdx = itemIndexByID[anchor.id],
            layoutEngine.entries.indices.contains(newAnchorIdx)
@@ -3044,6 +3113,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     scrollOriginDelta: scrollDelta,
                     pinIfNeeded: false,
                     allowSmoothGlide: false)
+            }
+        } else if let oldSuffixY = offscreenPinnedOldSuffixY,
+                  layoutEngine.entries.indices.contains(newCount - suffix)
+        {
+            let offscreenShift = layoutEngine.entries[newCount - suffix].yOffset - oldSuffixY
+            if abs(offscreenShift) > 0.5 {
+                applyDocumentHeight(
+                    layoutEngine.totalHeight,
+                    scrollOriginDelta: 0,
+                    pinIfNeeded: true,
+                    allowSmoothGlide: !isSettlingBottom,
+                    pinnedShiftAbove: offscreenShift)
             }
         }
 
@@ -4204,14 +4285,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Highest origin bottom-following may reach before the turn's answer would scroll above
     /// the viewport, or nil when nothing limits it. An answer whose top is already above the
     /// viewport has been passed, so it never holds.
-    private func answerHoldLimit(in scrollView: NSScrollView) -> (messageID: String, originY: CGFloat)? {
+    private func answerHoldLimit(in scrollView: NSScrollView, pinnedShiftAbove: CGFloat = 0) -> (messageID: String, originY: CGFloat)? {
         guard holdsAtAnswers, (scrollView as? PCodeTranscriptScrollView)?.pausePolicy != .peek,
               let answer = PCodeNarration.latestAnswerStart(in: items),
               answer.messageID != answerHoldDoneID,
               layoutEngine.entries.indices.contains(answer.index)
         else { return nil }
         let limit = answerTopOriginY(index: answer.index, in: scrollView)
-        if scrollView.contentView.bounds.origin.y > limit + 0.5 {
+        if scrollView.contentView.bounds.origin.y + pinnedShiftAbove > limit + 0.5 {
             answerHoldDoneID = answer.messageID
             return nil
         }
@@ -5272,7 +5353,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let viewportTop = enclosingScrollView?.contentView.bounds.origin.y ?? 0
         let viewportHeight = enclosingScrollView?.contentView.bounds.height ?? 0
         releaseShrinkHolds(viewportTop: viewportTop, viewportHeight: viewportHeight)
-        scheduleSectionFoldCheck()
         var accumulatedScrollDelta: CGFloat = 0
         // While pinned, how far rows wholly above the viewport moved what is on screen
         // (estimates corrected as rows scroll into the overscan band, mostly).
@@ -5413,7 +5493,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // Evaluate against the post-applyDocumentHeight clip viewport so a queued reveal that
         // entered view via resize, inset change, or height shrink wakes a paused display link.
         wakeRevealIfVisible()
-        if pass == 0 { scheduleOffscreenMeasuring() }
+        if pass == 0 {
+            scheduleOffscreenMeasuring()
+            scheduleSectionFoldCheck()
+        }
     }
 
     // MARK: - Background Measuring
@@ -6309,13 +6392,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 topInset: scrollView.contentInsets.top,
                 bottomInset: scrollView.contentInsets.bottom)
             let deltaBottom = targetBottomY - prevBottomY
-            let growthDelta = targetBottomY - clipView.bounds.origin.y
+            let deltaBelow = deltaBottom - pinnedShiftAbove
+            let growthDelta = targetBottomY - (clipView.bounds.origin.y + pinnedShiftAbove)
             if allowSmoothGlide && window != nil && (growthDelta > 0.5 || smoothGlide.isActive) {
-                if deltaBottom > 0.5 {
-                    smoothGlide.addOffset(deltaBottom)
+                if deltaBelow > 0.5 {
+                    smoothGlide.addOffset(deltaBelow)
                     ensureDisplayLinkRunning()
-                } else if deltaBottom < -0.5 {
-                    smoothGlide.absorbShrink(-deltaBottom)
+                } else if deltaBelow < -0.5 {
+                    smoothGlide.absorbShrink(-deltaBelow)
                 }
                 notifyGlideActiveIfNeeded()
                 let scale = max(window?.backingScaleFactor ?? 2.0, 1.0)
@@ -6325,7 +6409,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 notifyGlideActiveIfNeeded()
                 rawOriginY = targetBottomY
             }
-            if let limit = answerHoldLimit(in: scrollView), rawOriginY > limit.originY + 0.5 {
+            if let limit = answerHoldLimit(in: scrollView, pinnedShiftAbove: pinnedShiftAbove), rawOriginY > limit.originY + 0.5 {
                 rawOriginY = limit.originY
                 heldAnswer = limit.messageID
             }
@@ -7500,6 +7584,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             guard let idx = itemIndexByID[id] else { continue }
             let len = rowView.selectableTextLength
             rowView.setSelectedRange(selection?.localRange(forItem: idx, utf16Length: len))
+        }
+        if selection == nil {
+            scheduleSectionFoldCheck()
         }
     }
 
