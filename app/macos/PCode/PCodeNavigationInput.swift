@@ -3,6 +3,183 @@ import CodeEditSourceEditor
 import SwiftUI
 import WebKit
 
+/// Decide the axis once per finger gesture. Momentum must never start another swipe,
+/// even if switching spaces puts a different control under the pointer.
+struct PCodeSidebarSwipe {
+    enum Outcome: Equatable { case reveal, dismiss, unchanged }
+    private(set) var horizontal: Bool?
+    private(set) var distance: CGFloat = 0
+
+    private var vertical: CGFloat = 0
+    // Half a segment commits. Beyond one segment, keep the destination fixed.
+    var progress: CGFloat { min(1, max(-1, -distance / 120)) }
+
+    mutating func move(x: CGFloat, y: CGFloat) {
+        guard horizontal != false else { return }
+        distance += x
+        vertical += y
+        if horizontal == nil, max(abs(distance), abs(vertical)) >= 5 {
+            horizontal = abs(distance) > abs(vertical) * 1.5
+        }
+    }
+
+    static func preview(_ amount: CGFloat, index: Int, count: Int) -> CGFloat {
+        let next = index + (amount > 0 ? 1 : -1)
+        return (0..<count).contains(next) ? amount : amount / (4 + 6 * abs(amount))
+    }
+
+    func finish(open: Bool) -> Outcome {
+        guard horizontal == true else { return .unchanged }
+        if distance <= -36 { return .reveal }
+        if open && distance >= 20 { return .dismiss }
+        return .unchanged
+    }
+}
+
+/// One window-event monitor, not one per session. A non-hitting background keeps
+/// SwiftUI's click, menu and drag handling intact (including nested row buttons).
+@MainActor
+final class PCodeSwipeRegion: NSView {
+    private static let regions = NSHashTable<PCodeSwipeRegion>.weakObjects()
+    private static var monitor: Any?
+    private static weak var tracking: PCodeSwipeRegion?
+    private static weak var revealed: PCodeSwipeRegion?
+    private static var gesture = PCodeSidebarSwipe()
+    var setOpen: (Bool) -> Void = { _ in }
+    weak var owner: PCodeWorkspace?
+    var kind: PCodeSwipeMarker.Kind = .inbox
+    var scrub: (CGFloat, Bool) -> Void = { _, _ in }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else {
+            Self.regions.remove(self)
+            if Self.tracking === self { Self.cancel() }
+            return
+        }
+        setAccessibilityIdentifier("pcode.rowSwipe")
+        Self.regions.add(self)
+        if Self.monitor == nil {
+            Self.monitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.scrollWheel, .leftMouseDown, .rightMouseDown, .keyDown]
+            ) { event in
+                Self.handle(event)
+            }
+        }
+    }
+
+    private func contains(_ event: NSEvent) -> Bool {
+        window === event.window && !isHiddenOrHasHiddenAncestor
+            && visibleRect.contains(convert(event.locationInWindow, from: nil))
+    }
+
+    static func region(at event: NSEvent) -> PCodeSwipeRegion? {
+        // The browser space bar is nested inside the workspace sidebar.
+        regions.allObjects.filter { $0.contains(event) }.max { $0.kind.rawValue < $1.kind.rawValue }
+    }
+
+    private static func cancel() {
+        let old = tracking
+        tracking = nil
+        if gesture.horizontal == true { old?.scrub(0, true) }
+    }
+
+    static func dismiss() {
+        revealed?.setOpen(false)
+        revealed = nil
+    }
+
+    private static func handle(_ event: NSEvent) -> NSEvent? {
+        guard event.type == .scrollWheel else {
+            guard let revealed else { return event }
+            if event.type == .keyDown {
+                if event.keyCode == 53 { dismiss(); return nil }
+            } else if !revealed.contains(event) { dismiss() }
+            return event
+        }
+        guard event.hasPreciseScrollingDeltas, !event.phase.isEmpty,
+              event.momentumPhase.isEmpty else { return event }
+        if event.phase.contains(.began) {
+            cancel()
+            tracking = event.window?.contentView?.subviews.contains(where: { $0 is PCodeWorkspacePreview }) == true
+                ? nil : region(at: event)
+            gesture = PCodeSidebarSwipe()
+            if tracking !== revealed { dismiss() }
+        }
+        guard let row = tracking, row.window === event.window else { return event }
+        if event.phase.contains(.cancelled) || (row.owner.map { !$0.allowsSidebarSwipe(in: event.window) } ?? false) {
+            cancel()
+            return gesture.horizontal == true ? nil : event
+        }
+        gesture.move(x: event.scrollingDeltaX, y: event.scrollingDeltaY)
+        if gesture.horizontal == false { tracking = nil; dismiss(); return event }
+        if row.kind != .inbox, gesture.horizontal == true {
+            let ended = event.phase.contains(.ended)
+            if ended { tracking = nil }
+            row.scrub(gesture.progress, ended)
+            return nil
+        }
+        if event.phase.contains(.ended) {
+            tracking = nil
+            switch gesture.finish(open: row === revealed) {
+            case .reveal: revealed = row; row.setOpen(true)
+            case .dismiss: dismiss()
+            case .unchanged: break
+            }
+        }
+        return gesture.horizontal == true ? nil : event
+    }
+}
+
+extension PCodeWorkspace {
+    @MainActor func allowsSidebarSwipe(in window: NSWindow?) -> Bool {
+        guard let window, window.isKeyWindow, window.attachedSheet == nil, NSApp.modalWindow == nil,
+              !showingDirectoryPicker, !showingQuickAddTask, !sessionSearchActive,
+              PCode.keyboardPicker(in: window) == nil, PCode.keyboardOverlay(in: window) == nil
+        else { return false }
+        return true
+    }
+}
+
+final class PCodeSpaceSwipeProgress: ObservableObject {
+    @Published var amount: CGFloat = 0
+}
+
+struct PCodeSwipeMarker: NSViewRepresentable {
+    enum Kind: Int { case workspace, inbox, browser }
+    let kind: Kind
+    var owner: PCodeWorkspace? = nil
+    var setOpen: (Bool) -> Void = { _ in }
+    var scrub: (CGFloat, Bool) -> Void = { _, _ in }
+
+    static func workspace(_ workspace: PCodeWorkspace) -> Self {
+        Self(kind: .workspace, owner: workspace, scrub: { amount, ended in
+            let spaces = PCodeSpace.available(boardEnabled: PCodeTaskBoardVisibility.shared.enabled)
+            guard let index = spaces.firstIndex(of: workspace.spaceLayout.focused) else {
+                workspace.spaceSwipe.amount = 0
+                return
+            }
+            let offset = PCodeSidebarSwipe.preview(amount, index: index, count: spaces.count)
+            if ended {
+                workspace.spaceSwipe.amount = 0
+                if abs(offset) >= 0.5 { workspace.activateSpace(spaces[index + Int(offset.rounded())]) }
+            } else {
+                workspace.spaceSwipe.amount = offset
+            }
+        })
+    }
+
+    func makeNSView(context: Context) -> PCodeSwipeRegion { PCodeSwipeRegion() }
+    func updateNSView(_ view: PCodeSwipeRegion, context: Context) {
+        view.owner = owner
+        view.kind = kind
+        view.setOpen = setOpen
+        view.scrub = scrub
+    }
+}
+
 /// Keep the live detail mounted while the user scrubs. Changing the selection early
 /// would focus a different editor and mark a session read even on a cancelled swipe.
 struct PCodeNavigationTransition: ViewModifier {
@@ -143,12 +320,9 @@ private struct PCodeNavigationInput: NSViewRepresentable {
         }
 
         private var activeWorkspace: PCodeWorkspace? {
-            guard let workspace, let window, window === workspace.window, window.isKeyWindow,
-                  window.attachedSheet == nil, NSApp.modalWindow == nil,
-                  window.contentView?.subviews.contains(where: { $0 is PCodeWorkspacePreview }) != true,
-                  !workspace.showingDirectoryPicker, !workspace.showingQuickAddTask,
-                  !workspace.peek.isShowing, !workspace.sessionSearchActive,
-                  PCode.keyboardPicker(in: window) == nil, PCode.keyboardOverlay(in: window) == nil
+            guard let workspace, let window, window === workspace.window,
+                  workspace.allowsSidebarSwipe(in: window), !workspace.peek.isShowing,
+                  window.contentView?.subviews.contains(where: { $0 is PCodeWorkspacePreview }) != true
             else { return nil }
             return workspace
         }
@@ -180,7 +354,7 @@ private struct PCodeNavigationInput: NSViewRepresentable {
                 if event.type == .scrollWheel {
                     // Row markers are non-hitting siblings, not ancestors of the hit view.
                     guard bounds.contains(convert(point, from: nil)), !workspace.isGlobalBrowserFullWidth,
-                          PCodeRowSwipeRegion.region(at: event) == nil else { return false }
+                          PCodeSwipeRegion.region(at: event) == nil else { return false }
                     track(event, direction: direction)
                     return true
                 }

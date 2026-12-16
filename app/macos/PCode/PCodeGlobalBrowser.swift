@@ -278,6 +278,7 @@ struct PCodeGlobalBrowserView: View {
             if (!sidebar.visible || workspace.spaceLayout.visible.contains(.sessions))
                 && (!workspace.spaceLayout.isSplit || paneWidth > 700) {
                 PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: Self.inlineSidebarWidth)
+                    .background(PCodeSwipeMarker.workspace(workspace))
                 Divider()
             }
             // Unsplit, the toolbar lives in the window's title bar (`PCodeBrowserTitleBarChrome`);

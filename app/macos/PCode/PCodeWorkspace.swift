@@ -61,6 +61,7 @@ final class PCodeWorkspace: ObservableObject {
         selectedPane?.focusInput()
     }
 
+    let spaceSwipe = PCodeSpaceSwipeProgress()
     @Published var spaceLayout = PCodeSpaceLayout() {
         didSet {
             if spaceLayout.focused != .sessions { peekPromotion = nil }

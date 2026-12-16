@@ -285,6 +285,15 @@ struct PCodeSpaceSwitcher: View {
     @ObservedObject var workspace: PCodeWorkspace
     let spaces: [PCodeSpace]
     let compact: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var swipe: PCodeSpaceSwipeProgress
+
+    init(workspace: PCodeWorkspace, spaces: [PCodeSpace], compact: Bool) {
+        self.workspace = workspace
+        self.spaces = spaces
+        self.compact = compact
+        self.swipe = workspace.spaceSwipe
+    }
 
     private func symbol(for space: PCodeSpace) -> String {
         switch space {
@@ -298,6 +307,22 @@ struct PCodeSpaceSwitcher: View {
         HStack(spacing: compact ? 0 : 4) {
             ForEach(spaces, id: \.rawValue) { space in
                 segment(space)
+            }
+        }
+        .background {
+            if compact { PCodeSwipeMarker.workspace(workspace) }
+            if let index = spaces.firstIndex(of: workspace.spaceLayout.focused) {
+                GeometryReader { geometry in
+                    let gap: CGFloat = compact ? 0 : 4
+                    let stride = (geometry.size.width + gap) / CGFloat(spaces.count)
+                    let position = CGFloat(index) + (reduceMotion ? swipe.amount.rounded() : swipe.amount)
+                    RoundedRectangle(cornerRadius: compact ? PCodeChromeStyle.titleBarCornerRadius : 8, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.16))
+                        .frame(width: max(0, stride - gap))
+                        .offset(x: stride * position)
+                        .animation(reduceMotion || swipe.amount != 0 ? nil : .spring(response: 0.28, dampingFraction: 0.84), value: position)
+                        .allowsHitTesting(false)
+                }
             }
         }
     }
@@ -327,7 +352,7 @@ struct PCodeSpaceSwitcher: View {
                    height: compact ? PCodeChromeStyle.titleBarControlHeight : 48)
             .contentShape(Rectangle())
         }
-        .buttonStyle(PCodeTitleBarButtonStyle(active: focused, accented: visible,
+        .buttonStyle(PCodeTitleBarButtonStyle(accented: visible,
                                              cornerRadius: compact ? PCodeChromeStyle.titleBarCornerRadius : 8))
         .overlay(alignment: .bottom) {
             if visible && !focused {

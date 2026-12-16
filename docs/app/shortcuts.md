@@ -29,8 +29,8 @@ first use of the gesture.
 | Gesture | Action |
 | --- | --- |
 | `⌘`-click a sidebar session | Open it alongside the current session |
-| Swipe left on a sidebar session | Reveal session actions, including Archive |
-| Swipe right on a sidebar session | Toggle read/unread |
+| Swipe left or right over the sidebar or top tabs | Switch between Sessions, Browser and Board. Reverse before lifting to cancel. |
+| Swipe over the browser space dots | Switch browser spaces |
 | Swipe left on an Inbox card | Reveal task actions |
 | Pinch in the transcript | Adjust text size |
 | Double-tap with two fingers on code or a diff | Expand it for reading |
