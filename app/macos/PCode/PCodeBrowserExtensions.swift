@@ -108,6 +108,8 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     private let isolatedStore: WKWebsiteDataStore?
     let sites: PCodeBitwardenSession.Sites?
     private(set) var desktopLink: PCodeBitwardenDesktopLink?
+    var requestPairing: (@MainActor (WKWebExtensionContext) async -> PCodeBitwardenSession.Pairing?)?
+    private var requestingPairing = false
     let decisions: PCodeBrowserExtensionDecisions
     /// Asks the user about permissions. Tests answer without UI.
     var prompter: PCodeBrowserExtensionPrompter
@@ -326,15 +328,19 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         return ([name] + permissions + ["|"] + patterns).joined(separator: "\n")
     }
 
+    private func consentFingerprint(_ extensionValue: WKWebExtension, pairDesktop: Bool) -> String {
+        Self.fingerprint(extensionValue) + (pairDesktop ? "|bitwarden-desktop" : "")
+            + (isolatedStore != nil && persistent ? "|verified-\(PCodeBitwardenSession.version)" : "")
+            + (sites.map { "|sites-\($0.id.uuidString)" } ?? "")
+    }
+
     /// The user's answer for an extension, asking now if there is none yet (or the extension
     /// changed since). Nil if nothing was decided: extensions were turned off, or the extension
     /// or its profile was removed while the prompt was up.
     private func consent(
         to extensionValue: WKWebExtension, id: String, profileID: UUID, window: NSWindow?, pairDesktop: Bool = false
     ) async -> PCodeBrowserExtensionDecisions.Record? {
-        let fingerprint = Self.fingerprint(extensionValue) + (pairDesktop ? "|bitwarden-desktop" : "")
-            + (isolatedStore != nil && persistent ? "|verified-\(PCodeBitwardenSession.version)" : "")
-            + (sites.map { "|sites-\($0.id.uuidString)" } ?? "")
+        let fingerprint = consentFingerprint(extensionValue, pairDesktop: pairDesktop)
         if let record = decisions.record(id, profileID: profileID), record.consented,
            record.fingerprint == fingerprint, isolatedStore == nil || record.allowed {
             return record
@@ -472,8 +478,27 @@ extension PCodeBrowserExtensionHost {
         _ controller: WKWebExtensionController, promptForPermissions permissions: Set<WKWebExtension.Permission>,
         in tab: (any WKWebExtensionTab)?, for extensionContext: WKWebExtensionContext
     ) async -> (Set<WKWebExtension.Permission>, Date?) {
-        // No runtime escalation: pairing must be explicitly approved at trial startup.
-        if isolatedStore != nil, permissions.contains(.nativeMessaging) { return ([], nil) }
+        if isolatedStore != nil, permissions.contains(.nativeMessaging) {
+            guard persistent, permissions == [.nativeMessaging], !requestingPairing,
+                  let requestPairing, desktopLink == nil,
+                  extensionContext.webExtension.optionalPermissions.contains(.nativeMessaging) else { return ([], nil) }
+            requestingPairing = true
+            defer { requestingPairing = false }
+            guard await askRuntime(extensionContext, controller, tab, items: [
+                "Enable Touch ID and shared unlock through the signed Bitwarden Desktop connector",
+                "Remember pairing until you turn it off in Passwords & Login. Bitwarden will lock and reload."
+            ]), isActive, controller.delegate === self, extensionContext.webExtensionController === controller,
+                  let pairing = await requestPairing(extensionContext), isActive, controller.delegate === self,
+                  extensionContext.webExtensionController === controller else { return ([], nil) }
+            pairing.link.bind(extensionContext)
+            desktopLink = pairing.link
+            remember(extensionContext, controller) { record in
+                record.fingerprint = consentFingerprint(extensionContext.webExtension, pairDesktop: true)
+                record.permissions[WKWebExtension.Permission.nativeMessaging.rawValue] = true
+            }
+            refreshWindows(for: controller)
+            return (permissions, nil)
+        }
         let allowed = await askRuntime(
             extensionContext, controller, tab,
             items: Array(Set(permissions.map(PCodeBrowserExtensionPermissionText.describe))).sorted()
@@ -678,6 +703,7 @@ extension PCodeBrowserExtensionHost {
     }
 
     private func stopDesktopLink() {
+        requestPairing = nil
         desktopLink?.stop()
         desktopLink = nil
     }

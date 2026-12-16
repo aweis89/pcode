@@ -993,6 +993,51 @@ struct PCodeBrowserExtensionTests {
 
     /// Only the publisher build runs here. The other end is an in-memory stand-in:
     /// this test never launches Desktop, sends an unlock request or opens a vault.
+    @Test func bitwardenDesktopPermissionFromPopoutOnVirtualDisplay() async throws {
+        guard #available(macOS 15.4, *), let path = ProcessInfo.processInfo.environment["PCODE_BITWARDEN_TRIAL_ZIP"] else { return }
+        let screen = try #require(PCodeTestDisplay.screen)
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        let id = UUID()
+        let prompts = PromptCounter(answer: true)
+        let session = try PCodeBitwardenSession(profile: id, prompter: prompts.prompter)
+        defer { session.close() }
+        let link = PCodeBitwardenDesktopLink(verify: { false }) { throw CancellationError() }
+        var approvals = 0
+        try await session.load(data) { approvals += 1; return link }
+        let tab = session.store.activeTab
+        let controller = try #require(tab.webView.configuration.webExtensionController)
+        let context = try #require(controller.extensionContexts.first)
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = NSHostingView(rootView: PCodeInspectorBrowserView(store: session.store))
+        PCodeTestDisplay.show(panel)
+        defer { panel.orderOut(nil) }
+        try #require(panel.screen == screen)
+        tab.open(context.baseURL.appendingPathComponent("popup/index.html").appending(queryItems: [URLQueryItem(name: "uilocation", value: "popout")]))
+        try await waitUntil { tab.webView.url?.scheme == "webkit-extension" && !tab.webView.isLoading }
+        let request = "return String(await browser.permissions.request({permissions:['nativeMessaging']}))"
+        let mixed = await session.host.webExtensionController(controller, promptForPermissions: [.nativeMessaging, .tabs], in: tab, for: context)
+        #expect(mixed.0.isEmpty && approvals == 0)
+        prompts.answer = false
+        let denied = await Self.evaluate(request, in: tab.webView)
+        #expect(denied == "false")
+        #expect(approvals == 0 && !context.hasPermission(.nativeMessaging) && session.host.desktopLink == nil)
+        prompts.answer = true
+        let answer = await Self.evaluate(request, in: tab.webView)
+        #expect(answer == "true")
+        #expect(prompts.requests.filter { $0.kind == .runtime }.count == 2)
+        #expect(approvals == 1 && context.hasPermission(.nativeMessaging) && session.host.desktopLink === link)
+        let contains = await Self.evaluate("return String(await browser.permissions.contains({permissions:['nativeMessaging']}))", in: tab.webView)
+        #expect(contains == "true")
+        session.close()
+        #expect(session.host.desktopLink == nil)
+        let reopened = try PCodeBitwardenSession(profile: id, prompter: prompts.prompter)
+        defer { reopened.close() }
+        try await reopened.load(data, desktop: link)
+        #expect(prompts.requests.filter { $0.kind == .install }.count == 1)
+        reopened.close()
+        await PCodeBitwardenBrowser.clearStorage(id)
+    }
+
     @Test func bitwardenTrialDesktopTransportOnVirtualDisplay() async throws {
         guard #available(macOS 15.4, *), let path = ProcessInfo.processInfo.environment["PCODE_BITWARDEN_TRIAL_ZIP"] else { return }
         let screen = try #require(PCodeTestDisplay.screen)

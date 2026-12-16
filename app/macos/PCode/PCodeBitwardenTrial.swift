@@ -162,14 +162,24 @@ final class PCodeBitwardenSession {
         }
     }
 
-    func load(_ data: Data, desktop: PCodeBitwardenDesktopLink? = nil) async throws {
+    func load(_ data: Data, desktop: PCodeBitwardenDesktopLink? = nil,
+              requestDesktop: (@MainActor () async -> PCodeBitwardenDesktopLink?)? = nil) async throws {
         guard !closed else { throw Failure.unavailable }
         let directory = directory
         let root = try await Task.detached { try Self.unpack(data, in: directory) }.value
         try Task.checkCancellation()
         guard !closed, let controller = store.activeTab.webView.configuration.webExtensionController else { throw Failure.unavailable }
         let pairing = desktop.map { Pairing(root: root, link: $0) }
-        _ = try await host.load(root, into: controller, identifier: "bitwarden-trial", pairing: pairing)
+        let context = try await host.load(root, into: controller, identifier: "bitwarden-trial", pairing: pairing)
+        // Only this verified load can provide a runtime pairing capability. An
+        // extension with the same name or manifest ID must never qualify.
+        if profile != nil, desktop == nil, let requestDesktop {
+            host.requestPairing = { [weak context, weak self] requester in
+                guard requester === context, let self, !self.closed,
+                      let link = await requestDesktop(), !self.closed else { return nil }
+                return Pairing(root: root, link: link)
+            }
+        }
     }
 
     func cancel() {
@@ -448,7 +458,19 @@ final class PCodeBitwardenBrowser: ObservableObject {
                     preparing = nil
                     if session !== trial { trial.close() }
                 }
-                try await trial.load(data, desktop: pairDesktop ? PCodeBitwardenDesktopLink() : nil)
+                try await trial.load(data, desktop: pairDesktop ? PCodeBitwardenDesktopLink() : nil) { [weak self, weak trial] in
+                    let registered = await Task.detached { PCodeBitwardenDesktop.isRegistered() }.value
+                    guard let self, let trial, self.session === trial, self.allowed, trial.host.isActive else { return nil }
+                    guard registered else {
+                        let alert = NSAlert()
+                        alert.messageText = "Bitwarden Desktop isn’t available"
+                        alert.informativeText = PCodeBitwardenSession.Failure.desktopMissing.localizedDescription
+                        alert.runModal()
+                        return nil
+                    }
+                    self.paired = true
+                    return PCodeBitwardenDesktopLink()
+                }
                 try Task.checkCancellation()
                 guard allowed else { return }
                 try mount(trial)
