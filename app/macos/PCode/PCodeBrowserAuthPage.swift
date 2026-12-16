@@ -1,0 +1,115 @@
+import Foundation
+import WebKit
+
+@MainActor
+extension PCodeBrowserTab {
+    /// A positive result describes only this document, not an enduring grant. In particular,
+    /// neither a cached login-form flag nor the absence of a proactive handoff is sufficient.
+    func isSafeForSignedInRead() async -> Bool {
+        guard let view = _webView, let url = committedURL, let committedAt = documentCommittedAt,
+              url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return false }
+        let serial = documentSerial
+        func stable() -> Bool {
+            !Task.isCancelled && !isClosed && !isPlaceholder && _webView === view && documentSerial == serial &&
+                documentCommittedAt == committedAt && committedURL == url && view.url == url &&
+                !view.isLoading && !isLoading && activeNavigation == nil && navigationContinuation == nil &&
+                pendingNavigationChecks == 0 && pendingUserLoad == nil && !userLoadInFlight &&
+                pendingMainFrameResponse == nil && !pendingContentBlockingReload && pdfDocument == nil &&
+                !isExtensionPageWebView && extensionPageContext == nil && extensionPageBlock == nil &&
+                !isAgentBlocked(for: .extensionPopover) && !isAgentBlocked(for: .permissionPrompt) &&
+                popups.isEmpty && openDialogs.isEmpty && view.window?.attachedSheet == nil &&
+                pendingMediaPrompts.isEmpty && pendingUpload == nil && passkeyFallbackPrompt == nil && !isPrinting
+        }
+        guard stable(), await authPageProbe(requireSafe: true) == true else { return false }
+        return stable()
+    }
+
+    /// Look for positive evidence of authentication, not just an obstacle to a safe read.
+    /// For example a video iframe prevents resuming but shouldn't itself prompt for login.
+    func needsAuthenticationHandoff() async -> Bool {
+        guard let view = _webView, !isClosed, !isExtensionPageWebView else { return false }
+        let serial = documentSerial
+        let url = view.url
+        func current() -> Bool {
+            !Task.isCancelled && !isClosed && _webView === view && documentSerial == serial && view.url == url
+        }
+        if await authPageProbe(requireSafe: false) != false { return current() }
+        // Cross-origin documents can't be inspected from their parent. WebKit gives us an
+        // isolated world in each registered frame; a detached frame fails the probe.
+        guard current() else { return false }
+        // Bound the wait to one probe timeout even if several frames have stopped answering.
+        let probes = registeredFrames.values.map { frame in
+            Task { @MainActor in
+                guard current() else { return false }
+                return await self.authPageProbe(requireSafe: false, frame: frame.frameInfo) != false
+            }
+        }
+        for probe in probes {
+            if await probe.value { return current() }
+        }
+        return false
+    }
+
+    private func authPageProbe(requireSafe: Bool, frame: WKFrameInfo? = nil) async -> Bool? {
+        let result = await evalBridge(
+            Self.authPageJS, arguments: ["requireSafe": requireSafe], in: frame, timeoutSeconds: 2
+        )
+        return result["value"] as? Bool
+    }
+
+    // Only a boolean crosses the isolated-world boundary. Don't read field values, serialize
+    // forms, or rely on visibility: a hidden step of a multi-stage login is still sensitive.
+    private static let authPageJS = #"""
+    (() => {
+      const loginRoute = /(?:^|[^a-z0-9])(?:log[-_]?in|sign[-_]?(?:in|up|on)|sso|oauth2?|oidc|saml2?|auth(?:n|z|entication|enticate|orize|orization)?|challenge|verify|verification|mfa|2fa|otp|totp|passkey|password|two[-_]?(?:step|factor))(?:$|[^a-z0-9])/i;
+      const unsafeRoute = /redirect|callback|return[-_]?url|log[-_]?out|sign[-_]?out|consent|approv|confirm|recover|reset|token|secret|session[-_]?id|magic[-_]?link|login|sign[-_]?in|challenge|password|oauth|authenticate|authorize/i;
+      const credential = /user[-_ ]?(?:name|id)|(?:^|\W)user(?:$|\W)|password|passwd|passcode|passkey|one[-_ ]?time|(?:^|[^a-z])(?:[th]?otp|mfa|2fa|pin|pwd)(?:code|input|field|digit|$|[^a-z])|two[-_ ]?(?:step|factor)|(?:security|auth(?:entication|enticator)?|verification|verify|sms|backup|recovery)[-_ ]?code|log[-_ ]?in|sign[-_ ]?in|webauthn/i;
+      const attr = (el, names) => names.map(name => el.getAttribute(name) || '').join(' ');
+      const docs = [document];
+      while (docs.length) {
+        const doc = docs.pop();
+        const url = new URL(doc.URL);
+        const route = url.hostname + decodeURIComponent(url.pathname);
+        if (requireSafe && (window !== top || window.opener || window.length ||
+            !window.origin || window.origin === 'null' || window.origin !== url.origin ||
+            url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
+            doc.readyState !== 'complete' || doc.contentType !== 'text/html' || !doc.body ||
+            route.includes('%') || unsafeRoute.test(route))) return false;
+        if (loginRoute.test(route) || loginRoute.test(decodeURIComponent(url.hash))) return !requireSafe;
+        const roots = [doc];
+        while (roots.length) {
+          for (const el of roots.pop().querySelectorAll('*')) {
+            if (el.shadowRoot) roots.push(el.shadowRoot);
+            if (el.matches('iframe,frame,object,embed')) {
+              if (requireSafe) return false;
+              if (el.contentDocument) docs.push(el.contentDocument);
+              else if (loginRoute.test(attr(el, ['src', 'name', 'title']))) return true;
+              continue;
+            }
+            if (requireSafe && el.matches('dialog[open],[aria-modal="true" i],[role="dialog" i],[role="alertdialog" i],meta[http-equiv="refresh" i]')) return false;
+            if (el.matches('form') && loginRoute.test(attr(el, ['action', 'id', 'name']))) return !requireSafe;
+            if (!el.matches('input,textarea,[contenteditable],[role="textbox" i]')) continue;
+            const hints = attr(el, ['type', 'autocomplete', 'name', 'id', 'aria-label', 'placeholder', 'title']) +
+              ' ' + Array.from(el.labels || [], label => label.textContent).join(' ');
+            if (credential.test(hints)) return !requireSafe;
+            const form = el.form || el.closest('form,[role="form"]') || el.parentElement;
+            const email = /e[-_ ]?mail|identifier|account[-_ ]?id/i.test(hints);
+            const code = /(?:^|\W)code(?:$|\W)/i.test(hints) ||
+              (el.inputMode === 'numeric' && [1, 4, 5, 6, 8].includes(el.maxLength));
+            if (requireSafe && (email || code || /(?:^|\W)(?:phone|tel)(?:$|\W)/i.test(hints))) return false;
+            if (el.inputMode === 'numeric' && el.maxLength === 1 &&
+                form?.querySelectorAll('input[maxlength="1"]').length >= 4) return !requireSafe;
+            if ((email || code || el.type === 'text' || el.type === 'tel') && form) {
+              const context = Array.from(form.querySelectorAll('button,[role="button"],input[type=submit],legend,h1,h2,h3'),
+                item => item.localName === 'input' ? item.getAttribute('value') : item.textContent).join(' ');
+              if (/sign in|log in|verify|authenticate|one.time|enter (?:the |your )?code/i.test(context) ||
+                  ((email || code || el.type === 'tel') && /continue|next/i.test(context))) return !requireSafe;
+            }
+          }
+        }
+      }
+      return requireSafe;
+    })()
+    """#
+}

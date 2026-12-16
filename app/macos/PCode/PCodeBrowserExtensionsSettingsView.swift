@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct PCodeBrowserExtensionsSettingsView: View {
     @ObservedObject var store: PCodeBrowserSettingsStore
     @StateObject private var model = PCodeBrowserExtensionsSettingsModel()
+    @State private var filter = PCodeBrowserExtensionPick.Filter.all
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -14,18 +15,17 @@ struct PCodeBrowserExtensionsSettingsView: View {
                 set: { store.setExtensionsEnabled($0) }
             ))
             .toggleStyle(.checkbox)
-            Text("Runs web extensions (unpacked folders, ZIPs or CRX files) in non-private tabs. Each one asks before it gets any permission or site access. For the isolated Bitwarden trial, use Passwords & Login instead.")
+            Text("Runs web extensions (unpacked folders, ZIPs or CRX files) in non-private tabs. Each one asks before it gets any permission or site access. Bitwarden uses its own protected browser and doesn’t need this switch.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if #available(macOS 15.4, *) {
-                DisclosureGroup("Discover extensions") {
-                    catalog
-                }
                 if store.extensionsEnabled, let host = store.extensionHost as? PCodeBrowserExtensionHost {
                     Divider()
                     list(host)
                 }
+                Divider()
+                catalog
             } else {
                 Text("Requires macOS 15.4 or later.")
                     .font(.caption)
@@ -43,12 +43,17 @@ struct PCodeBrowserExtensionsSettingsView: View {
 
     private var catalog: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Download the named ZIP from the publisher’s release page, not the source code. Enable extensions, then choose Install… next to the profile you want. Review the permissions before allowing access.")
-                .font(.callout)
-            Text("Tests cover startup and the popup on macOS 27.2.1, not every feature. Other versions may behave differently.")
+            Text("Popular picks").font(.headline)
+            Picker("Compatibility", selection: $filter) {
+                ForEach(PCodeBrowserExtensionPick.Filter.allCases, id: \.self) { category in
+                    Text(category.rawValue).tag(category)
+                }
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            Text("Results cover the listed versions on macOS 27.2.1, not every feature. For manual installs, download the publisher’s ZIP, enable extensions and choose Install… next to your profile.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            ForEach(PCodeBrowserExtensionPick.all) { pick in
+            ForEach(PCodeBrowserExtensionPick.picks(matching: filter)) { pick in
                 Divider()
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: pick.symbol)
@@ -65,7 +70,12 @@ struct PCodeBrowserExtensionsSettingsView: View {
                             .font(.callout)
                             .accessibilityLabel("\(pick.name) releases on GitHub")
                         }
-                        Text("\(pick.purpose) · \(pick.archive)")
+                        HStack(alignment: .firstTextBaseline) {
+                            Label(pick.status.rawValue, systemImage: pick.status.symbol)
+                                .foregroundStyle(pick.status.color)
+                            Text(pick.purpose)
+                        }
+                        Text(pick.archive).textSelection(.enabled)
                         Text(pick.result ?? "Not tested in Pcode")
                             .foregroundStyle(.secondary)
                     }
@@ -228,7 +238,32 @@ struct PCodeBrowserExtensionsSettingsView: View {
 }
 
 /// Publisher links only. Keep probe results scoped to the exact build and behavior observed.
-private struct PCodeBrowserExtensionPick: Identifiable {
+struct PCodeBrowserExtensionPick: Identifiable {
+    enum Filter: String, CaseIterable {
+        case all = "All", tested = "Tested", issues = "Known issues", untested = "Untested"
+
+        var symbol: String {
+            switch self {
+            case .tested: return "checkmark.circle"
+            case .issues: return "exclamationmark.triangle"
+            default: return "questionmark.circle"
+            }
+        }
+
+        var color: Color {
+            switch self {
+            case .tested: return .green
+            case .issues: return .orange
+            default: return .secondary
+            }
+        }
+    }
+
+    static func picks(matching filter: Filter) -> [Self] {
+        all.filter { filter == .all || $0.status == filter }
+    }
+
+    var status: Filter = .untested
     let name: String
     let symbol: String
     let purpose: String
@@ -238,18 +273,18 @@ private struct PCodeBrowserExtensionPick: Identifiable {
     var id: String { name }
 
     static let all = [
-        Self(name: "Dark Reader", symbol: "moon", purpose: "Dark mode for websites",
+        Self(status: .tested, name: "Bitwarden", symbol: "key", purpose: "Password manager",
+             archive: "Set up with the blue shield or Passwords & Login",
+             releases: URL(string: "https://github.com/bitwarden/clients/releases/tag/browser-v2026.11.1")!,
+             result: "Firefox 2026.11.1: autofill and Touch ID tested in protected browsing. Don’t install the Chrome ZIP; sign-in failed."),
+        Self(status: .tested, name: "Dark Reader", symbol: "moon", purpose: "Dark mode for websites",
              archive: "darkreader-chrome.zip",
              releases: URL(string: "https://github.com/darkreader/darkreader/releases/latest")!,
              result: "Tested 4.9.137: added page styles and opened the popup. The separate MV3 build had a popup error."),
-        Self(name: "uBlock Origin", symbol: "shield", purpose: "Ad and tracker blocking",
+        Self(status: .issues, name: "uBlock Origin", symbol: "shield", purpose: "Ad and tracker blocking",
              archive: "uBlock0_<version>.chromium.zip",
              releases: URL(string: "https://github.com/gorhill/uBlock/releases/latest")!,
              result: "Issues in 1.77.4: missing browser APIs caused script errors. Don’t rely on it for blocking."),
-        Self(name: "Bitwarden", symbol: "key", purpose: "Password manager",
-             archive: "bit-dist-chrome-<version>.zip",
-             releases: URL(string: "https://github.com/bitwarden/clients/releases?q=browser-v")!,
-             result: "Chrome build: sign-in failed in 2026.11.1. Try the separate Firefox trial in Passwords & Login instead."),
         Self(name: "SponsorBlock", symbol: "forward.end", purpose: "Skip sponsored video segments",
              archive: "ChromeExtension.zip",
              releases: URL(string: "https://github.com/ajayyy/SponsorBlock/releases/latest")!),

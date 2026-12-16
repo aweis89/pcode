@@ -179,6 +179,16 @@ final class PCodeBitwardenBrowser: ObservableObject {
     @Published private(set) var controller: PCodeBrowserWindowController?
     @Published private(set) var session: PCodeBitwardenSession?
     private var pendingPopup: UUID?
+    @Published private(set) var login: PCodeBrowserAuthHandoff?
+
+    func openLogin(_ boundary: PCodeBrowserAuthHandoff) {
+        guard boundary.current, allowed, !busy, session == nil, let profileID else { return }
+        login = boundary
+        boundary.onStop = { [weak self, weak boundary] in
+            if let self, let boundary, self.login === boundary { self.end() }
+        }
+        open(pairDesktop: paired, profile: profileID)
+    }
 
     /// The shield was clicked before the profile was on screen. Present the real
     /// action only once its original tab has a window to anchor the popup to.
@@ -191,7 +201,7 @@ final class PCodeBitwardenBrowser: ObservableObject {
             guard !Task.isCancelled, store === embedded, store.activeTabID == id, allowed else { return }
             let tab = store.activeTab
             if tab.webView.window?.isKeyWindow == true, !tab.extensionActions.isEmpty,
-               session?.sites?.start == nil || tab.committedURL != nil || attempt == 40 {
+               (session?.sites?.start == nil && login == nil) || tab.committedURL != nil || attempt == 40 {
                 PCodeBitwardenToolbar.showPopup(for: tab)
                 return
             }
@@ -229,6 +239,10 @@ final class PCodeBitwardenBrowser: ObservableObject {
 
     func openProfile(from tab: PCodeBrowserTab? = nil) {
         guard !busy, embedded == nil else { return }
+        if let boundary = tab?.settings.loginBoundary {
+            if boundary.source === tab { openLogin(boundary) }
+            return
+        }
         if let controller {
             controller.window?.makeKeyAndOrderFront(nil)
             return
@@ -333,7 +347,11 @@ final class PCodeBitwardenBrowser: ObservableObject {
         error = nil
         busy = true
         startTask = Task {
-            defer { busy = false; startTask = nil }
+            defer {
+                busy = false
+                startTask = nil
+                if session == nil { login = nil }
+            }
             do {
                 if pairDesktop {
                     let registered = await Task.detached { PCodeBitwardenDesktop.isRegistered() }.value
@@ -375,7 +393,11 @@ final class PCodeBitwardenBrowser: ObservableObject {
                         websiteChoice = sites?.id.uuidString ?? "separate"
                         UserDefaults.standard.set(websiteChoice, forKey: Self.sitesKey)
                     }
-                    if let url = sites?.start { trial.store.activeTab.open(url) }
+                    if let login {
+                        guard login.current else { return }
+                        login.destination = trial.store
+                    }
+                    if let url = login?.origin ?? sites?.start { trial.store.activeTab.open(url) }
                     pendingPopup = trial.store.activeTabID
                     session = trial
                     workspace.browserPalette = nil
@@ -405,6 +427,9 @@ final class PCodeBitwardenBrowser: ObservableObject {
     }
 
     func end() {
+        let boundary = login
+        login = nil
+        boundary?.stop()
         pendingPopup = nil
         startTask?.cancel()
         preparing?.cancel()

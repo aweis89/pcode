@@ -250,7 +250,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         return reasons
     }
 
-    var isAgentBlocked: Bool { !agentBlocks.isEmpty || isWaitingForHuman || isPausedByUser }
+    var isAgentBlocked: Bool { settings.loginBoundary != nil || !agentBlocks.isEmpty || isWaitingForHuman || isPausedByUser }
 
     func isAgentBlocked(for reason: AgentBlockReason) -> Bool {
         activeAgentBlockReasons.contains(reason)
@@ -625,6 +625,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         self.settings = settings ?? .shared
         self.contentBlocker = contentBlocker ?? .shared
         super.init()
+        self.settings.browserTabs.add(self)
         self.downloads.list = self.settings.downloadList
         self.downloads.autoSaveEnabled = { [weak self] in
             self?.settings.autoSaveDownloads ?? true
@@ -1127,6 +1128,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// Cancel a pending navigation, resolve any handoff/pause waiters, close popups, and drop WebKit handlers.
     func teardown() {
+        if settings.loginBoundary?.source === self { settings.loginBoundary?.stop() }
+        settings.browserTabs.remove(self)
         resolveNavigation(.failure(BrowserError.cancelled))
         cancelUpload()
         dismissDialogs()

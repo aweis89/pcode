@@ -225,6 +225,11 @@ struct PCodeBrowserWindowContent: View {
                 .padding(8)
                 Divider()
             }
+            if #available(macOS 15.4, *), let boundary = PCodeBitwardenBrowser.shared.login,
+               boundary.destination === store {
+                PCodeBrowserLoginReview(boundary: boundary, tab: store.activeTab)
+                Divider()
+            }
             PCodeInspectorBrowserView(store: store)
         }
         .task(id: store.storeID) {

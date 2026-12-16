@@ -158,7 +158,10 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 Divider()
             }
 
-            if tab.isWaitingForHuman || tab.isPausedByUser {
+            if #available(macOS 15.4, *), let boundary = settings.loginBoundary, boundary.source === tab {
+                PCodeBrowserLoginBanner(boundary: boundary)
+                Divider()
+            } else if tab.isWaitingForHuman || tab.isPausedByUser {
                 humanHandoffBanner
                 Divider()
             }

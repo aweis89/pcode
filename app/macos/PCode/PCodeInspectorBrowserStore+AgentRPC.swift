@@ -8,6 +8,26 @@ extension PCodeInspectorBrowserStore {
 
     func performRPCAction(_ action: String, params: [String: Any]) async -> [String: Any] {
         guard supportsAgent || Self.assistantGrant != nil, !retired else { return Self.accessDenied }
+        if let boundary = settings.loginBoundary {
+            if action == "cancel_handoff", boundary.owner == currentAgentOwnerID {
+                boundary.stop()
+                return ["ok": true]
+            }
+            return await boundary.result(for: self, action: action, params: params)
+        }
+        let epoch = settings.loginEpoch
+        let request = UUID()
+        let response = await PCodeBrowserAuthHandoff.$requestID.withValue(request) {
+            await dispatchBrowserAction(action, params: params)
+        }
+        if let boundary = settings.loginBoundary, boundary.request == request {
+            guard await boundary.wait(), !Task.isCancelled else { return Self.accessDenied }
+            return await boundary.result(for: self, action: "snapshot", params: [:])
+        }
+        return epoch == settings.loginEpoch ? response : PCodeBrowserAuthHandoff.blocked
+    }
+
+    private func dispatchBrowserAction(_ action: String, params: [String: Any]) async -> [String: Any] {
         if action == "open" {
             guard let tab = resolveTab(params) else { return missingTabResult(params) }
             if requiresTabConsent && !isAgentAllowed(tab) { return Self.accessDenied }
@@ -20,6 +40,7 @@ extension PCodeInspectorBrowserStore {
             if tab.isAgentBlocked {
                 return tab.agentBlockedResult(for: action)
             }
+            if await interceptLogin(tab) { return PCodeBrowserAuthHandoff.blocked }
             return [
                 "ok": true,
                 "url": Self.agentFacingURL(tab.currentURLString),
@@ -175,6 +196,9 @@ extension PCodeInspectorBrowserStore {
             guard let kind = PCodeBrowserTab.Handoff.Kind(rawValue: params["kind"] as? String ?? "manual") else {
                 return ["ok": false, "error": "Unknown handoff kind."]
             }
+            if await interceptLogin(tab, explicit: kind == .login) {
+                return PCodeBrowserAuthHandoff.blocked
+            }
             result = await requestHumanHandoff(
                 reason: reason?.isEmpty == false ? reason! : "Manual action needed in the browser.",
                 tab: tab, kind: kind, params: params
@@ -244,6 +268,7 @@ extension PCodeInspectorBrowserStore {
     /// trust prompts, and any in-flight navigation or page action whose scope belongs to it.
     /// Leaves pane-agent trust, handoffs, prompts, and active pane actions untouched.
     func revokeAssistantGrant(_ grant: PCodeBrowserAssistantGrant) {
+        if settings.loginBoundary?.owner == grant.ownerID { settings.loginBoundary?.stop() }
         var revokedAny = false
         for tab in tabs where grant.tabIDs.contains(tab.id) {
             let wasWaiting = tab.isWaitingForHuman
@@ -355,6 +380,10 @@ extension PCodeInspectorBrowserStore {
                 endAgentScope(tab.id)
                 return tab.isAgentBlocked ? tab.agentBlockedResult(for: action) : Self.accessDenied
             }
+            if await interceptLogin(tab) {
+                endAgentScope(tab.id)
+                return PCodeBrowserAuthHandoff.blocked
+            }
             let observing = Self.observedActions.contains(action)
             var conditions = action == "wait_for" ? params : (params["wait_for"] as? [String: Any] ?? [:])
             conditions.removeValue(forKey: "tab_id")
@@ -384,6 +413,11 @@ extension PCodeInspectorBrowserStore {
                 // block lands in this action's result.
                 await tab.waitForPageToSettle()
             }
+            // Stop before observe() can return a snapshot, logs or redirect URL.
+            if await interceptLogin(tab) {
+                endAgentScope(tab.id)
+                return PCodeBrowserAuthHandoff.blocked
+            }
             if (observing || action == "wait_for"), result["ok"] as? Bool == true,
                agentScopes[tab.id]?.blockedHost == nil, agentBlockedError(for: tab) == nil {
                 result = await observe(tab, conditions: conditions, before: before, completed: completed,
@@ -394,6 +428,7 @@ extension PCodeInspectorBrowserStore {
                 }
             }
             let scope = endAgentScope(tab.id)
+            if await interceptLogin(tab) { return PCodeBrowserAuthHandoff.blocked }
             if let host = scope.blocked {
                 result["ok"] = false
                 result["error"] = Self.blockedNavigationMessage(host)
@@ -415,6 +450,7 @@ extension PCodeInspectorBrowserStore {
             guard checksAuthWall, !tab.isClosed, !tab.isPausedOrWaiting, agentBlockedError(for: tab) == nil else {
                 return result
             }
+            if settings.protectsAgentLogin { return result }
             return await pauseForAuthWallIfNeeded(after: action, on: tab, result: result)
         }
     }

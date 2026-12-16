@@ -240,6 +240,11 @@ def _viewport_note(result: dict[str, Any]) -> str:
 PageCall = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any] | str]]
 
 
+def _reviewed_text(result: dict[str, Any]) -> str:
+    text = sanitize_agent_text(str(result.get("elements") or ""))
+    return f"User-reviewed page text only (no interactive access):\n{text}"
+
+
 def page_tools(call: PageCall, error: Callable[[dict[str, Any]], str]) -> list[Any]:
     """The page tools both backends share, each taking the tab it acts on first.
 
@@ -256,6 +261,8 @@ def page_tools(call: PageCall, error: Callable[[dict[str, Any]], str]) -> list[A
             return result
         if not result.get("ok"):
             return error(result)
+        if result.get("read_only"):
+            return _reviewed_text(result)
         return done(result)
 
     async def _action(action: str, tab_id: str, default: str, **params: Any) -> str:
@@ -678,6 +685,8 @@ def pane_browser_capability(pcode: Any):
             status = "in the background" if background else "and active"
             opened = f" (tab {tab_id} is open {status})" if tab_id else ""
             return _pane_error(result) + opened
+        if result.get("read_only"):
+            return _reviewed_text(result)
         if not url:
             status = "in the background" if background else "active"
             return f"Opened a blank tab ({tab_id or '?'}); it is now {status}."
