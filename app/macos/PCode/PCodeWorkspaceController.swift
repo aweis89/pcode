@@ -116,6 +116,9 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
                !self.workspace.showingQuickAddTask, !self.workspace.showingDirectoryPicker,
                self.window?.attachedSheet == nil {
                 let handled = MainActor.assumeIsolated {
+                    // In a split the page can own the keyboard before workspace
+                    // focus catches up. Never send its ⌘T to a session inspector.
+                    if self.workspace.handleBrowserShortcut(event) { return true }
                     if self.workspace.isGlobalBrowserFullWidth {
                         self.workspace.showBrowserPalette()
                         return true
