@@ -105,9 +105,9 @@ Press `⌥⌘3` to open Browser beside a conversation. The tab picker puts tabs 
 
 ## Try a browser extension
 
-On macOS 15.4 or later, go to **Settings → Browser → Extensions → Tested**. Each entry says which feature was checked and on which version. For Firefox builds, open **Firefox Add-ons** and save the matching `.xpi` file from the version list. Enable extensions, choose **Install…** next to your profile and review the permissions. Only import files from sources you trust. Pcode does not verify the publisher’s signature. Bitwarden has [separate setup](#use-bitwarden-in-the-main-browser).
+On macOS 15.4 or later, go to **Settings → Browser → Extensions → Tested**. Each entry says which feature was checked and on which version. Enable extensions and choose **Install in** next to your profile. Pcode checks the download against the exact tested build’s SHA-256 and asks you to approve its permissions. **Update** also requires approval. For manual imports, use **Install…** and only select files you trust. Manual imports don’t verify the publisher’s signature. Bitwarden has [separate setup](#use-bitwarden-in-the-main-browser).
 
-Try **Dark Reader** for dark colors, **Tranquility Reader** for article view, or **Refined GitHub** for issue links. Don’t rely on either uBlock build for blocking yet. **uBlock Origin Lite** missed a test request intermittently, and full **uBlock Origin** failed the same check.
+Use the puzzle-piece **Extensions** menu (also under **⋯**) to open actions, manage extensions or **Pin to Toolbar** for this profile. Pins that don’t fit remain in the menu. Try **Vimium** for keyboard scrolling, **Dark Reader** for dark colors, **Tranquility Reader** for article view, or **Refined GitHub** for issue links. Don’t rely on either uBlock build for blocking yet. **uBlock Origin Lite** missed a test request intermittently, and full **uBlock Origin** failed the same check.
 
 ## Share tabs with a coding session
 
@@ -149,14 +149,14 @@ On macOS 15.4 or later, click the **blue shield** next to the address bar. If hi
 
 On a shared profile Pcode pauses before opening or reading a site for the agent, even on a fresh tab that might inherit a login. On other profiles with Bitwarden set up, it checks for login pages, password and verification fields, and popups. Browser tools pause across sessions during the handoff.
 
-1. Check the requested site. Choose **Sign in with Bitwarden** and complete login, Touch ID and any second factor yourself. Pcode starts at the HTTPS site root. If the shared profile is already signed in, choose **Review site** instead and navigate to the page you want to share.
+1. Check the requested site. Choose **Sign in with Bitwarden** and complete login, Touch ID and any second factor yourself. Pcode starts at the HTTPS site root. If you’re already signed in, choose **Review site** or the specific review path shown. Check the destination first. Pcode offers shortcuts only for recognized paths and numeric pagination, never a login callback.
 2. Return to the original site, close popups and extra tabs, and choose **Close Bitwarden & Review…**. Pcode closes the vault view and reloads the page in a fresh browser view without extensions, using the same website storage. Unsaved page state does not transfer.
-3. Choose **Review & Resume…**. Check the visible text and controls for private information before choosing **Resume agent**. Only the requesting agent receives this preview. It can scroll or request a click on a listed link or button. Check the action and destination before choosing **Allow once**. Even an ordinary button may change your account.
-4. Review again after an action, navigation or switching away from the tab. The agent cannot type, fill forms, submit via keyboard, inspect network activity or take screenshots. **Done** or **Stop sharing** ends access but cannot retract text already shared.
+3. Choose **Review & Resume…**. Under **Options** you can include rendered text below the viewport. Check the preview for private information before choosing **Resume agent**. Only the requesting agent receives that exact preview. Scrolling doesn’t reveal new text. Use **Review changes** to share an updated preview.
+4. Check each proposed click or text entry before choosing **Allow once**. Only empty, labeled standalone searches and draft fields marked `[text]` accept text. A site can save it immediately. Clicks and edits require another review, as do navigation and switching away from the tab. The agent cannot fill forms, submit via keyboard, inspect network activity or take screenshots. **Done** or **Stop sharing** ends access but cannot retract text already shared.
 
 **Keep Separate** still offers a text-only preview, with no interactive access or shared website session.
 
-If the page still has sign-in fields, embedded frames, a query string, or a different origin, keep working manually. Detection can miss custom sign-in flows. Never enter credentials on an agent-controlled tab.
+If your session expires, use **Options → Sign in again…**. Pages with login fields, embedded frames, query strings other than `?page=2`-style pagination, or a different origin still require manual navigation. Detection can miss custom sign-in flows. Never enter credentials on an agent-controlled tab.
 
 Bitwarden controls vault locking. **Done** is not sign-out. Pcode verifies the Firefox package on each open and keeps vault storage separate from website sessions. The protected view excludes browser agent tools, CLI Fill and regular history. Enabling Model Access closes it. The clipboard and local account are still shared.
 

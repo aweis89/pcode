@@ -13,7 +13,7 @@ extension PCodeInspectorBrowserStore {
         guard let url, let origin = PCodeBrowserAuthHandoff.root(url) else {
             return ["ok": false, "error": "Request an HTTPS site for page approval."]
         }
-        let handoff = PCodeBrowserAuthHandoff(store: self, source: tab, origin: origin, request: request)
+        let handoff = PCodeBrowserAuthHandoff(store: self, source: tab, origin: origin, request: request, requested: url)
         handoff.start()
         return PCodeBrowserAuthHandoff.blocked
     }
@@ -50,6 +50,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     let request: UUID
     let owner: UUID
     let origin: URL
+    let suggestedPage: URL?
     weak var source: PCodeBrowserTab?
     weak var store: PCodeInspectorBrowserStore?
     weak var destination: PCodeInspectorBrowserStore?
@@ -66,7 +67,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     var interactive: Bool { destination?.settings.isReviewBrowser == true }
     var confirmAction: (String) -> Bool = { detail in
         let alert = NSAlert()
-        alert.messageText = "Allow this agent click?"
+        alert.messageText = "Allow this action on your signed-in page?"
         alert.informativeText = detail + "\n\nThis may change your signed-in account. Review the page before allowing."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Allow once")
@@ -75,7 +76,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
 
     func makeReviewBrowser(at url: URL) -> PCodeInspectorBrowserStore? {
         guard current, scoped, let source, let store, Self.root(url) == origin,
-              url.query == nil, url.fragment == nil, source.dataStore.isPersistent,
+              Self.reviewableURL(url), source.dataStore.isPersistent,
               source.dataStore === store.settings.dataStore(for: source.historyProfileID),
               let defaults = UserDefaults(suiteName: "page-review-\(UUID())") else { return nil }
         let settings = PCodeBrowserSettingsStore(defaults: defaults, isolatedBitwarden: true, reviewStore: source.dataStore)
@@ -86,7 +87,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     func allowsReviewLoad(_ request: URLRequest) -> Bool {
         guard current, request.httpMethod == "GET", request.httpBody == nil, request.httpBodyStream == nil,
               let url = request.url, Self.root(url) == origin else { return false }
-        return url.query == nil && url.fragment == nil
+        return Self.reviewableURL(url)
     }
 
     func reviewLoginPage(_ page: PCodeBrowserTab) async -> URL? {
@@ -98,7 +99,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
               destination?.activeTab === page, destination?.tabs.count == 1,
               await page.isSafeForSignedInRead(), page.documentSerial == serial, page.committedURL == url,
               current, destination?.activeTab === page, destination?.tabs.count == 1 else {
-            problem = "Finish sign-in, close other tabs and popups, and return to \(origin.host ?? "the site") without login fields, frames or URL parameters."
+            problem = "Finish sign-in, close other tabs and popups, and return to \(origin.host ?? "the site") without login fields, frames or sign-in parameters."
             return nil
         }
         problem = nil
@@ -124,12 +125,32 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     @Published private(set) var checking = false
     @Published private(set) var problem: String?
 
-    init(store: PCodeInspectorBrowserStore, source: PCodeBrowserTab, origin: URL, request: UUID) {
+    init(store: PCodeInspectorBrowserStore, source: PCodeBrowserTab, origin: URL, request: UUID, requested: URL? = nil) {
         self.store = store
         self.source = source
         self.origin = origin
+        suggestedPage = Self.suggestion(requested ?? source.committedURL, origin: origin)
         self.request = request
         owner = store.currentAgentOwnerID
+    }
+
+    /// Never replay arbitrary query strings (especially SSO callbacks). Keep the
+    /// pagination grammar in sync with the atomic isolated-world auth check.
+    static func reviewableURL(_ url: URL) -> Bool {
+        guard root(url) != nil, url.fragment == nil else { return false }
+        guard let query = url.query else { return true }
+        return query.range(of: #"^page=[1-9][0-9]{0,4}$"#, options: .regularExpression) != nil
+    }
+
+    /// A shortcut a human may explicitly choose, never an automatic agent GET.
+    /// Only known navigation shapes, no arbitrary paths, opaque IDs or callbacks.
+    static func suggestion(_ url: URL?, origin: URL) -> URL? {
+        guard let url, root(url) == origin, reviewableURL(url),
+              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath,
+              path.range(of: #"^/(?:dashboard|home|agenda|calendar(?:/u/[0-9]/r/(?:day|week|month))?|events|availability|issues|projects|pulls|browse/[A-Z]{1,10}-[0-9]{1,9}|[\w.-]{1,40}/[\w.-]{1,50}/(?:issues|pull)/[0-9]{1,10})/?$"#, options: .regularExpression) != nil,
+              !path.contains(".."), !path.contains("/./"),
+              path.range(of: #"auth|callback|token|secret|reset|sign[-_]?in|login|logout|redirect|confirm|delete|approve|[a-z0-9]{24}"#, options: [.regularExpression, .caseInsensitive]) == nil else { return nil }
+        return url
     }
 
     static func root(_ url: URL?) -> URL? {
@@ -223,12 +244,12 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
 
     /// Never expose page HTML, form values, AX refs, URLs from the DOM, or
     /// navigation history. The person reviews exactly what the agent will get.
-    func review(_ page: PCodeBrowserTab, confirm: (String) -> Bool) async {
+    func review(_ page: PCodeBrowserTab, includeOffscreen: Bool = false, confirm: (String) -> Bool) async {
         guard !checking, !sharing, !acting else { return }
         let epoch = reviewEpoch
         checking = true
         defer { checking = false }
-        problem = "Finish sign-in and verification, close popups and extra tabs, then return to \(origin.host ?? "the original site") on a page without forms or URL parameters."
+        problem = "Finish sign-in and verification, close popups and extra tabs, then return to \(origin.host ?? "the original site") on a page without login fields, frames or sign-in parameters."
         let serial = page.documentSerial
         let url = page.committedURL
         guard await eligible(page), let url else { return }
@@ -239,7 +260,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
                 guard let self, let page else { return false }
                 return self.permitsInteraction(page) && (self.checking || self.sharing)
             }
-            guard let preview = await candidate.preview(), !preview.isEmpty else { return }
+            guard let preview = await candidate.preview(includeOffscreen: includeOffscreen), !preview.isEmpty else { return }
             text = preview
         } else {
             guard let preview = await readOnlyPreview(page) else { return }
@@ -297,14 +318,19 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         if let controls {
             if action == "snapshot" {
                 return ["ok": true, "tab_id": source.id.uuidString, "elements": text, "reviewed_page": true,
-                        "message": "Approved page. Scroll or request a confirmed click on a listed ref."]
+                        "message": "Fixed preview. Scroll, request a confirmed click, or request text entry on a [text] ref."]
             }
-            guard action == "click" || action == "scroll" else { return Self.blocked }
+            guard action == "click" || action == "scroll" || (action == "type" && params["text"] is String) else { return Self.blocked }
             var arguments = params
             for key in ["tab_id", "return_snapshot", "wait_for"] { arguments[key] = nil }
             let ok = await controls.perform(action, params: arguments, confirm: confirmAction)
+            if action == "scroll", ok, await eligible(page), sharing,
+               page.documentSerial == approvedSerial, page.committedURL == approvedURL {
+                return ["ok": true, "tab_id": source.id.uuidString,
+                        "message": "Scrolled. Your snapshot stays fixed. Ask for review to share new text or controls."]
+            }
             pauseReview()
-            guard ok, current else { return Self.blocked }
+            guard action != "scroll", ok, current else { return Self.blocked }
             return ["ok": true, "tab_id": source.id.uuidString, "message": "Action performed. Ask the user to review the updated page before the next snapshot."]
         }
         guard action == "snapshot" else { return Self.blocked }

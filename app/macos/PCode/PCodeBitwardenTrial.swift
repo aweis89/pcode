@@ -264,6 +264,17 @@ final class PCodeBitwardenBrowser: ObservableObject {
         clean.activeTab.open(url)
     }
 
+    /// Expired login in the extension-free review. Discard the whole document
+    /// and its references; return to explicit sign-in without releasing the pause.
+    func retryLogin(_ boundary: PCodeBrowserAuthHandoff) {
+        guard login === boundary, boundary.current, !busy, !boundary.checking,
+              let reviewBrowser, boundary.destination === reviewBrowser else { return }
+        boundary.pauseReview()
+        boundary.destination = nil
+        self.reviewBrowser = nil
+        reviewBrowser.teardown()
+    }
+
     /// The shield was clicked before the profile was on screen. Present the real
     /// action only once its original tab has a window to anchor the popup to.
     func presentRequestedPopup(in store: PCodeInspectorBrowserStore) async {

@@ -79,6 +79,13 @@ struct PCodeBrowserAuthHandoffTests {
         let ref = String(try #require(text.split(separator: " ").first))
         #expect(ref.hasPrefix("@e"))
         let click = ["ref": ref, "tab_id": tab.id.uuidString]
+        _ = try await page.webView.evaluateJavaScript("document.body.insertAdjacentHTML('beforeend','<p>Unreviewed change</p>')")
+        for direction in ["down", "up"] {
+            let scroll = await store.performRPCAction("scroll", params: ["direction": direction])
+            #expect(scroll["ok"] as? Bool == true && boundary.sharing)
+        }
+        let fixed = await store.performRPCAction("snapshot", params: [:])
+        #expect(fixed["elements"] as? String == text)
         boundary.confirmAction = { _ in Issue.record("Unexpected click prompt"); return false }
         let grant = PCodeBrowserAssistantGrant(tabIDs: [tab.id])
         let unauthorized = await store.performAssistantAction("click", params: click, grant: grant)
@@ -99,6 +106,22 @@ struct PCodeBrowserAuthHandoffTests {
         #expect(replay["blocked"] as? Bool == true)
         let count = try await page.webView.evaluateJavaScript("window.count") as? Int
         #expect(count == 1)
+        // A signed-in SPA adds an editor, then expires without navigating.
+        _ = try await page.webView.evaluateJavaScript("document.body.innerHTML = '<textarea aria-label=Comment></textarea>'")
+        await boundary.review(page) { $0.contains("[text] Comment") }
+        let snapshot = await store.performRPCAction("snapshot", params: [:])
+        let fields = try #require(snapshot["elements"] as? String)
+        let editor = String(try #require(fields.split(separator: " ").first))
+        boundary.confirmAction = { $0.contains("Comment") && $0.contains("Review draft") }
+        let edit = await store.performRPCAction("type", params: ["ref": editor, "text": "Review draft", "submit": false])
+        #expect(edit["ok"] as? Bool == true && !boundary.sharing)
+        _ = try await page.webView.evaluateJavaScript("document.body.innerHTML = '<p>Agenda</p>'")
+        await boundary.review(page) { $0.contains("Agenda") }
+        try #require(boundary.sharing)
+        _ = try await page.webView.evaluateJavaScript("document.body.insertAdjacentHTML('afterbegin','<input autocomplete=one-time-code>')")
+        let expired = await store.performRPCAction("snapshot", params: [:])
+        #expect(expired["blocked"] as? Bool == true && !boundary.sharing)
+        _ = try await page.webView.evaluateJavaScript("document.querySelector('input').remove()")
         await boundary.review(page) { _ in true }
         try #require(boundary.sharing)
         let alternate = store.newTab()

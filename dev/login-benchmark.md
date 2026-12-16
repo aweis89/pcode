@@ -122,13 +122,14 @@ On macOS 27.2.1, the Firefox builds below were exercised on synthetic pages. No 
 
 | Build | Probe | Result |
 | --- | --- | --- |
+| Vimium 2.4.2 | A native J key event scrolls only the enabled fixture on a private display | Pass |
 | Dark Reader 4.9.137 | Light page switches to dark scheme and computed background changes | Pass |
 | Refined GitHub 26.12.12 | Issue title gains a working issue link in a GitHub-shaped document | Pass |
 | Tranquility Reader 3.0.26 | Invoke toolbar action, retain article and remove navigation | Pass |
 | uBlock Origin Lite 2026.1214.1444 | EasyList path fails while local control succeeds | Intermittent miss on initial load |
 | uBlock Origin 1.77.4 | Same test as Lite | Missed the request (known issue) |
 
-Two extended runs of Lite blocked all six later probes (fresh loads about six seconds apart) but missed one of the two initial requests. Record a cold miss as an intermittent known issue, not a pass for immediate protection. Later misses still fail the audit. No readiness signal or safe delay is established by this observation.
+Two extended runs of Lite blocked all six later probes (fresh loads about six seconds apart) but missed one of the two initial requests. Record a cold miss as an intermittent known issue, not a pass for immediate protection. Later misses still fail the audit. In a subsequent run, both `hasContentModificationRules` and completion of `loadBackgroundContent()` preceded another cold miss and three successful reloads. Neither is a reliable readiness signal.
 
 These checks do not establish full compatibility, persistence, live site support or complete filter coverage. The blocking test disables Pcode's own filtering. Firefox's Open in Reader View relies on `tabs.toggleReaderMode`, so test Tranquility's own extraction instead.
 
@@ -136,7 +137,7 @@ Reproduce with Mozilla-hosted packages. The test checks the exact SHA-256 values
 
 ```sh
 audit=$(mktemp -d)
-for pair in darkreader:5370005/darkreader-4.9.137 refined-github-:5392743/refined_github-26.12.12 tranquility-1:4300302/tranquility_1-3.0.26 ublock-origin-lite:5402647/ublock_origin_lite-2026.1214.1444 ublock-origin:5316374/ublock_origin-1.77.4; do
+for pair in vimium-ff:4717567/vimium_ff-2.4.2 darkreader:5370005/darkreader-4.9.137 refined-github-:5392743/refined_github-26.12.12 tranquility-1:4300302/tranquility_1-3.0.26 ublock-origin-lite:5402647/ublock_origin_lite-2026.1214.1444 ublock-origin:5316374/ublock_origin-1.77.4; do
   curl -fsSL "https://addons.mozilla.org/firefox/downloads/file/${pair#*:}.xpi" -o "$audit/${pair%%:*}.xpi" || exit 1
 done
 TEST_RUNNER_PCODE_EXTENSION_AUDIT="$audit" make app-test ONLY=PCodeBrowserExtensionAuditTests

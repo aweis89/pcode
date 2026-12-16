@@ -799,6 +799,10 @@ struct BrowserPointButton: View {
     }
 
     private func currentAvailability() -> PCodeBrowserPointPolicy.Availability {
+        guard !tab.settings.loginPaused, !tab.settings.isBitwardenIsolated,
+              !tab.settings.requiresPageApproval(tab.historyProfileID) else {
+            return .unavailable("Use page review to share this protected page without a screenshot")
+        }
         // A registered store is the authority on the profile; an unregistered tab fails closed.
         let store = workspace.browserRegistry.entries.first { $0.id == tab.id }?.store
         let allows = store.map { $0.tab(withID: tab.id) === tab && $0.profile(for: tab).allowAgent } ?? false

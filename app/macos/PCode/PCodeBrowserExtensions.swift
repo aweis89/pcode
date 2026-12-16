@@ -12,7 +12,7 @@ import WebKit
 /// `~/Library/Application Support/<bundle id>/browser-extensions/<profile id>/` loads into it.
 /// Settings installs copies there, unpacking a `.zip`, `.xpi` or `.crx` into a folder
 /// (`PCodeBrowserExtensionArchive`); ZIPs left there by older installs still load in place.
-/// Nothing is bundled or downloaded.
+/// Catalog downloads require an explicit user action and a pinned digest.
 ///
 /// Permissions: nothing is granted until the user approves it (`PCodeBrowserExtensionDecisions`).
 /// An extension asks once, on install or first load, for everything its manifest requires;
@@ -338,15 +338,16 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     /// changed since). Nil if nothing was decided: extensions were turned off, or the extension
     /// or its profile was removed while the prompt was up.
     private func consent(
-        to extensionValue: WKWebExtension, id: String, profileID: UUID, window: NSWindow?, pairDesktop: Bool = false
+        to extensionValue: WKWebExtension, id: String, profileID: UUID, window: NSWindow?, pairDesktop: Bool = false,
+        staging: Bool = false
     ) async -> PCodeBrowserExtensionDecisions.Record? {
         let fingerprint = consentFingerprint(extensionValue, pairDesktop: pairDesktop)
-        if let record = decisions.record(id, profileID: profileID), record.consented,
+        if !staging, let record = decisions.record(id, profileID: profileID), record.consented,
            record.fingerprint == fingerprint, isolatedStore == nil || record.allowed {
             return record
         }
         // Several paths can reach the same undecided extension at once; ask once.
-        let key = profileID.uuidString + "/" + id
+        let key = staging ? UUID().uuidString : profileID.uuidString + "/" + id
         if let pending = consents[key] { return await pending.value }
         guard isActive else { return nil }
         let epoch = epochs[profileID, default: 0]
@@ -374,17 +375,17 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         let task = Task { @MainActor () -> PCodeBrowserExtensionDecisions.Record? in
             let allowed = await self.ask(request)
             guard self.isActive, self.epochs[profileID, default: 0] == epoch else { return nil }
-            self.decisions.update(id, profileID: profileID) { record in
-                record = PCodeBrowserExtensionDecisions.Record()
-                record.consented = true
-                record.allowed = allowed
-                record.enabled = allowed
-                record.fingerprint = fingerprint
-                guard allowed else { return }
+            var record = PCodeBrowserExtensionDecisions.Record()
+            record.consented = true
+            record.allowed = allowed
+            record.enabled = allowed
+            record.fingerprint = fingerprint
+            if allowed {
                 for permission in permissions { record.permissions[permission.rawValue] = true }
                 for pattern in patterns { record.patterns[pattern.string] = true }
             }
-            return self.decisions.record(id, profileID: profileID)
+            if !staging { self.decisions.update(id, profileID: profileID) { $0 = record } }
+            return record
         }
         consents[key] = task
         let result = await task.value
@@ -661,6 +662,77 @@ extension PCodeBrowserExtensionHost {
         }
         if isActive, let controller = controllers[profileID] {
             try await load(destination, into: controller)
+        }
+        return id
+    }
+
+    /// A catalog update keeps the existing WebKit storage ID, never its grants. Keep the old
+    /// files and answers intact until the exact replacement has passed validation and consent.
+    @discardableResult
+    func install(
+        _ package: PCodeBrowserExtensionPackage, profileID: UUID, window: NSWindow?,
+        download: (URL) async throws -> (Data, URLResponse) = PCodeBrowserExtensionPackage.download
+    ) async throws -> String? {
+        guard isActive, isolatedStore == nil, let folder = profileFolder(profileID) else { throw CancellationError() }
+        let epoch = epochs[profileID, default: 0]
+        let id = package.id
+        let destination = folder.appendingPathComponent(id)
+        let fm = FileManager.default
+        let previous = decisions.record(id, profileID: profileID)
+        let replacing = fm.fileExists(atPath: destination.path)
+        guard !replacing || previous?.catalogDigest != nil else { throw PCodeBrowserExtensionPackage.Failure.conflict }
+        if replacing, previous?.catalogDigest == package.sha256 { return id }
+        let (bytes, response) = try await download(package.url)
+        let verified = try package.verified(bytes, response: response)
+        guard isActive, epochs[profileID, default: 0] == epoch else { throw CancellationError() }
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let work = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: folder, create: true)
+        var cleanup = true
+        defer { if cleanup { try? fm.removeItem(at: work) } }
+        let root = try await Task.detached { try PCodeBrowserExtensionArchive.unpackZIP(verified, in: work) }.value
+        let value = try await WKWebExtension(resourceBaseURL: root)
+        guard value.version == package.version else { throw PCodeBrowserExtensionPackage.Failure.version }
+        guard isActive, epochs[profileID, default: 0] == epoch else { throw CancellationError() }
+        guard var approval = await consent(to: value, id: id, profileID: profileID, window: window, staging: true),
+              approval.allowed else { return nil }
+        try Task.checkCancellation()
+        guard isActive, epochs[profileID, default: 0] == epoch,
+              previous == decisions.record(id, profileID: profileID), replacing == fm.fileExists(atPath: destination.path)
+        else { throw PCodeBrowserExtensionPackage.Failure.conflict }
+        approval.catalogDigest = package.sha256
+        if replacing { approval.enabled = previous?.enabled == true }
+
+        // The replacement directory is on the same volume. A failed swap never removes the
+        // working installation; after success the old tree stays in scratch for rollback.
+        func swap() throws {
+            guard renamex_np(root.path, destination.path, UInt32(RENAME_SWAP)) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
+        if replacing {
+            try swap()
+            unload(id, profileID: profileID)
+        } else {
+            try fm.moveItem(at: root, to: destination)
+        }
+        decisions.update(id, profileID: profileID) { $0 = approval }
+        if approval.enabled, let controller = controllers[profileID] {
+            do {
+                try await load(destination, into: controller)
+            } catch {
+                guard epochs[profileID, default: 0] == epoch else { throw error }
+                if replacing, let previous {
+                    cleanup = false
+                    try swap()
+                    cleanup = true
+                    decisions.update(id, profileID: profileID) { $0 = previous }
+                    if isActive, previous.enabled { _ = try? await load(destination, into: controller) }
+                } else {
+                    decisions.forget(id, profileID: profileID)
+                    try fm.removeItem(at: destination)
+                }
+                throw error
+            }
         }
         return id
     }
@@ -1094,6 +1166,7 @@ extension PCodeBrowserExtensionHost {
                                 forExtensionContext context: WKWebExtensionContext) {
         for window in windows.allObjects where window.controller === controller {
             window.dismissIfReloaded()
+            window.active?.objectWillChange.send()
         }
     }
 }

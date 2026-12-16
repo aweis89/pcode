@@ -29,13 +29,15 @@ final class PCodeBrowserSharedPage {
             tab.committedURL == url && view?.url == url
     }
 
-    private func run(_ operation: String, ref: String = "", distance: Int = 0) async -> [String: Any]? {
+    private func run(_ operation: String, ref: String = "", distance: Int = 0,
+                     input: String = "", includeOffscreen: Bool = false) async -> [String: Any]? {
         guard current, let url, await tab.isSafeForSignedInRead(), current else { return nil }
         let start = Self.nextRef
         if operation == "preview" { Self.nextRef += Self.limit }
         // Use the direct bridge, not the timeout wrapper that schedules a separate task.
         let result = await tab.evalBridge(Self.script, arguments: [
             "operation": operation, "ref": ref, "distance": distance, "expectedURL": url.absoluteString,
+            "input": input, "includeOffscreen": includeOffscreen,
             "start": start, "limit": Self.limit, "requireSafe": true, "grant": grant
         ])
         guard current, result["operation"] as? String == operation else { return nil }
@@ -47,12 +49,12 @@ final class PCodeBrowserSharedPage {
             .replacingOccurrences(of: #"@e[0-9]+"#, with: "[page reference]", options: .regularExpression)
     }
 
-    func preview() async -> String? {
+    func preview(includeOffscreen: Bool = false) async -> String? {
         guard !busy else { return nil }
         busy = true
         defer { busy = false }
         refs.removeAll()
-        guard let result = await run("preview"), let text = result["text"] as? String,
+        guard let result = await run("preview", includeOffscreen: includeOffscreen), let text = result["text"] as? String,
               let controls = result["controls"] as? [[String: String]] else { return nil }
         var lines = ""
         for control in controls {
@@ -82,15 +84,25 @@ final class PCodeBrowserSharedPage {
             case "bottom": distance = Int(Int32.max)
             default: return false
             }
-            refs.removeAll()
+            // Scrolling never refreshes the approved text or discovers new refs.
             return await run("scroll", distance: distance) != nil
-        case "click":
-            guard params.count == 1, let raw = params["ref"] as? String else { return false }
+        case "click", "type":
+            guard let raw = params["ref"] as? String,
+                  action == "click" || params["text"] is String else { return false }
             let ref = raw.hasPrefix("@") ? String(raw.dropFirst()) : raw
             guard refs.contains(ref) else { return false }
             refs.removeAll()
             guard let result = await run("describe", ref: ref), let label = result["label"] as? String,
-                  let target = result["target"] as? String, current,
+                  let target = result["target"] as? String, current else { return false }
+            if action == "type" {
+                guard target == "text field", params.keys.allSatisfy({ ["ref", "text", "submit"].contains($0) }),
+                      (params["submit"] ?? false) as? Bool == false, let text = params["text"] as? String,
+                      !text.isEmpty, text.utf8.count <= 512, Self.clean(text) == text,
+                      text.range(of: #"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]"#, options: .regularExpression) == nil,
+                      await confirm("Enter this text in “\(label)” on \(url?.host ?? "this site")?\nThe site may save it immediately.\n\n\(text)") else { return false }
+                return await run("type", ref: ref, input: text) != nil
+            }
+            guard params.count == 1, target != "text field",
                   await confirm("Click “\(label)”?\nTarget: \(target)") else { return false }
             return await run("click", ref: ref) != nil
         default: return false
@@ -110,9 +122,10 @@ final class PCodeBrowserSharedPage {
         window.scrollBy({top: distance, behavior: 'instant'});
         return {operation};
       }
-      const excluded = 'input,textarea,select,option,script,style,noscript,template,[contenteditable],[role="textbox" i],[hidden],[inert],[aria-hidden="true" i]';
-      function visible(el, rect) {
-        if (!rect || el.closest(excluded)) return false;
+      const hidden = 'select,option,script,style,noscript,template,[contenteditable],[role="textbox" i],[hidden],[inert],[aria-hidden="true" i]';
+      const excluded = 'input,textarea,' + hidden;
+      function visible(el, rect, field = false) {
+        if (!rect || el.closest(field ? hidden : excluded)) return false;
         const l = Math.max(0, rect.left), r = Math.min(innerWidth, rect.right);
         const t = Math.max(0, rect.top), b = Math.min(innerHeight, rect.bottom);
         if (l >= r || t >= b || !el.contains(document.elementFromPoint((l+r)/2, (t+b)/2))) return false;
@@ -125,9 +138,19 @@ final class PCodeBrowserSharedPage {
       }
       const sensitive = /sign[ _-]?(in|up|out|on)|log[ _-]?(in|out)|auth|oauth|sso|saml|oidc|pass(word|code|key)|verify|verification|challenge|otp|2fa|mfa|token|secret|session|reset|recover|redirect|callback|consent|approve|confirm|submit|magic[ _-]?link|api[ _-]?key|credential|webauthn|access[ _-]?key|bearer|(?:^|\W)(?:pin|key|code|invite|pwd|ticket)(?:$|\W)/i;
       function describe(el) {
-        if (!el.isConnected || el.ownerDocument !== document || !visible(el, el.getBoundingClientRect()) ||
+        const field = el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && el.type === 'search');
+        if (!el.isConnected || el.ownerDocument !== document || !visible(el, el.getBoundingClientRect(), field) ||
             el.closest('form,label,[role="form" i],[aria-disabled="true" i],:disabled') ||
             el.parentElement?.closest('button,a') || el.querySelector('button,a,input,textarea,select,[contenteditable]')) return null;
+        if (field) {
+          // Only empty, standalone, explicitly labelled searches and drafts. Never
+          // focus a field, synthesize keystrokes, submit, or return its value.
+          const label = el.getAttribute('aria-label') || el.placeholder;
+          if (el.form || el.readOnly || el.value.length || el.matches('[form],[list],[pattern],[required],[autofocus]') ||
+              (el.autocomplete && el.autocomplete !== 'off') || sensitive.test(el.id + ' ' + el.name) ||
+              !/^(search(?: issues| events| projects| tasks)?|draft|comment|description|notes|message)$/i.test(label)) return null;
+          return {label: '[text] ' + label, target: 'text field'};
+        }
         if (!(el instanceof HTMLButtonElement || el instanceof HTMLAnchorElement)) return null;
         for (const child of el.querySelectorAll('*')) {
           if (!visible(child, child.getBoundingClientRect())) return null;
@@ -148,7 +171,7 @@ final class PCodeBrowserSharedPage {
       if (operation === 'preview') {
         const refs = new Map(), controls = [];
         globalThis[key] = {doc: document, grant, refs};
-        for (const el of document.querySelectorAll('button,a[href]')) {
+        for (const el of document.querySelectorAll('button,a[href],input[type=search],textarea')) {
           const info = describe(el);
           if (!info) continue;
           const ref = 'e' + (start + refs.size);
@@ -164,7 +187,12 @@ final class PCodeBrowserSharedPage {
           const node = walker.currentNode, el = node.parentElement;
           if (!el || el.closest(excluded)) continue;
           range.selectNodeContents(node);
-          if (visible(el, range.getBoundingClientRect())) text += node.data.slice(0, 12000).replace(/\s+/g, ' ') + ' ';
+          const rect = range.getBoundingClientRect();
+          const below = includeOffscreen && rect.top >= innerHeight && rect.height > 0 && rect.width > 0 &&
+            rect.left < innerWidth && rect.right > 0 && !el.closest('form,[role=form]') &&
+            el.checkVisibility?.({opacityProperty:true,visibilityProperty:true}) &&
+            !['disc','circle','square'].includes(getComputedStyle(el).webkitTextSecurity);
+          if (below || visible(el, rect)) text += node.data.slice(0, 12000).replace(/\s+/g, ' ') + ' ';
         }
         return {operation, text, controls};
       }
@@ -173,7 +201,13 @@ final class PCodeBrowserSharedPage {
       const info = describe(saved.el);
       if (!info || info.label !== saved.label || info.target !== saved.target) return null;
       if (operation === 'describe') return {operation, ...info};
-      if (operation !== 'click') return null;
+      if (operation === 'type' && info.target === 'text field') {
+        state.refs.clear();
+        saved.el.value = input;
+        saved.el.dispatchEvent(new Event('input', {bubbles:true}));
+        return {operation};
+      }
+      if (operation !== 'click' || info.target === 'text field') return null;
       state.refs.clear();
       saved.el.click();
       return {operation};

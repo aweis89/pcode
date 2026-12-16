@@ -1322,7 +1322,7 @@ final class PCodeBrowserAssistant: ObservableObject {
         let epoch = store.settings.loginEpoch
         let boundary = store.settings.loginBoundary
         let reviewed = boundary?.sharing == true && boundary?.owner == grant.ownerID
-            && boundary?.source?.id == tabID && ["snapshot", "click", "scroll"].contains(action)
+            && boundary?.source?.id == tabID && ["snapshot", "click", "scroll", "type"].contains(action)
         guard callEpochs[callID, default: epoch] == epoch, !store.settings.loginPaused || reviewed else {
             reply(callID: callID, PCodeBrowserAuthHandoff.blocked)
             return
@@ -1332,7 +1332,7 @@ final class PCodeBrowserAssistant: ObservableObject {
             held.append((callID, turnID, action, params))
             return
         }
-        // A reviewed click has a stricter native prompt bound to its exact DOM
+        // A reviewed click or edit has a stricter native prompt bound to its exact DOM
         // node. Do not queue a second generic prompt behind the protected view.
         guard !reviewed, Self.needsApproval(action, params: params), !approvedForRequest else {
             run(callID: callID, turnID: turnID, action: action, params: params)

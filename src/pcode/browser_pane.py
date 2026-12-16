@@ -59,8 +59,9 @@ PANE_BROWSER_INSTRUCTIONS = (
     "hands the page to the user, who signs in (often with their password manager) "
     "and resumes you. Fields they filled stay `[REDACTED]`; that is expected, so "
     "don't try to read or re-enter them. In page-approval mode use only the reviewed "
-    "refs and scroll. Each click needs user confirmation. Wait for a new review after "
-    "an action; never retry it automatically.\n"
+    "refs and scroll. Scrolling never reveals unreviewed content. Each click or edit "
+    "needs user confirmation. Type only on [text] refs without submit. Wait for a new "
+    "review after a click or edit; never retry automatically.\n"
     "The pane has tabs. The tools stay on your tab: the one your first browser tool used "
     "(the active tab then), or the one you last opened with `browser_new_tab` or picked "
     "with `browser_switch_tab`, even if the user switches tabs in the pane meanwhile. "
@@ -245,7 +246,10 @@ PageCall = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any] | str]]
 def _reviewed_text(result: dict[str, Any]) -> str:
     text = sanitize_agent_text(str(result.get("elements") or ""))
     if result.get("reviewed_page"):
-        return f"User-reviewed page. Scroll or request one confirmed click on a listed ref:\n{text}"
+        return (
+            "User-reviewed page. Scrolling keeps this preview fixed. Request a confirmed click "
+            "or type without submit on a [text] ref. Ask for review to see changes:\n" + text
+        )
     return f"User-reviewed page text only (no interactive access):\n{text}"
 
 

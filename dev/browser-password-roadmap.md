@@ -84,8 +84,9 @@ unapproved permission changes. Keep native Fill available if an update breaks.
 
 Shared profiles persist a page-approval requirement independently of vault
 settings. The vault view is human-only. After it closes, a fresh extension-free
-view can share a reviewed preview and perform a scroll or a confirmed click.
-Each action consumes the grant. Keep Separate remains an immutable text-only
+view can share a reviewed preview and scroll without changing that preview.
+Each click or limited text edit requires confirmation and consumes the grant.
+Keep Separate remains an immutable text-only
 handoff. Neither path authorizes the normal automation bridge on a vault page.
 Keep unrestricted automation out of shared profiles; synthetic fixtures are not
 proof of safety on arbitrary sites or against programs with local OS access.

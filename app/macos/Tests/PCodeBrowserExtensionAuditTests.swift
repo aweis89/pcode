@@ -11,6 +11,7 @@ import WebKit
 struct PCodeBrowserExtensionAuditTests {
     // These tests auto-approve only the exact packages reviewed for the synthetic profile.
     private static let digests = [
+        "vimium-ff": "131e2a67580e7ae9125ab19781159e61409fac47b441fc2782aab76396ead196",
         "ublock-origin": "5ffd52b863d5a02a639423e90252f7a7f8866c5599e360970f4d1f69dfc4b74a",
         "ublock-origin-lite": "8764064b6a9afd0dd54d63a55d69c3ce7659eab116732d3e5a6982cf1d82c461",
         "darkreader": "3706da506ffde8c9f1d4da6bf75b63652d2a2745a597675a598a2e01c397fe3d",
@@ -70,6 +71,19 @@ struct PCodeBrowserExtensionAuditTests {
         func probe() async throws -> String {
             let script: String
             switch slug {
+            case "vimium-ff":
+                // Vimium ignores script-generated keyboard events. Deliver only to
+                // this fixture on the private display, not through the global queue.
+                try #require(panel.screen == PCodeTestDisplay.screen && panel.screen != nil)
+                panel.makeFirstResponder(tab.webView)
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    let event = try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                        context: nil, characters: "j", charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38))
+                    if type == .keyDown { tab.webView.keyDown(with: event) } else { tab.webView.keyUp(with: event) }
+                }
+                try await Task.sleep(for: .milliseconds(600))
+                script = "return String(window.scrollY>0)"
             case "darkreader":
                 script = "return [document.documentElement.dataset.darkreaderScheme, getComputedStyle(document.body).backgroundColor].join('|')"
             case "refined-github-":
@@ -90,7 +104,13 @@ struct PCodeBrowserExtensionAuditTests {
         let before = try await probe()
         let id = try #require(try await host.install(from: source, profileID: profile.id, window: nil))
         let context = try #require(controller.extensionContexts.first { $0.uniqueIdentifier == id })
-        try await Task.sleep(for: .seconds(3))
+        if slug == "ublock-origin-lite" {
+            // Even after this completes and hasContentModificationRules is true,
+            // WebKit can still miss the cold request. Never assume readiness.
+            try await context.loadBackgroundContent()
+        } else {
+            try await Task.sleep(for: .seconds(3))
+        }
         store.selectTab(tab.id)
         try await load()
         try await Task.sleep(for: .seconds(2))
@@ -117,6 +137,8 @@ struct PCodeBrowserExtensionAuditTests {
         let disabled = try await probe()
         #expect(disabled == before, "Disabling should restore baseline: \(evidence)")
         switch slug {
+        case "vimium-ff":
+            #expect(before == "false" && after == "true", "\(evidence)")
         case "darkreader":
             #expect(before == "|rgb(255, 255, 255)" && after.hasPrefix("dark|") && !after.hasSuffix("rgb(255, 255, 255)"), "\(evidence)")
         case "refined-github-":

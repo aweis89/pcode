@@ -742,6 +742,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     /// `PCodeBrowserExtensionHost` (macOS 15.4+) when extensions are opted in, else nil.
     /// Type-erased because a stored property can't carry newer availability.
     lazy var extensionHost: AnyObject? = PCodeBrowserExtensions.makeHost(defaults: defaults)
+    lazy var extensionPins = PCodeBrowserExtensionPins(defaults: defaults)
 
     /// Settings > Browser > Extensions. Falls back to the spike's hidden default until set.
     var extensionsEnabled: Bool { PCodeBrowserExtensions.isEnabled(defaults: defaults) }

@@ -7,8 +7,7 @@ extension PCodeBrowserTab {
     /// neither a cached login-form flag nor the absence of a proactive handoff is sufficient.
     func isSafeForSignedInRead() async -> Bool {
         guard let view = _webView, let url = committedURL, let committedAt = documentCommittedAt,
-              url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
-              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return false }
+              PCodeBrowserAuthHandoff.reviewableURL(url) else { return false }
         let serial = documentSerial
         func stable() -> Bool {
             !Task.isCancelled && !isClosed && !isPlaceholder && _webView === view && documentSerial == serial &&
@@ -73,7 +72,7 @@ extension PCodeBrowserTab {
         const route = url.hostname + decodeURIComponent(url.pathname);
         if (requireSafe && (window !== top || window.opener || window.length ||
             !window.origin || window.origin === 'null' || window.origin !== url.origin ||
-            url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
+            url.protocol !== 'https:' || url.username || url.password || (url.search && !/^\?page=[1-9][0-9]{0,4}$/.test(url.search)) || url.hash ||
             doc.readyState !== 'complete' || doc.contentType !== 'text/html' || !doc.body ||
             route.includes('%') || unsafeRoute.test(route))) return false;
         if (loginRoute.test(route) || loginRoute.test(decodeURIComponent(url.hash))) return !requireSafe;

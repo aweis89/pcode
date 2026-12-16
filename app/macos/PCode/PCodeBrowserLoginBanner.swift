@@ -26,7 +26,10 @@ struct PCodeBrowserLoginBanner: View {
                 Spacer()
                 if browser.busy { ProgressView().controlSize(.small) }
                 if boundary.scoped {
-                    Button("Review site") { browser.openReview(boundary, url: boundary.origin) }
+                    Button(boundary.suggestedPage.map { "Review \($0.path)" } ?? "Review site") {
+                        browser.openReview(boundary, url: boundary.suggestedPage ?? boundary.origin)
+                    }
+                        .lineLimit(1)
                         .disabled(!browser.allowed || browser.busy || browser.embedded != nil)
                 } else {
                     Button("Keep Separate (no shared login)") { browser.openLogin(boundary) }
@@ -47,11 +50,12 @@ struct PCodeBrowserLoginBanner: View {
 struct PCodeBrowserLoginReview: View {
     @ObservedObject var boundary: PCodeBrowserAuthHandoff
     @ObservedObject var tab: PCodeBrowserTab
+    @State private var includeOffscreen = false
 
     var body: some View {
         HStack {
             Label {
-                Text(boundary.sharing ? (boundary.interactive ? "Agent resumed · Confirm each click" : "Agent resumed · Reviewed text only") : boundary.problem ?? "Finish sign-in, including verification, then review the page before resuming.")
+                Text(boundary.sharing ? (boundary.interactive ? "Sharing fixed preview · Confirm each click or edit" : "Agent resumed · Reviewed text only") : boundary.problem ?? "Finish sign-in, including verification, then review the page before resuming.")
                     .fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: boundary.sharing ? "doc.text" : "hand.raised.fill")
@@ -67,10 +71,24 @@ struct PCodeBrowserLoginReview: View {
                 .disabled(boundary.checking || tab.isLoading || tab.isAgentBlocked)
                 .help("Reopen this page without Bitwarden. Review the new page before granting access.")
             } else if boundary.sharing {
+                if boundary.interactive {
+                    Button("Review changes") { boundary.pauseReview() }
+                }
                 Button("Stop sharing") { PCodeBitwardenBrowser.shared.finish() }
             } else {
+                if boundary.interactive {
+                    Menu("Options") {
+                        Toggle("Include rendered text below the viewport", isOn: $includeOffscreen)
+                        if let destination = boundary.suggestedPage, destination != tab.committedURL {
+                            Button("Open requested page: \(destination.absoluteString)") { tab.open(destination) }
+                        }
+                        Button("Sign in again…") { PCodeBitwardenBrowser.shared.retryLogin(boundary) }
+                    }
+                    .fixedSize()
+                    .disabled(boundary.checking)
+                }
                 Button("Review & Resume…") {
-                    Task { await boundary.review(tab, confirm: confirm) }
+                    Task { await boundary.review(tab, includeOffscreen: includeOffscreen, confirm: confirm) }
                 }
                 .disabled(boundary.checking || tab.isLoading || tab.isAgentBlocked)
             }
@@ -82,7 +100,7 @@ struct PCodeBrowserLoginReview: View {
         let alert = NSAlert()
         alert.messageText = "Resume agent on this signed-in page?"
         alert.informativeText = boundary.interactive
-            ? "Bitwarden is closed. Share the text and controls below from \(boundary.origin.absoluteString). The agent may scroll or ask you to confirm a click. No typing or screenshots."
+            ? "Bitwarden is closed. Share the text and controls below from \(boundary.origin.absoluteString). Scrolling won’t share new text. Each click or edit to a [text] field needs your confirmation. No screenshots or keyboard submission."
             : "Only the text below from \(boundary.origin.host ?? "this site") will be sent. Check for private information. The agent cannot click, type, navigate or take screenshots here."
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 210))
         scroll.hasVerticalScroller = true

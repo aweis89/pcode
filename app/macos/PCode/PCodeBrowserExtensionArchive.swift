@@ -124,6 +124,12 @@ enum PCodeBrowserExtensionArchive {
         // bytes `ditto` sees, even if the original changes meanwhile.
         var data = try Data(contentsOf: archive)
         if archive.pathExtension.lowercased() == "crx" { data = try zipPayload(ofCRX: data) }
+        return try unpackZIP(data, in: work)
+    }
+
+    /// Catalog installs pass the exact bytes whose SHA-256 was checked, without reopening a file.
+    static func unpackZIP(_ data: Data, in work: URL) throws -> URL {
+        let fileManager = FileManager.default
         let zip = work.appendingPathComponent("payload.zip")
         try data.write(to: zip)
         for entry in try entries(inZIP: data) {

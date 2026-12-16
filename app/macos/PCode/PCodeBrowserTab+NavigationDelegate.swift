@@ -11,7 +11,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     ) {
         MainActor.assumeIsolated {
             let policy = PCodeBrowserDownloads.policy(for: navigationResponse)
-            if self.settings.isReviewBrowser, policy == .download {
+            if self.settings.isBitwardenIsolated, policy == .download {
                 decisionHandler(.cancel)
                 return
             }
@@ -54,8 +54,12 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
             let url = navigationAction.request.url
             let isExternal = url.map(Self.isExternalAppURL) ?? false
+            if self.settings.isBitwardenIsolated && navigationAction.shouldPerformDownload {
+                decisionHandler(.cancel)
+                return
+            }
             if self.settings.isReviewBrowser {
-                guard isMainFrame, !navigationAction.shouldPerformDownload,
+                guard isMainFrame,
                       navigationAction.navigationType != .formSubmitted, navigationAction.navigationType != .formResubmitted,
                       self.settings.reviewBoundary?.allowsReviewLoad(navigationAction.request) == true else {
                     decisionHandler(.cancel)

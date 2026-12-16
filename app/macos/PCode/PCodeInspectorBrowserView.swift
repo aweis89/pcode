@@ -140,6 +140,13 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         return toolbarWidth < inlineTabControlsThreshold
     }
 
+    private var extensionSlots: Int {
+        guard let toolbarWidth else { return 0 }
+        let inlineTabs = scopeMode != nil && !tabControlsInSecondRow
+        let reserved = inlineTabs ? inlineTabControlsThreshold : inlineToolsThreshold
+        return Int(max(0, toolbarWidth - reserved) / 30) // 24pt button + 6pt spacing
+    }
+
     /// Below `inlineToolsThreshold`, secondary tools fold into an overflow menu while keeping
     /// back, address, agent/point and trailing split/window controls directly accessible.
     private var isCompactToolbar: Bool {
@@ -313,6 +320,9 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             if #available(macOS 15.4, *), settings.isBitwardenIsolated {
                 PCodeBitwardenSessionControls(store: store)
             } else {
+                if #available(macOS 15.4, *), extensionSlots > 0 {
+                    PCodeBrowserExtensionToolbar(tab: tab, slots: extensionSlots)
+                }
                 if !isCompactToolbar && showInlineFill { fillButton }
                 if !isCompactToolbar { PCodeBrowserViewportMenu(tab: tab) }
                 overflowMenu
@@ -773,16 +783,7 @@ struct PCodeBrowserPageMenuItems: View {
             if asksAgent || tab.settings.bitwardenStore?.isPersistent == true {
                 PCodeBitwardenToolbar(tab: tab, menu: true)
             }
-            ForEach(tab.settings.bitwardenStore?.isPersistent == true ? [] : tab.extensionActions, id: \.uniqueIdentifier) { context in
-                if let action = context.action(for: tab) {
-                    Button {
-                        tab.performExtensionAction(context)
-                    } label: {
-                        Label(action.label, systemImage: "puzzlepiece.extension")
-                    }
-                    .disabled(!action.isEnabled)
-                }
-            }
+            PCodeBrowserExtensionToolbar(tab: tab)
         }
 
         if includeFill && !store.credentialProviders.isEmpty {

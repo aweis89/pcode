@@ -13,7 +13,7 @@ struct PCodeBrowserExtensionTests {
     @Test func catalogSeparatesWorkingBuildsFromIssuesAndUntestedPicks() {
         typealias Pick = PCodeBrowserExtensionPick
         #expect(Pick.picks(matching: .tested).map(\.name) == [
-            "Bitwarden", "Dark Reader", "Refined GitHub", "Tranquility Reader",
+            "Bitwarden", "Dark Reader", "Refined GitHub", "Tranquility Reader", "Vimium",
         ])
         #expect(Pick.picks(matching: .issues).map(\.name) == ["uBlock Origin Lite", "uBlock Origin"])
         #expect(Pick.picks(matching: .untested).allSatisfy { $0.result == nil })

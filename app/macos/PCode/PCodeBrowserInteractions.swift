@@ -163,6 +163,7 @@ extension PCodeWorkspace {
             let isDedicatedBrowser = isGlobalBrowserFullWidth
                 || (isGlobalBrowserPoppedOut && event.window?.windowController is PCodeGlobalBrowserWindowController)
             if !tab.canPrint, !isDedicatedBrowser { return false }
+            guard !tab.settings.isBitwardenIsolated else { return true }
             if !tab.printPage() { NSSound.beep() }
             return true
         }
@@ -215,6 +216,7 @@ extension PCodeWorkspace {
     }
 
     func copyBrowserURL(of tab: PCodeBrowserTab) {
+        guard !tab.settings.isBitwardenIsolated else { NSSound.beep(); return }
         let string = tab.loadedWebView?.url?.absoluteString ?? tab.committedURL?.absoluteString
             ?? tab.deferredURL?.absoluteString ?? ""
         guard !string.isEmpty, string != "about:blank" else {

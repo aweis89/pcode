@@ -85,6 +85,23 @@ struct PCodeBrowserAuthPageTests {
         }
     }
 
+    @Test func returnTargetsOnlyOfferRecognizedPagesAndNumericPagination() async throws {
+        let origin = URL(string: "https://fixture.invalid/")!
+        let tab = makeTab()
+        defer { tab.teardown() }
+        for path in ["availability", "calendar/u/0/r/week", "example/project/pull/42", "browse/TEST-9", "issues?page=2"] {
+            let url = try #require(URL(string: path, relativeTo: origin)?.absoluteURL)
+            #expect(PCodeBrowserAuthHandoff.suggestion(url, origin: origin) == url)
+            try await load(tab, "<h1>Reviewed page</h1>", at: url.absoluteString)
+            #expect(await tab.isSafeForSignedInRead())
+        }
+        for path in ["//other.invalid/home", "sign-in", "callback/home", "issues?page=3&state=sample",
+                     "home#code", "issues?page=0", "issues?page=123456", "auth/project/pull/1", "preview/opaque"] {
+            let url = try #require(URL(string: path, relativeTo: origin)?.absoluteURL)
+            #expect(PCodeBrowserAuthHandoff.suggestion(url, origin: origin) == nil)
+        }
+    }
+
     @Test func denyInsecureAndIntermediateRoutesEvenWithoutForms() async throws {
         let tab = makeTab()
         defer { tab.teardown() }

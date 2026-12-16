@@ -17,6 +17,8 @@ final class PCodeBrowserExtensionDecisions: ObservableObject {
         var enabled = true
         /// `PCodeBrowserExtensionHost.fingerprint` of the extension as the user saw it.
         var fingerprint: String?
+        /// Only a verified catalog install can be replaced by a later catalog build.
+        var catalogDigest: String?
         /// Permission raw value → granted (true) or denied (false). Runtime refusals aren't
         /// stored (they last the session), so a later request can ask again.
         var permissions: [String: Bool] = [:]

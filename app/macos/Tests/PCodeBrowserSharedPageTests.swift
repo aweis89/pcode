@@ -56,6 +56,53 @@ struct PCodeBrowserSharedPageTests {
         #expect(controls.map { String($0.drop(while: { $0 != " " })) } == [" Expand", " More"])
     }
 
+    @Test func expandedPreviewExcludesHiddenAndEditableText() async throws {
+        let tab = makeTab()
+        defer { tab.teardown() }
+        try await load(tab, """
+            <p>Agenda</p><div style='height:1200px'></div><p>Afternoon event</p>
+            <p hidden>hiddenText</p><p style='opacity:0'>transparentText</p>
+            <textarea>privateDraft</textarea><p style='-webkit-text-security:disc'>maskedValue</p>
+            """)
+        let page = PCodeBrowserSharedPage(tab: tab)
+        let normal = try #require(await page.preview())
+        #expect(!normal.contains("Afternoon event"))
+        let expanded = try #require(await page.preview(includeOffscreen: true))
+        #expect(expanded.contains("Afternoon event"))
+        for value in ["hiddenText", "transparentText", "privateDraft", "maskedValue"] {
+            #expect(!expanded.contains(value))
+        }
+    }
+
+    @Test func onlyConfirmedEmptyStandaloneDraftsCanBeEdited() async throws {
+        let tab = makeTab()
+        defer { tab.teardown() }
+        try await load(tab, """
+            <textarea id=d aria-label=Comment></textarea>
+            <textarea aria-label=Notes>existing</textarea><form><input type=search aria-label=Search></form>
+            <input type=text aria-label=Message><textarea aria-label=Unknown></textarea>
+            """)
+        let page = PCodeBrowserSharedPage(tab: tab)
+        let text = try #require(await page.preview())
+        #expect(text.contains("[text] Comment") && !text.contains("existing"))
+        #expect(text.filter { $0 == "@" }.count == 1)
+        let ref = try await firstRef(page)
+        #expect(await page.perform("type", params: ["ref": ref, "text": "Ready", "submit": true]) { _ in true } == false)
+        let changed = try await firstRef(page)
+        let stale = await page.perform("type", params: ["ref": changed, "text": "Ready"]) { _ in
+            _ = try? await tab.webView.evaluateJavaScript("d.setAttribute('aria-label','Notes')")
+            return true
+        }
+        #expect(!stale)
+        let fresh = try await firstRef(page)
+        let entered = await page.perform("type", params: ["ref": fresh, "text": "Ready", "submit": false]) {
+            $0.contains("Ready") && $0.contains("Notes")
+        }
+        #expect(entered)
+        let value = try await tab.webView.evaluateJavaScript("d.value") as? String
+        #expect(value == "Ready")
+    }
+
     @Test func requiresExactSingleUseConfirmationAndRejectsOtherActions() async throws {
         let tab = makeTab()
         defer { tab.teardown() }

@@ -80,6 +80,15 @@ enum PCodeBrowserTitleBarLayout {
         hasDownloads: Bool = false,
         addressInSidebar: Bool = false
     ) -> Set<Item> {
+        layout(width: width, widths: widths, addressFocused: addressFocused,
+               hasDownloads: hasDownloads, addressInSidebar: addressInSidebar).inline
+    }
+
+    /// Extension pins consume only spare room; all actions remain available in ⋯.
+    static func layout(
+        width: CGFloat, widths: [Item: CGFloat], addressFocused: Bool,
+        hasDownloads: Bool, addressInSidebar: Bool
+    ) -> (inline: Set<Item>, extensionSlots: Int) {
         let downloadsReserve = hasDownloads ? downloadsExtraWidth : 0
         let addressWidth = addressFocused ? focusedAddressWidth : restingAddressWidth
         var remaining = width - fixedWidth - downloadsReserve - (addressInSidebar ? 0 : addressWidth)
@@ -92,7 +101,8 @@ enum PCodeBrowserTitleBarLayout {
                 remaining -= needed
             }
         }
-        return shown
+        let slotWidth = PCodeChromeStyle.titleBarIconWidth + spacing
+        return (shown, Int(max(0, remaining) / slotWidth))
     }
 }
 
@@ -152,13 +162,13 @@ private struct PCodeBrowserTitleBarTabChrome: View {
         ownerPane != nil || tab.isWaitingForHuman || tab.isPausedByUser || tab.isAgentDriving
     }
 
-    private var inline: Set<PCodeBrowserTitleBarLayout.Item> {
+    private var layout: (inline: Set<PCodeBrowserTitleBarLayout.Item>, extensionSlots: Int) {
         let widths = PCodeBrowserTitleBarLayout.itemWidths(
             isConnectedOrBusy: isConnectedOrBusy,
             showsProfile: PCodeBrowserTitleBarLayout.showsProfileInline(profileID: store.profile(for: tab).id),
             viewportActive: tab.viewport != nil
         )
-        return PCodeBrowserTitleBarLayout.inlineItems(
+        return PCodeBrowserTitleBarLayout.layout(
             width: width - PCodeChromeStyle.titleBarIconWidth - PCodeBrowserTitleBarLayout.spacing,
             widths: widths,
             addressFocused: addressFocused,
@@ -168,7 +178,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
     }
 
     var body: some View {
-        let inline = self.inline
+        let (inline, extensionSlots) = layout
         HStack(spacing: PCodeBrowserTitleBarLayout.spacing) {
             HStack(spacing: 2) {
                 navButton("chevron.left", help: "Back", action: tab.goBack)
@@ -189,6 +199,9 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             if #available(macOS 15.4, *), store.settings.isBitwardenIsolated {
                 PCodeBitwardenSessionControls(store: store)
             } else {
+                if #available(macOS 15.4, *), extensionSlots > 0 {
+                    PCodeBrowserExtensionToolbar(tab: tab, slots: extensionSlots, titleBarSized: true)
+                }
                 ordinaryControls(inline)
             }
         }
