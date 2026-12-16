@@ -195,47 +195,12 @@ struct PCodeBrowserWindowContent: View {
                 .foregroundStyle(.secondary)
                 .help("New Tab (⌘T)")
                 .accessibilityLabel("New Tab")
-                if #available(macOS 15.4, *), store.settings.bitwardenStore?.isPersistent == true {
-                    Divider().frame(height: 15)
-                    PCodeBitwardenSessionControls(store: store)
-                }
             }
             .padding(.horizontal, 6)
             .frame(height: 30)
             .background(Color.primary.opacity(0.025))
             Divider()
-            if #available(macOS 15.4, *), store.settings.bitwardenStore?.isPersistent == false {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Label("Temporary · Agents and native Fill off", systemImage: "lock.shield")
-                            .font(.callout)
-                        if let host = store.settings.extensionHost as? PCodeBrowserExtensionHost, let link = host.desktopLink {
-                            PCodeBitwardenDesktopStatus(link: link)
-                        }
-                    }
-                    Spacer()
-                    Button("Open Bitwarden") {
-                        let tab = store.activeTab
-                        guard let context = tab.extensionActions.first else { NSSound.beep(); return }
-                        tab.performExtensionAction(context)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    Button("End trial") { PCodeBitwardenBrowser.shared.end() }
-                }
-                .padding(8)
-                Divider()
-            }
-            if #available(macOS 15.4, *), let boundary = PCodeBitwardenBrowser.shared.login,
-               boundary.destination === store {
-                PCodeBrowserLoginReview(boundary: boundary, tab: store.activeTab)
-                Divider()
-            }
             PCodeInspectorBrowserView(store: store)
-        }
-        .task(id: store.storeID) {
-            if #available(macOS 15.4, *), store.settings.bitwardenStore?.isPersistent == true {
-                await PCodeBitwardenBrowser.shared.presentRequestedPopup(in: store)
-            }
         }
         .frame(minWidth: 520, minHeight: 320)
     }

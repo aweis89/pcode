@@ -85,7 +85,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// Installed password-manager CLIs. Resolved once, on first use. Tests set it.
     lazy var installedCredentialProviders: [PCodeCredentialProviderKind] = PCodeCredentialService.availableProviders()
     var credentialProviders: [PCodeCredentialProviderKind] {
-        guard settings.loginBoundary == nil else { return [] }
+        guard !settings.loginPaused else { return [] }
         let choice = settings.settings.effectiveLoginChoice
         guard choice != .manual else { return [] }
         return choice.providers(available: installedCredentialProviders)
@@ -277,7 +277,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     var pageHasLoginForm: Bool { activeTab.pageHasLoginForm }
 
     func isAgentAllowed(_ tab: PCodeBrowserTab) -> Bool {
-        guard !settings.isBitwardenIsolated, settings.loginBoundary == nil else { return false }
+        guard !settings.isBitwardenIsolated, !settings.loginPaused else { return false }
         // Inside a browser-assistant action only its grant counts: pane consent neither
         // widens nor narrows it, and the grant is invisible outside that call tree.
         if let grant = Self.assistantGrant {
@@ -299,7 +299,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     func setAgentAllowed(_ allowed: Bool, for tab: PCodeBrowserTab) {
         guard supportsAgent, !retired, self.tab(withID: tab.id) === tab, !tab.isClosed else { return }
         if allowed {
-            guard settings.loginBoundary == nil, profile(for: tab).allowAgent else { return }
+            guard !settings.loginPaused, profile(for: tab).allowAgent else { return }
             if isFetchingCredentials || pendingFill?.tabID == tab.id {
                 tab.beginAuthControl(
                     reason: "Finish filling credentials before resuming agent control.",
@@ -465,7 +465,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// Refused while an agent action is actively running on the tab so its trusted-sites gate
     /// and action lock cannot be stripped mid-flight.
     func canTransferTab(_ id: UUID) -> Bool {
-        guard !settings.isBitwardenIsolated, let tab = tab(withID: id), !tab.isClosed else { return false }
+        guard !settings.isBitwardenIsolated, !settings.loginPaused, let tab = tab(withID: id), !tab.isClosed else { return false }
         return !tab.agentActionLockHeld && !tab.isAgentDriving && !hasActiveAgentScope(for: id)
     }
 

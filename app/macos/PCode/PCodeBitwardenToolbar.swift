@@ -15,12 +15,13 @@ struct PCodeBitwardenProfileSetting: View {
                 if profile.busy {
                     ProgressView().controlSize(.small)
                 } else if profile.embedded != nil {
-                    Button("Done") { profile.end() }
+                    Button("Done") { profile.finish() }
                 } else {
                     Button(profile.profileID == nil ? "Set up…" : "Open Bitwarden") {
-                        profile.openProfile(from: PCodeWorkspaceController.existing?.workspace.displayedBrowserStore.activeTab)
+                        guard let workspace = PCodeWorkspaceController.existing?.workspace else { return }
+                        workspace.presentGlobalBrowser()
+                        profile.openProfile(from: workspace.displayedBrowserStore.activeTab)
                     }
-                        .disabled(profile.controller != nil)
                 }
             }
             if access.mode != .off || !profile.allowed {
@@ -28,9 +29,9 @@ struct PCodeBitwardenProfileSetting: View {
             } else {
                 Text("Click the blue shield to fill passwords. Agents and CLI Fill stay out of protected browsing.")
                     .foregroundStyle(.secondary)
-                if let choice = profile.websiteChoice {
+                if let choice = profile.websiteChoice, let id = UUID(uuidString: choice) {
                     HStack {
-                        Text(choice == "separate" ? "Website sessions: separate" : "Website sessions: \(UUID(uuidString: choice).flatMap { PCodeBrowserSettingsStore.shared.profile(id: $0)?.name } ?? "Unavailable")")
+                        Text("Website sessions: \(PCodeBrowserSettingsStore.shared.profile(id: id)?.name ?? "Unavailable")")
                         Spacer()
                         Button("Ask next time") { profile.resetWebsiteChoice() }
                             .disabled(profile.busy || profile.embedded != nil)
@@ -58,7 +59,7 @@ struct PCodeBitwardenProfileSetting: View {
 
 @available(macOS 15.4, *)
 struct PCodeBitwardenSessionControls: View {
-    let store: PCodeInspectorBrowserStore
+    @ObservedObject var store: PCodeInspectorBrowserStore
 
     var body: some View {
         HStack(spacing: 10) {
@@ -85,28 +86,41 @@ struct PCodeBitwardenSessionControls: View {
                     }
                 }
             }
-            Button { PCodeBitwardenBrowser.shared.end() } label: {
+            if store.tabs.count > 1 {
+                Menu {
+                    ForEach(Array(store.tabs.enumerated()), id: \.element.id) { index, tab in
+                        Button("Page \(index + 1)") { store.selectTab(tab.id) }
+                    }
+                    Divider()
+                    Button("Close current page") { store.closeTab(store.activeTabID) }
+                } label: { Label("\(store.tabs.count)", systemImage: "square.on.square") }
+                .fixedSize()
+            }
+            Button { PCodeBitwardenBrowser.shared.finish() } label: {
                 Label("Done", systemImage: "checkmark")
             }
             .controlSize(.small)
-            .help("Close Bitwarden and return to your tabs")
-            .accessibilityLabel("Return to regular tabs")
+            .help("Finish sign-in without granting agent access")
+            .accessibilityLabel("Finish sign-in")
         }
         .font(.callout)
         .padding(.leading, 5)
     }
 }
 
-/// Switch the rendered surface, never the workspace's registry or automation target.
+/// Scope the protected page and its navigation controls to one tab.
 /// The human-only store must not become `displayedBrowserStore`.
 struct PCodeBrowserProfileSurface<Standard: View, Vault: View>: View {
+    let source: PCodeBrowserTab
     @ViewBuilder let standard: () -> Standard
     @ViewBuilder let vault: (PCodeInspectorBrowserStore) -> Vault
 
     var body: some View {
         if #available(macOS 15.4, *) {
             PCodeObserved(PCodeBitwardenBrowser.shared) { profile in
-                if let store = profile.embedded { vault(store) } else { standard() }
+                if let store = profile.inlineStore(for: source) {
+                    PCodeObserved(store) { vault($0) }
+                } else { standard() }
             }
         } else {
             standard()
@@ -137,7 +151,7 @@ struct PCodeBitwardenToolbar: View {
             Button(profile.pinned ? "Unpin Bitwarden" : "Pin Bitwarden", systemImage: profile.pinned ? "pin.slash" : "pin") {
                 profile.pinned.toggle()
             }
-        } else if profile.pinned {
+        } else if inProfile || profile.pinned {
             Button(action: invoke) {
                 Group {
                     if profile.busy {
@@ -171,7 +185,10 @@ struct PCodeBitwardenToolbar: View {
     }
 
     private func invoke() {
-        guard inProfile else { profile.openProfile(from: tab); return }
+        guard inProfile else {
+            profile.openProfile(from: tab)
+            return
+        }
         Self.showPopup(for: tab)
     }
 

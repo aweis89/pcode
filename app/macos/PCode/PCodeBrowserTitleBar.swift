@@ -107,11 +107,15 @@ struct PCodeBrowserTitleBarChrome: View {
     var sidebarVisible = false
 
     var body: some View {
-        PCodeBrowserProfileSurface {
+        PCodeBrowserProfileSurface(source: store.activeTab) {
             ordinaryBrowser
-        } vault: { _ in
-            Label("Bitwarden · Protected browsing", systemImage: "lock.shield")
-                .foregroundStyle(.secondary)
+        } vault: { protectedStore in
+            PCodeBrowserTitleBarTabChrome(
+                workspace: workspace, store: protectedStore, tab: protectedStore.activeTab,
+                settings: store.settings, sidebarVisible: sidebarVisible)
+                .padding(.leading, leadingClearance)
+                .padding(.trailing, trailingClearance)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -182,28 +186,11 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             }
 
             if #available(macOS 15.4, *) { PCodeBitwardenToolbar(tab: tab, titleBarSized: true) }
-            if inline.contains(.profile) {
-                profileMenu
+            if #available(macOS 15.4, *), store.settings.isBitwardenIsolated {
+                PCodeBitwardenSessionControls(store: store)
+            } else {
+                ordinaryControls(inline)
             }
-            if inline.contains(.connection) {
-                connectionMenu
-            }
-            if inline.contains(.split) {
-                PCodeBrowserSplitMenu(
-                    registry: workspace.browserRegistry,
-                    excluding: tab.id,
-                    titleBarSized: true
-                ) { id in
-                    PCodeBrowserSplitRequest.post(workspace: workspace, tabID: id)
-                }
-            }
-            if inline.contains(.viewport) {
-                PCodeBrowserViewportMenu(tab: tab, titleBarSized: true)
-            }
-            agentSplitControl(compact: !inline.contains(.assistantLabel))
-            // Appears only once something has downloaded this run.
-            PCodeBrowserDownloadsButton(titleBarSized: true)
-            overflowMenu(inline)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { next in
             guard next.isFinite, abs(next - width) >= 1 else { return }
@@ -219,11 +206,36 @@ private struct PCodeBrowserTitleBarTabChrome: View {
         }
     }
 
+    @ViewBuilder private func ordinaryControls(_ inline: Set<PCodeBrowserTitleBarLayout.Item>) -> some View {
+        if inline.contains(.profile) {
+            profileMenu
+        }
+        if inline.contains(.connection) {
+            connectionMenu
+        }
+        if inline.contains(.split) {
+            PCodeBrowserSplitMenu(
+                registry: workspace.browserRegistry,
+                excluding: tab.id,
+                titleBarSized: true
+            ) { id in
+                PCodeBrowserSplitRequest.post(workspace: workspace, tabID: id)
+            }
+        }
+        if inline.contains(.viewport) {
+            PCodeBrowserViewportMenu(tab: tab, titleBarSized: true)
+        }
+        agentSplitControl(compact: !inline.contains(.assistantLabel))
+        // Appears only once something has downloaded this run.
+        PCodeBrowserDownloadsButton(titleBarSized: true)
+        overflowMenu(inline)
+    }
+
     private var addressField: some View {
         HStack(spacing: 3) {
             PCodeBrowserAddressField(
-                tab: tab, workspace: workspace,
-                askAgent: { tab, prompt in workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) },
+                tab: tab, workspace: store.settings.isBitwardenIsolated ? nil : workspace,
+                askAgent: store.settings.isBitwardenIsolated ? nil : { tab, prompt in workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) },
                 compactAtRest: true,
                 onFocusChange: { addressFocused = $0 },
                 commandLEnabled: { [weak workspace = workspace] in

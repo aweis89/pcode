@@ -670,7 +670,7 @@ final class PCodeBrowserAssistant: ObservableObject {
     private var backgroundTabOrigin: (store: PCodeInspectorBrowserStore, profileID: UUID)? {
         guard let id = source.currentTabID(), let store = locate(id), let tab = store.tab(withID: id) else { return nil }
         let profile = store.profile(for: tab)
-        return profile.allowAgent && store.settings.loginBoundary == nil ? (store, profile.id) : nil
+        return profile.allowAgent && !store.settings.loginPaused ? (store, profile.id) : nil
     }
 
     var canOpenBackgroundTab: Bool { backgroundTabOrigin != nil }
@@ -1323,7 +1323,7 @@ final class PCodeBrowserAssistant: ObservableObject {
         let boundary = store.settings.loginBoundary
         let reviewed = boundary?.sharing == true && boundary?.owner == grant.ownerID
             && boundary?.source?.id == tabID && ["snapshot", "click", "scroll"].contains(action)
-        guard callEpochs[callID, default: epoch] == epoch, boundary == nil || reviewed else {
+        guard callEpochs[callID, default: epoch] == epoch, !store.settings.loginPaused || reviewed else {
             reply(callID: callID, PCodeBrowserAuthHandoff.blocked)
             return
         }
@@ -1389,7 +1389,7 @@ final class PCodeBrowserAssistant: ObservableObject {
     }
 
     private func tabRef(_ id: UUID) -> TabRef? {
-        guard let tab = locate(id)?.tab(withID: id), tab.settings.loginBoundary == nil else { return nil }
+        guard let tab = locate(id)?.tab(withID: id), !tab.settings.loginPaused else { return nil }
         if tab.settings.protectsAgentLogin || tab.settings.requiresPageApproval(tab.historyProfileID) {
             return TabRef(id: id, title: "Browser tab", host: "", url: "",
                           agentAllowed: locate(id)?.profile(for: tab).allowAgent ?? false)
@@ -1405,7 +1405,7 @@ final class PCodeBrowserAssistant: ObservableObject {
 
     /// What the backend's `tabs` sees: only shared tabs, with credential-free URLs.
     private func describe(_ id: UUID) -> [String: Any]? {
-        guard let store = locate(id), let tab = store.tab(withID: id), store.settings.loginBoundary == nil, store.profile(for: tab).allowAgent else { return nil }
+        guard let store = locate(id), let tab = store.tab(withID: id), !store.settings.loginPaused, store.profile(for: tab).allowAgent else { return nil }
         if store.settings.protectsAgentLogin || store.settings.requiresPageApproval(tab.historyProfileID) {
             return ["id": id.uuidString, "active": source.currentTabID() == id]
         }

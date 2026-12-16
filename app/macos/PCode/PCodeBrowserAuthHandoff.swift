@@ -22,7 +22,7 @@ extension PCodeInspectorBrowserStore {
     /// one. A probe that raced another navigation cannot authorize an action.
     func interceptLogin(_ tab: PCodeBrowserTab, explicit: Bool = false) async -> Bool {
         guard settings.protectsAgentLogin else { return false }
-        guard settings.loginBoundary == nil, !tab.isClosed, isAgentAllowed(tab) else { return true }
+        guard !settings.loginPaused, !tab.isClosed, isAgentAllowed(tab) else { return true }
         let version = tab.agentAccessVersion
         let serial = tab.documentSerial
         let url = tab.committedURL
@@ -32,7 +32,7 @@ extension PCodeInspectorBrowserStore {
         } else {
             detected = await tab.needsAuthenticationHandoff()
         }
-        guard version == tab.agentAccessVersion, settings.loginBoundary == nil, isAgentAllowed(tab),
+        guard version == tab.agentAccessVersion, !settings.loginPaused, isAgentAllowed(tab),
               serial == tab.documentSerial, tab.committedURL == url else { return true }
         guard detected else { return tab.isLoading || tab._webView?.isLoading == true || tab.pendingNavigationChecks > 0 }
         guard let request = PCodeBrowserAuthHandoff.requestID,
@@ -149,7 +149,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     }
 
     func start() {
-        guard let source, let store, store.settings.loginBoundary == nil else { return }
+        guard let source, let store, !store.settings.loginPaused else { return }
         let settings = store.settings
         settings.loginEpoch = UUID()
         settings.loginBoundary = self

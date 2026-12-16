@@ -110,7 +110,7 @@ extension PCodeWorkspace {
             return nil
         }
         guard PCodeBrowserKeyFocus.allows(window.firstResponder) else { return nil }
-        if #available(macOS 15.4, *), let vault = PCodeBitwardenBrowser.shared.embedded {
+        if #available(macOS 15.4, *), let vault = PCodeBitwardenBrowser.shared.inlineStore(for: displayedBrowserStore.activeTab) {
             return vault.activeTab.isClosed ? nil : vault.activeTab
         }
         let tab = displayedBrowserStore.activeTab
@@ -142,7 +142,7 @@ extension PCodeWorkspace {
     /// Handles a Browser shortcut; false leaves the event to the rest of the app.
     func handleBrowserShortcut(_ event: NSEvent) -> Bool {
         if #available(macOS 15.4, *), event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
-           let vault = PCodeBitwardenBrowser.shared.embedded, let window = event.window, window.attachedSheet == nil,
+           let vault = PCodeBitwardenBrowser.shared.inlineStore(for: displayedBrowserStore.activeTab), let window = event.window, window.attachedSheet == nil,
            PCodeBrowserKeyFocus.focusedBrowserTab(for: window.firstResponder) === vault.activeTab
             || browserKeyTab(in: window) === vault.activeTab {
             if event.charactersIgnoringModifiers == "t" {
@@ -174,7 +174,7 @@ extension PCodeWorkspace {
         case .copyURL:
             copyBrowserURL(of: tab)
         case .selectTab(let digit):
-            if #available(macOS 15.4, *), let vault = PCodeBitwardenBrowser.shared.embedded {
+            if #available(macOS 15.4, *), let vault = PCodeBitwardenBrowser.shared.inlineStore(for: displayedBrowserStore.activeTab) {
                 if let index = PCodeBrowserWindowController.tabIndex(forDigit: digit, count: vault.tabs.count) {
                     vault.selectTab(vault.tabs[index].id)
                 }

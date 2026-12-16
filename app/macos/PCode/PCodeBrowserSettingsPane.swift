@@ -69,11 +69,6 @@ struct PCodeBrowserSettingsPane: View {
             if store.settings.cliFillEnabled {
                 cliFillSettings
             }
-            if #available(macOS 15.4, *) {
-                DisclosureGroup("Temporary test window") {
-                    PCodeBitwardenTrialSetting()
-                }
-            }
         } header: {
             Text("Passwords & Login")
         } footer: {

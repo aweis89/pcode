@@ -250,7 +250,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         return reasons
     }
 
-    var isAgentBlocked: Bool { settings.loginBoundary != nil || !agentBlocks.isEmpty || isWaitingForHuman || isPausedByUser }
+    var isAgentBlocked: Bool { settings.loginPaused || !agentBlocks.isEmpty || isWaitingForHuman || isPausedByUser }
 
     func isAgentBlocked(for reason: AgentBlockReason) -> Bool {
         activeAgentBlockReasons.contains(reason)
@@ -1128,6 +1128,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// Cancel a pending navigation, resolve any handoff/pause waiters, close popups, and drop WebKit handlers.
     func teardown() {
+        if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.source === self {
+            PCodeBitwardenBrowser.shared.end()
+        }
         if settings.loginBoundary?.source === self { settings.loginBoundary?.stop() }
         settings.browserTabs.remove(self)
         resolveNavigation(.failure(BrowserError.cancelled))

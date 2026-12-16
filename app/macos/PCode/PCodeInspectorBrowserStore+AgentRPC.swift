@@ -8,6 +8,7 @@ extension PCodeInspectorBrowserStore {
 
     func performRPCAction(_ action: String, params: [String: Any]) async -> [String: Any] {
         guard supportsAgent || Self.assistantGrant != nil, !retired else { return Self.accessDenied }
+        guard !settings.manualSignIn else { return PCodeBrowserAuthHandoff.blocked }
         if let boundary = settings.loginBoundary {
             if action == "cancel_handoff", boundary.owner == currentAgentOwnerID {
                 boundary.stop()

@@ -14,7 +14,7 @@ struct PCodeBrowserLoginBanner: View {
             if access.mode != .off || !browser.allowed {
                 Text("Turn off Model Access and close any debug socket to continue securely.")
             } else {
-                Text("Agent requests \(boundary.origin.absoluteString). Open the site in your profile to review one page. Sign in only in the protected Bitwarden view.")
+                Text("Agent requests \(boundary.origin.absoluteString). Open the site in your profile to review one page. Sign in here with Bitwarden to keep this profile’s session.")
                 if browser.profileID == nil {
                     Text("To sign in again, cancel this request, set up Bitwarden using the blue shield, then retry.")
                 } else if let error = browser.error {
@@ -29,18 +29,10 @@ struct PCodeBrowserLoginBanner: View {
                     Button("Review site") { browser.openReview(boundary, url: boundary.origin) }
                         .disabled(!browser.allowed || browser.busy || browser.embedded != nil)
                 } else {
-                    Button("Keep Separate") { browser.openLogin(boundary) }
+                    Button("Keep Separate (no shared login)") { browser.openLogin(boundary) }
                         .disabled(!browser.allowed || browser.busy || browser.session != nil)
                 }
                 Button("Sign in with Bitwarden", systemImage: "shield.lefthalf.filled") {
-                    if !boundary.scoped {
-                        let alert = NSAlert()
-                        alert.messageText = "Use this profile with Bitwarden?"
-                        alert.informativeText = "Use the profile’s cookies and sign-ins. Agent control stays on, but every page will require your approval from now on, even if you remove Bitwarden."
-                        alert.addButton(withTitle: "Cancel")
-                        alert.addButton(withTitle: "Use This Profile")
-                        guard alert.runModal() == .alertSecondButtonReturn else { return }
-                    }
                     browser.openLogin(boundary, share: true)
                 }
                 .buttonStyle(.borderedProminent)
@@ -75,7 +67,7 @@ struct PCodeBrowserLoginReview: View {
                 .disabled(boundary.checking || tab.isLoading || tab.isAgentBlocked)
                 .help("Reopen this page without Bitwarden. Review the new page before granting access.")
             } else if boundary.sharing {
-                Button("Stop sharing") { PCodeBitwardenBrowser.shared.end() }
+                Button("Stop sharing") { PCodeBitwardenBrowser.shared.finish() }
             } else {
                 Button("Review & Resume…") {
                     Task { await boundary.review(tab, confirm: confirm) }

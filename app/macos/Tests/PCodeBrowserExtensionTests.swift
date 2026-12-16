@@ -705,6 +705,77 @@ struct PCodeBrowserExtensionTests {
         await PCodeBitwardenBrowser.clearStorage(vault)
     }
 
+    /// Serve a fresh document for the HTTPS root without a network request.
+    /// The document, not the test harness, decides whether it sees a login.
+    private final class SignInFixture: NSObject, WKNavigationDelegate {
+        var loads = 0
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard let url = navigationAction.request.url, url.path == "/", url.scheme == "https" else { return .allow }
+            loads += 1
+            webView.loadHTMLString("<script>document.title = document.cookie.includes('fixture=active') ? 'Signed in' : 'Signed out'</script>",
+                                   baseURL: url.appendingPathComponent("home"))
+            return .cancel
+        }
+    }
+
+    @Test func inlineBitwardenReturnsSignedInDefaultTabOnVirtualDisplay() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let screen = try #require(PCodeTestDisplay.screen)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let settings = PCodeBrowserSettingsStore(defaults: Self.makeDefaults(), approvalDirectory: root)
+        let store = PCodeInspectorBrowserStore(settings: settings, history: PCodeBrowserProfileTrustTests.makeHistory())
+        defer { store.teardown() }
+        let original = store.activeTab
+        let sibling = store.newTab(activate: false)
+        let view = original.webView
+        let base = "https://\(UUID().uuidString.lowercased()).test"
+        try await PCodeBrowserProfileTrustTests.loadAsUser(original, "<title>Signed out</title>", base: base + "/login?state=fixture")
+        try #require(original.historyProfileID == PCodeBrowserProfile.defaultID)
+        try #require(original.dataStore === WKWebsiteDataStore.default())
+        let sites = try #require(PCodeBitwardenSession.Sites(sharing: original))
+        try #require(sites.start?.absoluteString == base + "/")
+        let id = UUID()
+        let prompts = PromptCounter(answer: true)
+        let session = try PCodeBitwardenSession(profile: id, sites: sites, prompter: prompts.prompter)
+        defer { session.close() }
+        if let path = ProcessInfo.processInfo.environment["PCODE_BITWARDEN_TRIAL_ZIP"] {
+            try await session.load(Data(contentsOf: URL(fileURLWithPath: path)))
+            try #require(!session.store.activeTab.extensionActions.isEmpty)
+        }
+        let page = session.store.activeTab
+        let fixture = SignInFixture()
+        view.navigationDelegate = fixture
+        page.webView.navigationDelegate = fixture
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 960, height: 600), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = NSHostingView(rootView: PCodeInspectorBrowserView(store: store))
+        PCodeTestDisplay.show(panel)
+        defer { panel.orderOut(nil) }
+        try #require(panel.screen == screen)
+        let browser = PCodeBitwardenBrowser.shared
+        try #require(browser.beginSignIn(from: original))
+        defer { browser.end() }
+        try browser.mount(session)
+        try await waitUntil { page.webView.window === panel && page.webView.title == "Signed out" }
+        try #require(page.webView.window === panel && page.webView.title == "Signed out")
+        #expect(browser.inlineStore(for: sibling) == nil)
+        #expect(store.activeTab === original && store.tabs.count == 2 && view.window == nil)
+        #expect(!store.isAgentAllowed(sibling) && !store.canTransferTab(original.id))
+        #expect(!session.store.supportsAgent && page.webView.configuration.websiteDataStore === original.dataStore)
+        #expect(session.store.settings.bitwardenStore?.identifier == id)
+        let blocked = await store.performRPCAction("snapshot", params: [:])
+        #expect(blocked["ok"] as? Bool == false)
+        _ = try await page.webView.evaluateJavaScript("document.cookie = 'fixture=active; Path=/; Secure'")
+        browser.finish()
+        try await waitUntil { view.window === panel && view.title == "Signed in" }
+        #expect(fixture.loads == 2)
+        #expect(view.window === panel && view.title == "Signed in")
+        #expect(store.activeTab === original && original.webView === view && page.isClosed)
+        #expect(settings.requiresPageApproval(original.historyProfileID) && !settings.loginPaused)
+        _ = try await view.evaluateJavaScript("document.cookie = 'fixture=; Max-Age=0; Path=/; Secure'")
+        await PCodeBitwardenBrowser.clearStorage(id)
+    }
+
     @Test func bitwardenSharesOnlyWebsiteSessionsOnVirtualDisplay() async throws {
         guard #available(macOS 15.4, *), let path = ProcessInfo.processInfo.environment["PCODE_BITWARDEN_TRIAL_ZIP"] else { return }
         let screen = try #require(PCodeTestDisplay.screen)

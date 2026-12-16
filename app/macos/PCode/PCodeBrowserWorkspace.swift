@@ -180,7 +180,7 @@ extension PCodeWorkspace {
         // The window intercepts ⌘T before the page sees it. The regular palette
         // submits searches to registered tabs, never to an isolated profile.
         var vault: PCodeInspectorBrowserStore?
-        if #available(macOS 15.4, *) { vault = PCodeBitwardenBrowser.shared.embedded }
+        if #available(macOS 15.4, *) { vault = PCodeBitwardenBrowser.shared.inlineStore(for: displayedBrowserStore.activeTab) }
         browserPalette = Self.routeBrowserPalette(mode, poppedOut: isPoppedOutBrowserKey, vault: vault)
     }
 

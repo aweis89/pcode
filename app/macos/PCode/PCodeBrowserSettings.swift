@@ -681,6 +681,18 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     let browserTabs = NSHashTable<PCodeBrowserTab>.weakObjects()
     var loginEpoch = UUID()
     @Published var loginBoundary: PCodeBrowserAuthHandoff?
+    @Published private(set) var manualSignIn = false
+    var loginPaused: Bool { manualSignIn || loginBoundary != nil }
+
+    func setManualSignIn(_ active: Bool) {
+        guard active != manualSignIn else { return }
+        loginEpoch = UUID()
+        manualSignIn = active
+        for tab in browserTabs.allObjects {
+            if active { tab.revokeAgentAccess() }
+            tab.objectWillChange.send()
+        }
+    }
     var protectsAgentLogin: Bool {
         !isBitwardenIsolated && defaults.string(forKey: "BitwardenProfileID").flatMap(UUID.init(uuidString:)) != nil
     }

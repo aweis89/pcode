@@ -18,10 +18,10 @@ was absent after local removal. That is not a test of signed-in vault behavior.
 
 ## What we know
 
-- The [current trial](../docs/app/browser.md#try-the-bitwarden-extension-in-a-temporary-window)
-  runs a verified Firefox package adapted for WebKit. It uses temporary storage,
-  excludes agents and native Fill, and ends when the window closes or Model Access
-  is enabled. It is not a persistent profile.
+- [In-tab sign-in](../docs/app/browser.md#use-bitwarden-in-the-main-browser)
+  runs a verified Firefox package adapted for WebKit. The vault uses separate
+  persistent storage. Protected website pages use the originating profile’s
+  website store with consent. The protected view excludes agents and native Fill.
 - A user confirmed username and password autofill in the isolated lab, then
   confirmed biometric unlock in the integrated trial. That is stronger evidence
   than opening a popup or seeing “Desktop connected,” but does not establish
@@ -63,7 +63,7 @@ vault, collect master passwords, or pass CLI session keys to extensions.
 **Exit:** after restarting, a user can open Bitwarden from the pinned icon,
 unlock and fill the active tab without reinstalling or opening Settings.
 Another profile cannot see the vault, site sessions, or permissions.
-If storage cleanup or relocking is unreliable, keep the temporary trial.
+If storage cleanup or relocking is unreliable, disable persistent use.
 
 ## 2. Make provider choice and updates safe
 

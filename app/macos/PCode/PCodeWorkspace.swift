@@ -1206,7 +1206,7 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     func openGlobalBrowser() {
-        endBitwardenProfile()
+        // Selecting a sidebar tab changes focus, not the lifetime of an inline sign-in.
         presentGlobalBrowser()
     }
 
@@ -1214,13 +1214,12 @@ final class PCodeWorkspace: ObservableObject {
     /// popped-out Browser comes forward but doesn't become key. The caller lays out panes.
     @MainActor
     func revealGlobalBrowserInPlace() {
-        endBitwardenProfile()
         presentGlobalBrowser(activateSpace: false)
     }
 
     @MainActor
     private func endBitwardenProfile() {
-        if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.embedded != nil {
+        if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.source != nil {
             PCodeBitwardenBrowser.shared.end()
         }
     }

@@ -37,6 +37,23 @@ struct PCodeInspectorBrowserView<TrailingControls: View>: View {
     }
 
     var body: some View {
+        PCodeBrowserProfileSurface(source: tab ?? store.activeTab) {
+            ordinaryPage
+        } vault: { protectedStore in
+            PCodeBrowserPageView(
+                store: protectedStore, tab: protectedStore.activeTab, settings: protectedStore.settings,
+                agentEnabled: false, canToggleAgent: false, scopeMode: nil,
+                toolbarInTitleBar: toolbarInTitleBar, trailingControls: { EmptyView() }
+            )
+            .task(id: protectedStore.storeID) {
+                if #available(macOS 15.4, *) {
+                    await PCodeBitwardenBrowser.shared.presentRequestedPopup(in: protectedStore)
+                }
+            }
+        }
+    }
+
+    private var ordinaryPage: some View {
         PCodeBrowserPageView(
             store: store,
             tab: tab ?? store.activeTab,
@@ -158,7 +175,10 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 Divider()
             }
 
-            if #available(macOS 15.4, *), let boundary = settings.loginBoundary, boundary.source === tab {
+            if #available(macOS 15.4, *), let boundary = PCodeBitwardenBrowser.shared.login, boundary.destination === store {
+                PCodeBrowserLoginReview(boundary: boundary, tab: tab)
+                Divider()
+            } else if #available(macOS 15.4, *), let boundary = settings.loginBoundary, boundary.source === tab {
                 PCodeBrowserLoginBanner(boundary: boundary)
                 Divider()
             } else if tab.isWaitingForHuman || tab.isPausedByUser {
@@ -289,9 +309,13 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             if #available(macOS 15.4, *), scopeMode?.pane == nil && (scopeMode != nil || settings.bitwardenStore?.isPersistent == true) {
                 PCodeBitwardenToolbar(tab: tab)
             }
-            if !isCompactToolbar && showInlineFill { fillButton }
-            if !isCompactToolbar { PCodeBrowserViewportMenu(tab: tab) }
-            overflowMenu
+            if #available(macOS 15.4, *), settings.isBitwardenIsolated {
+                PCodeBitwardenSessionControls(store: store)
+            } else {
+                if !isCompactToolbar && showInlineFill { fillButton }
+                if !isCompactToolbar { PCodeBrowserViewportMenu(tab: tab) }
+                overflowMenu
+            }
 
             trailingControls()
         }

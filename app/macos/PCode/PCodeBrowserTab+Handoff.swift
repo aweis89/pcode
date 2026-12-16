@@ -86,7 +86,7 @@ extension PCodeBrowserTab {
     /// waiting for a same-session user pause to resume.
     func shouldRefuseImmediately(for ownerID: UUID, action: String, isSecondarySession: Bool) -> Bool {
         guard isAgentBlocked else { return false }
-        if settings.loginBoundary != nil || isAuthBlocked || isAgentBlocked(for: .extensionPopover) || isAgentBlocked(for: .permissionPrompt) {
+        if settings.loginPaused || isAuthBlocked || isAgentBlocked(for: .extensionPopover) || isAgentBlocked(for: .permissionPrompt) {
             return true
         }
         if isSecondarySession {
@@ -102,7 +102,7 @@ extension PCodeBrowserTab {
     }
 
     func agentBlockedResult(for action: String? = nil) -> [String: Any] {
-        if settings.loginBoundary != nil { return PCodeBrowserAuthHandoff.blocked }
+        if settings.loginPaused { return PCodeBrowserAuthHandoff.blocked }
         let reasons = activeAgentBlockReasons.map(\.rawValue).sorted()
         let reasonList = reasons.isEmpty ? "paused" : reasons.joined(separator: ", ")
         let verb = action.map { "Refused `\($0)`: " } ?? ""
@@ -175,7 +175,7 @@ extension PCodeBrowserTab {
     }
 
     func resumeAgent() {
-        guard settings.loginBoundary == nil else { return }
+        guard !settings.loginPaused else { return }
         let wasAuth = isAuthBlocked || needsPostAuthCleanup
         let hadBlocks = isAgentBlocked
         isWaitingForHuman = false

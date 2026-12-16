@@ -14,14 +14,6 @@ struct PCodeBrowserSidebar: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
 
     var body: some View {
-        PCodeBrowserProfileSurface {
-            ordinaryBrowser
-        } vault: { _ in
-            EmptyView()
-        }
-    }
-
-    @ViewBuilder private var ordinaryBrowser: some View {
         PCodeBrowserNavigator(workspace: workspace, registry: workspace.browserRegistry, selectedID: store.activeTabID)
     }
 }
@@ -47,51 +39,52 @@ struct PCodeBrowserSidebarAddress: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
 
     var body: some View {
-        PCodeBrowserProfileSurface {
-            ordinaryBrowser
-        } vault: { _ in
-            EmptyView()
+        PCodeObserved(store.settings) { settings in
+            if workspace.usesBrowserSidebarAddress(settings, sidebarVisible: true) {
+                PCodeBrowserProfileSurface(source: store.activeTab) {
+                    ordinaryAddress
+                } vault: { protectedStore in
+                    PCodeBrowserAddressField(tab: protectedStore.activeTab, compactAtRest: true)
+                        .frame(minHeight: 28).padding(.horizontal, 9)
+                }
+            }
         }
     }
 
-    @ViewBuilder private var ordinaryBrowser: some View {
-        PCodeObserved(store.settings) { settings in
-            if workspace.usesBrowserSidebarAddress(settings, sidebarVisible: true) {
-                PCodeObserved(store.activeTab) { tab in
-                    HStack(spacing: 3) {
-                        Button {
-                            NotificationCenter.default.post(name: BrowserOmnibox.open, object: workspace)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                                Text(tab.currentURLString.isEmpty ? "Search or enter URL" : PCodeBrowserAddressDisplay.compact(tab.currentURLString))
-                                    .lineLimit(1).truncationMode(.tail)
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(tab.currentURLString.isEmpty ? "Search or enter URL (⌘L)" : "\(tab.currentURLString) (⌘L)")
-                        PCodeBrowserPictureInPictureButton(tab: tab)
-                        if PCodeBrowserFill.showsInline(store) {
-                            PCodeBrowserFillButton(store: store, embedded: true)
-                        }
-                        Button(action: tab.reloadOrStop) {
-                            Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
-                                .frame(width: 20, height: 20)
-                        }
-                        .buttonStyle(PCodeAddressAccessoryButtonStyle())
-                        .help(tab.isLoading ? "Stop loading" : "Reload")
+    private var ordinaryAddress: some View {
+        PCodeObserved(store.activeTab) { tab in
+            HStack(spacing: 3) {
+                Button {
+                    NotificationCenter.default.post(name: BrowserOmnibox.open, object: workspace)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        Text(tab.currentURLString.isEmpty ? "Search or enter URL" : PCodeBrowserAddressDisplay.compact(tab.currentURLString))
+                            .lineLimit(1).truncationMode(.tail)
                     }
-                    .font(.system(size: 12))
-                    .padding(.leading, 9).padding(.trailing, 4)
-                    .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
-                    .floatingCard(isPresented: Binding(
-                        get: { !store.credentialChoices.isEmpty },
-                        set: { if !$0 { store.dismissCredentialChoices() } }
-                    ), edge: .below) { PCodeBrowserCredentialPicker(store: store) }
+                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .help(tab.currentURLString.isEmpty ? "Search or enter URL (⌘L)" : "\(tab.currentURLString) (⌘L)")
+                PCodeBrowserPictureInPictureButton(tab: tab)
+                if PCodeBrowserFill.showsInline(store) {
+                    PCodeBrowserFillButton(store: store, embedded: true)
+                }
+                Button(action: tab.reloadOrStop) {
+                    Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(PCodeAddressAccessoryButtonStyle())
+                .help(tab.isLoading ? "Stop loading" : "Reload")
             }
+            .font(.system(size: 12))
+            .padding(.leading, 9).padding(.trailing, 4)
+            .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+            .floatingCard(isPresented: Binding(
+                get: { !store.credentialChoices.isEmpty },
+                set: { if !$0 { store.dismissCredentialChoices() } }
+            ), edge: .below) { PCodeBrowserCredentialPicker(store: store) }
         }
     }
 }
@@ -265,15 +258,6 @@ struct PCodeGlobalBrowserView: View {
     }
 
     var body: some View {
-        PCodeBrowserProfileSurface {
-            ordinaryBrowser
-        } vault: { vaultStore in
-            PCodeBrowserWindowContent(store: vaultStore)
-                .environment(\.colorScheme, colorScheme)
-        }
-    }
-
-    @ViewBuilder private var ordinaryBrowser: some View {
         HStack(spacing: 0) {
             if (!sidebar.visible || workspace.spaceLayout.visible.contains(.sessions))
                 && (!workspace.spaceLayout.isSplit || paneWidth > 700) {
@@ -317,7 +301,9 @@ struct PCodeGlobalBrowserView: View {
         .overlay {
             PCodeObserved(store.settings) { settings in
                 if workspace.usesBrowserSidebarAddress(settings, sidebarVisible: sidebar.visible) {
-                    BrowserOmnibox(workspace: workspace, tab: store.activeTab)
+                    PCodeBrowserProfileSurface(source: store.activeTab) {
+                        BrowserOmnibox(workspace: workspace, tab: store.activeTab)
+                    } vault: { _ in EmptyView() }
                 }
             }
         }
@@ -376,15 +362,6 @@ private struct PCodeGlobalBrowserWindowView: View {
     }
 
     var body: some View {
-        PCodeBrowserProfileSurface {
-            ordinaryBrowser
-        } vault: { vaultStore in
-            PCodeBrowserWindowContent(store: vaultStore)
-                .environment(\.colorScheme, colorScheme)
-        }
-    }
-
-    @ViewBuilder private var ordinaryBrowser: some View {
         let store = workspace.displayedBrowserStore
         HStack(spacing: 0) {
             PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: 224)
