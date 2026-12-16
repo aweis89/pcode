@@ -1355,6 +1355,10 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme
     ) -> NSAttributedString {
+        if payload.isCommandSection {
+            return PCodeToolRowHeader.sectionHeadingText(
+                parts: payload.summaryParts(capped: true).map(\.text), typography: typography, theme: theme)
+        }
         let out = NSMutableAttributedString()
         let lineHeight = Self.lineHeight(typography)
         let style = NSMutableParagraphStyle()
@@ -1400,6 +1404,9 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     /// The gutter status for a group: running, every call failed, or some failed (muted);
     /// a group that simply succeeded shows just its chevron.
     static func glyphStatus(for payload: PCodeToolGroupPayload) -> PCodeRowDisclosureGlyph.Status {
+        // A folded section is a heading: its counts say how the commands ended, and its
+        // chevron says it opens.
+        if payload.isCommandSection { return .none }
         if payload.runningCount > 0 { return .running }
         if payload.failedCount > 0 {
             return payload.succeededCount == 0 ? .failed : .attention
@@ -1408,6 +1415,9 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     }
 
     static func statusLabel(for payload: PCodeToolGroupPayload) -> String {
+        if payload.isCommandSection {
+            return payload.failedCount > 0 ? "Commands completed with failures" : "Commands completed"
+        }
         switch glyphStatus(for: payload) {
         case .running: return "Tools running"
         case .failed: return "Tools failed"
@@ -1422,6 +1432,11 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     static func windowGlyph(for entry: PCodeToolGroupEntry, theme: PCodeTranscriptTheme) -> (String, NSColor) {
         if entry.isRunning { return ("◌", theme.accent) }
         if entry.failed { return ("✗", theme.toolFailureForeground) }
+        // A background command that exits non-zero failed at its job (`glyphStatus(for:)`
+        // on its own row); a tool in a pill that did only has news.
+        if entry.exitedNonZero, case .tool(let call) = entry.content, call.isBackgroundJob {
+            return ("✗", theme.toolFailureForeground)
+        }
         if entry.exitedNonZero { return ("•", theme.secondaryForeground.withAlphaComponent(0.68)) }
         return ("✓", theme.secondaryForeground.withAlphaComponent(0.55))
     }
@@ -1628,7 +1643,11 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         tapButton.frame = layout.hugRect
         tapButton.toolTip = nil
         let expandLabel: String
-        if payload.isWorkGroup {
+        if payload.isCommandSection {
+            expandLabel = payload.isExpanded
+                ? "Collapse commands"
+                : "Expand \(payload.totalCount) commands: \(payload.fullSummaryText)"
+        } else if payload.isWorkGroup {
             expandLabel = payload.isExpanded
                 ? "Collapse work summary"
                 : "Expand work summary: \(payload.fullSummaryText)"

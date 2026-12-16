@@ -119,6 +119,36 @@ enum PCodeToolRowHeader {
         theme.foreground.withAlphaComponent(theme.isDark ? 0.075 : 0.06)
     }
 
+    /// A section heading as a header line (`Commands · 3 completed · 1 failed`): the title
+    /// names the rows under it, so it is a step heavier and clearer than their text; the
+    /// counts are a summary's. The plain heading over a short list and the row a long
+    /// `Commands` section folds into draw this same line, so folding never restyles it.
+    static func sectionHeadingText(
+        parts: [String],
+        typography: PCodeTypographySnapshot,
+        theme: PCodeTranscriptTheme
+    ) -> NSAttributedString {
+        let lineHeight = typography.lineHeight(scale: lineScale)
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = lineHeight
+        style.maximumLineHeight = lineHeight
+        style.lineBreakMode = .byTruncatingTail
+        let out = NSMutableAttributedString()
+        func append(_ string: String, _ font: NSFont, _ color: NSColor) {
+            out.append(NSAttributedString(
+                string: string, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
+        }
+        for (index, part) in parts.enumerated() {
+            if index == 0 {
+                append(part, labelFont(typography, weight: .medium), theme.foreground.withAlphaComponent(0.82))
+            } else {
+                append(PCodeToolGrouper.headingSeparator, labelFont(typography), separatorColor(theme))
+                append(part, labelFont(typography), secondaryColor(theme))
+            }
+        }
+        return out
+    }
+
     // MARK: Geometry
 
     /// Top of the header line's text in a row whose header is `headerHeight` tall.
