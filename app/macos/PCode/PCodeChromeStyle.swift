@@ -55,6 +55,12 @@ enum PCodeChromeStyle {
     /// Unified optical size and weight for top-bar SF Symbols.
     static let titleBarIconFont: Font = .system(size: 13, weight: .regular)
 
+    /// Text in a labelled top-bar pill (profile, connection).
+    static let titleBarPillFont: Font = .system(size: 11.5, weight: .medium)
+
+    /// The glyph beside a pill's text, sized to the text rather than to a bare icon button.
+    static let titleBarPillIconFont: Font = .system(size: 10.5, weight: .semibold)
+
     /// Total horizontal footprint of a `PCodeTitleBarDivider` (1pt hairline + symmetric padding).
     static let titleBarDividerWidth: CGFloat = 13
 }
@@ -188,6 +194,15 @@ struct PCodeAddressAccessoryButtonStyle: ButtonStyle {
 }
 
 extension View {
+    /// For a `Menu` whose label holds text. A borderless menu draws that text itself (13pt,
+    /// primary) and ignores the label's `.font`, `.foregroundStyle` and frame, then stretches
+    /// to any `maxWidth`. As a plain button the label renders as written and hugs its content.
+    func pcodeTitleBarLabelMenuStyle() -> some View {
+        menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+    }
+
     func pcodeTitleBarMenuChrome(
         active: Bool = false,
         accented: Bool = false,

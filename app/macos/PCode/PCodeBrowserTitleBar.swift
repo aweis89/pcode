@@ -181,7 +181,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                 Spacer(minLength: 4)
             }
 
-            if #available(macOS 15.4, *) { PCodeBitwardenToolbar(tab: tab) }
+            if #available(macOS 15.4, *) { PCodeBitwardenToolbar(tab: tab, titleBarSized: true) }
             if inline.contains(.profile) {
                 profileMenu
             }
@@ -310,23 +310,12 @@ private struct PCodeBrowserTitleBarTabChrome: View {
     private var profileMenu: some View {
         let profile = store.profile(for: tab)
         let profileColor = PCodeBrowserProfileBadge.color(for: profile.id)
-        return Menu {
+        return pillMenu(
+            symbol: "person.circle", text: profile.name,
+            maxWidth: PCodeBrowserTitleBarLayout.profileMaxWidth
+        ) {
             PCodeBrowserProfileActions(workspace: workspace, store: store, tab: tab)
-        } label: {
-            Label(profile.name, systemImage: "person.circle")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(Color.primary)
-                .lineLimit(1)
-                .frame(height: PCodeChromeStyle.titleBarControlHeight)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .padding(.horizontal, 8)
-        .frame(
-            maxWidth: PCodeBrowserTitleBarLayout.profileMaxWidth,
-            minHeight: PCodeChromeStyle.titleBarControlHeight,
-            maxHeight: PCodeChromeStyle.titleBarControlHeight
-        )
         .pcodeTitleBarMenuChrome(
             dimAtRest: false,
             baseFill: profileColor.opacity(0.14),
@@ -353,7 +342,10 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             if driving { return "Browser agent is driving this tab. Pause or manage agent access." }
             return "Connect this tab to a session"
         }()
-        return Menu {
+        return pillMenu(
+            symbol: "link", text: pillLabel, foreground: fg,
+            maxWidth: PCodeBrowserTitleBarLayout.connectionMaxWidth
+        ) {
             if paused {
                 Button("Resume Agent") { store.resumeAgent(tabID: tab.id) }
                     .disabled(tab.handoff?.kind == .approval)
@@ -361,31 +353,45 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                 Button("Pause on This Tab") { store.takeControl(tabID: tab.id) }
             }
             PCodeBrowserConnectionActions(workspace: workspace, store: store, tab: tab)
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: ownerPane == nil ? "link" : "link.circle.fill")
-                Text(pillLabel).lineLimit(1)
-            }
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(fg)
-            .frame(height: PCodeChromeStyle.titleBarControlHeight)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .padding(.horizontal, 8)
-        .frame(
-            maxWidth: PCodeBrowserTitleBarLayout.connectionMaxWidth,
-            minHeight: PCodeChromeStyle.titleBarControlHeight,
-            maxHeight: PCodeChromeStyle.titleBarControlHeight
-        )
         .pcodeTitleBarMenuChrome(
             accented: paused || driving,
             dimAtRest: false,
-            baseFill: (paused ? Color.orange : driving ? Color.accentColor : Color.primary).opacity(0.12),
+            // A plain connection rests as quietly as the address field; only agent states tint.
+            baseFill: paused ? Color.orange.opacity(0.12)
+                : driving ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.07),
             cornerRadius: PCodeChromeStyle.titleBarCornerRadius
         )
         .accessibilityLabel(accessibilityText)
         .help(helpText)
+    }
+
+    /// A labelled pill that opens a menu. It hugs its glyph and text, truncating at `maxWidth`.
+    private func pillMenu<Items: View>(
+        symbol: String,
+        text: String,
+        foreground: Color = .primary,
+        maxWidth: CGFloat,
+        @ViewBuilder items: () -> Items
+    ) -> some View {
+        Menu(content: items) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(PCodeChromeStyle.titleBarPillIconFont)
+                Text(text).lineLimit(1)
+            }
+            .font(PCodeChromeStyle.titleBarPillFont)
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 8)
+            .frame(
+                maxWidth: maxWidth,
+                minHeight: PCodeChromeStyle.titleBarControlHeight,
+                maxHeight: PCodeChromeStyle.titleBarControlHeight
+            )
+            .contentShape(Rectangle())
+        }
+        .pcodeTitleBarLabelMenuStyle()
+        .fixedSize()
     }
 
     private func overflowMenu(_ inline: Set<PCodeBrowserTitleBarLayout.Item>) -> some View {

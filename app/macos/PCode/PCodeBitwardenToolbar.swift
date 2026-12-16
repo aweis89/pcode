@@ -119,6 +119,8 @@ struct PCodeBitwardenToolbar: View {
     @ObservedObject private var profile = PCodeBitwardenBrowser.shared
     @ObservedObject var tab: PCodeBrowserTab
     var menu = false
+    /// Use the main window title bar's metrics (`28×26`, `13pt`).
+    var titleBarSized = false
 
     private var inProfile: Bool { tab.settings.bitwardenStore?.isPersistent == true }
     private var label: String {
@@ -140,14 +142,23 @@ struct PCodeBitwardenToolbar: View {
                         ProgressView().controlSize(.small)
                     } else {
                         Image(systemName: "shield.lefthalf.filled")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.blue)
+                            .font(titleBarSized ? PCodeChromeStyle.titleBarIconFont : .system(size: 11.5, weight: .medium))
                     }
                 }
-                .frame(width: PCodeChromeStyle.titleBarIconWidth, height: 22)
+                .frame(
+                    width: titleBarSized ? PCodeChromeStyle.titleBarIconWidth : 24,
+                    height: titleBarSized ? PCodeChromeStyle.titleBarControlHeight : 22
+                )
                 .contentShape(Rectangle())
             }
-            .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
+            // Tinted only inside the protected profile; elsewhere it is one more launcher.
+            .buttonStyle(
+                PCodeTitleBarButtonStyle(
+                    accented: inProfile,
+                    tint: .blue,
+                    cornerRadius: titleBarSized ? PCodeChromeStyle.titleBarCornerRadius : 5
+                )
+            )
             .accessibilityLabel(label)
             .help(label)
             .disabled(profile.busy)

@@ -46,7 +46,8 @@ struct PCodeBrowserViewportMenu: View {
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: viewport?.preset?.symbol ?? (viewport == nil ? "macbook.and.iphone" : "rectangle.dashed"))
-                    .font(titleBarSized ? PCodeChromeStyle.titleBarIconFont : .system(size: 11.5, weight: .medium))
+                    // The two-device glyph is the widest in the bar; a point smaller keeps it in step.
+                    .font(.system(size: titleBarSized ? 12 : 11.5, weight: titleBarSized ? .regular : .medium))
                 if let viewport {
                     Text(viewport.sizeLabel)
                         .font(.system(size: 10.5, weight: .medium).monospacedDigit())
@@ -58,8 +59,7 @@ struct PCodeBrowserViewportMenu: View {
             .frame(minWidth: titleBarSized ? Self.inactiveWidth : 24, minHeight: height, maxHeight: height)
             .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .pcodeTitleBarLabelMenuStyle()
         .pcodeTitleBarMenuChrome(
             active: viewport != nil,
             cornerRadius: titleBarSized ? PCodeChromeStyle.titleBarCornerRadius : 5

@@ -732,17 +732,11 @@ struct BrowserPointButton: View {
                 }
             }
         } label: {
-            if grouped {
-                Image(systemName: "scope")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .frame(width: 26, height: PCodeChromeStyle.titleBarControlHeight)
-                    .contentShape(Rectangle())
-            } else {
-                Image(systemName: "scope")
-                    .font(.system(size: 12, weight: .medium))
-                    .frame(width: 24, height: 22)
-                    .contentShape(Rectangle())
-            }
+            Image(systemName: "scope")
+                // The reticle draws about 1.2× its point size, so it sits a step below its neighbours.
+                .font(.system(size: grouped ? 11 : 10.5, weight: .medium))
+                .frame(width: grouped ? 26 : 24, height: grouped ? PCodeChromeStyle.titleBarControlHeight : 22)
+                .contentShape(Rectangle())
         }
         .modifier(PointButtonStyle(grouped: grouped, active: session.isPointing))
         .disabled(!enabled)
