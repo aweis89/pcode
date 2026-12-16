@@ -2428,10 +2428,10 @@ final class PCodeWorkspace: ObservableObject {
             return
         } else if !panes.isEmpty {
             select(panes.first { $0.sessionID != nil && $0.sessionID == selectedID } ?? panes[0], recordHistory: chosenSpace == .sessions)
-            if chosenSpace != .sessions { activateSpace(chosenSpace) }
+            if chosenSpace != .sessions { MainActor.assumeIsolated { activateSpace(chosenSpace) } }
         } else if let first = dormant.first {
             wake(first.id)
-            if chosenSpace != .sessions { activateSpace(chosenSpace) }
+            if chosenSpace != .sessions { MainActor.assumeIsolated { activateSpace(chosenSpace) } }
         } else {
             // Nothing reopened: stay on the inline project launcher instead of spawning a blank session.
             launcherFocusTrigger += 1
