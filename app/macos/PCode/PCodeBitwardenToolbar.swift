@@ -151,10 +151,10 @@ struct PCodeBitwardenToolbar: View {
                 )
                 .contentShape(Rectangle())
             }
-            // Tinted only inside the protected profile; elsewhere it is one more launcher.
+            // Settings and the docs call this "the blue shield", so it keeps its tint.
             .buttonStyle(
                 PCodeTitleBarButtonStyle(
-                    accented: inProfile,
+                    accented: true,
                     tint: .blue,
                     cornerRadius: titleBarSized ? PCodeChromeStyle.titleBarCornerRadius : 5
                 )

@@ -138,8 +138,8 @@ struct PCodeTitleBarButtonStyle: ButtonStyle {
     }
 }
 
-/// Matching hover/active chrome for `Menu` controls (which ignore `ButtonStyle` and strip
-/// SwiftUI backgrounds/hover placed inside their `label:`). Apply this modifier OUTSIDE `Menu`
+/// Matching hover/active chrome for `Menu` controls (borderless ones ignore `ButtonStyle` and
+/// strip SwiftUI backgrounds/hover placed inside their `label:`). Apply this modifier OUTSIDE `Menu`
 /// while keeping the hit-target `.frame(...)` inside `label:` so the entire highlighted box is clickable.
 struct PCodeTitleBarMenuChrome: ViewModifier {
     @Environment(\.isEnabled) private var enabled

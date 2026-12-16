@@ -36,7 +36,7 @@ struct PCodeBrowserViewportMenu: View {
 
     static let inactiveWidth: CGFloat = PCodeChromeStyle.titleBarIconWidth
     /// Glyph plus a "1180×4000"-sized label.
-    static let activeWidth: CGFloat = PCodeChromeStyle.titleBarIconWidth + 64
+    static let activeWidth: CGFloat = PCodeChromeStyle.titleBarIconWidth + 66
 
     var body: some View {
         let viewport = tab.viewport
