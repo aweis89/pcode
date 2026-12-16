@@ -345,8 +345,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var onInspectDiff: ((_ callID: String, _ path: String) -> Void)?
     var onInspectFile: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)?
     /// A clicked non-file link; returns true if handled (the session's own browser),
-    /// else the system opener takes it.
-    var onOpenWebLink: ((URL) -> Bool)?
+    /// else the system opener takes it. The disposition is nil for a plain click.
+    var onOpenWebLink: ((URL, PCodeLinkDisposition?) -> Bool)?
     /// Directories that relative paths written in the transcript resolve against (the
     /// session's working directory); with none, only absolute and `~/` paths become links.
     var pathLinkBaseDirectoriesProvider: (() -> [String])?
@@ -6541,7 +6541,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if !dragMoved && !previewedLink {
             let point = convert(event.locationInWindow, from: nil)
             if let url = linkURL(at: point) {
-                openLink(url)
+                openLink(url, disposition: PCodeLinkDisposition.forClick(event.modifierFlags))
             } else {
                 // Plain click with no dragged selection: hand keyboard focus back to the composer.
                 selection = nil
@@ -6830,6 +6830,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
         let clickPoint = convert(event.locationInWindow, from: nil)
+        if let url = linkURL(at: clickPoint), PCodeBrowserLinkTarget.isWebLink(url) {
+            addLinkItems(for: url, to: menu)
+            menu.addItem(.separator())
+        }
         if let groupView = mountedViews.values.compactMap({ $0 as? PCodeToolGroupCardView })
             .first(where: { $0.hasInspectAction && $0.frame.contains(clickPoint) })
         {
@@ -7043,6 +7047,53 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
+    private final class LinkMenuPayload: NSObject {
+        let url: URL
+        let disposition: PCodeLinkDisposition?
+        init(url: URL, disposition: PCodeLinkDisposition?) {
+            self.url = url
+            self.disposition = disposition
+        }
+    }
+
+    /// Where a web link can go, with the click that does the same as each.
+    private func addLinkItems(for url: URL, to menu: NSMenu) {
+        func add(_ title: String, _ action: Selector, _ payload: Any, key: String = "") {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = payload
+            if !key.isEmpty { item.toolTip = key }
+            menu.addItem(item)
+        }
+        let inPcode = onOpenWebLink != nil && PCodeBrowserSettingsStore.shared.opensWebLinksInPcode
+        add("Open Link", #selector(openLinkFromMenu(_:)), LinkMenuPayload(url: url, disposition: nil))
+        if inPcode {
+            add("Open in Background Tab", #selector(openLinkFromMenu(_:)),
+                LinkMenuPayload(url: url, disposition: .background), key: "⌘-click")
+            add("Open in Browser", #selector(openLinkFromMenu(_:)),
+                LinkMenuPayload(url: url, disposition: .fullWidth), key: "⇧-click")
+            add("Open in Session Sidepanel", #selector(openLinkFromMenu(_:)),
+                LinkMenuPayload(url: url, disposition: .sessionPreview), key: "⌥-click")
+            add("Open in Default Browser", #selector(openLinkInDefaultBrowserFromMenu(_:)), url)
+        }
+        add("Copy Link", #selector(copyAnswerMarkdown(_:)), url.absoluteString)
+    }
+
+    @objc private func openLinkFromMenu(_ sender: Any?) {
+        guard let payload = (sender as? NSMenuItem)?.representedObject as? LinkMenuPayload else { return }
+        openLink(payload.url, disposition: payload.disposition)
+    }
+
+    @objc private func openLinkInDefaultBrowserFromMenu(_ sender: Any?) {
+        guard let url = (sender as? NSMenuItem)?.representedObject as? URL else { return }
+        // With Pcode the default browser, NSWorkspace would hand it straight back.
+        if PCodeSystemURLHandler.isDefaultBrowser {
+            PCodeSystemURLHandler.openInOtherBrowser(url)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     @objc func copyAnswerMarkdown(_ sender: Any?) {
         guard let markdown = (sender as? NSMenuItem)?.representedObject as? String else { return }
         pasteboard.clearContents()
@@ -7194,7 +7245,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return rowView.linkURL(at: rowView.convert(docPoint, from: self))
     }
 
-    private func openLink(_ url: URL) {
+    private func openLink(_ url: URL, disposition: PCodeLinkDisposition? = nil) {
         if let taskID = PCodeTaskLink.taskID(from: url) {
             onOpenTask?(taskID)
         } else if url.scheme?.lowercased() == "file" {
@@ -7208,7 +7259,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if !PCodeExternalEditor.open(fileURL: url) {
                 NSSound.beep()
             }
-        } else if onOpenWebLink?(url) != true {
+        } else if onOpenWebLink?(url, disposition) != true {
             NSWorkspace.shared.open(url)
         }
     }

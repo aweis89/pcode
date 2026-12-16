@@ -67,11 +67,34 @@ final class PCodeWorkspace: ObservableObject {
             if oldValue.fractionKey != spaceLayout.fractionKey, spaceLayout.right != nil {
                 spaceFraction = UserDefaults.standard.object(forKey: spaceLayout.fractionKey) as? Double ?? 0.5
             }
+            if linkLayoutReturn?.holds(for: spaceLayout) == false { linkLayoutReturn = nil }
         }
     }
     @Published var spaceFraction: CGFloat = 0.5 {
-        didSet { UserDefaults.standard.set(Double(spaceFraction), forKey: spaceLayout.fractionKey) }
+        didSet {
+            UserDefaults.standard.set(Double(spaceFraction), forKey: spaceLayout.fractionKey)
+            // Resizing makes a link-made split the person's own.
+            if spaceFraction != oldValue { linkLayoutReturn = nil }
+        }
     }
+    /// A split a clicked link made, undone once its tabs are closed (`openSessionLink`).
+    var linkLayoutReturn: PCodeLinkLayoutReturn? {
+        didSet {
+            guard (linkLayoutReturn == nil) != (linkLayoutReturnWatch == nil) else { return }
+            linkLayoutReturnWatch = linkLayoutReturn == nil ? nil : MainActor.assumeIsolated {
+                browserRegistry.$entries.dropFirst().sink { [weak self] _ in
+                    // `@Published` fires before the change lands.
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            guard let self else { return }
+                            self.restoreLinkLayoutIfDone(liveTabIDs: Set(self.browserRegistry.entries.map(\.id)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private var linkLayoutReturnWatch: AnyCancellable?
     // Commands target the focused space; mounting uses the visible pair.
     var showingGlobalBrowser: Bool { spaceLayout.focused == .browser }
     var showingBoard: Bool { spaceLayout.focused == .board }
@@ -1186,6 +1209,14 @@ final class PCodeWorkspace: ObservableObject {
         presentGlobalBrowser()
     }
 
+    /// Shows what the Browser has focused without touching the layout or the keyboard: a
+    /// popped-out Browser comes forward but doesn't become key. The caller lays out panes.
+    @MainActor
+    func revealGlobalBrowserInPlace() {
+        endBitwardenProfile()
+        presentGlobalBrowser(activateSpace: false)
+    }
+
     @MainActor
     private func endBitwardenProfile() {
         if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.embedded != nil {
@@ -1194,11 +1225,11 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor
-    func presentGlobalBrowser() {
+    func presentGlobalBrowser(activateSpace: Bool = true) {
         peek.dismiss(restoreFocus: false)
         showingDirectoryPicker = false
         if isGlobalBrowserPoppedOut, let controller = globalBrowserWindowController {
-            controller.present()
+            if activateSpace { controller.present() } else { controller.window?.orderFront(nil) }
             return
         }
         if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.embedded != nil {
@@ -1215,7 +1246,7 @@ final class PCodeWorkspace: ObservableObject {
                 }
             }
         }
-        spaceLayout.activate(.browser)
+        if activateSpace { spaceLayout.activate(.browser) }
         window?.makeKeyAndOrderFront(nil)
     }
 

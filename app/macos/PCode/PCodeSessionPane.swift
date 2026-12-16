@@ -412,25 +412,22 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         inspectorState.openSource()
     }
 
-    /// Opens a web link clicked in this session in a new tab of its side-pane
-    /// browser, when Settings › Browser › Open Links In is Pcode Browser. The tab
-    /// gets the profile this session's project uses, so it shares that
-    /// profile's sign-ins. Returns false (caller uses the system opener) for
+    /// Opens a web link clicked in this session in a new tab of this session, when
+    /// Settings › Browser › Open Links In is Pcode Browser. The tab gets the profile this
+    /// session's project uses, so it shares that profile's sign-ins, and shows up where
+    /// `disposition` (nil: the Session links setting) and the layout say
+    /// (`PCodeWorkspace.openSessionLink`). Returns false (caller uses the system opener) for
     /// non-web URLs or when the setting is Default Browser.
     /// Only a workspace session pane qualifies: the Conductor shares this transcript but
     /// isn't in `panes` and shows no inspector, so selecting it would empty the window.
     /// `checkSetting: false` is for a caller that already checked it.
     @MainActor
     @discardableResult
-    func openWebLink(_ url: URL, checkSetting: Bool = true) -> Bool {
+    func openWebLink(_ url: URL, checkSetting: Bool = true, disposition: PCodeLinkDisposition? = nil) -> Bool {
         guard !checkSetting || PCodeBrowserSettingsStore.shared.opensWebLinksInPcode,
-              PCodeBrowserLinkTarget.isWebLink(url),
-              let workspace = PCodeWorkspaceController.existing?.workspace,
-              workspace.panes.contains(where: { $0 === self })
+              let workspace = PCodeWorkspaceController.existing?.workspace
         else { return false }
-        browserStore.openUserLink(url)
-        workspace.openBrowser(for: self)
-        return true
+        return workspace.openSessionLink(url, from: self, disposition: disposition)
     }
 
     convenience init(

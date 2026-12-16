@@ -250,9 +250,9 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
             }
         }
-        scrollView.transcriptDocumentView.onOpenWebLink = { url in
+        scrollView.transcriptDocumentView.onOpenWebLink = { url, disposition in
             guard let pane = paneFor() else { return false }
-            return MainActor.assumeIsolated { pane.openWebLink(url) }
+            return MainActor.assumeIsolated { pane.openWebLink(url, disposition: disposition) }
         }
         scrollView.transcriptDocumentView.pathLinkBaseDirectoriesProvider = {
             guard let pane = paneFor() else { return [] }

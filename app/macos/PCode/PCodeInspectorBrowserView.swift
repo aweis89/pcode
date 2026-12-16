@@ -851,6 +851,12 @@ struct PCodeBrowserTabControls: View {
                         workspace: workspace, registry: workspace.browserRegistry,
                         pane: pane, mode: .tabs, dismiss: { showingTabs = false })
                 }
+                Button { workspace.promoteInspectorTab(tab.id, from: pane) } label: {
+                    Image(systemName: "rectangle.split.2x1").frame(width: 24, height: 22).contentShape(Rectangle())
+                }
+                .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
+                .help("Open in Browser split beside Sessions")
+                .accessibilityLabel("Open in Browser split")
                 Button { workspace.showBrowserTab(tab.id, beside: nil) } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 24, height: 22).contentShape(Rectangle())
                 }

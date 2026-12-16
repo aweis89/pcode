@@ -439,8 +439,8 @@ enum PCodeBrowserAddressBar {
 enum PCodeBrowserLinkTarget: String, Codable, CaseIterable, Identifiable, Sendable {
     /// The macOS default browser.
     case system
-    /// A new tab in the clicking session's side-pane browser, in the profile
-    /// that session's project uses.
+    /// A new tab of the clicking session, in the profile that session's project uses,
+    /// shown where `PCodeSessionLinkMode` says.
     case pcode
 
     var id: String { rawValue }
@@ -501,6 +501,8 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     var searchEngine = PCodeBrowserSearchEngine()
     var addressPlacement: PCodeBrowserAddressPlacement = .sidebar
     var openLinksIn: PCodeBrowserLinkTarget = .system
+    /// Where a session's links show up when they open in Pcode Browser.
+    var sessionLinks: PCodeSessionLinkMode = .automatic
     var cliFillEnabled = false
     var loginChoice: PCodeBrowserLoginChoice = .ask
     var effectiveLoginChoice: PCodeBrowserLoginChoice { cliFillEnabled ? loginChoice : .manual }
@@ -562,6 +564,8 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
             ?? PCodeBrowserSearchEngine()
         addressPlacement = (try? container.decode(PCodeBrowserAddressPlacement.self, forKey: .addressPlacement)) ?? .sidebar
         openLinksIn = (try? container.decodeIfPresent(PCodeBrowserLinkTarget.self, forKey: .openLinksIn)) ?? .system
+        sessionLinks = ((try? container.decodeIfPresent(PCodeSessionLinkMode.self, forKey: .sessionLinks)) ?? nil)
+            ?? .automatic
         loginChoice = (try? container.decodeIfPresent(PCodeBrowserLoginChoice.self, forKey: .loginChoice)) ?? .ask
         // Older versions wrote .ask even for unrelated settings changes. Only a named
         // provider signals explicit CLI setup; a saved toggle always takes precedence.
@@ -654,6 +658,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     var searchEngine: PCodeBrowserSearchEngine { settings.searchEngine }
     var openLinksIn: PCodeBrowserLinkTarget { settings.openLinksIn }
     var routeTerminalOpen: Bool { settings.routeTerminalOpen }
+    var sessionLinks: PCodeSessionLinkMode { settings.sessionLinks }
     /// Whether a link clicked in a session opens in Pcode Browser. Also true when
     /// Pcode is the macOS default browser: handing the link to the system would
     /// bring it straight back without the session's profile.
@@ -998,6 +1003,10 @@ final class PCodeBrowserSettingsStore: ObservableObject {
 
     func setOpenLinksIn(_ target: PCodeBrowserLinkTarget) {
         update { $0.openLinksIn = target }
+    }
+
+    func setSessionLinks(_ mode: PCodeSessionLinkMode) {
+        update { $0.sessionLinks = mode }
     }
 
     func setRouteTerminalOpen(_ enabled: Bool) {
