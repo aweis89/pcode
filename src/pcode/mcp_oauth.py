@@ -50,6 +50,15 @@ _HOST = "127.0.0.1"
 logger = logging.getLogger(__name__)
 
 
+def _omit_registration_traceback(record: logging.LogRecord) -> bool:
+    # The SDK logs before re-raising, so our sanitized exception arrives too
+    # late for this record. Keep other OAuth diagnostics intact.
+    return not (record.exc_info and isinstance(record.exc_info[1], OAuthRegistrationError))
+
+
+logging.getLogger(sdk_oauth.__name__).addFilter(_omit_registration_traceback)
+
+
 class RegistrationFailure(OAuthRegistrationError):
     """Keep only safe facts from the exchange, not the response body or URL."""
 

@@ -403,7 +403,7 @@ class FakeOAuthProvider:
         return httpx2.MockTransport(self.http)
 
 
-def test_registration_forbidden_before_browser(monkeypatch):
+def test_registration_forbidden_before_browser(monkeypatch, caplog):
     from mcp.client.auth.exceptions import OAuthRegistrationError
 
     from pcode.diagnostics import error_report
@@ -423,6 +423,7 @@ def test_registration_forbidden_before_browser(monkeypatch):
         message = error_message(caught.value)
         assert "HTTP 403" in message and "Figma" in message and "desktop server" in message
         assert "private-response" not in error_report(caught.value)
+        assert "private-response" not in caplog.text
 
     asyncio.run(run())
 
