@@ -10,6 +10,14 @@ import WebKit
 @Suite(.serialized)
 @MainActor
 struct PCodeBrowserExtensionTests {
+    @Test func catalogSeparatesWorkingBuildsFromIssuesAndUntestedPicks() {
+        typealias Pick = PCodeBrowserExtensionPick
+        #expect(Pick.picks(matching: .tested).map(\.name) == ["Bitwarden", "Dark Reader"])
+        #expect(Pick.picks(matching: .issues).map(\.name) == ["uBlock Origin"])
+        #expect(Pick.picks(matching: .untested).allSatisfy { $0.result == nil })
+        #expect(Pick.picks(matching: .all).allSatisfy { $0.releases.scheme == "https" })
+    }
+
     static let user = "alice-vault-user"
     static let password = "hunter2-vault-pass"
     static let note = "vault-note-424242"
