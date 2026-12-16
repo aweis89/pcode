@@ -31,7 +31,7 @@ private final class PCodeTerminalMenu: NSObject, NSMenuItemValidation {
         MainActor.assumeIsolated {
             guard let workspace = PCodeWorkspaceController.existing?.workspace else { return false }
             let focused = workspace.spaceLayout.focused == .terminal
-            if item.action == #selector(splitTerminal(_:)) { return !focused }
+            if item.action == #selector(splitTerminal(_:)) { return !focused || workspace.spaceLayout.maximized }
             item.state = focused ? .on : .off
             return true
         }
