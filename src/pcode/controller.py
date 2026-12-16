@@ -4121,7 +4121,7 @@ class SessionController:
     def report_mcp_error(self, name: str, error: Exception) -> None:
         """Keep MCP setup tracebacks even though no model turn was started."""
         from pcode.diagnostics import error_report
-        from pcode.mcp import error_message
+        from pcode.mcp import error_message, registration_message
 
         message = error_message(error)
         self._store_mcp_error(name, message)
@@ -4130,7 +4130,8 @@ class SessionController:
         path = saved.record_error(error, run_id=f"mcp:{name}") if saved else None
         if path is not None:
             self.view.note(f"MCP diagnostics: {path}")
-        else:
+        elif not registration_message(error):
+            # Registration tracebacks can contain arbitrary server response text.
             # --no-save and failed writes still need actionable frames, but must
             # not create a session or silently persist a separate diagnostics file.
             self.view.note(error_report(error))

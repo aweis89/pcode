@@ -80,6 +80,20 @@ Services without dynamic client registration (such as Google Workspace MCP serve
 
 Sign-in redirects to `http://127.0.0.1:PORT/callback` on a random free port, so the client must allow any loopback port (for Google, create a **Desktop app** client and follow the [Drive MCP setup](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server)). Missing a required `client_id` fails with `Registration failed: 400`.
 
+### Figma
+
+For `https://mcp.figma.com/mcp` with `"auth": "oauth"`, Figma requires [remote client approval](https://www.figma.com/mcp-catalog/). An HTTP 403 during client registration happens before browser sign-in. Ask your Figma account team about registering Pcode for remote MCP access. Logging out or retrying browser sign-in won't grant client approval.
+
+If you have access to the [Figma desktop MCP server](https://developers.figma.com/docs/figma-mcp-server/local-server-installation/), enable it in the desktop app and add a separate entry under `mcpServers` on the same machine, without `auth`:
+
+```json
+{
+  "figma-desktop": { "url": "http://127.0.0.1:3845/mcp" }
+}
+```
+
+Run `/mcp enable figma-desktop` while the app is running.
+
 ## Confirming a tool request
 
 When an MCP server requests confirmation during a tool call, the terminal or Pcode.app shows the configured server name and its message. Check both before choosing **Accept**. **Decline** explicitly refuses the request; **Cancel** or dismissing the prompt cancels it. Each answer applies only to that request, even for a signed-in or default-on server.

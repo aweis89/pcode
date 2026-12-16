@@ -184,6 +184,26 @@ def test_failure_without_a_response_still_names_the_server():
     assert "HTTP" not in message
 
 
+def test_registration_forbidden_omits_wrapper_and_body_even_without_saved_diagnostics():
+    from mcp.client.auth.exceptions import OAuthRegistrationError
+
+    from pcode.live import error_message as turn_error
+
+    error = RuntimeError("private-wrapper")
+    error.__cause__ = ExceptionGroup(
+        "tasks", [OAuthRegistrationError("Registration failed: 403 Forbidden private-body")]
+    )
+    message = error_message(error)
+    assert message == turn_error(error)
+    assert "403" in message and "approve Pcode" in message and "Figma" not in message
+    assert "private" not in message
+    app = PreviewApp(model="test:local", runtime=SimpleNamespace(session=None, mcp=None))
+    app.transcript = Mock()
+    app.controller.report_mcp_error("remote", error)
+    assert app.transcript.error.call_args.args == (f"MCP 'remote' remains off: {message}",)
+    app.transcript.note.assert_not_called()
+
+
 def test_registration_refusal_says_to_add_a_client_id():
     from mcp.client.auth.exceptions import OAuthRegistrationError
 

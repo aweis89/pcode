@@ -69,9 +69,9 @@ from pcode.mcp import (
     OAUTH_PACKAGES,
     MCPConnectError,
     MCPState,
-    config_path,
     deferred_schemas_rejected,
     find_cause,
+    registration_message,
 )
 from pcode.mcp_notice import enabled_servers
 from pcode.native_results import (
@@ -2442,21 +2442,11 @@ def error_message(error: Exception, *, unexpected: str | None = None) -> str:
     if isinstance(error, (SessionError, LoginError)):
         # LoginError contains only fixed, sanitized setup/refresh guidance.
         return str(error)
+    if message := registration_message(error):
+        return message
     if (mcp := _mcp_failure(error)) is not None:
         # SDK messages can carry token-endpoint bodies; the diagnostics log has them.
         if mcp == "auth":
-            from mcp.client.auth.exceptions import OAuthRegistrationError
-
-            if find_cause(error, OAuthRegistrationError) is not None:
-                # Google's Workspace servers refuse dynamic registration; retrying
-                # sign-in cannot help until the entry names a client.
-                return (
-                    "MCP server sign-in failed: it did not accept pcode's automatic OAuth "
-                    "client registration, so it needs a pre-registered client. Add "
-                    f"`client_id` and `client_secret` to its entry in {config_path()} "
-                    "(docs: MCP > Pre-registered clients), then `/mcp disable NAME` and "
-                    "`/mcp enable NAME`. Not the model or provider."
-                )
             return (
                 f"MCP server sign-in failed ({name}), not the model or provider. "
                 "Retry with `/mcp enable NAME`, or `/mcp logout NAME` to start over. "

@@ -889,10 +889,43 @@ def find_cause(error: BaseException, kind) -> BaseException | None:
     return None
 
 
+def registration_message(error: BaseException) -> str | None:
+    """Only expose a status code, never the SDK's response text or wrapper."""
+    if "mcp.client.auth.exceptions" not in sys.modules:
+        return None  # Keep non-MCP errors from importing the SDK.
+    from mcp.client.auth.exceptions import OAuthRegistrationError
+
+    failure = find_cause(error, OAuthRegistrationError)
+    if failure is None:
+        return None
+    match = re.match(r"Registration failed: ([45][0-9]{2})\b", str(failure))
+    status = match[1] if match else None
+    if status == "403":
+        if getattr(failure, "is_figma", False):
+            return (
+                "Figma refused OAuth client registration (HTTP 403). Ask your Figma account "
+                "team to approve Pcode for remote MCP access or use the desktop server "
+                "(see docs: MCP > Figma)."
+            )
+        return (
+            "OAuth client registration forbidden (HTTP 403). Check whether the service "
+            "must approve Pcode or issue a pre-registered `client_id` before sign-in."
+        )
+    code = f" (HTTP {status})" if status else ""
+    return (
+        f"MCP OAuth client registration failed{code}. Check whether the service requires "
+        "client approval or a pre-registered client. If issued, add `client_id` and "
+        f"`client_secret` to its entry in {config_path()} (docs: MCP > Pre-registered clients), "
+        "then `/mcp disable NAME` and `/mcp enable NAME`."
+    )
+
+
 def error_message(error: BaseException) -> str:
     """Show redacted MCP causes, not model/provider troubleshooting advice."""
     from pcode.diagnostics import error_details
 
+    if message := registration_message(error):
+        return message
     detail = error_details(error)
     messages = []
     while detail:

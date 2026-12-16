@@ -246,6 +246,8 @@ class FakeOAuthProvider:
         self, token_auth_method="none", *, advertised=ISSUER, issuer=ISSUER, registration=True
     ):
         self.token_auth_method = token_auth_method
+        self.methods = ["none"]
+        self.registration_status = 201
         # The authorization server the resource metadata names, and the issuer
         # that server's own metadata reports. Real providers can disagree.
         self.advertised = advertised
@@ -310,7 +312,7 @@ class FakeOAuthProvider:
                     ),
                     "response_types_supported": ["code"],
                     "grant_types_supported": ["authorization_code", "refresh_token"],
-                    "token_endpoint_auth_methods_supported": ["none"],
+                    "token_endpoint_auth_methods_supported": self.methods,
                     "code_challenge_methods_supported": ["S256"],
                 },
             )
@@ -319,6 +321,9 @@ class FakeOAuthProvider:
             if not self.registration:
                 return httpx2.Response(400, json={"error": "invalid_request"})
             metadata = json.loads(request.content)
+            assert metadata["token_endpoint_auth_method"] in self.methods
+            if self.registration_status == 403:
+                return httpx2.Response(403, text="private-response")
             return httpx2.Response(
                 201,
                 json={
@@ -398,6 +403,30 @@ class FakeOAuthProvider:
         return httpx2.MockTransport(self.http)
 
 
+def test_registration_forbidden_before_browser(monkeypatch):
+    from mcp.client.auth.exceptions import OAuthRegistrationError
+
+    from pcode.diagnostics import error_report
+    from pcode.mcp import error_message
+
+    monkeypatch.setitem(globals(), "URL", "https://mcp.figma.com/mcp")
+
+    async def run():
+        auth = mcp_transport(build_toolset("remote", {"url": URL, "auth": "oauth"})).auth
+        provider = FakeOAuthProvider()
+        provider.methods = ["client_secret_basic", "client_secret_post"]
+        provider.registration_status = 403
+        async with httpx2.AsyncClient(auth=auth, transport=provider.install(auth)) as client:
+            with pytest.raises(OAuthRegistrationError) as caught:
+                await client.get(URL)
+        assert provider.registrations == 1 and provider.browser_visits == 0
+        message = error_message(caught.value)
+        assert "HTTP 403" in message and "Figma" in message and "desktop server" in message
+        assert "private-response" not in error_report(caught.value)
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("method", ["none", "client_secret_post", "client_secret_basic"])
 @pytest.mark.parametrize("registered", [False, True])
 def test_native_oauth_exchange_reuse_and_refresh(method, registered):
@@ -405,6 +434,7 @@ def test_native_oauth_exchange_reuse_and_refresh(method, registered):
         toolset = build_toolset("remote", {"url": URL, "auth": "oauth"})
         auth = mcp_transport(toolset).auth
         provider = FakeOAuthProvider(method)
+        provider.methods = [method]
         if registered:
             # A failed exchange leaves a valid registration but no tokens. A
             # retry must use it without requiring logout or re-registration.

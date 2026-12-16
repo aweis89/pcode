@@ -28,10 +28,11 @@ from fastmcp.client.auth import OAuth
 from fastmcp.client.oauth_callback import OAuthCallbackResult, create_oauth_callback_server
 from filelock import FileLock
 from key_value.aio.stores.base import BaseStore
-from mcp.client.auth.exceptions import OAuthFlowError
+from mcp.client.auth.exceptions import OAuthFlowError, OAuthRegistrationError
 from mcp.client.auth.utils import (
     build_oauth_authorization_server_metadata_discovery_urls,
     build_protected_resource_metadata_discovery_urls,
+    create_client_registration_request,
     create_oauth_metadata_request,
     credentials_match_issuer,
     handle_auth_metadata_response,
@@ -47,6 +48,15 @@ from uvicorn import Server
 
 _HOST = "127.0.0.1"
 logger = logging.getLogger(__name__)
+
+
+class RegistrationFailure(OAuthRegistrationError):
+    """Keep only safe facts from the exchange, not the response body or URL."""
+
+    def __init__(self, status: int, server_url: str):
+        super().__init__(f"Registration failed: {status}")
+        self.status_code = status
+        self.is_figma = urlsplit(server_url).hostname == "mcp.figma.com"
 
 
 class SignInRequired(RuntimeError):
@@ -249,6 +259,30 @@ class LoopbackOAuth(OAuth):
         if not self._preregistered:
             self._adopt_registered_port(self.context.client_info)
 
+    def _registration_method(self, request: httpx2.Request) -> httpx2.Request:
+        # FastMCP defaults to a public client. Some issuers (including Figma)
+        # only support issuing a per-registration secret. Keep PKCE either way.
+        metadata = self.context.oauth_metadata
+        if (
+            self.context.client_info is not None
+            or metadata is None
+            or not metadata.registration_endpoint
+            or request.method != "POST"
+            or request.url != httpx2.URL(str(metadata.registration_endpoint))
+        ):
+            return request
+        methods = metadata.token_endpoint_auth_methods_supported or []
+        client = self.context.client_metadata
+        if client.token_endpoint_auth_method == "none" and "none" not in methods:
+            for method in ("client_secret_basic", "client_secret_post"):
+                if method in methods:
+                    return create_client_registration_request(
+                        metadata,
+                        client.model_copy(update={"token_endpoint_auth_method": method}),
+                        "",
+                    )
+        return request
+
     async def _auth_flow(self, request):
         # The SDK's redirect-following wrapper drives this, so discovery requests
         # follow same-origin redirects exactly as the SDK's own discovery does.
@@ -257,8 +291,17 @@ class LoopbackOAuth(OAuth):
                 try:
                     outgoing = await anext(flow)
                     while True:
-                        response = yield outgoing
-                        outgoing = await flow.asend(response)
+                        response = yield (
+                            outgoing if outgoing is request else self._registration_method(outgoing)
+                        )
+                        try:
+                            outgoing = await flow.asend(response)
+                        except OAuthRegistrationError:
+                            # Don't let FastMCP copy the SDK's raw response body
+                            # into a wrapper or a saved traceback.
+                            raise RegistrationFailure(
+                                response.status_code, self.context.server_url
+                            ) from None
                 except StopAsyncIteration:
                     pass
 
