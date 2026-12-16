@@ -40,7 +40,13 @@ CHUNK = {
 def fresh_region(monkeypatch):
     """Each test starts in a process that has not learned a region."""
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.setattr(openai_region, "_regional_url", None)
+    fresh_process(monkeypatch)
+
+
+def fresh_process(monkeypatch):
+    """Forget what this process learned, as a restarted host would; the disk stays."""
+    monkeypatch.setattr(openai_region, "_regional", {})
+    monkeypatch.setattr(openai_region, "_checked", set())
     monkeypatch.setattr(openai_region, "_clients", weakref.WeakSet())
 
 
@@ -62,9 +68,10 @@ def test_only_a_named_openai_host_is_followed():
     assert regional_host(ModelHTTPError(401, "m", body="incorrect_hostname")) is None
 
 
-def reply(request):
-    if request.url.host != "us.api.openai.com":
-        return httpx2.Response(401, json=REJECTION)
+def reply(request, accepts="us.api.openai.com"):
+    if request.url.host != accepts:
+        message = REJECTION["error"]["message"].replace("us.api.openai.com", accepts)
+        return httpx2.Response(401, json={"error": {**REJECTION["error"], "message": message}})
     if request.url.path.endswith("/responses"):
         response = {
             "id": "r",
@@ -102,16 +109,16 @@ def reply(request):
     return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body)
 
 
-def run_turns(handle, notices, *, kind=OpenAIChatModel, base_url=None, runtimes=1):
+def run_turns(
+    handle, notices, *, kind=OpenAIChatModel, base_url=None, runtimes=1, api_key="synthetic"
+):
     async def run():
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
 
             def build():
                 return kind(
                     "test-model",
-                    provider=OpenAIProvider(
-                        api_key="synthetic", http_client=client, base_url=base_url
-                    ),
+                    provider=OpenAIProvider(api_key=api_key, http_client=client, base_url=base_url),
                 )
 
             # Built before the 401, as the sub-agent menu is at startup.
@@ -192,7 +199,8 @@ def test_a_proxy_passing_the_rejection_through_is_left_alone():
 
     assert hosts == ["proxy.example"]
     assert notices == []
-    assert openai_region._regional_url is None
+    assert openai_region._regional == {}
+    assert not openai_region._store_path().exists()
 
 
 def test_a_regional_host_that_also_rejects_fails_instead_of_looping():
@@ -206,3 +214,93 @@ def test_a_regional_host_that_also_rejects_fails_instead_of_looping():
         run_turns(handle, notices)
 
     assert hosts == ["api.openai.com", "us.api.openai.com"]
+
+
+def recorder(accepts="us.api.openai.com"):
+    hosts = []
+
+    def handle(request):
+        hosts.append(request.url.host)
+        return reply(request, accepts)
+
+    return hosts, handle
+
+
+def test_a_restarted_process_starts_on_the_saved_host(monkeypatch):
+    hosts, handle = recorder()
+    run_turns(handle, [])
+    saved = openai_region._store_path().read_text()
+    # Keyed by a hash: the key itself never lands on disk.
+    assert "us.api.openai.com" in saved and "synthetic" not in saved
+
+    # A session woken from hibernation is a new process with only the disk.
+    fresh_process(monkeypatch)
+    hosts.clear()
+    notices = []
+    earlier, later = run_turns(handle, notices)
+
+    assert hosts == ["us.api.openai.com"] * 2
+    assert notices == []
+    assert str(earlier.client.base_url) == "https://us.api.openai.com/v1/"
+
+
+def test_another_key_is_not_sent_to_a_saved_host(monkeypatch):
+    _, handle = recorder()
+    run_turns(handle, [])
+    fresh_process(monkeypatch)
+
+    hosts, handle = recorder(accepts="api.openai.com")
+    notices = []
+    run_turns(handle, notices, api_key="another")
+
+    assert hosts == ["api.openai.com"] * 2
+    assert notices == []
+
+
+def test_a_stale_saved_host_is_dropped_when_the_default_is_named(monkeypatch):
+    _, handle = recorder()
+    run_turns(handle, [])
+    fresh_process(monkeypatch)
+
+    # The key's project lost data residency: its old region now sends it home.
+    hosts, handle = recorder(accepts="api.openai.com")
+    notices = []
+    earlier, later = run_turns(handle, notices)
+
+    assert hosts == ["us.api.openai.com", "api.openai.com", "api.openai.com"]
+    assert len(notices) == 1 and "api.openai.com again" in notices[0]
+    for model in (earlier, later):
+        assert str(model.client.base_url) == "https://api.openai.com/v1/"
+    assert json.loads(openai_region._store_path().read_text()) == {}
+
+    # And the next process starts on the default host without a detour.
+    fresh_process(monkeypatch)
+    hosts.clear()
+    run_turns(handle, notices)
+    assert hosts == ["api.openai.com"] * 2
+
+
+def test_a_stale_saved_host_follows_a_new_region(monkeypatch):
+    _, handle = recorder()
+    run_turns(handle, [])
+    fresh_process(monkeypatch)
+
+    hosts, handle = recorder(accepts="eu.api.openai.com")
+    notices = []
+    run_turns(handle, notices)
+
+    assert hosts == ["us.api.openai.com", "eu.api.openai.com", "eu.api.openai.com"]
+    assert len(notices) == 1 and "eu.api.openai.com" in notices[0]
+    assert "eu.api.openai.com" in openai_region._store_path().read_text()
+
+
+def test_a_saved_host_outside_openai_is_ignored(monkeypatch):
+    path = openai_region._store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    key_id = openai_region._key_id(type("C", (), {"api_key": "synthetic"})())
+    path.write_text(json.dumps({key_id: "evil.example"}))
+
+    hosts, handle = recorder(accepts="api.openai.com")
+    run_turns(handle, [])
+
+    assert hosts == ["api.openai.com"] * 2
