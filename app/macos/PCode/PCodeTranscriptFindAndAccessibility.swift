@@ -390,6 +390,8 @@ extension PCodeTranscriptDocumentView {
         case .note(let text, let tone):
             switch tone {
             case .agentHeading: return (.staticText, "Sub-agents", text, false)
+            case .commandHeading: return (.staticText, "Commands", text, false)
+            case .timelineMarker: return (.staticText, "Timeline marker", text, false)
             case .info: return (.staticText, "Note", "System note", false)
             case .warning: return (.staticText, "Warning", "Warning", false)
             case .error: return (.staticText, "Error", "Error", false)

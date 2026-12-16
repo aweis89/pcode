@@ -343,12 +343,15 @@ struct PCodeToolGroupPayload: Equatable {
         case note(id: String, excerpt: String, referenceDefinitions: String = "")
         case toolGroup(id: String, summary: String, elapsed: String?, failedCount: Int, succeededCount: Int)
         case entry(PCodeToolGroupEntry)
+        /// Where a background command or sub-agent ran in a sectioned stretch's timeline.
+        /// It is listed in the sections above the rollup, not counted among its entries.
+        case marker(PCodeToolGroupEntry)
 
         var id: String {
             switch self {
             case .note(let id, _, _): return id
             case .toolGroup(let id, _, _, _, _): return id
-            case .entry(let entry): return entry.id
+            case .entry(let entry), .marker(let entry): return entry.id
             }
         }
     }
@@ -371,6 +374,10 @@ struct PCodeToolGroupPayload: Equatable {
     let noteCount: Int
     /// Chronological work steps when `isWorkGroup` is true; empty for pure tool groups.
     let workSteps: [WorkStep]
+    /// The one rollup of a sectioned stretch (`PCodeToolGrouper.sectionStretches`): every
+    /// tool and note between its background commands and sub-agents, which are listed in
+    /// their own sections beside it. Expanded, it is the stretch's timeline.
+    let isDigest: Bool
 
     init(
         entries: [PCodeToolGroupEntry],
@@ -379,7 +386,8 @@ struct PCodeToolGroupPayload: Equatable {
         windowRows: Int? = nil,
         pinnedWindowEntryID: String? = nil,
         noteCount: Int = 0,
-        workSteps: [WorkStep] = []
+        workSteps: [WorkStep] = [],
+        isDigest: Bool = false
     ) {
         self.entries = entries
         self.isExpanded = isExpanded
@@ -388,6 +396,7 @@ struct PCodeToolGroupPayload: Equatable {
         self.pinnedWindowEntryID = pinnedWindowEntryID
         self.noteCount = noteCount
         self.workSteps = workSteps
+        self.isDigest = isDigest
     }
 
     func pinningWindowEntry(_ id: String?) -> PCodeToolGroupPayload {
@@ -398,10 +407,12 @@ struct PCodeToolGroupPayload: Equatable {
             windowRows: windowRows,
             pinnedWindowEntryID: id,
             noteCount: noteCount,
-            workSteps: workSteps)
+            workSteps: workSteps,
+            isDigest: isDigest)
     }
 
-    var isWorkGroup: Bool { noteCount > 0 }
+    /// A row standing for a stretch of work with a timeline (`workSteps`), not one tool run.
+    var isWorkGroup: Bool { noteCount > 0 || isDigest }
 
     var isNestedGroup: Bool { windowRows != nil }
 
@@ -450,6 +461,16 @@ struct PCodeToolGroupPayload: Equatable {
         return PCodePeekToolCall.formatDuration(total)
     }
 
+    /// A group's summed tool time is not how long the stretch took, so its row only shows
+    /// it once it is long enough to mean something.
+    static let rowElapsedFloorSeconds: Double = 10
+
+    /// The duration a group's own row shows; the hover peek keeps every total.
+    var rowElapsedText: String? {
+        guard let total = totalElapsedSeconds, total >= Self.rowElapsedFloorSeconds else { return nil }
+        return PCodePeekToolCall.formatDuration(total)
+    }
+
     /// Categories sorted by count descending, preserving first-seen order on ties.
     var categoryCounts: [CategoryCount] {
         var order: [String] = []
@@ -482,8 +503,10 @@ struct PCodeToolGroupPayload: Equatable {
             .map(\.1)
     }
 
-    /// Kinds a collapsed summary names before folding the rest into `+N more`.
-    static let summaryKindLimit = 2
+    /// Kinds a collapsed summary names before folding the rest into `+N more`. A tool
+    /// group names one kind past the limit too: `+1 more` is no shorter than the kind it
+    /// hides. A work group prints no `+N more`, so it simply stops at the limit.
+    static let summaryKindLimit = 3
 
     struct SummaryPart: Equatable {
         enum Role: Equatable { case head, running, category, more, failed }
@@ -500,13 +523,21 @@ struct PCodeToolGroupPayload: Equatable {
     }
 
     /// The summary's pieces, joined with ` · `: a group of one kind is just `10 shells`;
-    /// otherwise the total, then the biggest kinds (`36 tools · 22 shells · 5 edits`).
-    /// Work groups prioritize file edits/writes, omit `+N more` when capped, and include
+    /// otherwise the total, then file edits/writes, then the biggest other kinds
+    /// (`36 tools · 5 edits · 22 shells`), in the same order on every row so stacked
+    /// summaries compare at a glance. Work groups omit `+N more` when capped and include
     /// the folded note count (`46 tools · 7 edits · 18 shells · 7 notes`).
     func summaryParts(capped: Bool) -> [SummaryPart] {
-        let categories = isWorkGroup ? prioritizedCategoryCounts : categoryCounts
+        let categories = prioritizedCategoryCounts
         var parts: [SummaryPart] = []
         func label(_ cat: CategoryCount) -> String { "\(cat.count) \(cat.label)" }
+        if categories.isEmpty && noteCount > 0 {
+            parts.append(SummaryPart(text: noteCount == 1 ? "1 note" : "\(noteCount) notes", role: .head))
+            if failedCount > 0 {
+                parts.append(SummaryPart(text: "\(failedCount) failed", role: .failed))
+            }
+            return parts
+        }
         if categories.count == 1 {
             parts.append(SummaryPart(text: label(categories[0]), role: .head))
             if runningCount > 0 {
@@ -517,7 +548,8 @@ struct PCodeToolGroupPayload: Equatable {
             if runningCount > 0 {
                 parts.append(SummaryPart(text: "\(runningCount) running", role: .running))
             }
-            let limit = capped ? Self.summaryKindLimit : categories.count
+            let fitsUncapped = !isWorkGroup && categories.count <= Self.summaryKindLimit + 1
+            let limit = capped && !fitsUncapped ? Self.summaryKindLimit : categories.count
             for cat in categories.prefix(limit) {
                 parts.append(SummaryPart(text: label(cat), role: .category))
             }
@@ -525,7 +557,7 @@ struct PCodeToolGroupPayload: Equatable {
                 parts.append(SummaryPart(text: "+\(categories.count - limit) more", role: .more))
             }
         }
-        if isWorkGroup {
+        if noteCount > 0 {
             parts.append(SummaryPart(text: noteCount == 1 ? "1 note" : "\(noteCount) notes", role: .category))
         }
         if failedCount > 0 {
@@ -692,8 +724,11 @@ enum PCodeToolGrouper {
             return ("workflow", "workflow", "workflows")
         case "delegate_task", "delegate", "invoke_subagent":
             return ("subagent", "sub-agent", "sub-agents")
-        case "write_plan":
-            return ("plan", "plan", "plans")
+        // Bookkeeping reads as what it is for, not as each tool's raw name.
+        case "write_plan", "read_plan", "add_task", "remove_task", "update_task_statuses":
+            return ("plan", "plan update", "plan updates")
+        case "review_worker", "manage_worker", "task_worktree":
+            return ("worker", "worker step", "worker steps")
         case "search_sessions", "read_session":
             return ("session", "session", "sessions")
         case "web_search":
@@ -1072,9 +1107,20 @@ enum PCodeToolGrouper {
                 heldOpenIDs: heldOpenIDs,
                 narrationMap: narrationMap,
                 groupMap: groupMap)
-            return Projection(items: folded.items, groupIDByRawItemID: folded.groupMap, narrationIDByRawItemID: narrationMap)
+            out = folded.items
+            groupMap = folded.groupMap
         }
-        return Projection(items: out, groupIDByRawItemID: groupMap, narrationIDByRawItemID: narrationMap)
+        let sectioned = sectionStretches(
+            items: out,
+            expandedGroupIDs: expandedGroupIDs,
+            absorbPulses: absorbPulses,
+            heldOpenIDs: heldOpenIDs,
+            narrationMap: narrationMap,
+            groupMap: groupMap)
+        return Projection(
+            items: sectioned.items,
+            groupIDByRawItemID: sectioned.groupMap,
+            narrationIDByRawItemID: narrationMap)
     }
 
     private struct WorkUnit {
@@ -1445,5 +1491,369 @@ enum PCodeToolGrouper {
             }
         }
         out.append(contentsOf: others)
+    }
+}
+
+// MARK: - Sections
+
+extension PCodeToolGrouper {
+    /// Prefix of a sectioned stretch's rollup row. It extends `workGroupIDPrefix`, so
+    /// everything that knows a collapsed work group hides its rows treats this one alike.
+    static let digestIDPrefix = workGroupIDPrefix + "digest-"
+
+    /// Runs of tools a stretch must have, split apart by background commands and
+    /// sub-agents, before it is sectioned. Below this the rows read fine in order, and
+    /// headings would only add height.
+    static let sectionChunkFloor = 3
+
+    private enum StretchRole: Equatable {
+        /// A settled background command, or a settled sub-agent: listed in its section.
+        case command, agent
+        /// Settled tools, edits, groups and notes: folded into the stretch's rollup.
+        case step
+        /// Anything still running (or held in its running look): kept below, in order.
+        /// `listed` is true for running background commands and sub-agents (which separate
+        /// step chunks and file into a section when settled) and false for transient regular
+        /// tools/workflows (which fold into steps when settled and must not split chunks).
+        case live(listed: Bool)
+        /// A `Sub-agents` heading the grouping pass made; the section's replaces it.
+        case heading
+    }
+
+    private struct StretchBlock {
+        let role: StretchRole
+        /// The top-level row and everything nested under it.
+        let rows: Range<Int>
+    }
+
+    private static func isLive(_ item: PCodeTranscriptItem, heldOpenIDs: Set<String>) -> Bool {
+        if isActive(item) || heldOpenIDs.contains(item.id) { return true }
+        if case .toolGroup(let group) = item.payload { return group.runningCount > 0 }
+        return false
+    }
+
+    /// The block of work starting at `index`, or nil when that row ends a stretch (prose,
+    /// a prompt, thinking).
+    private static func stretchBlock(
+        at index: Int,
+        in items: [PCodeTranscriptItem],
+        heldOpenIDs: Set<String>,
+        narrationMap: [String: String]
+    ) -> StretchBlock? {
+        let head = items[index]
+        guard head.depth == 0 else { return nil }
+        var end = index + 1
+        while end < items.count, items[end].depth > 0 { end += 1 }
+        let role: StretchRole
+        switch head.payload {
+        case .note(_, .agentHeading):
+            role = .heading
+        case .narration:
+            // An opened note's own rows follow it at the top level.
+            while end < items.count, narrationMap[items[end].id] == head.id { end += 1 }
+            role = .step
+        case .toolGroup(let group):
+            guard !group.isNestedGroup else { return nil }
+            role = .step
+        case .tool(let call, _) where call.isDelegate:
+            role = call.isRunning || (call.nestedSummary?.runningCount ?? 0) > 0 ? .live(listed: true) : .agent
+        case .tool(let call, _) where call.isBackgroundJob:
+            role = call.isRunning ? .live(listed: true) : .command
+        case .tool, .diff:
+            role = items[index..<end].contains { isLive($0, heldOpenIDs: heldOpenIDs) } ? .live(listed: false) : .step
+        default:
+            return nil
+        }
+        return StretchBlock(role: role, rows: index..<end)
+    }
+
+    /// The ID a stretch's rollup and headings hang off: its first non-heading block's first
+    /// row, which stays the same whether that row starts live or settles and folds into a group.
+    private static func stretchAnchorID(for head: PCodeTranscriptItem) -> String {
+        guard case .toolGroup(let group) = head.payload else { return head.id }
+        let first = group.isWorkGroup ? (group.workSteps.first?.id ?? head.id) : head.id
+        let toolGroupPrefix = "tool-group-"
+        return first.hasPrefix(toolGroupPrefix) ? String(first.dropFirst(toolGroupPrefix.count)) : first
+    }
+
+    /// A section heading: its title, then how its rows ended.
+    private static func sectionHeading(_ title: String, _ counts: [(Int, String)]) -> String {
+        ([title] + counts.compactMap { count, label in count > 0 ? "\(count) \(label)" : nil })
+            .joined(separator: "  ·  ")
+    }
+
+    /// The line marking, in an expanded rollup's timeline, where a command or sub-agent
+    /// listed in the sections ran.
+    static func timelineMarkerText(for call: PCodePeekToolCall) -> String {
+        if call.isDelegate { return "Sub-agent · \(call.delegateTitle)" }
+        let line = call.collapsedSummaryText.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        return line.isEmpty ? call.spokenDisplayName : "$ \(line)"
+    }
+
+    /// Reorganize each long stretch of work into sections, so the rows a reader follows
+    /// stop alternating with the pills between them.
+    ///
+    /// A stretch is the top-level tool rows between two pieces of prose. Its background
+    /// commands and sub-agents each break the tools around them into a separate pill, so a
+    /// long one reads as stripes. Once it has `sectionChunkFloor` such pills it becomes:
+    /// the settled commands under one heading, the settled sub-agents under another, one
+    /// rollup for every pill, then whatever is still running, in the order it started.
+    /// Expanding the rollup shows the stretch in order again, with a marker where each
+    /// command and sub-agent ran.
+    ///
+    /// Rows only move within their own stretch. Moving a settled row from the running tail
+    /// into an existing section leaves the stretch's height alone; adding a section's first
+    /// heading (or a marker inside an expanded rollup) only grows the stretch downward, so
+    /// visible prose below never moves upward.
+    static func sectionStretches(
+        items: [PCodeTranscriptItem],
+        expandedGroupIDs: Set<String>,
+        absorbPulses: [String: UInt64],
+        heldOpenIDs: Set<String>,
+        narrationMap: [String: String],
+        groupMap: [String: String]
+    ) -> (items: [PCodeTranscriptItem], groupMap: [String: String]) {
+        guard items.count >= sectionChunkFloor else { return (items, groupMap) }
+
+        // Built only once a stretch is sectioned; most transcripts pass through untouched.
+        var out: [PCodeTranscriptItem]?
+        /// Hidden row ID to the collapsed rollup standing in for it.
+        var hiddenIn: [String: String] = [:]
+        /// Live rows lifted out of a hidden block: they are their own rows again.
+        var lifted: Set<String> = []
+
+        var index = 0
+        while index < items.count {
+            var blocks: [StretchBlock] = []
+            var cursor = index
+            while cursor < items.count,
+                  let block = stretchBlock(
+                    at: cursor, in: items, heldOpenIDs: heldOpenIDs, narrationMap: narrationMap)
+            {
+                blocks.append(block)
+                cursor = block.rows.upperBound
+            }
+            guard !blocks.isEmpty else {
+                out?.append(items[index])
+                index += 1
+                continue
+            }
+            let stretch = index..<cursor
+            index = cursor
+
+            var chunks = 0
+            var previousWasStep = false
+            var hasListed = false
+            for block in blocks {
+                switch block.role {
+                case .step:
+                    if !previousWasStep { chunks += 1 }
+                    previousWasStep = true
+                case .command, .agent, .live(listed: true):
+                    hasListed = true
+                    previousWasStep = false
+                case .live(listed: false), .heading:
+                    break
+                }
+            }
+            guard hasListed, chunks >= sectionChunkFloor,
+                  let anchorBlock = blocks.first(where: { $0.role != .heading })
+            else {
+                out?.append(contentsOf: items[stretch])
+                continue
+            }
+
+            let anchorID = stretchAnchorID(for: items[anchorBlock.rows.lowerBound])
+            let digestID = digestIDPrefix + anchorID
+            let isExpanded = expandedGroupIDs.contains(digestID)
+            let trailingSpacing = items[stretch.upperBound - 1].spacingAfter
+
+            func toolCall(of block: StretchBlock) -> PCodePeekToolCall? {
+                if case .tool(let call, _) = items[block.rows.lowerBound].payload { return call }
+                return nil
+            }
+
+            // Collect running/held-open rows first so any row lifted out of an expanded inner
+            // group is omitted from the collapsed rollup's count and summary.
+            var tail: [PCodeTranscriptItem] = []
+            var stretchLifted: Set<String> = []
+            for block in blocks {
+                switch block.role {
+                case .live:
+                    tail.append(contentsOf: items[block.rows])
+                case .step where !isExpanded:
+                    // A hidden block can hold a live row (a call running under a group the
+                    // reader opened): it surfaces, with what nests under it.
+                    var row = block.rows.lowerBound + 1
+                    while row < block.rows.upperBound {
+                        let item = items[row]
+                        guard item.kind == .tool || item.kind == .diff,
+                              isLive(item, heldOpenIDs: heldOpenIDs)
+                        else {
+                            row += 1
+                            continue
+                        }
+                        var end = row + 1
+                        while end < block.rows.upperBound, items[end].depth > item.depth { end += 1 }
+                        for nested in row..<end {
+                            stretchLifted.insert(items[nested].id)
+                            tail.append(items[nested].withDepth(items[nested].depth - item.depth))
+                        }
+                        row = end
+                    }
+                default:
+                    break
+                }
+            }
+
+            var entries: [PCodeToolGroupEntry] = []
+            var steps: [PCodeToolGroupPayload.WorkStep] = []
+            var noteCount = 0
+            var commands: [StretchBlock] = []
+            var agents: [StretchBlock] = []
+            for block in blocks {
+                let head = items[block.rows.lowerBound]
+                switch (block.role, head.payload) {
+                case (.step, .toolGroup(let group)):
+                    let keptEntries = stretchLifted.isEmpty
+                        ? group.entries
+                        : group.entries.filter { !stretchLifted.contains($0.id) }
+                    entries.append(contentsOf: keptEntries)
+                    noteCount += group.noteCount
+                    if keptEntries.count == group.entries.count {
+                        steps.append(.toolGroup(
+                            id: head.id,
+                            summary: group.plainSummaryText,
+                            elapsed: group.formattedTotalElapsed,
+                            failedCount: group.failedCount,
+                            succeededCount: group.succeededCount))
+                    } else if !keptEntries.isEmpty || group.noteCount > 0 {
+                        let filtered = PCodeToolGroupPayload(
+                            entries: keptEntries, isExpanded: false, noteCount: group.noteCount)
+                        steps.append(.toolGroup(
+                            id: head.id,
+                            summary: filtered.plainSummaryText,
+                            elapsed: filtered.formattedTotalElapsed,
+                            failedCount: filtered.failedCount,
+                            succeededCount: filtered.succeededCount))
+                    }
+                case (.step, .tool(let call, _)):
+                    guard !stretchLifted.contains(head.id) else { break }
+                    let entry = PCodeToolGroupEntry(id: head.id, content: .tool(call), depth: 0)
+                    entries.append(entry)
+                    steps.append(.entry(entry))
+                case (.step, .diff(let diff, _)):
+                    guard !stretchLifted.contains(head.id) else { break }
+                    let entry = PCodeToolGroupEntry(id: head.id, content: .diff(diff), depth: 0)
+                    entries.append(entry)
+                    steps.append(.entry(entry))
+                case (.step, .narration(let note)):
+                    noteCount += 1
+                    steps.append(.note(
+                        id: head.id, excerpt: note.excerpt, referenceDefinitions: note.referenceDefinitions))
+                case (.command, .tool(let call, _)):
+                    commands.append(block)
+                    steps.append(.marker(PCodeToolGroupEntry(id: head.id, content: .tool(call), depth: 0)))
+                case (.agent, .tool(let call, _)):
+                    agents.append(block)
+                    steps.append(.marker(PCodeToolGroupEntry(id: head.id, content: .tool(call), depth: 0)))
+                default:
+                    break
+                }
+            }
+
+            // A narration-only stretch (no regular tool calls to fold) reads better in order.
+            guard !entries.isEmpty else {
+                out?.append(contentsOf: items[stretch])
+                continue
+            }
+
+            // Taken out of `out` while it grows, so appending never copies the whole list.
+            var result = out ?? Array(items[..<stretch.lowerBound])
+            out = nil
+            lifted.formUnion(stretchLifted)
+
+            /// A section's row, spaced as a row in a list whatever used to follow it.
+            func appendListed(_ block: StretchBlock) {
+                result.append(contentsOf: items[block.rows])
+                result[result.count - 1] = result[result.count - 1].withSpacingAfter(5)
+            }
+            if !commands.isEmpty {
+                let failed = commands.filter { block in
+                    toolCall(of: block).map { $0.failed || $0.exitedNonZero } ?? false
+                }.count
+                result.append(PCodeTranscriptItem(
+                    id: "section-commands-\(anchorID)",
+                    payload: .note(
+                        text: sectionHeading("Commands", [(commands.count - failed, "completed"), (failed, "failed")]),
+                        tone: .commandHeading),
+                    spacingAfter: 4))
+                for block in commands { appendListed(block) }
+            }
+            if !agents.isEmpty {
+                let incomplete = agents.filter { toolCall(of: $0)?.failed ?? false }.count
+                result.append(PCodeTranscriptItem(
+                    id: "section-agents-\(anchorID)",
+                    payload: .note(
+                        text: sectionHeading(
+                            "Sub-agents", [(agents.count - incomplete, "completed"), (incomplete, "incomplete")]),
+                        tone: .agentHeading),
+                    spacingAfter: 4))
+                for block in agents { appendListed(block) }
+            }
+
+            result.append(PCodeTranscriptItem(
+                id: digestID,
+                payload: .toolGroup(PCodeToolGroupPayload(
+                    entries: entries,
+                    isExpanded: isExpanded,
+                    absorbPulse: absorbPulses[digestID] ?? 0,
+                    noteCount: noteCount,
+                    workSteps: steps,
+                    isDigest: true)),
+                spacingAfter: isExpanded ? 4 : 5,
+                revision: 0,
+                depth: 0))
+
+            for block in blocks {
+                switch block.role {
+                case .step where isExpanded:
+                    for row in block.rows { result.append(items[row].withDepth(items[row].depth + 1)) }
+                case .step:
+                    for row in block.rows where !lifted.contains(items[row].id) {
+                        hiddenIn[items[row].id] = digestID
+                    }
+                case .command where isExpanded, .agent where isExpanded:
+                    guard let marked = toolCall(of: block) else { continue }
+                    result.append(PCodeTranscriptItem(
+                        id: "marker-\(items[block.rows.lowerBound].id)",
+                        payload: .note(text: timelineMarkerText(for: marked), tone: .timelineMarker),
+                        spacingAfter: 4,
+                        depth: 1))
+                default:
+                    break
+                }
+            }
+            result.append(contentsOf: tail)
+            result[result.count - 1] = result[result.count - 1].withSpacingAfter(trailingSpacing)
+            out = result
+        }
+
+        guard let out else { return (items, groupMap) }
+        guard !hiddenIn.isEmpty else { return (out, groupMap) }
+        var newGroupMap = groupMap
+        for (rawID, ownerID) in groupMap {
+            if let digestID = hiddenIn[ownerID] { newGroupMap[rawID] = digestID }
+        }
+        for (rawID, noteID) in narrationMap {
+            if let digestID = hiddenIn[noteID] { newGroupMap[rawID] = digestID }
+        }
+        for (hiddenID, digestID) in hiddenIn {
+            newGroupMap[hiddenID] = digestID
+        }
+        for id in lifted {
+            newGroupMap.removeValue(forKey: id)
+        }
+        return (out, newGroupMap)
     }
 }

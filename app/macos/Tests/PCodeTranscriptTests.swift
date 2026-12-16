@@ -3871,12 +3871,17 @@ struct PCodeTranscriptTests {
         #expect(failedCard.layer?.borderWidth == 0)
         #expect(failedCard.layer?.backgroundColor == nil)
         #expect(failedCard.glyphView.status == .failed)
-        #expect(failedAttr.string.contains("exit 1"))
+        // Collapsed, the exit code rides in the trailing slot rather than in the text.
+        #expect(!failedAttr.string.contains("exit 1"))
+        #expect(failedCard.metaLabel.stringValue == "exit 1")
 
-        // When detail already includes the exit code (e.g. pcode's shell summary), do not duplicate it.
+        // When detail already includes the exit code (e.g. pcode's shell summary), it is stated once.
         let withInlineExit = PCodePeekToolCall(id: 4, name: "shell", detail: "pytest → j4 · exit 1", failed: false, elapsedSeconds: 0.2, command: "pytest", exitCode: 1)
         let inlineExitAttr = PCodeToolCardView.attributedText(for: withInlineExit, isExpanded: false, typography: snap, theme: theme)
-        #expect(inlineExitAttr.string.components(separatedBy: "exit 1").count == 2)
+        #expect(inlineExitAttr.string == "$ pytest")
+        #expect(PCodeToolCardView.trailingMetaText(for: withInlineExit, isExpanded: false) == "exit 1")
+        let expandedExitAttr = PCodeToolCardView.attributedText(for: withInlineExit, isExpanded: true, typography: snap, theme: theme)
+        #expect(expandedExitAttr.string.components(separatedBy: "exit 1").count == 2)
     }
 
     @Test @MainActor func expandedToolGroupStacksActiveSiblingsAndDiffsFlushWithoutSnap() {
@@ -6686,10 +6691,14 @@ struct PCodeTranscriptTests {
         #expect(!card.elapsedLabel.isHidden)
         #expect(card.elapsedLabel.stringValue == "1.4s")
         #expect(card.elapsedLabel.alignment == .right)
-        // The line count rides in its own slot ahead of the clock, which takes the standard
-        // width so stacked rows end their metadata on one edge.
+        // The line count has its own slot ahead of the clock, which takes the standard width
+        // so stacked rows end their metadata on one edge. It waits there for the pointer.
+        #expect(card.metaLabel.isHidden)
+        card.setHovered(true)
         #expect(!card.metaLabel.isHidden)
         #expect(card.metaLabel.stringValue == "2 lines")
+        card.setHovered(false)
+        #expect(card.metaLabel.isHidden)
         #expect(card.metaLabel.frame.maxX + PCodeToolRowHeader.metaGap == card.elapsedLabel.frame.minX)
         #expect(card.metaLabel.frame.minX >= card.textView.frame.maxX)
         #expect(card.elapsedLabel.frame.width == PCodeToolRowHeader.clockSlotWidth("1.4s"))
@@ -6759,12 +6768,12 @@ struct PCodeTranscriptTests {
 
         // A hundred minutes and more still fit, unclipped.
         card.updateLiveElapsed(now: started.addingTimeInterval(6005))
-        #expect(card.elapsedLabel.stringValue == "100m5s")
-        let needed = ceil(("100m5s" as NSString).size(withAttributes: [.font: header.durationFont]).width)
+        #expect(card.elapsedLabel.stringValue == "100m05s")
+        let needed = ceil(("100m05s" as NSString).size(withAttributes: [.font: header.durationFont]).width)
         #expect(card.elapsedLabel.frame.width >= needed)
         #expect(abs(card.hugRect.maxX - (card.elapsedLabel.frame.maxX + header.hugTrailingPad)) < 0.5)
 
-        // Trailing metadata (`j7 · 5 lines`) survives live clock ticks and width growth.
+        // Trailing metadata (a running job's id) survives live clock ticks and width growth.
         let jobCall = PCodePeekToolCall(
             id: 2, name: "shell", detail: "build · make → j7 · still running",
             failed: false, elapsedSeconds: nil, command: "make",
@@ -6776,19 +6785,20 @@ struct PCodeTranscriptTests {
             attributedText: PCodeToolCardView.attributedText(for: jobCall, isExpanded: false, typography: snap, theme: theme),
             width: 520, theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
         jobCard.updateLiveElapsed(now: started.addingTimeInterval(7))
-        #expect(jobCard.metaLabel.stringValue == "j7 · 5 lines")
+        #expect(jobCard.metaLabel.stringValue == "j7")
+        #expect(PCodeToolCardView.trailingMetaText(for: jobCall, isExpanded: false) == "j7 · 5 lines")
         #expect(jobCard.elapsedLabel.stringValue == "7.0s")
         let metaFrame = jobCard.metaLabel.frame
         let clockFrame = jobCard.elapsedLabel.frame
         // A longer clock still fits the standard slot, so neither it nor the metadata moves.
         jobCard.updateLiveElapsed(now: started.addingTimeInterval(754))
-        #expect(jobCard.metaLabel.stringValue == "j7 · 5 lines")
+        #expect(jobCard.metaLabel.stringValue == "j7")
         #expect(jobCard.elapsedLabel.stringValue == "12m34s")
         #expect(jobCard.elapsedLabel.frame == clockFrame)
         #expect(jobCard.metaLabel.frame == metaFrame)
         // Past the slot, the clock widens leftward and the metadata steps aside whole.
         jobCard.updateLiveElapsed(now: started.addingTimeInterval(60005))
-        #expect(jobCard.elapsedLabel.stringValue == "1000m5s")
+        #expect(jobCard.elapsedLabel.stringValue == "1000m05s")
         #expect(jobCard.elapsedLabel.frame.width > clockFrame.width)
         #expect(jobCard.elapsedLabel.frame.maxX == clockFrame.maxX)
         #expect(jobCard.metaLabel.frame.maxX + PCodeToolRowHeader.metaGap == jobCard.elapsedLabel.frame.minX)
@@ -6875,7 +6885,7 @@ struct PCodeTranscriptTests {
             PCodeToolGroupEntry(
                 id: "call-\(n)",
                 content: .tool(PCodePeekToolCall(
-                    id: n, name: "shell", detail: "echo \(n)", failed: false, elapsedSeconds: 0.5,
+                    id: n, name: "shell", detail: "echo \(n)", failed: false, elapsedSeconds: 5,
                     command: "echo \(n)")),
                 depth: 0)
         }
@@ -6893,7 +6903,7 @@ struct PCodeTranscriptTests {
             onToggle: { toggles += 1 },
             onInspect: {})
         #expect(height == PCodeToolRowHeader.height)
-        #expect(card.elapsedLabel.stringValue == "1.5s")
+        #expect(card.elapsedLabel.stringValue == "15s")
         // The click target reaches the trailing clock but not the inspector slot.
         #expect(card.tapButton.frame == card.hugRect)
         #expect(card.hugRect.maxX > width * 0.8)
@@ -7179,15 +7189,31 @@ struct PCodeTranscriptTests {
                 #expect(chroma < 0.25)
             }
 
-            // Exit tags are plain metadata (the gutter glyph carries the failure), in both
-            // collapsed and expanded headers.
+            // Exit tags are plain metadata in an expanded header (the gutter glyph carries
+            // the failure). Collapsed they ride in the trailing slot, where only a failed
+            // row's code wears the same muted failure tint as its glyph.
             let failedCall = PCodePeekToolCall(
                 id: 1, name: "shell", detail: "pytest", failed: true, elapsedSeconds: 0.3,
                 command: "pytest", exitCode: 2)
             let nonZeroCall = PCodePeekToolCall(
                 id: 2, name: "shell", detail: "grep missing", failed: false, elapsedSeconds: 0.1,
                 command: "grep missing", exitCode: 1)
-            for expanded in [false, true] {
+            #expect(PCodeToolCardView.collapsedExitTag(for: failedCall) == "exit 2")
+            #expect(PCodeToolCardView.collapsedExitTag(for: nonZeroCall) == "exit 1")
+            func metaExitColor(_ call: PCodePeekToolCall) -> NSColor? {
+                let card = PCodeToolCardView(frame: .zero)
+                _ = card.configure(
+                    call: call, isExpanded: false,
+                    attributedText: PCodeToolCardView.attributedText(
+                        for: call, isExpanded: false, typography: snap, theme: theme),
+                    width: 640, theme: theme, selectedRange: nil, onToggle: {})
+                let attr = card.metaLabel.attributedStringValue
+                guard attr.length > 0 else { return nil }
+                return attr.attribute(.foregroundColor, at: attr.length - 1, effectiveRange: nil) as? NSColor
+            }
+            #expect(metaExitColor(failedCall) == theme.toolFailureForeground)
+            #expect(metaExitColor(nonZeroCall) == PCodeToolRowHeader.metaColor(theme))
+            for expanded in [true] {
                 let failedAttr = PCodeToolCardView.attributedText(
                     for: failedCall, isExpanded: expanded, typography: snap, theme: theme)
                 let failedExitRange = (failedAttr.string as NSString).range(of: "exit 2")

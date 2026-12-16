@@ -112,7 +112,8 @@ struct PCodeTranscriptItem: Identifiable {
 
     var isProjectionOnly: Bool {
         switch payload {
-        case .toolGroup, .narration, .note(_, .agentHeading): return true
+        case .toolGroup, .narration: return true
+        case .note(_, let tone): return tone.isProjected
         default: return false
         }
     }

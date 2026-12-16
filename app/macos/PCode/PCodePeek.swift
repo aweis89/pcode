@@ -537,6 +537,20 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     /// output is that sub-agent's Markdown report.
     var isDelegate: Bool { PCodeToolGrouper.isDelegateTool(name) }
 
+    /// A sub-agent's task as its row titles it. The host formats a delegation as
+    /// `role · task → outcome`; named roles and nontrivial outcomes stay, including a task
+    /// that itself contains an arrow.
+    var delegateTitle: String {
+        let summary = isJobWait ? jobSubjectText : summaryText
+        var title = summary.prefix { !$0.isNewline }.trimmingCharacters(in: .whitespaces)
+        for prefix in ["Sub-agent · ", "worker · "] where title.hasPrefix(prefix) {
+            title.removeFirst(prefix.count)
+        }
+        let completed = " → Completed"
+        if title.hasSuffix(completed) { title.removeLast(completed.count) }
+        return title.isEmpty || title == "worker" ? "Sub-agent" : title
+    }
+
     /// Human-friendly short label for a tool name (`read_file` -> `"read"`, `edit_file` -> `"edit"`,
     /// shell tools -> `"$"`). Shared by tool cards, diff rows, and nested group windows.
     static func friendlyToolName(for rawName: String, isShellLike: Bool = false) -> String {
@@ -619,13 +633,15 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         return formattedElapsed
     }
 
+    /// Seconds are padded past a minute (`5m03s`, as the host's job envelopes print them),
+    /// so a column of clocks keeps its digits aligned.
     static func formatDuration(_ elapsed: Double) -> String {
         if elapsed < 10 { return String(format: "%.1fs", elapsed) }
         if elapsed < 59.5 { return "\(Int(elapsed.rounded()))s" }
         let totalSecs = Int(elapsed.rounded())
         let mins = totalSecs / 60
         let secs = totalSecs % 60
-        return "\(mins)m\(secs)s"
+        return String(format: "%dm%02ds", mins, secs)
     }
 }
 

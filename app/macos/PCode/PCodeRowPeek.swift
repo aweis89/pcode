@@ -522,7 +522,7 @@ enum PCodeRowPeekContent {
                 if let elapsed {
                     out.append(s.run("  \(elapsed)", s.dim, oneLine: true, font: s.label))
                 }
-            case .entry(let entry):
+            case .entry(let entry), .marker(let entry):
                 appendEntryLine(entry, to: out, styles: s, theme: theme)
             }
         }

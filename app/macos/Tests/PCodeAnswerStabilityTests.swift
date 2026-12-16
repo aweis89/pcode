@@ -1023,7 +1023,12 @@ extension PCodeTranscriptTests {
             let idx = try #require(doc.indexOfItem(id: "job-\(id)"))
             #expect(doc.layoutEngine.entries[idx].height == PCodeToolRowHeader.height)
             let card = try #require(doc.mountedRow(forItemID: "job-\(id)") as? PCodeToolCardView)
+            // The id and line count keep their slot and show on hover; neither moves the answer.
+            #expect(card.metaLabel.isHidden)
+            card.setHovered(true)
             #expect(card.metaLabel.stringValue == "j\(id) · 40 lines")
+            card.setHovered(false)
+            #expect(abs(try #require(Self.screenY("answer", doc, view)) - originalY) < 0.5)
             #expect(card.elapsedLabel.stringValue == "12m34s")
         }
     }

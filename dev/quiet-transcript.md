@@ -48,6 +48,17 @@ Key files:
 - A collapsed note shows up to two lines of the opening prose dimmed like thinking, with a trailing fade mask when clamped; if the message opens with code or a table, it renders a one-line stand-in (`lang: \`first line\`` or `Col A · Col B`). Clicking expands it in place as a `"Show less"` header above the message's original rows.
 - When both `groupTools` and `demoteNotes` are on, contiguous settled stretches mixing demoted notes and settled tools/edits fold into one quiet `.toolGroup` row (`work-group-<anchor>`) prioritizing file edits/writes and naming the note count (e.g. `46 tools · 7 edits · 18 shells · 7 notes`). Hovering peeks the chronological arc of note excerpts and tool bursts; clicking expands level-1 to the indented timeline of notes and per-step tool groups, and clicking an inner group or note expands level-2. If a user already expanded an inner note, tool group, or tool before the outer work group forms live, `syncProjectedItems` auto-opens the new work group so nothing collapses out from under them.
 
+### Sectioned stretches
+
+Background jobs and sub-agents never join a group (`PCodeToolGrouper.isGroupable`), so each one splits the tools around it into a separate pill and a long stretch reads as stripes. `PCodeToolGrouper.sectionStretches` is the last projection pass (it runs whenever `groupTools` is on, with or without `demoteNotes`) and reorganizes such a stretch.
+
+- A stretch is a run of top-level work rows (tools, edits, pills, work groups, demoted notes, jobs, sub-agents) bounded by anything else: prose, a prompt, a thinking row, a system note. Rows never move across that boundary.
+- It is sectioned once it holds `sectionChunkFloor` (3) runs of steps separated by jobs or sub-agents. Below that the rows stay in order.
+- Output order: a `Commands` heading and the settled jobs, a `Sub-agents` heading and the settled sub-agents, one rollup (`work-group-digest-<anchor>`, `PCodeToolGroupPayload.isDigest`) holding every step's entries and notes, then everything still running or held open, in start order.
+- The rollup's ID extends `workGroupIDPrefix`, so auto-open, live settle and reveal treat it as a collapsed work group. `groupIDByRawItemID` points every hidden row at it.
+- Expanded, the rollup shows the original pills in order one level deeper, with a `.note(tone: .timelineMarker)` row (`marker-<id>`) where each listed job or sub-agent ran. The sections stay where they are.
+- Height: running rows stack flush under the rollup (`stacksFlush` in `PCodeTranscriptView`), so a row leaving that tail for an existing section leaves the stretch as tall as it was. Adding a section's first heading or a marker inside an expanded rollup only grows the stretch downward; nothing shrinks above visible prose.
+
 ### Rows that do not count as tool calls
 
 `PCodeNarration.isToolLike` returns `false` for two non-invocation `.tool` rows so they never demote the answer above them:

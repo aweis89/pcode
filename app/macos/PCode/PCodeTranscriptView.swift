@@ -2211,11 +2211,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // group's summary sees the change even while its own row is shown expanded.
         // A new tool-like row can demote the message above it, so it always re-projects.
         // Even before their first nested call, delegates contribute to a sibling heading.
+        // A background job starting or settling changes where its stretch lists it
+        // (`PCodeToolGrouper.sectionStretches`); its output streaming in does not.
+        let listedRowChangedState: Bool = {
+            guard groupTools, case .tool(let call, _) = item.payload,
+                  call.isDelegate || call.isBackgroundJob
+            else { return false }
+            return existingRawIdx == nil || wasActiveBefore != isActiveAfter
+        }()
         let needsProjection: Bool
         if groupTools, case .tool(let call, _) = item.payload, call.isDelegate {
             needsProjection = true
         } else {
-            needsProjection = demoteNotes && existingRawIdx == nil && PCodeNarration.isToolLike(item)
+            needsProjection = listedRowChangedState
+                || (demoteNotes && existingRawIdx == nil && PCodeNarration.isToolLike(item))
         }
         if (!groupTools && !demoteNotes && (insertAt == nil || showThinking))
             || (!isGroupableItem && !hasRawNestedChildren && !needsProjection
@@ -2239,7 +2248,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             revealNewIDs: revealIDs,
             foldSnapshot: foldSnapshot,
             pulseForRawItemID: pulseRawID,
-            animateShift: (settlesLive && !settlesInExpandedGroup) || !foldingBatchIDs.isEmpty || parentSettledWithChildren || nestedSettledLive)
+            animateShift: (settlesLive && !settlesInExpandedGroup) || !foldingBatchIDs.isEmpty || parentSettledWithChildren || nestedSettledLive
+                // A listed row gliding from the running tail into its section.
+                || (reveal && listedRowChangedState && existingRawIdx != nil))
         return itemIndexByID[item.id] ?? (groupIDByRawItemID[item.id].flatMap { itemIndexByID[$0] } ?? max(0, items.count - 1))
     }
 
@@ -2278,7 +2289,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         let innerGroupID = "tool-group-\(firstID)"
         if expandedGroupIDs.contains(innerGroupID) {
-            let hiddenInCollapsedWorkGroup = demoteNotes && runDepth == 0
+            let hiddenInCollapsedWorkGroup = runDepth == 0
                 && itemIndexByID[innerGroupID] == nil
                 && (groupIDByRawItemID[firstID]?.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) == true)
             if !hiddenInCollapsedWorkGroup {
@@ -2393,8 +2404,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             animateShift: true)
     }
 
-    /// Whether the row drawing `rawItemID` (or any settled work-stretch neighbor below it that
-    /// would fold with it) is on screen with answer text visible below it.
+    /// Whether the row drawing `rawItemID` (or any row later in the same work stretch that
+    /// would fold or section with it) is on screen with answer text visible below it.
     private func foldWouldMoveVisibleAnswer(_ rawItemID: String) -> Bool {
         guard let scrollView = enclosingScrollView,
               let idx = itemIndexByID[rawItemID],
@@ -2408,36 +2419,27 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return answerTextVisible(below: rowIdx, viewportTop: viewport.minY, viewportHeight: viewport.height)
         }
         if rowAboveVisibleAnswer(at: idx) { return true }
-        guard demoteNotes, items.indices.contains(idx), items[idx].depth == 0 else { return false }
+        guard (groupTools || demoteNotes), items.indices.contains(idx), items[idx].depth == 0 else { return false }
         var next = idx + 1
         while next < items.count {
             let neighbor = items[next]
-            guard neighbor.depth == 0 else { break }
-            switch neighbor.payload {
-            case .narration:
+            if neighbor.depth > 0 {
                 if rowAboveVisibleAnswer(at: next) { return true }
                 next += 1
-            case .toolGroup(let group) where !group.isNestedGroup && group.runningCount == 0:
-                if rowAboveVisibleAnswer(at: next) { return true }
-                next += 1
-                while next < items.count && items[next].depth > 0 {
-                    if rowAboveVisibleAnswer(at: next) { return true }
-                    next += 1
-                }
-            case .tool, .diff:
-                let isNestedParent = (next + 1 < items.count) && items[next + 1].depth > neighbor.depth
-                let canJoin = PCodeToolGrouper.isGroupable(neighbor)
-                    && !PCodeToolGrouper.isActive(neighbor)
-                    && !heldOpenIDs.contains(neighbor.id)
-                    && !isNestedParent
-                guard canJoin else { return false }
-                if rowAboveVisibleAnswer(at: next) { return true }
-                next += 1
-            default:
-                guard narrationIDByRawItemID[neighbor.id] != nil else { return false }
-                if rowAboveVisibleAnswer(at: next) { return true }
-                next += 1
+                continue
             }
+            let staysInStretch: Bool
+            switch neighbor.payload {
+            case .tool, .diff, .toolGroup, .narration:
+                staysInStretch = true
+            case .note(_, let tone):
+                staysInStretch = tone == .agentHeading || tone == .commandHeading
+            default:
+                staysInStretch = narrationIDByRawItemID[neighbor.id] != nil
+            }
+            guard staysInStretch else { return false }
+            if rowAboveVisibleAnswer(at: next) { return true }
+            next += 1
         }
         return false
     }
@@ -2466,13 +2468,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let existing = items[existingIdx]
             removeAttributedCache(for: item.id)
             if existing.kind == item.kind {
+                // In grouped mode, projection may have assigned this row a stretch's trailing
+                // spacing or stacked 0pt gap; preserve that across in-place content updates.
+                let spacingAfter = groupTools ? existing.spacingAfter : item.spacingAfter
                 items[existingIdx] = PCodeTranscriptItem(
                     id: item.id,
                     payload: item.payload,
-                    spacingAfter: item.spacingAfter,
+                    spacingAfter: spacingAfter,
                     revision: max(item.revision, existing.revision &+ 1),
                     depth: item.depth)
-                layoutEngine.updateSpacingAfter(at: existingIdx, spacingAfter: item.spacingAfter)
+                layoutEngine.updateSpacingAfter(at: existingIdx, spacingAfter: spacingAfter)
                 if mountedViews[item.id] == nil { layoutEngine.markUnmeasured(at: existingIdx) }
             } else {
                 if let oldView = mountedViews.removeValue(forKey: item.id) {
@@ -2530,8 +2535,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if case .toolGroup(let a) = lhs.payload, case .toolGroup(let b) = rhs.payload {
             return a == b
         }
-        if case .note(let a, .agentHeading) = lhs.payload, case .note(let b, .agentHeading) = rhs.payload {
-            return a == b
+        // Projected notes (headings, timeline markers) carry no revision: their text is all they are.
+        if case .note(let a, let aTone) = lhs.payload, case .note(let b, let bTone) = rhs.payload,
+           aTone.isProjected || bTone.isProjected
+        {
+            return aTone == bTone && a == b
         }
         if case .narration(let a) = lhs.payload, case .narration(let b) = rhs.payload {
             return a == b
@@ -2545,7 +2553,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         pulseForRawItemID: String? = nil,
         animateShift: Bool = false,
         animateExpandedGroupID: String? = nil,
-        settlePresentationToggle: Bool = false
+        settlePresentationToggle: Bool = false,
+        isUserToggle: Bool = false
     ) {
         // `reloadHistory` projects once, when it finishes.
         guard !isReloadingHistory else { return }
@@ -2562,7 +2571,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // notes, inner tool groups, or visible level-1 tools expanded, auto-open the work group
         // instead of shutting what they were reading. Once the work group already existed,
         // explicit collapses keep it collapsed.
-        if groupTools && demoteNotes && !items.isEmpty {
+        if groupTools && !items.isEmpty {
             func isRawItemExpanded(_ rawID: String) -> Bool {
                 guard let rawIdx = rawItemIndexByID[rawID], rawItems.indices.contains(rawIdx) else {
                     return false
@@ -2584,6 +2593,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     case .note(let id, _, _): return expandedNoteIDs.contains(id)
                     case .toolGroup(let id, _, _, _, _): return expandedGroupIDs.contains(id)
                     case .entry(let entry): return isRawItemExpanded(entry.id)
+                    // Listed in its section, where it stays open whatever the rollup does.
+                    case .marker: return false
                     }
                 }
                 if hasExpandedChild {
@@ -2732,13 +2743,32 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 }
                 return nil
             }
-            for idx in vis where oldItems.indices.contains(idx) {
-                if let anchorID = survivingAnchorID(for: oldItems[idx]) {
-                    savedViewportAnchor = (
-                        id: anchorID,
-                        offsetFromTop: viewportTop - layoutEngine.entries[idx].yOffset,
-                        viewportTop: viewportTop)
-                    break
+            let suffixStart = oldCount - suffix
+            // For automatic re-projections (settling a job into its section, folding a tool),
+            // anchor on visible answer text below the changed range when scrolled up so
+            // rows reordering above it can never pull the reader's prose upward.
+            if !isUserToggle && !settlePresentationToggle, suffixStart < oldCount {
+                for idx in vis where idx >= suffixStart && oldItems.indices.contains(idx) {
+                    if Self.isAnswerText(oldItems[idx].kind),
+                       let anchorID = survivingAnchorID(for: oldItems[idx])
+                    {
+                        savedViewportAnchor = (
+                            id: anchorID,
+                            offsetFromTop: viewportTop - layoutEngine.entries[idx].yOffset,
+                            viewportTop: viewportTop)
+                        break
+                    }
+                }
+            }
+            if savedViewportAnchor == nil {
+                for idx in vis where oldItems.indices.contains(idx) {
+                    if let anchorID = survivingAnchorID(for: oldItems[idx]) {
+                        savedViewportAnchor = (
+                            id: anchorID,
+                            offsetFromTop: viewportTop - layoutEngine.entries[idx].yOffset,
+                            viewportTop: viewportTop)
+                        break
+                    }
                 }
             }
             if savedViewportAnchor == nil {
@@ -2787,6 +2817,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
         }
 
+        var oldLayoutByID: [String: (
+            height: CGFloat,
+            isMeasured: Bool,
+            minHeight: CGFloat,
+            kind: PCodeTranscriptItem.Kind
+        )] = [:]
+        for idx in oldMid where layoutEngine.entries.indices.contains(idx) {
+            let old = oldItems[idx]
+            let entry = layoutEngine.entries[idx]
+            oldLayoutByID[old.id] = (entry.height, entry.isMeasured, entry.minHeight, old.kind)
+        }
+
         if oldMid.count == newMid.count {
             for offset in 0..<newMid.count {
                 let idx = prefix + offset
@@ -2814,7 +2856,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     if mountedViews[newItem.id] == nil { layoutEngine.markUnmeasured(at: idx) }
                 } else {
                     items[idx] = newItem
-                    layoutEngine.replaceEntry(at: idx, id: newItem.id, spacingAfter: newItem.spacingAfter)
+                    if let saved = oldLayoutByID[newItem.id], saved.kind == newItem.kind {
+                        layoutEngine.replaceEntry(
+                            at: idx,
+                            id: newItem.id,
+                            height: saved.height,
+                            spacingAfter: newItem.spacingAfter,
+                            measured: saved.isMeasured,
+                            minHeight: saved.minHeight)
+                    } else {
+                        layoutEngine.replaceEntry(at: idx, id: newItem.id, spacingAfter: newItem.spacingAfter)
+                    }
                 }
             }
         } else {
@@ -2841,12 +2893,22 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                         turnID: it.turnID)
                     items[idx] = it
                 }
-                layoutEngine.insert(
-                    at: idx,
-                    id: it.id,
-                    height: estimatedHeight(for: it),
-                    spacingAfter: it.spacingAfter,
-                    measured: false)
+                if let saved = oldLayoutByID[it.id], saved.kind == it.kind {
+                    layoutEngine.insert(
+                        at: idx,
+                        id: it.id,
+                        height: saved.height,
+                        spacingAfter: it.spacingAfter,
+                        measured: saved.isMeasured,
+                        minHeight: saved.minHeight)
+                } else {
+                    layoutEngine.insert(
+                        at: idx,
+                        id: it.id,
+                        height: estimatedHeight(for: it),
+                        spacingAfter: it.spacingAfter,
+                        measured: false)
+                }
             }
         }
 
@@ -4406,10 +4468,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         newDividerScrollPending = false
         newDividerWantsScroll = false
 
-        // Expand owning tool groups or parent sub-agent rows until the target is mounted.
+        // Expand owning tool groups or parent sub-agent rows until the target is mounted: at
+        // the deepest a sectioned stretch's rollup, a work group, a tool group and a parent.
         var expansions = 0
         while itemIndexByID[targetID] == nil,
-              expansions < 3,
+              expansions < 5,
               rawItemIndexByID[targetID] != nil,
               let ownerID = groupIDByRawItemID[targetID]
         {
@@ -5534,14 +5597,42 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// depth so a run of one-line rows reads as one even list.
     nonisolated static func normalizeStackedToolSpacings(_ list: inout [PCodeTranscriptItem]) {
         guard list.count > 1 else { return }
-        for i in 0..<(list.count - 1) {
-            if isStackableTool(list[i]),
-               isStackableTool(list[i + 1]),
-               list[i].depth == list[i + 1].depth
-            {
-                list[i] = list[i].withSpacingAfter(0)
+        for i in 0..<(list.count - 1) where stacksFlush(list[i], onto: list[i + 1]) {
+            list[i] = list[i].withSpacingAfter(0)
+        }
+    }
+
+    /// Whether `item` and the row after it stack with no gap. A sectioned stretch's rollup
+    /// keeps the gap above it, so it reads apart from the sections rather than as their
+    /// last row. Running rows still stack flush under it: a row leaving that tail for its
+    /// section then leaves the stretch exactly as tall as it was.
+    nonisolated private static func stacksFlush(_ item: PCodeTranscriptItem, onto next: PCodeTranscriptItem) -> Bool {
+        guard isStackableTool(item), isStackableTool(next), item.depth == next.depth else { return false }
+        if case .toolGroup(let payload) = next.payload, payload.isDigest { return false }
+        return true
+    }
+
+    /// Whether `index` is a top-level command or sub-agent listed under a sectioned stretch's
+    /// `Commands` or `Sub-agents` heading (`sectionStretches` spaces those rows at 5pt).
+    private func isListedInSection(at index: Int) -> Bool {
+        guard groupTools, items.indices.contains(index), items[index].depth == 0 else { return false }
+        var scan = index - 1
+        while scan >= 0 {
+            let candidate = items[scan]
+            if candidate.depth > 0 {
+                scan -= 1
+                continue
+            }
+            switch candidate.payload {
+            case .note(_, .commandHeading), .note(_, .agentHeading):
+                return true
+            case .tool:
+                scan -= 1
+            default:
+                return false
             }
         }
+        return false
     }
 
     private func baseSpacingAfter(for item: PCodeTranscriptItem, at index: Int) -> CGFloat {
@@ -5555,12 +5646,24 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 break
             }
         }
+        if isListedInSection(at: index) {
+            return 5
+        }
         if let rawIdx = rawItemIndexByID[item.id], rawItems.indices.contains(rawIdx) {
-            return rawItems[rawIdx].spacingAfter
+            let rawSpacing = rawItems[rawIdx].spacingAfter
+            if groupTools,
+               item.depth == 0,
+               (index + 1) < items.count,
+               items[index + 1].depth == 0,
+               items[index + 1].kind == .tool || items[index + 1].kind == .diff
+            {
+                return min(rawSpacing, 5)
+            }
+            return rawSpacing
         }
         switch item.payload {
         case .tool: return 4
-        case .toolGroup(let payload): return payload.isExpanded ? 4 : 6
+        case .toolGroup(let payload): return payload.isExpanded ? 4 : (payload.isDigest ? 5 : 6)
         default: return item.spacingAfter
         }
     }
@@ -5573,11 +5676,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard lo <= hi else { return }
         for i in lo...hi {
             let item = items[i]
-            let joinsNext = (i + 1) < items.count
-                && Self.isStackableTool(item)
-                && Self.isStackableTool(items[i + 1])
-                && item.depth == items[i + 1].depth
-            let desired: CGFloat = joinsNext ? 0 : baseSpacingAfter(for: item, at: i)
+            let joinsNext = (i + 1) < items.count && Self.stacksFlush(item, onto: items[i + 1])
+            let desired: CGFloat
+            if joinsNext {
+                desired = 0
+            } else if groupTools && item.spacingAfter > 0.001 {
+                // Keep non-zero spacing chosen by projection (a stretch's trailing spacing or
+                // a section list's 5pt gap) rather than overwriting it from `rawItems`.
+                continue
+            } else {
+                desired = baseSpacingAfter(for: item, at: i)
+            }
             if abs(item.spacingAfter - desired) > 0.001 {
                 items[i] = item.withSpacingAfter(desired)
                 layoutEngine.updateSpacingAfter(at: i, spacingAfter: desired)
@@ -5752,7 +5861,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 attributedText: attr,
                 width: width,
                 selectedRange: localSel,
-                isAgentHeading: tone == .agentHeading)
+                tone: tone)
 
         case (let view as PCodeStatusRowView, .status(let status)):
             let attr = cachedStatusAttributedString(for: item.id, status: status)
@@ -5807,7 +5916,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         // The note row keeps its ID across states, so it anchors the viewport while the
         // message's own rows mount or unmount below it.
-        syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
+        syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true, isUserToggle: true)
         if let proxy = accessibilityRowProxies[id],
            let updatedIdx = itemIndexByID[id],
            items.indices.contains(updatedIdx)
@@ -5859,7 +5968,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             revealNewIDs: [],
             foldSnapshot: collapseSnapshot,
             animateShift: true,
-            animateExpandedGroupID: willExpand ? id : nil)
+            animateExpandedGroupID: willExpand ? id : nil,
+            isUserToggle: true)
         if let proxy = accessibilityRowProxies[id],
            let updatedIdx = itemIndexByID[id],
            items.indices.contains(updatedIdx),
@@ -5896,7 +6006,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         let updatedIndex: Int
         if groupTools && call.isDelegate && rawHasNestedChildren {
-            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
+            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true, isUserToggle: true)
             updatedIndex = itemIndexByID[id] ?? index
             NSAccessibility.post(element: self, notification: .layoutChanged)
         } else {
