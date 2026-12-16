@@ -23,7 +23,7 @@ hs.hotkey.bind({"cmd", "alt", "ctrl"}, "b", function()
 end)
 ```
 
-Hover in the gap between panes to reveal the resize handle. Drag to resize or double-click for equal widths. The layout menu next to the notification bell lets you swap sides, maximize one pane, or restore the split. Press `⌃⌘\` to keep just the focused space and again to reopen the pair. The split shortcuts are `⌃⌥⌘1` through `⌃⌥⌘4`. Clicking a web link in a session opens Browser beside it when links open in Pcode Browser (see [open links from a session](browser.md#open-links-from-a-session)).
+Hover in the gap between panes to reveal the resize handle. Drag to resize or double-click for equal widths. Click a pane, then use the diagonal arrows in the window title bar to maximize it. Click the arrows again to restore the split. The layout menu next to the notification bell lets you swap sides or close either pane. Press `⌃⌘\` to keep just the focused space and again to reopen the pair. The split shortcuts are `⌃⌥⌘1` through `⌃⌥⌘4`. Clicking a web link in a session opens Browser beside it when links open in Pcode Browser (see [open links from a session](browser.md#open-links-from-a-session)).
 
 ## Sidebar views
 

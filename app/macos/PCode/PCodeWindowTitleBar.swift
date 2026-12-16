@@ -59,9 +59,10 @@ enum PCodeWindowTitleBarMetrics {
 
     static func trailingClearance(
         sessionVisible: Bool,
-        showingBrowserToolbar: Bool
+        showingBrowserToolbar: Bool,
+        hasSplit: Bool = false
     ) -> CGFloat {
-        let toggles = CGFloat(sessionVisible ? 4 : 2) * toggleWidth
+        let toggles = CGFloat(2 + (sessionVisible ? 2 : 0) + (hasSplit ? 1 : 0)) * toggleWidth
         let leadingGap = showingBrowserToolbar ? dividerWidth : 4
         return (trailingInset - 4) + toggles + leadingGap
     }
@@ -110,7 +111,8 @@ struct PCodeWindowTitleBar: View {
     private var trailingClearance: CGFloat {
         PCodeWindowTitleBarMetrics.trailingClearance(
             sessionVisible: sessionVisible,
-            showingBrowserToolbar: showingBrowserToolbar
+            showingBrowserToolbar: showingBrowserToolbar,
+            hasSplit: workspace.spaceLayout.right != nil
         )
     }
 
@@ -217,6 +219,13 @@ struct PCodeWindowTitleBar: View {
                     } else {
                         trailingToggles(false, false)
                     }
+                }
+                let layout = workspace.spaceLayout
+                if layout.right != nil {
+                    titleBarToggle(
+                        layout.maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                        help: layout.maximized ? "Restore Split" : "Maximize \(layout.focused.rawValue.capitalized)"
+                    ) { workspace.toggleSpaceMaximize() }
                 }
                 PCodeSpaceLayoutMenu(workspace: workspace, spaces: spaces)
                 // Keep Bell outside `if let pane` so its popover identity survives 0 <-> 1+ pane transitions.
@@ -419,6 +428,11 @@ private struct PCodeSpaceLayoutMenu: View {
                 workspace.toggleSpaceMaximize()
             }
             .disabled(!layout.isSplit && !layout.maximized)
+            if layout.isSplit {
+                Button("Close \(layout.focused.rawValue.capitalized) Pane") {
+                    workspace.spaceLayout.remove(layout.focused)
+                }
+            }
             Button("Close Other Space") { workspace.closeOtherSpace() }
                 .disabled(!layout.isSplit && !layout.maximized)
             Divider()

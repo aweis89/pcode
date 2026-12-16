@@ -15,16 +15,14 @@ struct PCodeSpacePanes<Content: View>: View {
             let left = PCodeSpaceLayout.leftWidth(width, fraction: workspace.spaceFraction)
             HStack(spacing: 0) {
                 ForEach(layout.visible, id: \.self) { space in
-                    VStack(spacing: 0) {
-                        if layout.isSplit { header(space) }
-                        content(space).frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    .frame(width: !layout.isSplit ? width : space == layout.left ? left : width - left)
-                    .clipped()
-                    .background(PCodeSpaceClick {
-                        guard workspace.spaceLayout.focused != space else { return }
-                        workspace.spaceLayout.activate(space)
-                    })
+                    content(space)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(width: !layout.isSplit ? width : space == layout.left ? left : width - left)
+                        .clipped()
+                        .background(PCodeSpaceClick {
+                            guard workspace.spaceLayout.focused != space else { return }
+                            workspace.spaceLayout.activate(space)
+                        })
                     if layout.isSplit && space == layout.left { divider(width: width, left: left) }
                 }
             }
@@ -39,21 +37,6 @@ struct PCodeSpacePanes<Content: View>: View {
             }
             .onDrop(of: [PCodeSpace.dragType], delegate: PCodeSpaceDrop(workspace: workspace, width: proxy.size.width, left: $dropLeft))
         }
-    }
-
-    private func header(_ space: PCodeSpace) -> some View {
-        HStack {
-            Text(space.rawValue.capitalized).font(.system(size: 12, weight: .medium))
-            Spacer()
-            Button {
-                workspace.spaceLayout.activate(space)
-                workspace.toggleSpaceMaximize()
-            } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }.help("Maximize \(space.rawValue.capitalized)")
-            Button { workspace.spaceLayout.remove(space) } label: { Image(systemName: "xmark") }
-                .help("Close \(space.rawValue.capitalized) pane")
-        }
-        .buttonStyle(.borderless).padding(.horizontal, 10).frame(height: 26)
-        .foregroundStyle(workspace.spaceLayout.focused == space ? Color.primary : Color.secondary)
     }
 
     private func divider(width: CGFloat, left: CGFloat) -> some View {
