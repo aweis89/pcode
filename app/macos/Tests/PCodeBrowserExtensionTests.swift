@@ -830,11 +830,23 @@ struct PCodeBrowserExtensionTests {
         try await PCodeBrowserProfileTrustTests.loadAsUser(left, "<title>A</title><input>", base: base + "/a")
         _ = try await left.webView.evaluateJavaScript("document.querySelector('input').value='draft'; document.cookie='fixture=A; Secure'")
         let serial = left.documentSerial
-        let second = try PCodeBitwardenSession(profile: id, sites: #require(PCodeBitwardenSession.Sites(b)), sharing: first.vault)
+        let sitesB = try #require(PCodeBitwardenSession.Sites(b))
+        #expect(!first.vault.authorize(sitesB) { false })
+        #expect(throws: PCodeBitwardenSession.Failure.access) {
+            try PCodeBitwardenSession(profile: id, sites: sitesB, sharing: first.vault)
+        }
+        #expect(first.vault.authorize(sitesB) { true })
+        let second = try PCodeBitwardenSession(profile: id, sites: sitesB, sharing: first.vault)
+        // The first popup is still waiting for its split to mount.
+        let slow = Task { await manager.presentRequestedPopup(in: first.store) }
+        try await Task.sleep(for: .milliseconds(70))
+        #expect(manager.pendingPopup === left)
         defer { second.close() }
         try #require(manager.beginSignIn(from: b))
         try manager.mount(second)
         let right = second.store.activeTab
+        await slow.value
+        #expect(manager.pendingPopup === right)
         try await PCodeBrowserProfileTrustTests.loadAsUser(right, "<title>B</title><input>", base: base + "/b")
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 590), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = NSHostingView(rootView: HStack {

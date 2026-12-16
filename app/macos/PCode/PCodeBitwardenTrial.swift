@@ -25,6 +25,21 @@ final class PCodeBitwardenSession {
         weak var permissionSheet: NSWindow?
         var users = 0
         var loaded = false
+        // Page review markers survive removal and failed installs. They cannot
+        // authorize another profile to join this running extension context.
+        private var grants: [UUID: Sites] = [:]
+
+        func permits(_ sites: Sites) -> Bool {
+            guard let grant = grants[sites.id] else { return false }
+            return grant.settings === sites.settings && grant.data === sites.data && grant.scoped == sites.scoped && sites.valid
+        }
+
+        func authorize(_ sites: Sites, confirm: () -> Bool) -> Bool {
+            if permits(sites) { return true }
+            guard loaded, sites.valid, confirm(), sites.valid, host.isActive, users > 0 else { return false }
+            grants[sites.id] = sites
+            return true
+        }
 
         init(host: PCodeBrowserExtensionHost, directory: URL, data: WKWebsiteDataStore) {
             self.host = host
@@ -116,7 +131,7 @@ final class PCodeBitwardenSession {
                                                  sharedVault: existing?.data)
         if let existing {
             guard let profile, existing.data.identifier == profile, existing.loaded, existing.host.isActive,
-                  existing.users > 0, prompter == nil else { throw Failure.access }
+                  existing.users > 0, sites.map(existing.permits) ?? true, prompter == nil else { throw Failure.access }
             vault = existing
         } else {
             let directory = PCodeBrowserExtensions.defaultDirectory.deletingLastPathComponent()
@@ -200,6 +215,8 @@ final class PCodeBitwardenSession {
         let pairing = desktop.map { Pairing(root: root, link: $0) }
         let context = try await host.load(root, into: controller, identifier: "bitwarden-trial", pairing: pairing)
         vault.loaded = true
+        // host.load just checked the verified package's profile-specific fingerprint.
+        if let sites, !vault.authorize(sites, confirm: { true }) { throw Failure.access }
         // Only this verified load can provide a runtime pairing capability. An
         // extension with the same name or manifest ID must never qualify.
         if profile != nil, desktop == nil, let requestDesktop {
@@ -245,7 +262,6 @@ final class PCodeBitwardenBrowser: ObservableObject {
         let settings: PCodeBrowserSettingsStore
         let manual: Bool
         var session: PCodeBitwardenSession?
-        var pendingPopup: UUID?
         init(_ source: PCodeBrowserTab, manual: Bool) {
             self.source = source
             serial = source.documentSerial
@@ -276,10 +292,12 @@ final class PCodeBitwardenBrowser: ObservableObject {
     func openLogin(_ boundary: PCodeBrowserAuthHandoff, share: Bool = false) {
         guard boundary.current, login == nil || login === boundary, allowed, !busy, loginSession == nil, reviewBrowser == nil,
               let profileID, let source = boundary.source else { return }
-        if share && !boundary.scoped {
+        let running = vault
+        let asked = share && !boundary.scoped
+        if asked {
             let alert = NSAlert()
             alert.messageText = "Use this profile with Bitwarden?"
-            alert.informativeText = "Use the profile’s cookies and sign-ins. Agent control stays on, but every page will require your approval from now on, even if you remove Bitwarden."
+            alert.informativeText = "Use this profile’s cookies and sign-ins. The shared Bitwarden extension can read protected pages and use the clipboard. Agent control stays on, but every page will require approval, even if you remove Bitwarden."
             alert.addButton(withTitle: "Cancel")
             alert.addButton(withTitle: "Use This Profile")
             guard alert.runModal() == .alertSecondButtonReturn else { return }
@@ -290,8 +308,25 @@ final class PCodeBitwardenBrowser: ObservableObject {
             error = "Wait for other browser actions to finish, then try again or sign in separately."
             return
         }
+        if let sites, let running {
+            guard authorize(sites, in: running, confirmed: asked), boundary.current, allowed, !busy,
+                  login == nil || login === boundary, inlineStore(for: source) == nil else { return }
+        }
         bind(boundary)
         open(from: source, pairDesktop: paired, profile: profileID, sites: sites, rememberSites: share)
+    }
+
+    private func authorize(_ sites: PCodeBitwardenSession.Sites, in running: PCodeBitwardenSession.Vault, confirmed: Bool) -> Bool {
+        let granted = running.authorize(sites) {
+            if confirmed { return true }
+            let alert = NSAlert()
+            alert.messageText = "Use Bitwarden with “\(sites.name)”?"
+            alert.informativeText = "The shared Bitwarden extension can read protected pages in this profile, use its website sessions and access the shared clipboard."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Use This Profile")
+            return alert.runModal() == .alertSecondButtonReturn
+        }
+        return granted && vault === running
     }
 
     private func bind(_ boundary: PCodeBrowserAuthHandoff) {
@@ -311,7 +346,7 @@ final class PCodeBitwardenBrowser: ObservableObject {
               let source = boundary.source, source.settings.requiresPageApproval(source.historyProfileID),
               loginSession == nil || (login === boundary && loginSession?.sites?.scoped == true),
               let clean = boundary.makeReviewBrowser(at: url) else { return }
-        slots[source.id]?.pendingPopup = nil
+        if loginSession?.store.activeTab === pendingPopup { pendingPopup = nil }
         loginSession?.close()
         slots[source.id]?.session = nil
         bind(boundary)
@@ -331,16 +366,20 @@ final class PCodeBitwardenBrowser: ObservableObject {
         reviewBrowser.teardown()
     }
 
+    // A split shares one key window. Only the latest shield may auto-present.
+    private(set) weak var pendingPopup: PCodeBrowserTab?
+    func cancelPendingPopup() { pendingPopup = nil }
+
     /// The shield was clicked before the profile was on screen. Present the real
     /// action only once its original tab has a window to anchor the popup to.
     func presentRequestedPopup(in store: PCodeInspectorBrowserStore) async {
-        guard let slot = slots.values.first(where: { $0.session?.store === store }), let id = slot.pendingPopup else { return }
-        defer { if slot.pendingPopup == id { slot.pendingPopup = nil } }
+        guard let tab = pendingPopup, tab === store.activeTab,
+              let slot = slots.values.first(where: { $0.session?.store === store }) else { return }
+        defer { if pendingPopup === tab { pendingPopup = nil } }
         // Give the initial site a chance to commit for matching logins, but
         // still open the vault when a slow or failed navigation hasn't committed.
         for attempt in 0...40 {
-            guard !Task.isCancelled, store === slot.session?.store, store.activeTabID == id, allowed else { return }
-            let tab = store.activeTab
+            guard !Task.isCancelled, pendingPopup === tab, store === slot.session?.store, store.activeTab === tab, allowed else { return }
             if tab.webView.window?.isKeyWindow == true, !tab.extensionActions.isEmpty,
                (slot.session?.sites?.start == nil && slot.manual) || tab.committedURL != nil || attempt == 40 {
                 PCodeBitwardenToolbar.showPopup(for: tab)
@@ -386,7 +425,9 @@ final class PCodeBitwardenBrowser: ObservableObject {
         }
         // A legacy separate-session preference is not consent to share cookies.
         let ask = source.id.uuidString != websiteChoice || (source.allowAgent && !tab.settings.requiresPageApproval(source.id))
-        if !allowed || profileID == nil || error != nil || ask {
+        let running = vault
+        let asked = !allowed || profileID == nil || error != nil || ask
+        if asked {
             let alert = NSAlert()
             alert.messageText = allowed ? "Use Bitwarden with “\(source.name)”?" : "Bitwarden requires Model Access off"
             guard allowed else {
@@ -416,6 +457,7 @@ final class PCodeBitwardenBrowser: ObservableObject {
             alert.runModal()
             return
         }
+        if let running, !authorize(sites, in: running, confirmed: asked) { return }
         open(from: tab, pairDesktop: paired, profile: profileID ?? UUID(), sites: sites, rememberSites: true)
     }
 
@@ -486,7 +528,7 @@ final class PCodeBitwardenBrowser: ObservableObject {
         if !slot.manual { login?.destination = trial.store }
         let url = slot.manual ? trial.sites?.start : login?.origin
         if let url { trial.store.activeTab.open(url) }
-        slot.pendingPopup = trial.store.activeTabID
+        pendingPopup = trial.store.activeTab
         slot.session = trial
         starting = nil
         objectWillChange.send()
@@ -615,7 +657,7 @@ final class PCodeBitwardenBrowser: ObservableObject {
             reviewBrowser = nil
             boundary?.stop()
         }
-        slot.pendingPopup = nil
+        if slot.session?.store.activeTab === pendingPopup { pendingPopup = nil }
         slot.session?.close()
         slot.session = nil
         if slot.manual { slot.settings.setManualSignIn(false, source: id) }

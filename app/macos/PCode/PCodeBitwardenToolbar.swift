@@ -197,6 +197,7 @@ struct PCodeBitwardenToolbar: View {
     static func showPopup(for tab: PCodeBrowserTab) {
         guard tab.settings.bitwardenStore?.isPersistent == true,
               let context = tab.extensionActions.first(where: { $0.uniqueIdentifier == "bitwarden-trial" }) else { return }
+        PCodeBitwardenBrowser.shared.cancelPendingPopup()
         tab.performExtensionAction(context)
     }
 }
