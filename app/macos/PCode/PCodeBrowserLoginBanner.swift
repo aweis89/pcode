@@ -16,7 +16,7 @@ struct PCodeBrowserLoginBanner: View {
             } else {
                 Text("Agent requests \(boundary.origin.absoluteString). Open the site in your profile to review one page. Sign in here with Bitwarden to keep this profile’s session.")
                 if browser.profileID == nil {
-                    Text("To sign in again, cancel this request, set up Bitwarden using the blue shield, then retry.")
+                    Text("To sign in again, cancel this request, set up Bitwarden using the Extensions menu, then retry.")
                 } else if let error = browser.error {
                     Text(error).foregroundStyle(.orange)
                 }

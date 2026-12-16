@@ -398,9 +398,6 @@ final class PCodeBitwardenBrowser: ObservableObject {
             }
         }
     }
-    @Published var pinned = !UserDefaults.standard.bool(forKey: "BitwardenUnpinned") {
-        didSet { UserDefaults.standard.set(!pinned, forKey: "BitwardenUnpinned") }
-    }
     private static var cache: URL {
         PCodeBrowserExtensions.defaultDirectory.deletingLastPathComponent()
             .appendingPathComponent("bitwarden-\(PCodeBitwardenSession.version).zip")
@@ -473,7 +470,6 @@ final class PCodeBitwardenBrowser: ObservableObject {
             websiteChoice = nil
             UserDefaults.standard.removeObject(forKey: Self.sitesKey)
             paired = false
-            pinned = true
             error = nil
             try? FileManager.default.removeItem(at: Self.cache)
         }

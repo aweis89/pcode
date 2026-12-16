@@ -24,6 +24,24 @@ struct PCodeBrowserExtensionToolbarTests {
         #expect(reopened.identifiers(for: second) == ["reader"])
     }
 
+    @Test func bitwardenPinsCollapseAtFirstPositionInOneProfile() {
+        let defaults = PCodeBrowserExtensionTests.makeDefaults()
+        let pins = PCodeBrowserExtensionPins(defaults: defaults)
+        let first = UUID(), second = UUID()
+        let protectedID = PCodeBrowserExtensionPins.bitwardenID
+        for id in ["reader", "vault", "contrast", protectedID] {
+            pins.setPinned(true, id: id, profile: first)
+        }
+        pins.setPinned(true, id: "vault", profile: second)
+        pins.consolidateBitwardenPins(["vault"], profile: first)
+        let restored = PCodeBrowserExtensionPins(defaults: defaults)
+        #expect(restored.identifiers(for: first) == ["reader", protectedID, "contrast"])
+        #expect(restored.identifiers(for: second) == ["vault"])
+        restored.setPinned(false, id: protectedID, profile: first)
+        restored.consolidateBitwardenPins(["vault"], profile: first)
+        #expect(restored.identifiers(for: first) == ["reader", "contrast"])
+    }
+
     @Test func regularActionsNeverAppearInProtectedOrReviewSurfaces() {
         guard #available(macOS 15.4, *) else { return }
         let defaults = PCodeBrowserExtensionTests.makeDefaults()

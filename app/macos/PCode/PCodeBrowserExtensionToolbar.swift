@@ -18,6 +18,18 @@ final class PCodeBrowserExtensionPins: ObservableObject {
         profiles[profile.uuidString] ?? []
     }
 
+    static let bitwardenID = "protected/bitwarden"
+
+    func consolidateBitwardenPins(_ ids: [String], profile: UUID) {
+        let current = identifiers(for: profile)
+        guard current.contains(where: ids.contains) else { return }
+        var updated = current.filter { !ids.contains($0) && $0 != Self.bitwardenID }
+        let index = current.firstIndex { ids.contains($0) || $0 == Self.bitwardenID } ?? 0
+        updated.insert(Self.bitwardenID, at: index)
+        profiles[profile.uuidString] = updated
+        defaults.set(profiles, forKey: Self.key)
+    }
+
     func setPinned(_ pinned: Bool, id: String, profile: UUID) {
         var ids = identifiers(for: profile)
         guard ids.contains(id) != pinned else { return }
@@ -32,11 +44,14 @@ struct PCodeBrowserExtensionToolbar: View {
     @ObservedObject private var tab: PCodeBrowserTab
     @ObservedObject private var settings: PCodeBrowserSettingsStore
     @ObservedObject private var pins: PCodeBrowserExtensionPins
+    @ObservedObject private var bitwarden = PCodeBitwardenBrowser.shared
+    let offersBitwarden: Bool
     /// Zero slots presents the same menu as a submenu of the page's overflow.
     let slots: Int
     let titleBarSized: Bool
 
-    init(tab: PCodeBrowserTab, slots: Int = 0, titleBarSized: Bool = false) {
+    init(tab: PCodeBrowserTab, slots: Int = 0, titleBarSized: Bool = false, offersBitwarden: Bool = true) {
+        self.offersBitwarden = offersBitwarden && !tab.settings.isBitwardenIsolated && !tab.settings.isReviewBrowser
         self.tab = tab
         settings = tab.settings
         pins = tab.settings.extensionPins
@@ -52,15 +67,34 @@ struct PCodeBrowserExtensionToolbar: View {
     private var height: CGFloat { titleBarSized ? PCodeChromeStyle.titleBarControlHeight : 22 }
     private var radius: CGFloat { titleBarSized ? PCodeChromeStyle.titleBarCornerRadius : 5 }
 
+    // Only the built-in action can start protected sign-in. A separately loaded
+    // copy remains callable from the menu, but doesn't get a second pin.
+    static func isBitwardenName(_ name: String) -> Bool {
+        let name = name.lowercased()
+        return name == "bitwarden" || name.hasPrefix("bitwarden password manager") || name.hasPrefix("bitwarden - ")
+    }
+
+    private var toolbarActions: [Action] {
+        var actions = Self.available(in: settings) ? tab.extensionActions.compactMap { Action(context: $0, tab: tab) } : []
+        if offersBitwarden {
+            actions.insert(Action(bitwarden: bitwarden, tab: tab), at: 0)
+        }
+        return actions
+    }
+
     var body: some View {
-        if Self.available(in: settings) {
-            let actions = tab.extensionActions.compactMap { Action(context: $0, tab: tab) }
+        if offersBitwarden || Self.available(in: settings) {
+            let actions = toolbarActions
             let profile = tab.historyProfileID
             let pinned = pins.identifiers(for: profile)
+            let duplicates = actions.filter {
+                offersBitwarden && $0.id != PCodeBrowserExtensionPins.bitwardenID && Self.isBitwardenName($0.name)
+            }.map(\.id)
+            let pinnable = actions.filter { !duplicates.contains($0.id) }
             if slots > 0 {
-                let visible = pinned.compactMap { id in actions.first { $0.id == id } }.prefix(slots - 1)
+                let visible = pinned.compactMap { id in pinnable.first { $0.id == id } }.prefix(slots - 1)
                 ForEach(visible) { action in
-                    Button { tab.performExtensionAction(action.context) } label: {
+                    Button(action: action.invoke) {
                         action.icon
                             .frame(width: width, height: height)
                             .contentShape(Rectangle())
@@ -86,7 +120,7 @@ struct PCodeBrowserExtensionToolbar: View {
                     }
                 }
                 Menu {
-                    items(actions, pinned: pinned, profile: profile)
+                    items(actions, pinnable: pinnable, pinned: pinned, profile: profile)
                 } label: {
                     Image(systemName: "puzzlepiece.extension")
                         .font(titleBarSized ? PCodeChromeStyle.titleBarIconFont : .system(size: 11.5, weight: .medium))
@@ -98,9 +132,12 @@ struct PCodeBrowserExtensionToolbar: View {
                 .fixedSize()
                 .help("Extensions")
                 .accessibilityLabel("Extensions")
+                .onChange(of: duplicates, initial: true) { _, ids in
+                    pins.consolidateBitwardenPins(ids, profile: profile)
+                }
             } else {
                 Menu {
-                    items(actions, pinned: pinned, profile: profile)
+                    items(actions, pinnable: pinnable, pinned: pinned, profile: profile)
                 } label: {
                     Label("Extensions", systemImage: "puzzlepiece.extension")
                 }
@@ -108,19 +145,19 @@ struct PCodeBrowserExtensionToolbar: View {
         }
     }
 
-    @ViewBuilder private func items(_ actions: [Action], pinned: [String], profile: UUID) -> some View {
+    @ViewBuilder private func items(_ actions: [Action], pinnable: [Action], pinned: [String], profile: UUID) -> some View {
         if actions.isEmpty {
             Text("No extension actions for this tab")
         } else {
             ForEach(actions) { action in
-                Button { tab.performExtensionAction(action.context) } label: {
+                Button(action: action.invoke) {
                     Label { Text(verbatim: action.title) } icon: { action.icon }
                 }
                 .disabled(!action.enabled)
             }
             Divider()
             Menu("Pin to Toolbar", systemImage: "pin") {
-                ForEach(actions) { action in
+                ForEach(pinnable) { action in
                     Toggle(action.name, isOn: Binding(
                         get: { pinned.contains(action.id) },
                         set: { pins.setPinned($0, id: action.id, profile: profile) }
@@ -141,12 +178,24 @@ struct PCodeBrowserExtensionToolbar: View {
         let title: String
         let badge: String
         let enabled: Bool
-        let context: WKWebExtensionContext
+        let invoke: () -> Void
         let image: NSImage?
+
+        init(bitwarden: PCodeBitwardenBrowser, tab: PCodeBrowserTab) {
+            // A slash can't collide with a folder-based WebKit action identifier.
+            id = PCodeBrowserExtensionPins.bitwardenID
+            name = "Bitwarden"
+            let label = bitwarden.profileID == nil ? "Set up Bitwarden" : "Open Bitwarden"
+            title = tab.settings.profile(id: tab.historyProfileID).map { "\(label) — \($0.name)" } ?? label
+            badge = ""
+            enabled = !bitwarden.busy
+            image = NSImage(systemSymbolName: "shield.lefthalf.filled", accessibilityDescription: nil)
+            invoke = { bitwarden.openProfile(from: tab) }
+        }
 
         init?(context: WKWebExtensionContext, tab: PCodeBrowserTab) {
             guard let action = context.action(for: tab) else { return nil }
-            self.context = context
+            invoke = { tab.performExtensionAction(context) }
             id = context.uniqueIdentifier
             name = context.webExtension.displayName ?? context.uniqueIdentifier
             let label = action.label.isEmpty || action.label == name ? name : "\(name): \(action.label)"

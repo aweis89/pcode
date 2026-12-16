@@ -293,7 +293,7 @@ struct PCodeBrowserExtensionPick: Identifiable {
 
     static let all = [
         Self(status: .tested, name: "Bitwarden", symbol: "key", purpose: "Password manager",
-             archive: "Set up with the blue shield or Passwords & Login",
+             archive: "Set up with the Extensions menu or Passwords & Login",
              releases: URL(string: "https://github.com/bitwarden/clients/releases/tag/browser-v2026.11.1")!,
              result: "Firefox 2026.11.1: autofill and Touch ID tested in protected browsing. Don’t install the Chrome ZIP; sign-in failed."),
         Self(status: .tested, name: "Dark Reader", symbol: "moon", purpose: "Dark mode for websites",

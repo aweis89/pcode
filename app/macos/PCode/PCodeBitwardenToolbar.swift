@@ -27,7 +27,7 @@ struct PCodeBitwardenProfileSetting: View {
             if access.mode != .off || !profile.allowed {
                 Text("Turn off Model access to Pcode and close any debug socket to use Bitwarden.")
             } else {
-                Text("Set up Bitwarden once. The blue shield uses the current tab’s profile for website logins. Agents and CLI Fill stay out of protected browsing.")
+                Text("Set up Bitwarden once. Bitwarden uses the current tab’s profile for website logins. Agents and CLI Fill stay out of protected browsing.")
                     .foregroundStyle(.secondary)
                 if let choice = profile.websiteChoice, let id = UUID(uuidString: choice) {
                     HStack {
@@ -38,7 +38,6 @@ struct PCodeBitwardenProfileSetting: View {
                     }
                 }
             }
-            Toggle("Pin Bitwarden in Browser", isOn: $profile.pinned)
             if profile.profileID != nil {
                 Toggle("Allow Bitwarden Desktop pairing for Touch ID", isOn: $profile.paired)
                     .disabled(profile.busy || profile.hasProtectedTabs)
@@ -132,29 +131,12 @@ struct PCodeBrowserProfileSurface<Standard: View, Vault: View>: View {
 struct PCodeBitwardenToolbar: View {
     @ObservedObject private var profile = PCodeBitwardenBrowser.shared
     @ObservedObject var tab: PCodeBrowserTab
-    var menu = false
     /// Use the main window title bar's metrics (`28×26`, `13pt`).
     var titleBarSized = false
 
-    private var inProfile: Bool { tab.settings.bitwardenStore?.isPersistent == true }
-    private var label: String {
-        if inProfile { return "Open Bitwarden" }
-        let action = profile.profileID == nil ? "Set up Bitwarden" : "Open Bitwarden"
-        guard let site = tab.settings.profile(id: tab.historyProfileID) else { return action }
-        return "\(action) — \(site.name)"
-    }
-
     var body: some View {
-        if tab.settings.isReviewBrowser {
-            EmptyView()
-        } else if menu {
-            Button(label, systemImage: "shield.lefthalf.filled", action: invoke)
-                .disabled(profile.busy)
-            Button(profile.pinned ? "Unpin Bitwarden" : "Pin Bitwarden", systemImage: profile.pinned ? "pin.slash" : "pin") {
-                profile.pinned.toggle()
-            }
-        } else if inProfile || profile.pinned {
-            Button(action: invoke) {
+        if tab.settings.bitwardenStore?.isPersistent == true && !tab.settings.isReviewBrowser {
+            Button { Self.showPopup(for: tab) } label: {
                 Group {
                     if profile.busy {
                         ProgressView().controlSize(.small)
@@ -169,7 +151,6 @@ struct PCodeBitwardenToolbar: View {
                 )
                 .contentShape(Rectangle())
             }
-            // Settings and the docs call this "the blue shield", so it keeps its tint.
             .buttonStyle(
                 PCodeTitleBarButtonStyle(
                     accented: true,
@@ -177,21 +158,10 @@ struct PCodeBitwardenToolbar: View {
                     cornerRadius: titleBarSized ? PCodeChromeStyle.titleBarCornerRadius : 5
                 )
             )
-            .accessibilityLabel(label)
-            .help(label)
+            .accessibilityLabel("Open Bitwarden")
+            .help("Open Bitwarden")
             .disabled(profile.busy)
-            .contextMenu {
-                Button("Unpin Bitwarden") { profile.pinned = false }
-            }
         }
-    }
-
-    private func invoke() {
-        guard inProfile else {
-            profile.openProfile(from: tab)
-            return
-        }
-        Self.showPopup(for: tab)
     }
 
     static func showPopup(for tab: PCodeBrowserTab) {

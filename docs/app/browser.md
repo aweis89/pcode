@@ -137,14 +137,14 @@ You never need to paste a password, 2FA code, or session cookie into chat:
 
 ### Use Bitwarden in the main browser
 
-Set up Bitwarden once, not separately for each profile or space. Website logins belong to the tab’s profile. A link opened beside a conversation uses that session’s profile, which can differ from the space’s **Profile for New Tabs**. Hover over the shield or open **⋯** to check which profile you’ll use. Switching profiles can prompt you to confirm again.
+Set up Bitwarden once, not separately for each profile or space. Website logins belong to the tab’s profile. A link opened beside a conversation uses that session’s profile, which can differ from the space’s **Profile for New Tabs**. Open **Extensions** to check which profile you’ll use. Switching profiles can prompt you to confirm again.
 
-On macOS 15.4 or later, click the **blue shield** next to the address bar, including in a split beside a conversation. If hidden, use **⋯ → Pin Bitwarden**. The first click offers setup, not an automatic install. Turn off **Settings → General → Model access to Pcode** and close any debug socket first. General extension support can stay off.
+On macOS 15.4 or later, choose **Extensions → Set up Bitwarden** (under **⋯** in narrow windows). To keep the shield beside the address bar, choose **Extensions → Pin to Toolbar → Bitwarden** for that profile. The first click offers setup, not an automatic install. Turn off **Settings → General → Model access to Pcode** and close any debug socket first. General extension support can stay off.
 
 1. For Touch ID, enable browser integration and Touch ID in Bitwarden Desktop first. Select **Allow Bitwarden Desktop pairing for Touch ID** during setup.
 2. Choose **Use This Profile** to use your existing website logins. If agent control is on, it stays on with **page approval**. All tabs in that profile now require approval before the agent can use a page. This restriction survives restarting Pcode, changing the website session choice and removing Bitwarden. It does not enable agent control if you turned it off. Cancel if you don’t want to share this profile. Review the extension permissions before approving.
 3. Sign in through Bitwarden’s popup, not a website or an agent prompt. Use the same account as Desktop and enable biometrics in the extension. Keep page-load autofill off. Test with a disposable account first: this WebKit integration is experimental.
-4. Sign in in the same tab. The shield opens Bitwarden for the current page. Pcode starts at the HTTPS site’s home page to avoid replaying forms, links containing credentials or sign-in callbacks. Navigate to the login page if needed. Browser automation pauses while you sign in.
+4. Sign in in the same tab. **Extensions → Open Bitwarden** or the pinned shield opens Bitwarden for the current page. Pcode starts at the HTTPS site’s home page to avoid replaying forms, links containing credentials or sign-in callbacks. Navigate to the login page if needed. Browser automation pauses while you sign in.
 5. Choose **Done**. Pcode closes that tab’s protected view and opens the site’s home page in the original tab using the same profile’s cookies, including in **Default**. This does not copy form fields, tab-only state or vault access, and it does not resume an agent.
 
 #### When an agent reaches sign-in
@@ -160,7 +160,7 @@ On a shared profile Pcode pauses before opening or reading a site for the agent,
 
 If your session expires, use **Options → Sign in again…**. Pages with login fields, embedded frames, query strings other than `?page=2`-style pagination, or a different origin still require manual navigation. Detection can miss custom sign-in flows. Never enter credentials on an agent-controlled tab.
 
-You can sign in independently in several tabs, including tabs beside a conversation or in different spaces and profiles. Each shield opens a protected view in that tab. Opening the popup elsewhere can dismiss the previous popup, but leaves its page intact. Tabs in one profile share website cookies; different profiles keep separate cookies. The same verified extension can see all the protected tabs. **Done** or closing one tab doesn’t close the others.
+You can sign in independently in several tabs, including tabs beside a conversation or in different spaces and profiles. Opening Bitwarden starts a protected view in that tab. Opening the popup elsewhere can dismiss the previous popup, but leaves its page intact. Tabs in one profile share website cookies; different profiles keep separate cookies. The same verified extension can see all the protected tabs. **Done** or closing one tab doesn’t close the others.
 
 Browser automation stays paused until all manual sign-ins finish. Starting a manual sign-in invalidates any active agent preview. Review again before resuming. Only one agent handoff is active at a time.
 
@@ -188,7 +188,7 @@ Pcode downloads [Bitwarden’s Firefox 2026.11.1 release](https://github.com/bit
 Desktop pairing is experimental and **off by default**. It uses Bitwarden’s own WebExtension connector, not the CLI or a password stored by Pcode. Bitwarden lists [supported browsers and setup instructions](https://bitwarden.com/help/biometrics/); Pcode is not an officially supported browser.
 
 1. Open Bitwarden Desktop from `/Applications`, sign in and enable **Unlock with Touch ID** and browser integration. Pcode requires the signed desktop connector and a registered Firefox native messaging manifest that authorizes this exact extension. If the registration is missing, leave pairing off. Do not edit host files or copy them between browsers.
-2. When Bitwarden shows **New permission needed**, click **Continue**, then review Pcode’s prompt and choose **Allow** to pair. Bitwarden will lock and reload. Alternatively, enable **Allow Bitwarden Desktop pairing for Touch ID** in **Passwords & Login** before opening the shield and approve the Desktop permission there. To turn pairing off, choose **Done** and clear that setting.
+2. When Bitwarden shows **New permission needed**, click **Continue**, then review Pcode’s prompt and choose **Allow** to pair. Bitwarden will lock and reload. Alternatively, enable **Allow Bitwarden Desktop pairing for Touch ID** in **Passwords & Login** before opening Bitwarden and approve the Desktop permission there. To turn pairing off, choose **Done** and clear that setting.
 3. Sign into the extension with the same account. In Bitwarden's extension settings, enable **Unlock with biometrics**. Complete Bitwarden’s approval prompts, then lock (don't log out of) the extension and try unlocking it with Touch ID.
 
 **Desktop connected** indicates a transport connection, not a successful biometric unlock. Desktop must be running. Touch ID cannot replace initial sign-in or two-factor verification. Choose **Done** in the last Bitwarden tab to disconnect. Native Bitwarden Fill in regular tabs remains a separate Touch ID option.

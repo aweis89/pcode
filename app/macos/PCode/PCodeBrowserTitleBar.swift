@@ -195,8 +195,8 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                 Spacer(minLength: 4)
             }
 
-            if #available(macOS 15.4, *) { PCodeBitwardenToolbar(tab: tab, titleBarSized: true) }
             if #available(macOS 15.4, *), store.settings.isBitwardenIsolated {
+                PCodeBitwardenToolbar(tab: tab, titleBarSized: true)
                 PCodeBitwardenSessionControls(store: store)
             } else {
                 if #available(macOS 15.4, *), extensionSlots > 0 {

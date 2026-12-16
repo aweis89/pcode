@@ -314,15 +314,12 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 }
             }
 
-            // Links opened beside a session use its tab's profile, just like full Browser.
-            if #available(macOS 15.4, *), scopeMode != nil || settings.bitwardenStore?.isPersistent == true {
-                PCodeBitwardenToolbar(tab: tab)
-            }
             if #available(macOS 15.4, *), settings.isBitwardenIsolated {
+                PCodeBitwardenToolbar(tab: tab)
                 PCodeBitwardenSessionControls(store: store)
             } else {
                 if #available(macOS 15.4, *), extensionSlots > 0 {
-                    PCodeBrowserExtensionToolbar(tab: tab, slots: extensionSlots)
+                    PCodeBrowserExtensionToolbar(tab: tab, slots: extensionSlots, offersBitwarden: scopeMode != nil)
                 }
                 if !isCompactToolbar && showInlineFill { fillButton }
                 if !isCompactToolbar { PCodeBrowserViewportMenu(tab: tab) }
@@ -781,10 +778,7 @@ struct PCodeBrowserPageMenuItems: View {
         }
 
         if #available(macOS 15.4, *) {
-            if asksAgent || tab.settings.bitwardenStore?.isPersistent == true {
-                PCodeBitwardenToolbar(tab: tab, menu: true)
-            }
-            PCodeBrowserExtensionToolbar(tab: tab)
+            PCodeBrowserExtensionToolbar(tab: tab, offersBitwarden: asksAgent)
         }
 
         if includeFill && !store.credentialProviders.isEmpty {
@@ -858,18 +852,15 @@ struct PCodeBrowserTabControls: View {
             profileMenu
             connectionMenu
             if fullRow { Spacer(minLength: 0) }
-            Button {
-                // In the Browser, ⌘T opens the palette; beside a session it stays a plain new tab.
-                if pane == nil { workspace.showBrowserPalette() } else { workspace.newContextualBrowserTab(beside: pane) }
-            } label: {
-                Image(systemName: "plus").frame(width: 24, height: 22).contentShape(Rectangle())
-            }
-            .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
-            .keyboardShortcut("t", modifiers: .command)
-            .help(pane == nil ? "New tab or search (⌘T)" : "New tab")
-            .accessibilityLabel("New tab")
-
             if let pane {
+                Button { workspace.newContextualBrowserTab(beside: pane) } label: {
+                    Image(systemName: "plus").frame(width: 24, height: 22).contentShape(Rectangle())
+                }
+                .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
+                .keyboardShortcut("t", modifiers: .command)
+                .help("New tab")
+                .accessibilityLabel("New tab")
+
                 Button { showingTabs.toggle() } label: {
                     Image(systemName: "square.on.square").frame(width: 24, height: 22).contentShape(Rectangle())
                 }
@@ -902,6 +893,14 @@ struct PCodeBrowserTabControls: View {
             }
         }
         .font(.system(size: 11.5, weight: .medium))
+        .background {
+            if pane == nil {
+                Button("") { workspace.showBrowserPalette() }
+                    .keyboardShortcut("t", modifiers: .command)
+                    .hidden()
+                    .accessibilityHidden(true)
+            }
+        }
         .padding(.horizontal, fullRow ? 8 : 0)
         .padding(.vertical, fullRow ? 3 : 0)
     }
