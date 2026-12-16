@@ -86,12 +86,12 @@ def block_the_loop(seconds):
         pass
 
 
-async def watched(watch, body, *, settle=0.15):
+async def watched(watch, body):
     task = asyncio.create_task(watch.heartbeat())
     try:
         await asyncio.sleep(0.1)
         await body()
-        await asyncio.sleep(settle)
+        await asyncio.sleep(0.15)
     finally:
         task.cancel()
         watch.stop()
@@ -573,15 +573,15 @@ asyncio.run(main())
     assert 150 <= stalls[0] < 600 and 800 <= stalls[1] < 1500, stalls
 
 
-def test_a_stall_still_open_at_stop_is_written(tmp_path):
-    path = tmp_path / "stalls.jsonl"
+def test_a_stall_still_open_at_stop_is_written(scripted_watch):
+    driver = scripted_watch
+    driver.watch._due = driver.wall
 
-    async def body():
-        block_the_loop(0.3)
+    def poll():
+        driver.advance(0.02)
 
-    # Stop the moment the block ends, before the heartbeat can run late.
-    asyncio.run(watched(StallWatch(path), body, settle=0))
-    [record] = records(path)
+    # Stop after sampling the blocker but before any heartbeat can report it.
+    [record] = driver.run(*([poll] * 15))
     assert record["stall_ms"] >= 100
     assert "block_the_loop" in record["stacks"][0]["frames"][0]
 
