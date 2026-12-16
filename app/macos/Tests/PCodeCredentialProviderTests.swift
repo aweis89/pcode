@@ -393,6 +393,7 @@ struct PCodeCredentialProviderTests {
     @MainActor
     private func loadPage(_ html: String) async throws -> PCodeInspectorBrowserStore {
         let store = PCodeBrowserTabTests.makeStore()
+        store.installedCredentialProviders = [.bitwarden, .onePassword]
         try await Self.loadLoginPage(store, html)
         return store
     }
@@ -401,6 +402,7 @@ struct PCodeCredentialProviderTests {
     @MainActor static func loadLoginPage(
         _ store: PCodeInspectorBrowserStore, _ html: String, base: String = "https://example.com/login"
     ) async throws {
+        store.settings.setCLIFillEnabled(true)
         // didCommit sets the URL before its main-actor callback invalidates the
         // previous document's fill. Starting a lookup in that gap cancels it.
         let previous = store.currentFillGeneration
@@ -448,7 +450,7 @@ struct PCodeCredentialProviderTests {
             Issue.record("A stale choice should not fetch a credential")
             throw PCodeCredentialError.itemDoesNotMatchPage
         }
-        for reason in ["expired", "dismissed", "navigated"] {
+        for reason in ["expired", "dismissed", "navigated", "disabled"] {
             store.beginFill(from: .bitwarden)
             for _ in 0..<100 where store.isFetchingCredentials { try await Task.sleep(for: .milliseconds(50)) }
             let choice = try #require(store.credentialChoices.first)
@@ -459,6 +461,7 @@ struct PCodeCredentialProviderTests {
                 store.pickerDeadline = ContinuousClock.now
                 store.chooseCredential(choice) // A click queued before the timer resumed.
             case "dismissed": store.dismissCredentialChoices()
+            case "disabled": store.settings.setCLIFillEnabled(false)
             default: store.handleDocumentCommitted(tabID: store.activeTab.id, url: nil)
             }
             #expect(service == nil)
@@ -667,6 +670,28 @@ struct PCodeCredentialProviderTests {
         #expect(try await bridge(store, fill)["ok"] as? Bool == true)
         #expect(try await pageValue(store, "a") == "")
         #expect(try await pageValue(store, "b") == "secret")
+    }
+
+    @Test @MainActor
+    func disablingCLIFillDuringUnlockPreventsInjectionAndRetry() async throws {
+        let store = try await loadPage("<form><input id='pw' type=password></form>")
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let target = try #require(await store.findFillTarget(in: tab).target)
+        let item = PCodeCredentialItem(provider: .bitwarden, itemID: "1", title: "Example", username: "", urls: ["example.com"])
+        let settings = store.settings
+        var fetches = 0
+        store.fetchSecret = { _, _, _ in
+            fetches += 1
+            settings.setCLIFillEnabled(false)
+            return PCodeCredentialSecret(username: "", password: "fixture", totp: "")
+        }
+        await store.fill(item, target: target, in: tab, generation: store.currentFillGeneration)
+        #expect(!store.canFill)
+        #expect(store.fillStatus == nil)
+        await store.fill(item, target: target, in: tab, generation: store.currentFillGeneration)
+        #expect(fetches == 1)
+        #expect(try await pageValue(store, "pw") == "")
     }
 
     @Test @MainActor

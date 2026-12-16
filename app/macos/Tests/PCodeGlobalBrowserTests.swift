@@ -94,6 +94,7 @@ struct PCodeGlobalBrowserTests {
         let tab = store.activeTab
         tab.currentURLString = "https://example.org/"
         store.installedCredentialProviders = [.onePassword]
+        store.settings.setCLIFillEnabled(true)
         store.beginFill(from: .onePassword)
         #expect(store.isFetchingCredentials)
         #expect(!store.canAutomaticallySwitchTabs)
@@ -384,6 +385,10 @@ struct PCodeGlobalBrowserTests {
         let tab = global.activeTab
         tab.currentURLString = "https://example.com/login"
         global.installedCredentialProviders = [.onePassword]
+        global.beginFill(from: .onePassword)
+        #expect(!global.isFetchingCredentials)
+        #expect(global.fillStatus == nil)
+        settings.setCLIFillEnabled(true)
         global.beginFill(from: .onePassword)
 
         #expect(!tab.isPausedByUser)

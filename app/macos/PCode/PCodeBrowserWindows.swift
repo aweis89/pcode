@@ -39,7 +39,7 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
         window.tabbingMode = .disallowed
         window.minSize = NSSize(width: 520, height: 320)
         window.isReleasedWhenClosed = false
-        if store.settings.isBitwardenTrial { window.isRestorable = false }
+        if store.settings.isBitwardenIsolated { window.isRestorable = false }
         window.title = Self.title(for: store)
         let hosting = NSHostingController(rootView: PCodeBrowserWindowView(store: store).environmentObject(ghostty))
         hosting.sizingOptions = [.minSize]
@@ -66,7 +66,7 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     static func title(for store: PCodeInspectorBrowserStore) -> String {
-        if store.settings.isBitwardenTrial { return "Bitwarden Trial" }
+        if store.settings.isBitwardenIsolated { return "Bitwarden Trial" }
         let title = store.activeTab.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         return title.isEmpty ? "Browser" : title
     }
@@ -120,7 +120,7 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
         case .print:
             if !tab.printPage() { NSSound.beep() }
         case .reopenClosedTab:
-            guard !store.settings.isBitwardenTrial else { return true }
+            guard !store.settings.isBitwardenIsolated else { return true }
             // Closed tabs reopen in the main Browser, which owns the closed-tab list.
             if PCodeWorkspaceController.existing?.workspace.reopenClosedBrowserTab() != true { NSSound.beep() }
         }
@@ -200,28 +200,37 @@ struct PCodeBrowserWindowContent: View {
             .frame(height: 30)
             .background(Color.primary.opacity(0.025))
             Divider()
-            if #available(macOS 15.4, *), store.settings.isBitwardenTrial {
+            if #available(macOS 15.4, *), store.settings.isBitwardenIsolated {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Label("Temporary · Agents and native Fill off", systemImage: "lock.shield")
+                        Label(store.settings.bitwardenStore?.isPersistent == true ? "Bitwarden · Human only" : "Temporary · Agents and native Fill off", systemImage: "lock.shield")
                             .font(.callout)
                         if let host = store.settings.extensionHost as? PCodeBrowserExtensionHost, let link = host.desktopLink {
                             PCodeBitwardenDesktopStatus(link: link)
                         }
                     }
                     Spacer()
-                    Button("Open Bitwarden") {
-                        let tab = store.activeTab
-                        guard let context = tab.extensionActions.first else { NSSound.beep(); return }
-                        tab.performExtensionAction(context)
+                    if store.settings.bitwardenStore?.isPersistent == true {
+                        Button("Return to regular tabs") { PCodeBitwardenBrowser.shared.end() }
+                    } else {
+                        Button("Open Bitwarden") {
+                            let tab = store.activeTab
+                            guard let context = tab.extensionActions.first else { NSSound.beep(); return }
+                            tab.performExtensionAction(context)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("End trial") { PCodeBitwardenBrowser.shared.end() }
                     }
-                    .buttonStyle(.borderedProminent)
-                    Button("End trial") { PCodeBitwardenTrial.shared.end() }
                 }
                 .padding(8)
                 Divider()
             }
             PCodeInspectorBrowserView(store: store)
+        }
+        .task(id: store.storeID) {
+            if #available(macOS 15.4, *), store.settings.bitwardenStore?.isPersistent == true {
+                await PCodeBitwardenBrowser.shared.presentRequestedPopup(in: store)
+            }
         }
         .frame(minWidth: 520, minHeight: 320)
     }

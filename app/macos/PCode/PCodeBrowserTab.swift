@@ -974,7 +974,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         // Extension-page views stay free of Pcode's console/frame handlers and agent bridge
         // scripts, matching extension popups so vault/onboarding pages can't leak console output
         // or fetch metadata into tab diagnostics.
-        if !isExtensionPageView && !settings.isBitwardenTrial {
+        if !isExtensionPageView && !settings.isBitwardenIsolated {
             let controller = WKUserContentController()
             let proxy = ScriptMessageProxy { [weak self] message in
                 // WebKit delivers script messages on the main thread. The handler lives in the page
@@ -1102,7 +1102,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         view.allowsBackForwardNavigationGestures = true
         view.allowsMagnification = true
         // "Inspect Element" in the context menu and Safari's Develop menu.
-        view.isInspectable = !settings.isBitwardenTrial
+        view.isInspectable = !settings.isBitwardenIsolated
         titleObservation = view.observe(\.title, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in self?.titleDidChange() }
         }
@@ -1405,7 +1405,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// navigation can't swap in another page). Its title usually arrives later
     /// (`titleDidChange`), so a revisit keeps the stored title until then.
     func recordCommittedPage(_ url: URL?, byAgent: Bool) {
-        guard !settings.isBitwardenTrial, !isClosed, !byAgent || settings.saveAgentHistory,
+        guard !settings.isBitwardenIsolated, !isClosed, !byAgent || settings.saveAgentHistory,
               let url, PCodeBrowserHistory.key(for: url) != nil else {
             recordedPage = nil
             return

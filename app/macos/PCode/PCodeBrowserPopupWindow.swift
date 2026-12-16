@@ -472,10 +472,12 @@ final class PCodeBrowserPopupWindow {
     private static func position(_ window: NSWindow, relativeTo openerWindow: NSWindow?) {
         if let screen = openerWindow?.screen ?? NSScreen.main {
             let visible = screen.visibleFrame
-            let frame = window.frame
-            let x = visible.midX - frame.width / 2
-            let y = visible.midY - frame.height / 2
-            window.setFrameOrigin(NSPoint(x: max(visible.minX, x), y: max(visible.minY, y)))
+            // WebKit requests a content size. Include AppKit's title bar when
+            // fitting a sign-in popup to the visible screen.
+            let width = min(window.frame.width, visible.width)
+            let height = min(window.frame.height, visible.height)
+            window.setFrame(NSRect(x: visible.midX - width / 2, y: visible.midY - height / 2,
+                                   width: width, height: height), display: false)
         } else {
             window.center()
         }

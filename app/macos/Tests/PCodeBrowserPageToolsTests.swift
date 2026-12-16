@@ -54,6 +54,14 @@ struct PCodeBrowserPageToolsTests {
         NSApp.sendAction(try #require(fresh.action), to: web, from: fresh)
         for _ in 0..<100 where store.isFetchingCredentials { try await Task.sleep(for: .milliseconds(50)) }
         #expect(lookedUp == [.bitwarden])
+        store.settings.setCLIFillEnabled(false)
+        #expect(web.loginMenuItems().isEmpty)
+        #expect(!PCodeBrowserFill.showsInline(store))
+        NSApp.sendAction(try #require(fresh.action), to: web, from: fresh)
+        #expect(!store.isFetchingCredentials)
+        #expect(store.fillStatus == nil)
+        store.settings.setCLIFillEnabled(true)
+        #expect(PCodeBrowserFill.showsInline(store))
         store.settings.setLoginChoice(.manual)
         #expect(web.loginMenuItems().isEmpty)
     }

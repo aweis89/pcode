@@ -24,14 +24,15 @@ struct PCodeBrowserSettingsPane: View {
 
     @State private var installedProviders: [PCodeCredentialProviderKind] = []
 
-    private var passwordsSection: some View {
-        Section {
+    private var cliFillSettings: some View {
+        Group {
             Picker("Fill logins with", selection: Binding(
                 get: { store.settings.loginChoice }, set: { store.setLoginChoice($0) }
             )) {
                 ForEach(PCodeBrowserLoginChoice.allCases, id: \.self) { Text($0.label).tag($0) }
             }
             .pickerStyle(.menu)
+            .onAppear { installedProviders = PCodeCredentialService.availableProviders() }
             if store.settings.loginChoice != .manual && store.settings.loginChoice.providers(available: installedProviders).isEmpty {
                 Label("No matching CLI found. Install a CLI and restart Pcode, or sign in manually.", systemImage: "info.circle")
                     .font(.callout)
@@ -54,14 +55,32 @@ struct PCodeBrowserSettingsPane: View {
                         : "Install the 1Password CLI (op) and enable CLI integration in the 1Password desktop app.")
                 }
             }
+        }
+    }
+
+    private var passwordsSection: some View {
+        Section {
             if #available(macOS 15.4, *) {
-                PCodeBitwardenTrialSetting()
+                PCodeBitwardenProfileSetting()
+            }
+            Toggle("Enable CLI Fill fallback", isOn: Binding(
+                get: { store.settings.cliFillEnabled }, set: { store.setCLIFillEnabled($0) }
+            ))
+            if store.settings.cliFillEnabled {
+                cliFillSettings
+            }
+            if #available(macOS 15.4, *) {
+                DisclosureGroup("Temporary test window") {
+                    PCodeBitwardenTrialSetting()
+                }
             }
         } header: {
             Text("Passwords & Login")
         } footer: {
-            Text("In regular tabs, use the key or right-click to Fill. This pauses the agent and asks only the selected CLI. Bitwarden unlock lasts for one Fill. Native Fill never asks for your vault password.")
-                .settingsFooter()
+            if store.settings.cliFillEnabled {
+                Text("In regular tabs, use the key or right-click to Fill. This pauses the agent and asks only the selected CLI. Bitwarden unlock lasts for one Fill. Native Fill never asks for your vault password.")
+                    .settingsFooter()
+            }
         }
     }
 
@@ -218,7 +237,6 @@ struct PCodeBrowserSettingsPane: View {
             bookmarksSection
 
             passwordsSection
-                .onAppear { installedProviders = PCodeCredentialService.availableProviders() }
 
             Section("Extensions") {
                 PCodeBrowserExtensionsSettingsView(store: store)

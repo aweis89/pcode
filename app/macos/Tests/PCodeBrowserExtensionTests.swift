@@ -629,6 +629,74 @@ struct PCodeBrowserExtensionTests {
         #expect(store.tabs.count == 1)
     }
 
+    @Test func persistentBitwardenUsesDedicatedStoresAndBlocksTransfers() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let id = UUID()
+        let session = try PCodeBitwardenSession(profile: id)
+        let store = session.store
+        let tab = store.activeTab
+        let regular = PCodeBrowserTabTests.makeStore()
+        defer { regular.teardown() }
+        #expect(tab.dataStore.identifier == id)
+        #expect(tab.dataStore !== regular.activeTab.dataStore)
+        #expect(tab.webView.configuration.webExtensionController?.configuration.identifier == id)
+        #expect(!tab.webView.isInspectable && !store.supportsAgent)
+        #expect(!store.profile(for: tab).allowAgent)
+        #expect(store.credentialProviders.isEmpty)
+        #expect(session.host.controller(for: tab.historyProfileID, dataStore: .default()) == nil)
+        #expect(store.transferTab(tab.id, to: regular) == nil)
+        #expect(regular.transferAllTabs(to: store).isEmpty)
+        #expect(store.newTab().dataStore === tab.dataStore)
+        session.close()
+        #expect(tab.isClosed)
+        await PCodeBitwardenBrowser.clearStorage(id)
+    }
+
+    /// A synthetic marker in the publisher's extension storage, never a signed-in vault.
+    @Test func bitwardenToolbarReopensAndClearsStorageOnVirtualDisplay() async throws {
+        guard #available(macOS 15.4, *), let path = ProcessInfo.processInfo.environment["PCODE_BITWARDEN_TRIAL_ZIP"] else { return }
+        let screen = try #require(PCodeTestDisplay.screen)
+        let id = UUID()
+        let package = try Data(contentsOf: URL(fileURLWithPath: path))
+        let prompts = PromptCounter(answer: true)
+        func visit(_ pass: Int) async throws {
+            let session = try PCodeBitwardenSession(profile: id, prompter: prompts.prompter)
+            defer { session.close() }
+            try await session.load(package)
+            let store = session.store
+            let tab = store.activeTab
+            let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 960, height: 600), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.contentView = NSHostingView(rootView: PCodeBrowserWindowContent(store: store))
+            PCodeTestDisplay.show(panel)
+            defer { panel.orderOut(nil) }
+            try #require(panel.screen == screen)
+            try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<input type=password>", base: "https://example.test/login")
+            try await Task.sleep(for: .seconds(2))
+            let context = try #require(tab.extensionActions.first)
+            #expect(!context.hasPermission(.nativeMessaging))
+            #expect(!context.isInspectable)
+            PCodeBitwardenToolbar.showPopup(for: tab)
+            try await waitUntil { context.action(for: tab)?.popupPopover?.isShown == true }
+            let popup = try #require(context.action(for: tab)?.popupWebView)
+            #expect(popup.configuration.websiteDataStore.identifier == id)
+            let marker = await Self.evaluate("return (await browser.storage.local.get('pcodeTestMarker')).pcodeTestMarker || 'absent'", in: popup)
+            #expect(marker == (pass == 1 ? "saved" : "absent"))
+            if pass == 0 {
+                let saved = await Self.evaluate("await browser.storage.local.set({pcodeTestMarker:'saved'}); return 'done'", in: popup)
+                #expect(saved == "done")
+            }
+            _ = store.newTab()
+            try await waitUntil { context.action(for: tab)?.popupPopover?.isShown != true }
+        }
+        try await visit(0)
+        try await visit(1)
+        #expect(prompts.requests.filter { $0.kind == .install }.count == 1)
+        await PCodeBitwardenBrowser.clearStorage(id)
+        try await visit(2)
+        #expect(prompts.requests.filter { $0.kind == .install }.count == 2)
+        await PCodeBitwardenBrowser.clearStorage(id)
+    }
+
     @Test func bitwardenTrialIsSeparateFromPrivateAndRegularBrowsing() async throws {
         guard #available(macOS 15.4, *) else { return }
         let prompts = PromptCounter(answer: true)

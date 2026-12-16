@@ -70,7 +70,7 @@ final class PCodeModelAccess: ObservableObject {
             return
         case .view, .full:
             // A model must not observe or drive the vault through the app UI socket.
-            if #available(macOS 15.4, *) { PCodeBitwardenTrial.shared.end() }
+            if #available(macOS 15.4, *) { PCodeBitwardenBrowser.shared.end() }
         }
         if let current = DebugSocket.shared, current.fromEnvironment {
             problem = "This app was started with GHOSTTY_DEBUG_SOCKET, which takes precedence."

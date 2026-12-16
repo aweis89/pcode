@@ -501,7 +501,9 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     var searchEngine = PCodeBrowserSearchEngine()
     var addressPlacement: PCodeBrowserAddressPlacement = .sidebar
     var openLinksIn: PCodeBrowserLinkTarget = .system
+    var cliFillEnabled = false
     var loginChoice: PCodeBrowserLoginChoice = .ask
+    var effectiveLoginChoice: PCodeBrowserLoginChoice { cliFillEnabled ? loginChoice : .manual }
     /// Route terminal CLI URL openers (`$BROWSER` and an `open` PATH shim) into
     /// Pcode Browser when `openLinksIn == .pcode`.
     var routeTerminalOpen: Bool = false
@@ -561,6 +563,13 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         addressPlacement = (try? container.decode(PCodeBrowserAddressPlacement.self, forKey: .addressPlacement)) ?? .sidebar
         openLinksIn = (try? container.decodeIfPresent(PCodeBrowserLinkTarget.self, forKey: .openLinksIn)) ?? .system
         loginChoice = (try? container.decodeIfPresent(PCodeBrowserLoginChoice.self, forKey: .loginChoice)) ?? .ask
+        // Older versions wrote .ask even for unrelated settings changes. Only a named
+        // provider signals explicit CLI setup; a saved toggle always takes precedence.
+        if container.contains(.cliFillEnabled) {
+            cliFillEnabled = (try? container.decode(Bool.self, forKey: .cliFillEnabled)) ?? false
+        } else {
+            cliFillEnabled = loginChoice == .onePassword || loginChoice == .bitwarden
+        }
         routeTerminalOpen = (try? container.decodeIfPresent(Bool.self, forKey: .routeTerminalOpen)) ?? false
         autoArchive = ((try? container.decodeIfPresent(PCodeBrowserAutoArchive.self, forKey: .autoArchive)) ?? nil)
             ?? .twelveHours
@@ -662,9 +671,9 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     private let profileDeleted: @MainActor (UUID) -> Void
     private var dataStores: [UUID: WKWebsiteDataStore] = [:]
     /// Owned by a separate settings instance, never the global profile registry.
-    let bitwardenTrialStore: WKWebsiteDataStore?
-    lazy var downloadList: PCodeBrowserDownloadList = isBitwardenTrial ? PCodeBrowserDownloadList(file: nil) : .shared
-    var isBitwardenTrial: Bool { bitwardenTrialStore != nil }
+    let bitwardenStore: WKWebsiteDataStore?
+    lazy var downloadList: PCodeBrowserDownloadList = isBitwardenIsolated ? PCodeBrowserDownloadList(file: nil) : .shared
+    var isBitwardenIsolated: Bool { bitwardenStore != nil }
     /// `PCodeBrowserExtensionHost` (macOS 15.4+) when extensions are opted in, else nil.
     /// Type-erased because a stored property can't carry newer availability.
     lazy var extensionHost: AnyObject? = PCodeBrowserExtensions.makeHost(defaults: defaults)
@@ -697,19 +706,25 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     init(
         defaults: UserDefaults = .standard,
         profileStore: PCodeProfileStore? = nil,
-        bitwardenTrial: Bool = false,
+        isolatedBitwarden: Bool = false,
+        bitwardenProfile: UUID? = nil,
         profileDeleted: (@MainActor (UUID) -> Void)? = nil
     ) {
         self.defaults = defaults
-        self.bitwardenTrialStore = bitwardenTrial ? .nonPersistent() : nil
+        if #available(macOS 15.4, *), let bitwardenProfile {
+            precondition(isolatedBitwarden && bitwardenProfile != PCodeBrowserProfile.defaultID)
+            self.bitwardenStore = WKWebsiteDataStore(forIdentifier: bitwardenProfile)
+        } else {
+            self.bitwardenStore = isolatedBitwarden ? .nonPersistent() : nil
+        }
         self.profileStore = profileStore
         self.profileDeleted = profileDeleted ?? { PCodeBrowserSettingsStore.removeProfileData($0) }
         settings = Self.load(from: defaults)
-        if bitwardenTrial {
+        if isolatedBitwarden {
             precondition(profileStore == nil && defaults !== UserDefaults.standard)
             settings = PCodeBrowserSettings()
             settings.profiles[0].allowAgent = false
-            settings.profiles[0].name = "Bitwarden Trial"
+            settings.profiles[0].name = bitwardenProfile == nil ? "Bitwarden Trial" : "Bitwarden"
             settings.loginChoice = .manual
             settings.autoSaveDownloads = false
         }
@@ -870,7 +885,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     /// one profile share one object). Default, unknown profiles and every
     /// profile on macOS < 14 get `.default()`.
     func dataStore(for profileID: UUID) -> WKWebsiteDataStore {
-        if let bitwardenTrialStore { return bitwardenTrialStore }
+        if let bitwardenStore { return bitwardenStore }
         guard profileID != PCodeBrowserProfile.defaultID, profile(id: profileID) != nil else {
             return .default()
         }
@@ -946,6 +961,10 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     }
 
     // MARK: Links
+
+    func setCLIFillEnabled(_ enabled: Bool) {
+        update { $0.cliFillEnabled = enabled }
+    }
 
     func setLoginChoice(_ choice: PCodeBrowserLoginChoice) {
         update { $0.loginChoice = choice }

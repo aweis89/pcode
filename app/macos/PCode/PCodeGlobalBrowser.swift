@@ -14,6 +14,14 @@ struct PCodeBrowserSidebar: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
 
     var body: some View {
+        PCodeBrowserProfileSurface {
+            ordinaryBrowser
+        } vault: { _ in
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder private var ordinaryBrowser: some View {
         PCodeBrowserNavigator(workspace: workspace, registry: workspace.browserRegistry, selectedID: store.activeTabID)
     }
 }
@@ -39,6 +47,14 @@ struct PCodeBrowserSidebarAddress: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
 
     var body: some View {
+        PCodeBrowserProfileSurface {
+            ordinaryBrowser
+        } vault: { _ in
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder private var ordinaryBrowser: some View {
         PCodeObserved(store.settings) { settings in
             if workspace.usesBrowserSidebarAddress(settings, sidebarVisible: true) {
                 PCodeObserved(store.activeTab) { tab in
@@ -249,6 +265,15 @@ struct PCodeGlobalBrowserView: View {
     }
 
     var body: some View {
+        PCodeBrowserProfileSurface {
+            ordinaryBrowser
+        } vault: { vaultStore in
+            PCodeBrowserWindowContent(store: vaultStore)
+                .environment(\.colorScheme, colorScheme)
+        }
+    }
+
+    @ViewBuilder private var ordinaryBrowser: some View {
         HStack(spacing: 0) {
             if (!sidebar.visible || workspace.spaceLayout.visible.contains(.sessions))
                 && (!workspace.spaceLayout.isSplit || paneWidth > 700) {
@@ -350,6 +375,15 @@ private struct PCodeGlobalBrowserWindowView: View {
     }
 
     var body: some View {
+        PCodeBrowserProfileSurface {
+            ordinaryBrowser
+        } vault: { vaultStore in
+            PCodeBrowserWindowContent(store: vaultStore)
+                .environment(\.colorScheme, colorScheme)
+        }
+    }
+
+    @ViewBuilder private var ordinaryBrowser: some View {
         let store = workspace.displayedBrowserStore
         HStack(spacing: 0) {
             PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: 224)

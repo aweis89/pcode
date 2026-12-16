@@ -394,6 +394,8 @@ struct PCodeBrowserTabTests {
         <iframe id="login" src="http://127.0.0.1:\(port)/frame" style="width:420px;height:300px;border:0"></iframe>
         """, headers: topHeaders)
         let store = Self.makeStore()
+        store.installedCredentialProviders = [.onePassword]
+        store.settings.setCLIFillEnabled(true)
         let tab = store.activeTab
         // Frame visibility uses IntersectionObserver, which needs the view in a window.
         let window = NSWindow(

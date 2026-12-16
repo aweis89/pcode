@@ -110,6 +110,9 @@ extension PCodeWorkspace {
             return nil
         }
         guard PCodeBrowserKeyFocus.allows(window.firstResponder) else { return nil }
+        if #available(macOS 15.4, *), let vault = PCodeBitwardenBrowser.shared.embedded {
+            return vault.activeTab.isClosed ? nil : vault.activeTab
+        }
         let tab = displayedBrowserStore.activeTab
         return tab.isClosed ? nil : tab
     }
@@ -138,6 +141,20 @@ extension PCodeWorkspace {
 
     /// Handles a Browser shortcut; false leaves the event to the rest of the app.
     func handleBrowserShortcut(_ event: NSEvent) -> Bool {
+        if #available(macOS 15.4, *), event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+           let vault = PCodeBitwardenBrowser.shared.embedded, let window = event.window, window.attachedSheet == nil,
+           PCodeBrowserKeyFocus.focusedBrowserTab(for: window.firstResponder) === vault.activeTab
+            || browserKeyTab(in: window) === vault.activeTab {
+            if event.charactersIgnoringModifiers == "t" {
+                vault.newTab()
+                return true
+            }
+            if event.charactersIgnoringModifiers == "w" {
+                if vault.tabs.count == 1 { PCodeBitwardenBrowser.shared.end() }
+                else { vault.closeTab(vault.activeTabID) }
+                return true
+            }
+        }
         guard let shortcut = PCodeBrowserShortcut.match(event) else { return false }
         if shortcut == .print {
             guard let tab = printableBrowserTab(in: event.window) else { return false }
@@ -152,10 +169,17 @@ extension PCodeWorkspace {
         guard let tab = browserKeyTab(in: event.window) else { return false }
         switch shortcut {
         case .reopenClosedTab:
+            guard !tab.settings.isBitwardenIsolated else { return true }
             if !reopenClosedBrowserTab() { NSSound.beep() }
         case .copyURL:
             copyBrowserURL(of: tab)
         case .selectTab(let digit):
+            if #available(macOS 15.4, *), let vault = PCodeBitwardenBrowser.shared.embedded {
+                if let index = PCodeBrowserWindowController.tabIndex(forDigit: digit, count: vault.tabs.count) {
+                    vault.selectTab(vault.tabs[index].id)
+                }
+                return true
+            }
             guard let id = PCodeBrowserShortcut.tab(forDigit: digit, in: browserRegistry.sidebarRows) else {
                 NSSound.beep()
                 return true

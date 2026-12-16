@@ -109,7 +109,22 @@ You never need to paste a password, 2FA code, or session cookie into chat:
 - Touch ID can unlock a password manager. That's different from using a website passkey. If a passkey request fails, **Open in Safari** opens the site without its query string or fragment. You may need to restart sign-in. Safari uses a separate session and won't sign the Pcode tab in. To continue in Pcode, choose the site's password option if it offers one.
 - You can take over at any moment by selecting **Pause on This Tab** in the connection menu. Incoming agent actions wait until you click **Resume Agent**, or abort if you click **Cancel**.
 - Password fields, one-time-code fields, payment inputs, and any field you type into or fill from a password manager appear as `[REDACTED]` in snapshots, are masked in screenshots (along with cross-origin iframes), and are refused by `browser_type`.
-- In **Settings → Browser → Passwords & Login**, choose Bitwarden, 1Password, a choice at fill time, or manual sign-in only. The setting controls Pcode's Fill actions, not independent browser extensions. A missing CLI never triggers a different provider. “CLI detected” means Pcode found the command, not that your vault is connected or unlocked. Restart Pcode after installing a CLI.
+
+### Use Bitwarden in the main browser
+
+On macOS 15.4 or later, click the **blue shield** next to the address bar. If hidden, use **⋯ → Pin Bitwarden**. The first click offers setup, not an automatic install. Turn off **Settings → General → Model access to Pcode** and close any debug socket first. General extension support can stay off.
+
+1. For Touch ID, enable browser integration and Touch ID in Bitwarden Desktop first. Select **Allow Bitwarden Desktop pairing for Touch ID** during setup. Review the extension permissions before approving. Pcode verifies the Firefox package before loading it, including on subsequent opens.
+2. Sign in through Bitwarden’s popup, not a website or an agent prompt. For biometrics, use the same account as Desktop and enable biometrics in the extension. Keep page-load autofill off. Test with a disposable account first: this WebKit integration is experimental.
+3. Browse in the **Bitwarden · Human only** profile. Click the shield there to open the actual extension for the current tab. Use **Return to regular tabs** to close this profile. Switching does not move the current URL, cookies or login into another profile. Open the site in the Bitwarden profile, not in an agent tab.
+
+The installation, approvals, website data and extension storage persist across restarts. Reopen with the shield. Bitwarden controls vault locking. Switching profiles is not signing out. The profile does not participate in agent tab lists, native Fill or regular tab history. Enabling Model Access closes it. This is not OS isolation: the clipboard and local account are shared.
+
+In **Settings → Browser → Passwords & Login**, close the profile to change Desktop pairing. To start over, sign out in the extension, then choose **Remove local profile**. This clears the profile’s WebKit data and local approval, not synced items in Bitwarden or files you downloaded.
+
+### Optional native Fill for regular tabs
+
+- In **Settings → Browser → Passwords & Login**, turn on **Enable CLI Fill fallback** and choose Bitwarden, 1Password, a choice at fill time, or manual sign-in only. This is off by default unless you previously chose a specific provider. The setting controls Pcode's Fill actions, not independent browser extensions. A missing CLI never triggers a different provider. “CLI detected” means Pcode found the command, not that your vault is connected or unlocked. Restart Pcode after installing a CLI.
 - Right-click on a sign-in page, or use the key in the toolbar or handoff banner. If both CLIs are installed, choose **Fill from Bitwarden** or **Fill from 1Password**. Pcode pauses the agent on that tab and queries only the selected manager. Pcode reads credentials locally through the CLI to fill the username, password, and one-time code. Multiple matches, cross-site frames, and shared hosting domains require confirmation. On pages with two sign-in forms, focus the one you want first. Pcode stops collecting page console and network messages for a filled host in that tab, even if you go back to it.
 - For Bitwarden, run `bw login` in your own terminal and enable Touch ID in Bitwarden Desktop 2026.9.0+. Pcode accepts CLI 2026.10.0+, but **2026.11.2 or newer is recommended**. If Touch ID never appears, check `bw --version` and update the CLI before retrying. For 1Password, enable CLI integration in the desktop app and approve the `op` request there.
 - Bitwarden unlock lasts for one Fill. The account picker expires after one minute, and a one-time code can require another approval. Pcode ignores inherited `BW_SESSION` and sends only the site origin to `bw`. Path-specific logins may not appear; Regex, Never and unknown URI modes are excluded. Native Fill never needs your vault master password. Never paste passwords or session keys into chat.
@@ -118,7 +133,7 @@ For manual help the banner can highlight a control and show what will happen nex
 
 ### Try the Bitwarden extension in a temporary window
 
-On macOS 15.4 or later, choose **Settings → Browser → Passwords & Login → Bitwarden extension (experimental) → Start trial**. This is separate from native Fill and does not require turning on general extension support. **Settings → General → Model access to Pcode** must be **Off**, and the app must not be running with a debug socket.
+On macOS 15.4 or later, choose **Settings → Browser → Passwords & Login → Temporary test window → Start trial**. This is separate from native Fill and does not require turning on general extension support. **Settings → General → Model access to Pcode** must be **Off**, and the app must not be running with a debug socket.
 
 Pcode downloads [Bitwarden’s Firefox 2026.11.1 release](https://github.com/bitwarden/clients/releases/tag/browser-v2026.11.1), checks its SHA-256 digest, and adapts the extension for WebKit. Review the permissions before accepting. The extension can access the sites you visit in the trial and may use the Mac’s shared clipboard. This is not a separate OS account or a security audit. Start with a disposable vault and keep automatic fill on page load off.
 

@@ -283,6 +283,9 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 }
             }
 
+            if #available(macOS 15.4, *), scopeMode?.pane == nil && (scopeMode != nil || settings.bitwardenStore?.isPersistent == true) {
+                PCodeBitwardenToolbar(tab: tab)
+            }
             if !isCompactToolbar && showInlineFill { fillButton }
             if !isCompactToolbar { PCodeBrowserViewportMenu(tab: tab) }
             overflowMenu
@@ -739,7 +742,10 @@ struct PCodeBrowserPageMenuItems: View {
         }
 
         if #available(macOS 15.4, *) {
-            ForEach(tab.extensionActions, id: \.uniqueIdentifier) { context in
+            if asksAgent || tab.settings.bitwardenStore?.isPersistent == true {
+                PCodeBitwardenToolbar(tab: tab, menu: true)
+            }
+            ForEach(tab.settings.bitwardenStore?.isPersistent == true ? [] : tab.extensionActions, id: \.uniqueIdentifier) { context in
                 if let action = context.action(for: tab) {
                     Button {
                         tab.performExtensionAction(context)

@@ -107,6 +107,15 @@ struct PCodeBrowserTitleBarChrome: View {
     var sidebarVisible = false
 
     var body: some View {
+        PCodeBrowserProfileSurface {
+            ordinaryBrowser
+        } vault: { _ in
+            Label("Bitwarden profile · Human only", systemImage: "lock.shield")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var ordinaryBrowser: some View {
         PCodeBrowserTitleBarTabChrome(
             workspace: workspace, store: store, tab: store.activeTab, settings: store.settings,
             sidebarVisible: sidebarVisible)
@@ -146,7 +155,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             viewportActive: tab.viewport != nil
         )
         return PCodeBrowserTitleBarLayout.inlineItems(
-            width: width,
+            width: width - PCodeChromeStyle.titleBarIconWidth - PCodeBrowserTitleBarLayout.spacing,
             widths: widths,
             addressFocused: addressFocused,
             hasDownloads: !downloads.items.isEmpty,
@@ -172,6 +181,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                 Spacer(minLength: 4)
             }
 
+            if #available(macOS 15.4, *) { PCodeBitwardenToolbar(tab: tab) }
             if inline.contains(.profile) {
                 profileMenu
             }

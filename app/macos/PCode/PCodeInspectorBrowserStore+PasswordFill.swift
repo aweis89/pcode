@@ -9,7 +9,8 @@ extension PCodeInspectorBrowserStore {
     /// Fill only makes sense on a loaded http(s) page; the toolbar button is disabled otherwise.
     var canFill: Bool {
         let lower = activeTab.currentURLString.lowercased()
-        return !isFetchingCredentials && (lower.hasPrefix("http://") || lower.hasPrefix("https://"))
+        return !isFetchingCredentials && !credentialProviders.isEmpty
+            && (lower.hasPrefix("http://") || lower.hasPrefix("https://"))
     }
 
     func beginFill(from provider: PCodeCredentialProviderKind) {
@@ -34,7 +35,7 @@ extension PCodeInspectorBrowserStore {
                 generation: generation,
                 expectedCommittedURL: expectedCommittedURL
             )
-            self?.isFetchingCredentials = false
+            if self?.fillGeneration == generation { self?.isFetchingCredentials = false }
         }
     }
 
@@ -54,14 +55,15 @@ extension PCodeInspectorBrowserStore {
             expireCredentialChoices()
             return
         }
-        guard credentialChoices.contains(item), let service = pickerService, let pending = pendingFill,
+        guard credentialProviders.contains(item.provider), credentialChoices.contains(item),
+              let service = pickerService, let pending = pendingFill,
               !isFetchingCredentials, let tab = tab(withID: pending.tabID) else { return }
         dismissCredentialChoices()
         isFetchingCredentials = true
         let generation = fillGeneration
         Task { @MainActor [weak self] in
             await self?.fill(item, target: pending, in: tab, generation: generation, confirmed: true, service: service)
-            self?.isFetchingCredentials = false
+            if self?.fillGeneration == generation { self?.isFetchingCredentials = false }
         }
     }
 
@@ -93,6 +95,7 @@ extension PCodeInspectorBrowserStore {
     /// Clears fill state and stops any lookup or fill still running for it.
     func invalidateFill() {
         fillGeneration += 1
+        isFetchingCredentials = false
         clearFillState()
     }
 
@@ -312,6 +315,7 @@ extension PCodeInspectorBrowserStore {
         generation: Int,
         expectedCommittedURL: URL?
     ) async {
+        guard generation == fillGeneration, credentialProviders.contains(provider) else { return }
         guard tab.committedURL == expectedCommittedURL else {
             fillStatus = "The page changed before filling. Click Fill again."
             return
@@ -401,6 +405,7 @@ extension PCodeInspectorBrowserStore {
         confirmed: Bool = false,
         service: PCodeCredentialService? = nil
     ) async {
+        guard generation == fillGeneration, credentialProviders.contains(item.provider) else { return }
         // The page may have redirected since the user clicked Fill; re-check against the
         // document that is loaded now (see findFillTarget for why not `webView.url`).
         let current: URL
@@ -473,6 +478,7 @@ extension PCodeInspectorBrowserStore {
             result = await tab.injectCredentials(origin: target.origin, secret: secret,
                                                  expectedURL: current.absoluteString, expectedTarget: target.targetID)
         }
+        guard generation == fillGeneration else { return }
         guard (result["ok"] as? Bool) == true else {
             fillStatus = (result["error"] as? String) ?? "Could not fill this form."
             return

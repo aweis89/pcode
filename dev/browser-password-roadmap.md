@@ -5,9 +5,13 @@ extension for new setups once the release criteria below pass. Keep native Fill
 as a fallback. Recommended does not mean installed, enabled, paired with Desktop,
 or shared with an agent without the user's consent.
 
-**Next milestone:** open Bitwarden in one click from the main browser toolbar
-in a persistent, human-only profile. Ship this separately from any decision to
-let agents use tabs in the same profile.
+**Implemented for evaluation:** [the pinned Bitwarden shield](../docs/app/browser.md#use-bitwarden-in-the-main-browser)
+opens a dedicated persistent profile inside Browser. CLI Fill is a separate
+fallback for regular tabs. Do not connect the vault profile to agent tools.
+
+**Next validation:** test a real account across app restart, lock, sleep and
+Desktop reconnect. A synthetic extension storage marker survived reopening and
+was absent after local removal. That is not a test of signed-in vault behavior.
 
 ## What we know
 
@@ -31,20 +35,21 @@ vault, collect master passwords, or pass CLI session keys to extensions.
 
 ## 1. Put Bitwarden on the main browser toolbar
 
-- [ ] Pin a Bitwarden icon beside the address bar once the user enables the
-  extension for a human-only profile. One click opens Bitwarden's own popup
+- [x] Show a pinned Bitwarden setup shortcut beside the address bar. After
+  explicit approval, switch into a human-only profile. One click opens Bitwarden's own popup
   for the active tab, without a trip to Settings or a separate trial window.
-  Let users unpin it and pin it again from Extensions. Remember that choice
-  per profile.
+  Let users pin and unpin from the overflow menu. The shortcut preference
+  applies across Browser; the extension only runs in the dedicated profile.
 - [ ] Make the button keyboard accessible and label it “Open Bitwarden” for
   VoiceOver. Escape closes the popup and returns focus to the button. Dismiss
   the popup on tab or profile change so it never targets the previous page.
 - [ ] Offer setup under **Settings → Browser → Passwords & Login**. Show the
   verified package version, installation state, and desktop connection separately.
   Don't infer vault state from a port.
-- [ ] Give the profile its own WebKit website data, extension storage and grants.
-  Persist the installation, not an unlocked session. Respect Bitwarden's lock
-  policy across idle, sleep, browser restart, and Desktop restart.
+- [x] Give the profile its own WebKit website data, extension storage and grants.
+  Persist the installation, not an unlocked session.
+- [ ] Verify Bitwarden's lock policy across idle, sleep, browser restart, and
+  Desktop restart.
 - [ ] Keep desktop pairing optional and specific to the verified extension.
   Test approval, refusal, Touch ID cancellation, Desktop unavailable, revocation,
   and reconnect. Initial login and 2FA remain Bitwarden's responsibility.

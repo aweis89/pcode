@@ -335,16 +335,39 @@ struct PCodeBrowserSettingsTests {
         #expect(PCodeBrowserLinkTarget.isWebLink(try #require(URL(string: url))) == isWeb)
     }
 
+    @Test func cliFillMigratesOnlyNamedProviders() throws {
+        let decoder = JSONDecoder()
+        for choice in PCodeBrowserLoginChoice.allCases {
+            let data = try JSONEncoder().encode(["loginChoice": choice])
+            let legacy = try decoder.decode(PCodeBrowserSettings.self, from: data)
+            #expect(legacy.loginChoice == choice)
+            #expect(legacy.cliFillEnabled == (choice == .bitwarden || choice == .onePassword))
+        }
+        let empty = try decoder.decode(PCodeBrowserSettings.self, from: Data("{}".utf8))
+        #expect(!empty.cliFillEnabled)
+    }
+
     @Test @MainActor func loginChoicePersistsAndNeverSubstitutesTheOtherVault() {
         let (settings, defaults) = makeStore()
         let browser = PCodeInspectorBrowserStore(settings: settings)
         defer { browser.teardown() }
         browser.installedCredentialProviders = [.onePassword, .bitwarden]
+        #expect(!settings.settings.cliFillEnabled)
+        #expect(browser.credentialProviders.isEmpty)
+        settings.setCLIFillEnabled(true)
         #expect(browser.credentialProviders == [.onePassword, .bitwarden])
         settings.setLoginChoice(.bitwarden)
         #expect(browser.credentialProviders == [.bitwarden])
         let reloaded = PCodeBrowserSettingsStore(defaults: defaults, profileDeleted: { _ in })
         #expect(reloaded.settings.loginChoice == .bitwarden)
+        #expect(reloaded.settings.cliFillEnabled)
+        settings.setCLIFillEnabled(false)
+        #expect(browser.credentialProviders.isEmpty)
+        let disabled = PCodeBrowserSettingsStore(defaults: defaults, profileDeleted: { _ in })
+        #expect(!disabled.settings.cliFillEnabled)
+        #expect(disabled.settings.loginChoice == .bitwarden)
+        settings.setCLIFillEnabled(true)
+        #expect(browser.credentialProviders == [.bitwarden])
         browser.installedCredentialProviders = [.onePassword]
         #expect(browser.credentialProviders.isEmpty)
         settings.setLoginChoice(.onePassword)
@@ -574,7 +597,7 @@ struct PCodeBrowserSettingsTests {
         settings.setSaveAgentHistory(true)
         #expect(PCodeBrowserSettingsStore(defaults: defaults).saveAgentHistory)
 
-        let trial = PCodeBrowserSettingsStore(defaults: defaults, bitwardenTrial: true)
+        let trial = PCodeBrowserSettingsStore(defaults: defaults, isolatedBitwarden: true)
         trial.setSaveAgentHistory(true)
         let trialTab = PCodeBrowserTab(history: history, settings: trial)
         trialTab.recordCommittedPage(url, byAgent: true)

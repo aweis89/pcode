@@ -373,9 +373,8 @@ extension PCodeInspectorBrowserStore {
             let resumed = await tab.waitForResume(ownerID: currentAgentOwnerID)
             status = resumed ? "resumed" : "cancelled"
         } else {
-            let fillHint = credentialProviders.isEmpty ? "" : " (or click Fill)"
             let handoff = await requestHumanHandoff(
-                reason: "Sign-in required on \(host). Sign in here\(fillHint), then click Resume Agent.",
+                reason: "Sign-in required on \(host). Sign in here, then click Resume Agent.",
                 tab: tab, kind: .login
             )
             if handoff["blocked"] as? Bool == true {

@@ -85,7 +85,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// Installed password-manager CLIs. Resolved once, on first use. Tests set it.
     lazy var installedCredentialProviders: [PCodeCredentialProviderKind] = PCodeCredentialService.availableProviders()
     var credentialProviders: [PCodeCredentialProviderKind] {
-        settings.settings.loginChoice.providers(available: installedCredentialProviders)
+        let choice = settings.settings.effectiveLoginChoice
+        guard choice != .manual else { return [] }
+        return choice.providers(available: installedCredentialProviders)
     }
     private var loginChoiceSubscription: AnyCancellable?
     var pendingFill: FillTarget?
@@ -238,9 +240,12 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 self.objectWillChange.send()
             }
         }
-        loginChoiceSubscription = settings.$settings.map(\.loginChoice).removeDuplicates().dropFirst()
+        loginChoiceSubscription = settings.$settings.map(\.effectiveLoginChoice).removeDuplicates().dropFirst()
             .sink { [weak self] _ in
-                MainActor.assumeIsolated { self?.invalidateFill() }
+                MainActor.assumeIsolated {
+                    self?.invalidateFill()
+                    self?.lastFilledItemByHost.removeAll()
+                }
             }
         // A site blocked in Settings takes effect even on a page the user allowed once.
         trustSettingsSubscription = settings.$settings
@@ -271,7 +276,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     var pageHasLoginForm: Bool { activeTab.pageHasLoginForm }
 
     func isAgentAllowed(_ tab: PCodeBrowserTab) -> Bool {
-        guard !settings.isBitwardenTrial else { return false }
+        guard !settings.isBitwardenIsolated else { return false }
         // Inside a browser-assistant action only its grant counts: pane consent neither
         // widens nor narrows it, and the grant is invisible outside that call tree.
         if let grant = Self.assistantGrant {
@@ -315,7 +320,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// alive until any running WebKit call drains, even if the pane deinitializes first.
     func retireTabs(to destination: PCodeInspectorBrowserStore) {
         guard !retired, destination !== self, !destination.retired,
-              !settings.isBitwardenTrial, !destination.settings.isBitwardenTrial else { return }
+              !settings.isBitwardenIsolated, !destination.settings.isBitwardenIsolated else { return }
         retired = true
         invalidateFill()
         let preferred = activeTabID
@@ -443,7 +448,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// Refused while an agent action is actively running on the tab so its trusted-sites gate
     /// and action lock cannot be stripped mid-flight.
     func canTransferTab(_ id: UUID) -> Bool {
-        guard !settings.isBitwardenTrial, let tab = tab(withID: id), !tab.isClosed else { return false }
+        guard !settings.isBitwardenIsolated, let tab = tab(withID: id), !tab.isClosed else { return false }
         return !tab.agentActionLockHeld && !tab.isAgentDriving && !hasActiveAgentScope(for: id)
     }
 
@@ -460,7 +465,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         to target: PCodeInspectorBrowserStore,
         clearPauseState: Bool = false
     ) -> PCodeBrowserTab? {
-        guard target !== self, !target.retired, !target.settings.isBitwardenTrial else { return nil }
+        guard target !== self, !target.retired, !target.settings.isBitwardenIsolated else { return nil }
         guard let moved = extractTabs(ids: [id], clearPauseState: clearPauseState), let tab = moved.first else {
             return nil
         }
@@ -477,7 +482,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         to target: PCodeInspectorBrowserStore,
         clearPauseState: Bool = false
     ) -> [PCodeBrowserTab] {
-        guard target !== self, !target.retired, !target.settings.isBitwardenTrial else { return [] }
+        guard target !== self, !target.retired, !target.settings.isBitwardenIsolated else { return [] }
         let preferred = activeTabID
         let allIDs = tabs.map(\.id)
         guard let moved = extractTabs(ids: allIDs, clearPauseState: clearPauseState), !moved.isEmpty else {

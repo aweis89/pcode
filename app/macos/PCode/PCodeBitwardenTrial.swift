@@ -3,7 +3,7 @@ import CryptoKit
 import SwiftUI
 import WebKit
 
-/// One temporary browser window. This store never enters the workspace, restore
+/// One human-only browser profile (persistent or temporary). This store never enters the workspace, restore
 /// registry or agent tab list. Only the verified package is loaded, not a folder
 /// of user extensions, and the normal browser extension switch is independent.
 @available(macOS 15.4, *)
@@ -20,18 +20,22 @@ final class PCodeBitwardenSession {
     private var closed = false
     private weak var permissionSheet: NSWindow?
 
-    init(prompter: PCodeBrowserExtensionPrompter? = nil) throws {
+    let profile: UUID?
+    static func domain(_ id: UUID) -> String { "bitwarden-profile-\(id.uuidString)" }
+
+    init(profile: UUID? = nil, prompter: PCodeBrowserExtensionPrompter? = nil) throws {
+        self.profile = profile
         let name = "bitwarden-trial-\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: name) else { throw CocoaError(.fileWriteUnknown) }
-        suite = name
+        suite = profile.map(Self.domain) ?? name
+        guard let defaults = UserDefaults(suiteName: suite) else { throw CocoaError(.fileWriteUnknown) }
         // Keep executable resources out of the general agent-writable temp tree.
         directory = PCodeBrowserExtensions.defaultDirectory.deletingLastPathComponent()
             .appendingPathComponent("bitwarden-trials", isDirectory: true).appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let settings = PCodeBrowserSettingsStore(defaults: defaults, bitwardenTrial: true)
-        host = PCodeBrowserExtensionHost(directory: nil, persistent: false,
+        let settings = PCodeBrowserSettingsStore(defaults: defaults, isolatedBitwarden: true, bitwardenProfile: profile)
+        host = PCodeBrowserExtensionHost(directory: nil, persistent: profile != nil,
                                          decisions: PCodeBrowserExtensionDecisions(defaults: defaults),
-                                         trialStore: settings.bitwardenTrialStore, prompter: { _ in false })
+                                         isolatedStore: settings.bitwardenStore, prompter: { _ in false })
         settings.extensionHost = host
         store = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings,
                                            history: PCodeBrowserHistory(directory: directory.appendingPathComponent("history")))
@@ -57,7 +61,7 @@ final class PCodeBitwardenSession {
         var errorDescription: String? {
             switch self {
             case .package: "Could not verify the Bitwarden download. Nothing was loaded."
-            case .unavailable: "The trial couldn’t start in an isolated browser."
+            case .unavailable: "Couldn’t open the isolated Bitwarden profile."
             case .desktopMissing: "No verified Bitwarden Desktop connector. Open Bitwarden Desktop and enable browser integration, or start without pairing."
             }
         }
@@ -102,20 +106,110 @@ final class PCodeBitwardenSession {
         closed = true
         cancel()
         store.teardown()
-        host.removeController(for: PCodeBrowserProfile.defaultID)
-        UserDefaults.standard.removePersistentDomain(forName: suite)
+        host.removeController(for: PCodeBrowserProfile.defaultID, forgetPermissions: profile == nil)
+        if profile == nil { UserDefaults.standard.removePersistentDomain(forName: suite) }
         try? FileManager.default.removeItem(at: directory)
     }
 }
 
 @available(macOS 15.4, *)
 @MainActor
-final class PCodeBitwardenTrial: ObservableObject {
-    static let shared = PCodeBitwardenTrial()
+final class PCodeBitwardenBrowser: ObservableObject {
+    static let shared = PCodeBitwardenBrowser()
     @Published private(set) var busy = false
     @Published private(set) var error: String?
     @Published private(set) var controller: PCodeBrowserWindowController?
-    private var session: PCodeBitwardenSession?
+    @Published private(set) var session: PCodeBitwardenSession?
+    private var pendingPopup: UUID?
+
+    /// The shield was clicked before the profile was on screen. Present the real
+    /// action only once its original tab has a window to anchor the popup to.
+    func presentRequestedPopup(in store: PCodeInspectorBrowserStore) async {
+        guard let id = pendingPopup, store === embedded else { return }
+        defer { if pendingPopup == id { pendingPopup = nil } }
+        for _ in 0..<40 {
+            guard !Task.isCancelled, store === embedded, store.activeTabID == id, allowed else { return }
+            let tab = store.activeTab
+            if tab.webView.window?.isKeyWindow == true, !tab.extensionActions.isEmpty {
+                PCodeBitwardenToolbar.showPopup(for: tab)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+    var embedded: PCodeInspectorBrowserStore? { session?.profile == nil ? nil : session?.store }
+    @Published private(set) var profileID = UserDefaults.standard.string(forKey: "BitwardenProfileID").flatMap(UUID.init(uuidString:))
+    @Published var paired = UserDefaults.standard.bool(forKey: "BitwardenProfileDesktop") {
+        didSet {
+            UserDefaults.standard.set(paired, forKey: "BitwardenProfileDesktop")
+            if !paired, let profileID {
+                if embedded != nil || preparing?.profile != nil { end() }
+                UserDefaults.standard.removePersistentDomain(forName: PCodeBitwardenSession.domain(profileID))
+            }
+        }
+    }
+    @Published var pinned = !UserDefaults.standard.bool(forKey: "BitwardenUnpinned") {
+        didSet { UserDefaults.standard.set(!pinned, forKey: "BitwardenUnpinned") }
+    }
+    private static var cache: URL {
+        PCodeBrowserExtensions.defaultDirectory.deletingLastPathComponent()
+            .appendingPathComponent("bitwarden-\(PCodeBitwardenSession.version).zip")
+    }
+
+    func openProfile() {
+        guard !busy else { return }
+        if !allowed || profileID == nil || error != nil {
+            let alert = NSAlert()
+            alert.messageText = allowed ? "Set up Bitwarden in Browser" : "Bitwarden requires Model Access off"
+            guard allowed else {
+                alert.informativeText = "Turn off Settings → General → Model access to Pcode and close any debug socket before opening Bitwarden."
+                alert.runModal()
+                return
+            }
+            alert.informativeText = [error, "Use a separate, persistent profile in this browser. Website logins and extension data stay on this Mac between sessions. Existing tabs stay separate. No agent access or CLI Fill. The extension can read pages and use the shared clipboard."].compactMap { $0 }.joined(separator: "\n\n")
+            let checkbox = NSButton(checkboxWithTitle: "Allow Bitwarden Desktop pairing for Touch ID", target: nil, action: nil)
+            checkbox.state = paired ? .on : .off
+            checkbox.sizeToFit()
+            alert.accessoryView = checkbox
+            alert.addButton(withTitle: "Continue")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            paired = checkbox.state == .on
+        }
+        guard controller == nil else {
+            controller?.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        open(pairDesktop: paired, profile: profileID ?? UUID())
+    }
+
+    func removeProfile() {
+        guard !busy, let id = profileID else { return }
+        end()
+        busy = true
+        Task {
+            defer { busy = false }
+            await Self.clearStorage(id)
+            UserDefaults.standard.removeObject(forKey: "BitwardenProfileID")
+            profileID = nil
+            paired = false
+            pinned = true
+            error = nil
+            try? FileManager.default.removeItem(at: Self.cache)
+        }
+    }
+
+    static func clearStorage(_ id: UUID) async {
+        let config = WKWebExtensionController.Configuration(identifier: id)
+        let data = WKWebsiteDataStore(forIdentifier: id)
+        config.defaultWebsiteDataStore = data
+        let controller = WKWebExtensionController(configuration: config)
+        let types = WKWebExtensionController.allExtensionDataTypes
+        let records = await controller.dataRecords(ofTypes: types)
+        await controller.removeData(ofTypes: types, from: records)
+        await data.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        UserDefaults.standard.removePersistentDomain(forName: PCodeBitwardenSession.domain(id))
+    }
     private var preparing: PCodeBitwardenSession?
     private var startTask: Task<Void, Never>?
     private var termination: NSObjectProtocol?
@@ -128,8 +222,8 @@ final class PCodeBitwardenTrial: ObservableObject {
 
     var allowed: Bool { PCodeModelAccess.shared.mode == .off && DebugSocket.shared == nil }
 
-    func open(pairDesktop: Bool = false) {
-        guard allowed, !busy else { return }
+    func open(pairDesktop: Bool = false, profile: UUID? = nil) {
+        guard allowed, !busy, embedded == nil else { return }
         if let controller {
             controller.window?.makeKeyAndOrderFront(nil)
             return
@@ -144,13 +238,20 @@ final class PCodeBitwardenTrial: ObservableObject {
                     guard registered else { throw PCodeBitwardenSession.Failure.desktopMissing }
                     try Task.checkCancellation()
                 }
-                let client = URLSession(configuration: .ephemeral)
-                defer { client.invalidateAndCancel() }
-                let (data, response) = try await client.data(from: PCodeBitwardenSession.release)
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw PCodeBitwardenSession.Failure.package }
+                let cache = Self.cache
+                let data: Data
+                if profile != nil, let cached = await Task.detached(operation: { try? Data(contentsOf: cache) }).value {
+                    data = cached // Session.load checks the release digest on every open.
+                } else {
+                    let client = URLSession(configuration: .ephemeral)
+                    defer { client.invalidateAndCancel() }
+                    let download = try await client.data(from: PCodeBitwardenSession.release)
+                    guard (download.1 as? HTTPURLResponse)?.statusCode == 200 else { throw PCodeBitwardenSession.Failure.package }
+                    data = download.0
+                }
                 try Task.checkCancellation()
                 guard allowed else { return }
-                let trial = try PCodeBitwardenSession()
+                let trial = try PCodeBitwardenSession(profile: profile)
                 preparing = trial
                 defer {
                     preparing = nil
@@ -159,21 +260,43 @@ final class PCodeBitwardenTrial: ObservableObject {
                 try await trial.load(data, desktop: pairDesktop ? PCodeBitwardenDesktopLink() : nil)
                 try Task.checkCancellation()
                 guard allowed, let workspace = PCodeWorkspaceController.existing?.workspace else { throw PCodeBitwardenSession.Failure.unavailable }
+                if let profile {
+                    if !FileManager.default.fileExists(atPath: cache.path) {
+                        try? data.write(to: cache, options: .atomic)
+                    }
+                    if profileID == nil {
+                        UserDefaults.standard.set(profile.uuidString, forKey: "BitwardenProfileID")
+                        profileID = profile
+                    }
+                    pendingPopup = trial.store.activeTabID
+                    session = trial
+                    workspace.openGlobalBrowser()
+                    return
+                }
                 let window = PCodeBrowserWindowController(store: trial.store, ghostty: workspace.ghostty) { _ in
-                    PCodeBitwardenTrial.shared.end()
+                    PCodeBitwardenBrowser.shared.end()
                 }
                 session = trial
                 controller = window
                 window.present(cascadingFrom: NSApp.keyWindow)
             } catch {
                 guard !Task.isCancelled, (error as? CocoaError)?.code != .userCancelled else { return }
+                if profile != nil, error as? PCodeBitwardenSession.Failure == .package {
+                    try? FileManager.default.removeItem(at: Self.cache)
+                }
                 self.error = (error as? PCodeBitwardenSession.Failure)?.errorDescription
                     ?? "Couldn’t start Bitwarden. Check your network connection and try again."
+                if profile != nil, let message = self.error {
+                    let alert = NSAlert()
+                    alert.messageText = message
+                    alert.runModal()
+                }
             }
         }
     }
 
     func end() {
+        pendingPopup = nil
         startTask?.cancel()
         preparing?.cancel()
         session?.close()
@@ -197,7 +320,7 @@ struct PCodeBitwardenDesktopStatus: View {
 
 @available(macOS 15.4, *)
 struct PCodeBitwardenTrialSetting: View {
-    @ObservedObject private var trial = PCodeBitwardenTrial.shared
+    @ObservedObject private var trial = PCodeBitwardenBrowser.shared
     @ObservedObject private var access = PCodeModelAccess.shared
     @State private var pairDesktop = false
 
@@ -208,7 +331,7 @@ struct PCodeBitwardenTrialSetting: View {
                     trial.open(pairDesktop: pairDesktop)
                     pairDesktop = false
                 }
-                .disabled(!trial.allowed || trial.busy)
+                .disabled(!trial.allowed || trial.busy || trial.embedded != nil)
                 if trial.busy || trial.controller != nil {
                     Button(trial.busy ? "Cancel" : "End trial") { trial.end() }
                 }
