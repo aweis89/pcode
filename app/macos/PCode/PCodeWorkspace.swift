@@ -1182,13 +1182,28 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     func openGlobalBrowser() {
+        endBitwardenProfile()
+        presentGlobalBrowser()
+    }
+
+    @MainActor
+    private func endBitwardenProfile() {
+        if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.embedded != nil {
+            PCodeBitwardenBrowser.shared.end()
+        }
+    }
+
+    @MainActor
+    func presentGlobalBrowser() {
         peek.dismiss(restoreFocus: false)
         showingDirectoryPicker = false
         if isGlobalBrowserPoppedOut, let controller = globalBrowserWindowController {
             controller.present()
             return
         }
-        if displayedBrowserStore.activeTab.isPlaceholder, displayedBrowserStore.canAutomaticallySwitchTabs {
+        if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.embedded != nil {
+            browserPalette = nil
+        } else if displayedBrowserStore.activeTab.isPlaceholder, displayedBrowserStore.canAutomaticallySwitchTabs {
             if let last = browserRegistry.entries.first(where: { $0.canAutomaticallySelect }) {
                 browserFocusStore = last.store
                 last.store.selectTab(last.id)
@@ -1245,6 +1260,7 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     func dismissGlobalBrowser() {
         guard showingGlobalBrowser else { return }
+        endBitwardenProfile()
         clearGlobalBrowserSplit()
         spaceLayout.remove(.browser)
         guard spaceLayout.focused == .sessions else { return }
@@ -1300,6 +1316,7 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     private func globalBrowserWindowDidClose() {
+        endBitwardenProfile()
         globalBrowserWindowController = nil
         clearGlobalBrowserSplit()
         if browserPalette?.poppedOut == true { browserPalette = nil }
@@ -1308,6 +1325,7 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     func teardownGlobalBrowser() {
+        endBitwardenProfile()
         if let controller = globalBrowserWindowController {
             globalBrowserWindowController = nil
             controller.closeProgrammatically()

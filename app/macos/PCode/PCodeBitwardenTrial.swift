@@ -270,7 +270,8 @@ final class PCodeBitwardenBrowser: ObservableObject {
                     }
                     pendingPopup = trial.store.activeTabID
                     session = trial
-                    workspace.openGlobalBrowser()
+                    workspace.browserPalette = nil
+                    workspace.presentGlobalBrowser()
                     return
                 }
                 let window = PCodeBrowserWindowController(store: trial.store, ghostty: workspace.ghostty) { _ in

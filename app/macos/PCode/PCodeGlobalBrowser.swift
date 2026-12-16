@@ -588,7 +588,7 @@ final class PCodeGlobalBrowserMenu: NSObject, NSMenuItemValidation {
         MainActor.assumeIsolated {
             guard let workspace = PCodeWorkspaceController.existing?.workspace else { return }
             workspace.window?.makeKeyAndOrderFront(nil)
-            workspace.browserPalette = PCodeBrowserPaletteRequest(mode: .tabs, poppedOut: false)
+            workspace.showBrowserPalette(.tabs)
         }
     }
 

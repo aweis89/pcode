@@ -177,7 +177,20 @@ extension PCodeWorkspace {
     /// Opens the palette in whichever window has the Browser in front: the popped-out
     /// window while it is key, else the main window.
     func showBrowserPalette(_ mode: PCodeBrowserPalette.Mode = .all) {
-        browserPalette = PCodeBrowserPaletteRequest(mode: mode, poppedOut: isPoppedOutBrowserKey)
+        // The window intercepts ⌘T before the page sees it. The regular palette
+        // submits searches to registered tabs, never to an isolated profile.
+        var vault: PCodeInspectorBrowserStore?
+        if #available(macOS 15.4, *) { vault = PCodeBitwardenBrowser.shared.embedded }
+        browserPalette = Self.routeBrowserPalette(mode, poppedOut: isPoppedOutBrowserKey, vault: vault)
+    }
+
+    static func routeBrowserPalette(_ mode: PCodeBrowserPalette.Mode, poppedOut: Bool,
+                                    vault: PCodeInspectorBrowserStore?) -> PCodeBrowserPaletteRequest? {
+        if let vault {
+            if mode == .all { vault.newTab() }
+            return nil
+        }
+        return PCodeBrowserPaletteRequest(mode: mode, poppedOut: poppedOut)
     }
 
     /// Closes tabs from the Browser's sidebar. Stays in the active space (never jumping to
