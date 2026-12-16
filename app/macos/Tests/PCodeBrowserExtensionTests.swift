@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import SwiftUI
 import Testing
@@ -10,6 +11,34 @@ import WebKit
 @Suite(.serialized)
 @MainActor
 struct PCodeBrowserExtensionTests {
+    @Test func extensionSystemThemeFollowsAppearanceChangesInsteadOfWindowTheme() async throws {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 480, height: 300), configuration: config)
+        let panel = NSPanel(contentRect: view.frame, styleMask: [.nonactivatingPanel], backing: .buffered, defer: false)
+        panel.appearance = NSAppearance(named: .aqua)
+        panel.contentView = view
+        PCodeTestDisplay.show(panel)
+        defer { panel.orderOut(nil) }
+        let dark = try #require(NSAppearance(named: .darkAqua))
+        let light = try #require(NSAppearance(named: .aqua))
+        let changes = CurrentValueSubject<NSAppearance, Never>(dark)
+        let observer = PCodeBrowserExtensions.followAppearance(view, changes: changes)
+        defer { observer.cancel() }
+        view.loadHTMLString("<meta name='color-scheme' content='light dark'><body>Appearance</body>", baseURL: nil)
+        try await waitUntil { !view.isLoading && view.url != nil }
+        for theme in [dark, light, dark] {
+            changes.send(theme)
+            let expected = theme === dark ? "true" : "false"
+            let result = await Self.evaluate("""
+                const query = matchMedia('(prefers-color-scheme: dark)');
+                for (let i=0; i<50 && String(query.matches) !== '\(expected)'; i++) await new Promise(done=>setTimeout(done,20));
+                return String(query.matches);
+                """, in: view)
+            #expect(result == expected)
+        }
+    }
+
     @Test func catalogSeparatesWorkingBuildsFromIssuesAndUntestedPicks() {
         typealias Pick = PCodeBrowserExtensionPick
         #expect(Pick.picks(matching: .tested).map(\.name) == [
@@ -809,6 +838,11 @@ struct PCodeBrowserExtensionTests {
         try await waitUntil { context.action(for: tab)?.popupPopover?.isShown == true }
         let popup = try #require(context.action(for: tab)?.popupWebView)
         #expect(popup.configuration.websiteDataStore.identifier == vault)
+        let system = NSApplication.shared.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+        let media = await Self.evaluate("return String(matchMedia('(prefers-color-scheme: dark)').matches)", in: popup)
+        #expect(media == (system == .darkAqua ? "true" : "false"))
+        let passwordSaver = await Self.evaluate("return typeof chrome.privacy?.services?.passwordSavingEnabled?.set", in: popup)
+        #expect(passwordSaver == "undefined")
         let active = await Self.evaluate("return (await browser.tabs.query({active:true,currentWindow:true})).some(t => t.url === 'https://example.test/login') ? 'yes' : 'no'", in: popup)
         #expect(active == "yes")
         let updated = try #require(HTTPCookie(properties: [.name: "pcodeTest", .value: "after", .domain: "example.test", .path: "/"]))
@@ -1979,6 +2013,26 @@ struct PCodeBrowserExtensionTests {
         #expect(next.extensionContexts.isEmpty)
         let record = try #require(relaunched.decisions.record("probe", profileID: profile))
         #expect(record.consented && !record.allowed && !record.enabled)
+    }
+
+    @Test func runtimePermissionCannotOutliveItsRequestingExtension() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let host = Self.makeHost()
+        let profile = UUID()
+        let controller = try #require(host.controller(for: profile, dataStore: .default()))
+        let probe = try Self.makePermissionProbe()
+        defer { try? FileManager.default.removeItem(at: probe) }
+        let old = try await host.load(probe, into: controller, identifier: "probe")
+        host.prompter = { request in
+            guard request.kind == .runtime else { return false }
+            try? controller.unload(old)
+            return true
+        }
+        let answer = await host.webExtensionController(controller, promptForPermissions: [.cookies], in: nil, for: old)
+        #expect(answer.0.isEmpty)
+        let record = try #require(host.decisions.record("probe", profileID: profile))
+        #expect(record.permissions[WKWebExtension.Permission.cookies.rawValue] == nil)
+        host.deactivate()
     }
 
     @Test func approvalGrantsOnlyWhatWasAskedAndPersists() async throws {

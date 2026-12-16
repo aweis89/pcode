@@ -158,6 +158,8 @@ On a shared profile Pcode pauses before opening or reading a site for the agent,
 
 If your session expires, use **Options → Sign in again…**. Pages with login fields, embedded frames, query strings other than `?page=2`-style pagination, or a different origin still require manual navigation. Detection can miss custom sign-in flows. Never enter credentials on an agent-controlled tab.
 
+If the shield is already open in another tab, click it to return there or switch sign-in to this tab. Switching discards the previous protected view. Bitwarden’s **System** appearance follows macOS, not the terminal theme. Its **Set as default password manager** checkbox relies on a browser privacy API that WebKit doesn’t provide. It cannot change macOS AutoFill settings.
+
 Bitwarden controls vault locking. **Done** is not sign-out. Pcode verifies the Firefox package on each open and keeps vault storage separate from website sessions. The protected view excludes browser agent tools, CLI Fill and regular history. Enabling Model Access closes it. The clipboard and local account are still shared.
 
 If a previous version switched agent control off, it stays off. To use page approval, sign out of sensitive sites first, turn on agent control in **Settings → Profiles**, then choose **Use This Profile** before sharing a tab. For unrestricted automation use a different profile without shared website logins.

@@ -62,6 +62,7 @@ struct PCodeBrowserSharedPageTests {
         try await load(tab, """
             <p>Agenda</p><div style='height:1200px'></div><p>Afternoon event</p>
             <p hidden>hiddenText</p><p style='opacity:0'>transparentText</p>
+            <div style='height:0;overflow:hidden'><p>clippedText</p></div>
             <textarea>privateDraft</textarea><p style='-webkit-text-security:disc'>maskedValue</p>
             """)
         let page = PCodeBrowserSharedPage(tab: tab)
@@ -69,7 +70,7 @@ struct PCodeBrowserSharedPageTests {
         #expect(!normal.contains("Afternoon event"))
         let expanded = try #require(await page.preview(includeOffscreen: true))
         #expect(expanded.contains("Afternoon event"))
-        for value in ["hiddenText", "transparentText", "privateDraft", "maskedValue"] {
+        for value in ["hiddenText", "transparentText", "privateDraft", "maskedValue", "clippedText"] {
             #expect(!expanded.contains(value))
         }
     }
@@ -81,6 +82,7 @@ struct PCodeBrowserSharedPageTests {
             <textarea id=d aria-label=Comment></textarea>
             <textarea aria-label=Notes>existing</textarea><form><input type=search aria-label=Search></form>
             <input type=text aria-label=Message><textarea aria-label=Unknown></textarea>
+            <textarea aria-label=Description></textarea><textarea placeholder=description></textarea>
             """)
         let page = PCodeBrowserSharedPage(tab: tab)
         let text = try #require(await page.preview())
@@ -90,13 +92,13 @@ struct PCodeBrowserSharedPageTests {
         #expect(await page.perform("type", params: ["ref": ref, "text": "Ready", "submit": true]) { _ in true } == false)
         let changed = try await firstRef(page)
         let stale = await page.perform("type", params: ["ref": changed, "text": "Ready"]) { _ in
-            _ = try? await tab.webView.evaluateJavaScript("d.setAttribute('aria-label','Notes')")
+            _ = try? await tab.webView.evaluateJavaScript("d.setAttribute('aria-label','Draft')")
             return true
         }
         #expect(!stale)
         let fresh = try await firstRef(page)
         let entered = await page.perform("type", params: ["ref": fresh, "text": "Ready", "submit": false]) {
-            $0.contains("Ready") && $0.contains("Notes")
+            $0.contains("Ready") && $0.contains("Draft")
         }
         #expect(entered)
         let value = try await tab.webView.evaluateJavaScript("d.value") as? String

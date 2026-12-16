@@ -518,6 +518,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var activeAgentActions = 0
     var screenshotMaskDepth = 0
     private var titleObservation: NSKeyValueObservation?
+    private var extensionAppearance: AnyCancellable?
     private var urlObservation: NSKeyValueObservation?
     /// Keep the destination store with the URL: agent control can change before a title arrives.
     private var recordedPage: (url: URL, store: PCodeBrowserHistory)?
@@ -1098,6 +1099,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             _ = attachWebExtensions(to: config)
         }
         let view = PCodeBrowserWebView(frame: .zero, configuration: config)
+        if isExtensionPageView {
+            extensionAppearance = PCodeBrowserExtensions.followAppearance(view, changes: NSApp.publisher(for: \.effectiveAppearance))
+        }
         humanInputTracker.installIfNeeded()
         view.browserTab = self
         view.navigationDelegate = self
@@ -1222,6 +1226,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         if #available(macOS 15.4, *) {
             (extensionWindow as? PCodeBrowserExtensionWindow)?.dismissPopup(for: self)
         }
+        extensionAppearance = nil
         titleObservation?.invalidate()
         titleObservation = nil
         urlObservation?.invalidate()

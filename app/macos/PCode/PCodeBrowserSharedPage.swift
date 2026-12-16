@@ -149,6 +149,10 @@ final class PCodeBrowserSharedPage {
           if (el.form || el.readOnly || el.value.length || el.matches('[form],[list],[pattern],[required],[autofocus]') ||
               (el.autocomplete && el.autocomplete !== 'off') || sensitive.test(el.id + ' ' + el.name) ||
               !/^(search(?: issues| events| projects| tasks)?|draft|comment|description|notes|message)$/i.test(label)) return null;
+          // The human must be able to identify the exact target by its label.
+          for (const other of document.querySelectorAll('input,textarea')) {
+            if (other !== el && (other.getAttribute('aria-label') || other.placeholder || '').trim().toLowerCase() === label.toLowerCase()) return null;
+          }
           return {label: '[text] ' + label, target: 'text field'};
         }
         if (!(el instanceof HTMLButtonElement || el instanceof HTMLAnchorElement)) return null;
@@ -188,11 +192,25 @@ final class PCodeBrowserSharedPage {
           if (!el || el.closest(excluded)) continue;
           range.selectNodeContents(node);
           const rect = range.getBoundingClientRect();
-          const below = includeOffscreen && rect.top >= innerHeight && rect.height > 0 && rect.width > 0 &&
-            rect.left < innerWidth && rect.right > 0 && !el.closest('form,[role=form]') &&
-            el.checkVisibility?.({opacityProperty:true,visibilityProperty:true}) &&
-            !['disc','circle','square'].includes(getComputedStyle(el).webkitTextSecurity);
-          if (below || visible(el, rect)) text += node.data.slice(0, 12000).replace(/\s+/g, ' ') + ' ';
+          if (rect.top < 0 || rect.height <= 0 || rect.width <= 0 || rect.left < 0 || rect.right > innerWidth) continue;
+          if (rect.bottom <= innerHeight) {
+            if (!visible(el, rect)) continue;
+          } else {
+            if (!includeOffscreen || rect.bottom + scrollY > document.documentElement.scrollHeight ||
+                el.closest('form,[role=form]') || !el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})) continue;
+            let clipped = false;
+            for (let parent = el; parent; parent = parent.parentElement) {
+              const css = getComputedStyle(parent);
+              if (css.clipPath !== 'none' || css.clip !== 'auto' || css.position === 'fixed' ||
+                  css.webkitTextSecurity && css.webkitTextSecurity !== 'none') { clipped = true; break; }
+              if (parent === document.scrollingElement) continue;
+              const box = parent.getBoundingClientRect();
+              if ((css.overflowY !== 'visible' && (rect.top < box.top || rect.bottom > box.bottom)) ||
+                  (css.overflowX !== 'visible' && (rect.left < box.left || rect.right > box.right))) { clipped = true; break; }
+            }
+            if (clipped) continue;
+          }
+          text += node.data.slice(0, 12000).replace(/\s+/g, ' ') + ' ';
         }
         return {operation, text, controls};
       }

@@ -139,7 +139,7 @@ struct PCodeBitwardenToolbar: View {
     private var inProfile: Bool { tab.settings.bitwardenStore?.isPersistent == true }
     private var signInElsewhere: Bool { !inProfile && profile.embedded != nil }
     private var label: String {
-        if signInElsewhere { return "Finish sign-in in the other tab first" }
+        if signInElsewhere { return "Bitwarden is open in another tab. Return or switch sign-in…" }
         if inProfile { return "Open Bitwarden" }
         return profile.profileID == nil ? "Set up Bitwarden" : "Open Bitwarden"
     }
@@ -149,7 +149,7 @@ struct PCodeBitwardenToolbar: View {
             EmptyView()
         } else if menu {
             Button(label, systemImage: "shield.lefthalf.filled", action: invoke)
-                .disabled(profile.busy || signInElsewhere)
+                .disabled(profile.busy)
             Button(profile.pinned ? "Unpin Bitwarden" : "Pin Bitwarden", systemImage: profile.pinned ? "pin.slash" : "pin") {
                 profile.pinned.toggle()
             }
@@ -179,7 +179,7 @@ struct PCodeBitwardenToolbar: View {
             )
             .accessibilityLabel(label)
             .help(label)
-            .disabled(profile.busy || signInElsewhere)
+            .disabled(profile.busy)
             .contextMenu {
                 Button("Unpin Bitwarden") { profile.pinned = false }
             }
@@ -188,6 +188,25 @@ struct PCodeBitwardenToolbar: View {
 
     private func invoke() {
         guard inProfile else {
+            if signInElsewhere, let original = profile.source, let active = profile.embedded {
+                let alert = NSAlert()
+                alert.messageText = "Bitwarden is already open in another tab"
+                alert.informativeText = "Switching ends the previous sign-in or review. Unsaved changes may be lost. No page or agent permissions transfer."
+                alert.addButton(withTitle: "Cancel")
+                alert.addButton(withTitle: "Switch to This Tab")
+                let workspace = PCodeWorkspaceController.existing?.workspace
+                if workspace?.browserRegistry.entries.contains(where: { $0.tab === original }) == true {
+                    alert.addButton(withTitle: "Return to Sign-In")
+                }
+                let choice = alert.runModal()
+                guard profile.source === original, profile.embedded === active, !tab.isClosed else { return }
+                if choice == .alertThirdButtonReturn {
+                    workspace?.showRestoredBrowserTab(original)
+                    return
+                }
+                guard choice == .alertSecondButtonReturn else { return }
+                profile.end()
+            }
             profile.openProfile(from: tab)
             return
         }

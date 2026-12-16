@@ -39,6 +39,13 @@ enum PCodeBrowserExtensions {
     /// anyway, so a broken extension can't hold up browsing.
     static let hydrationTimeout: TimeInterval = 3
 
+    /// Extension documents use matchMedia for “System”. Browser chrome follows
+    /// the terminal theme instead, and can intentionally disagree with macOS.
+    @MainActor
+    static func followAppearance(_ view: WKWebView, changes: some Publisher<NSAppearance, Never>) -> AnyCancellable {
+        changes.sink { [weak view] appearance in view?.appearance = appearance }
+    }
+
     static func isEnabled(defaults: UserDefaults) -> Bool {
         (defaults.object(forKey: enabledKey) as? Bool) ?? defaults.bool(forKey: legacyEnabledKey)
     }
@@ -555,16 +562,23 @@ extension PCodeBrowserExtensionHost {
         _ context: WKWebExtensionContext, _ controller: WKWebExtensionController,
         _ tab: (any WKWebExtensionTab)?, items: [String]
     ) async -> Bool {
-        guard controller === context.webExtensionController, controller.delegate === self, isActive else { return false }
+        guard controller === context.webExtensionController, controller.delegate === self, isActive,
+              let profile = profileID(for: controller) else { return false }
+        let epoch = epochs[profile, default: 0]
         let browserTab = tab as? PCodeBrowserTab
         let block = browserTab?.beginAgentBlock(.permissionPrompt)
         defer { if let browserTab, let block { browserTab.endAgentBlock(block) } }
-        return await ask(PCodeBrowserExtensionPermissionRequest(
+        let allowed = await ask(PCodeBrowserExtensionPermissionRequest(
             kind: .runtime,
             extensionName: context.webExtension.displayName ?? context.uniqueIdentifier,
             items: items,
             window: browserTab?.extensionView?.window
         ))
+        // Updates reuse the storage ID. Never return or persist a grant from
+        // the old context after a prompt queued behind an install or removal.
+        return allowed && isActive && epochs[profile, default: 0] == epoch &&
+            controller.delegate === self && context.webExtensionController === controller &&
+            controller.extensionContexts.contains(where: { $0 === context })
     }
 
     private func remember(
@@ -712,6 +726,12 @@ extension PCodeBrowserExtensionHost {
         if replacing {
             try swap()
             unload(id, profileID: profileID)
+            if controllers[profileID]?.extensionContexts.contains(where: { $0.uniqueIdentifier == id }) == true {
+                cleanup = false
+                try swap()
+                cleanup = true
+                throw PCodeBrowserExtensionPackage.Failure.conflict
+            }
         } else {
             try fm.moveItem(at: root, to: destination)
         }
@@ -889,6 +909,7 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
     private weak var pendingPopupContext: WKWebExtensionContext?
     private weak var pendingPopupTab: PCodeBrowserTab?
     private var closeObservation: AnyCancellable?
+    private var popupAppearance: AnyCancellable?
     private var block: PCodeBrowserTab.AgentBlockToken?
     /// The context's default action when the popup opened. `chrome.runtime.reload()` keeps the
     /// context but replaces every action, orphaning the open popup page from its reloaded
@@ -1003,7 +1024,8 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
         pendingPopupTab = tab
     }
 
-    func present(_ popover: NSPopover, for tab: PCodeBrowserTab, context: WKWebExtensionContext? = nil) -> Bool {
+    func present(_ popover: NSPopover, for tab: PCodeBrowserTab, context: WKWebExtensionContext? = nil,
+                 webView: WKWebView? = nil) -> Bool {
         if let pending = pendingPopupContext, let context, pending !== context {
             return false
         }
@@ -1044,6 +1066,9 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
         popupTab = tab
         popupContext = context
         popupDefaultAction = context?.action(for: nil)
+        if let webView {
+            popupAppearance = PCodeBrowserExtensions.followAppearance(webView, changes: NSApp.publisher(for: \.effectiveAppearance))
+        }
         popover.show(relativeTo: anchor, of: view, preferredEdge: edge)
         guard popover.isShown else {
             dismissPopup()
@@ -1097,6 +1122,7 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
         let existingPopup = popup
         block = nil
         closeObservation = nil
+        popupAppearance = nil
         reloadCheck?.invalidate()
         reloadCheck = nil
         popupDefaultAction = nil
@@ -1157,7 +1183,7 @@ extension PCodeBrowserExtensionHost {
         guard controller === context.webExtensionController, action.webExtensionContext === context, action.presentsPopup,
               let tab = (action.associatedTab ?? context.focusedWindow?.activeTab?(for: context)) as? PCodeBrowserTab,
               let window = tab.window(for: context) as? PCodeBrowserExtensionWindow,
-              let popup = action.popupPopover, window.present(popup, for: tab, context: context) else {
+              let popup = action.popupPopover, window.present(popup, for: tab, context: context, webView: action.popupWebView) else {
             throw CocoaError(.userCancelled)
         }
     }
