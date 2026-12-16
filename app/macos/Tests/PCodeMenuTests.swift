@@ -348,6 +348,14 @@ struct PCodeMenuTests {
         #expect(globalBrowser.title == PCodeGlobalBrowserMenu.title)
         #expect(globalBrowser.keyEquivalent == "g")
         #expect(globalBrowser.keyEquivalentModifierMask == [.command, .option])
+        let terminal = try #require(Self.item(withAction: "showTerminal:", in: menu))
+        #expect(terminal.title == "Show Terminal")
+        #expect(terminal.keyEquivalent == "4")
+        #expect(terminal.keyEquivalentModifierMask == [.command, .control])
+        let split = try #require(Self.item(withAction: "splitTerminal:", in: menu))
+        #expect(split.title == "Split with Terminal")
+        #expect(split.keyEquivalent == "4")
+        #expect(split.keyEquivalentModifierMask == [.command, .control, .option])
         let conductor = try #require(Self.item(withAction: "toggleConductor:", in: menu))
         #expect(conductor.title == PCodeConductorMenu.title)
         #expect(conductor.keyEquivalent == "k")
@@ -415,6 +423,8 @@ struct PCodeMenuTests {
         #expect(Self.item(withAction: "toggleUnread:", in: menu) == nil)
         #expect(Self.item(withAction: "toggleGroupByStatus:", in: menu) == nil)
         #expect(Self.item(withAction: "toggleGlobalBrowser:", in: menu) == nil)
+        #expect(Self.item(withAction: "showTerminal:", in: menu) == nil)
+        #expect(Self.item(withAction: "splitTerminal:", in: menu) == nil)
 
         Self.assertCleanSeparators(in: menu)
     }

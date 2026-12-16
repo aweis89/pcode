@@ -128,9 +128,11 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
     case showSessions
     case showBrowser
     case showBoard
+    case showTerminal
     case splitSessions
     case splitBrowser
     case splitBoard
+    case splitTerminal
     case toggleSpaceSplit
     case focusLeftSpace
     case focusRightSpace
@@ -164,8 +166,9 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
             .composer
         case .commandPalette, .toggleShell, .toggleSidebarAutoHide, .toggleInspector, .expandInspector, .inspectorFiles,
              .inspectorActivity, .conversationTree, .inspectorBrowser, .toggleBoard, .toggleGlobalBrowser,
-             .showSessions, .showBrowser, .showBoard, .splitSessions, .splitBrowser,
-             .splitBoard, .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
+             .showSessions, .showBrowser, .showBoard, .showTerminal,
+             .splitSessions, .splitBrowser, .splitBoard, .splitTerminal,
+             .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
              .findBrowserTab, .browserHistory, .toggleConductor, .usage:
             .panels
         case .nextUnread, .previousUnread, .toggleUnread:
@@ -200,9 +203,11 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .showSessions: "Show Sessions"
         case .showBrowser: "Show Browser"
         case .showBoard: "Show Board"
+        case .showTerminal: "Show Terminal"
         case .splitSessions: "Split with Sessions"
         case .splitBrowser: "Split with Browser"
         case .splitBoard: "Split with Board"
+        case .splitTerminal: "Split with Terminal"
         case .toggleSpaceSplit: "Toggle workspace split"
         case .focusLeftSpace: "Focus left workspace"
         case .focusRightSpace: "Focus right workspace"
@@ -245,9 +250,11 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .showSessions: PCodeShortcut("1", [.command, .control])
         case .showBrowser: PCodeShortcut("2", [.command, .control])
         case .showBoard: PCodeShortcut("3", [.command, .control])
+        case .showTerminal: PCodeShortcut("4", [.command, .control])
         case .splitSessions: PCodeShortcut("1", [.command, .control, .option])
         case .splitBrowser: PCodeShortcut("2", [.command, .control, .option])
         case .splitBoard: PCodeShortcut("3", [.command, .control, .option])
+        case .splitTerminal: PCodeShortcut("4", [.command, .control, .option])
         case .toggleSpaceSplit: PCodeShortcut("\\", [.command, .control])
         case .focusLeftSpace: PCodeShortcut("[", [.command, .control])
         case .focusRightSpace: PCodeShortcut("]", [.command, .control])

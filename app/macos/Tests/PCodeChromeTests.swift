@@ -15,12 +15,24 @@ struct PCodeChromeTests {
                 for board in [false, true] {
                     let width = Layout.compactWidth(sidebarVisible: visible, boardEnabled: board)
                     let spaces = PCodeSpace.available(boardEnabled: board)
-                    #expect(spaces == (board ? [.sessions, .browser, .board] : [.sessions, .browser]))
+                    let expected: [PCodeSpace] = board
+                        ? [.sessions, .browser, .board, .terminal]
+                        : [.sessions, .browser, .terminal]
+                    #expect(spaces == expected)
                     let buttons = Layout.toggleWidth * CGFloat(spaces.count)
                     #expect(width == (collapsed ? buttons + Layout.dividerWidth : 0))
                 }
             }
         }
+    }
+
+    @Test func sidebarLabelsFitTheAvailableSegmentWidth() {
+        typealias Layout = PCodeDestinationLayout
+        // Sidebar header has 10 pt padding on either side.
+        let narrow = PCodeSidebarLayout.minWidth - 20
+        #expect(!Layout.showsSidebarLabels(width: narrow, count: 4))
+        #expect(Layout.showsSidebarLabels(width: narrow, count: 3))
+        #expect(Layout.showsSidebarLabels(width: PCodeSidebarLayout.defaultWidth - 20, count: 4))
     }
 
     @Test @MainActor func workspaceGripTracksHoverAndDoubleClickWithoutStartingADrag() throws {

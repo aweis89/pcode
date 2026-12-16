@@ -210,6 +210,7 @@ struct PCodeOpenURLServerTests {
     @Test func appURLNamesASpace() {
         func space(_ s: String) -> PCodeSpace? { PCodeSystemURLHandler.space(from: URL(string: s)!) }
         #expect(space("pcode://space/board") == .board)
+        #expect(space("pcode://space/terminal")?.showAction == .showTerminal)
         #expect(space("pcode://space/Sessions") == .sessions)
         #expect(space("PCODE://space/browser/") == .browser)
         #expect(space("pcode://space/nope") == nil)

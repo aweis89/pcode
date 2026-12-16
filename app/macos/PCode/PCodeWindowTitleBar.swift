@@ -205,7 +205,7 @@ struct PCodeWindowTitleBar: View {
                     PCodeTitleBarDivider()
                 }
                 // Session-only toggles sit leftmost so the layout menu and bell stay put
-                // when switching to Browser or Board removes them.
+                // when leaving Sessions removes them.
                 if sessionVisible {
                     if let pane = workspace.selectedPane {
                         PaneToggles(
@@ -281,6 +281,15 @@ struct PCodeWindowTitleBar: View {
     }
 }
 
+extension PCodeDestinationLayout {
+    static let sidebarSegmentGap: CGFloat = 4
+
+    /// Hide all labels together before the longest one truncates in its equal-width slot.
+    static func showsSidebarLabels(width: CGFloat, count: Int) -> Bool {
+        width >= CGFloat(count) * 52 + CGFloat(count - 1) * sidebarSegmentGap
+    }
+}
+
 struct PCodeSpaceSwitcher: View {
     @ObservedObject var workspace: PCodeWorkspace
     let spaces: [PCodeSpace]
@@ -300,20 +309,33 @@ struct PCodeSpaceSwitcher: View {
         case .sessions: return "bubble.left.and.bubble.right"
         case .browser: return "globe"
         case .board: return "rectangle.split.3x1"
+        case .terminal: return "terminal"
         }
     }
 
     var body: some View {
-        HStack(spacing: compact ? 0 : 4) {
+        if compact {
+            segments(showLabels: false)
+        } else {
+            GeometryReader { geometry in
+                segments(showLabels: PCodeDestinationLayout.showsSidebarLabels(
+                    width: geometry.size.width, count: spaces.count))
+            }
+            .frame(height: 48)
+        }
+    }
+
+    private func segments(showLabels: Bool) -> some View {
+        let gap: CGFloat = compact ? 0 : PCodeDestinationLayout.sidebarSegmentGap
+        return HStack(spacing: gap) {
             ForEach(spaces, id: \.rawValue) { space in
-                segment(space)
+                segment(space, showLabel: showLabels)
             }
         }
         .background {
             if compact { PCodeSwipeMarker.workspace(workspace) }
             if let index = spaces.firstIndex(of: workspace.spaceLayout.focused) {
                 GeometryReader { geometry in
-                    let gap: CGFloat = compact ? 0 : 4
                     let stride = (geometry.size.width + gap) / CGFloat(spaces.count)
                     let position = CGFloat(index) + (reduceMotion ? swipe.amount.rounded() : swipe.amount)
                     RoundedRectangle(cornerRadius: compact ? PCodeChromeStyle.titleBarCornerRadius : 8, style: .continuous)
@@ -327,7 +349,7 @@ struct PCodeSpaceSwitcher: View {
         }
     }
 
-    private func segment(_ space: PCodeSpace) -> some View {
+    private func segment(_ space: PCodeSpace, showLabel: Bool) -> some View {
         let focused = workspace.spaceLayout.focused == space
         let visible = workspace.spaceLayout.visible.contains(space)
         let name = space.rawValue.capitalized
@@ -343,13 +365,14 @@ struct PCodeSpaceSwitcher: View {
                 Image(systemName: symbol(for: space))
                     .font(compact ? PCodeChromeStyle.titleBarIconFont : .system(size: 16, weight: .medium))
                     .frame(height: 18)
-                if !compact {
+                if showLabel {
                     Text(name).font(.system(size: 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.85)
                 }
             }
             .frame(maxWidth: compact ? nil : .infinity)
             .frame(width: compact ? PCodeDestinationLayout.toggleWidth : nil,
-                   height: compact ? PCodeChromeStyle.titleBarControlHeight : 48)
+                   height: compact ? PCodeChromeStyle.titleBarControlHeight : nil)
+            .frame(maxHeight: compact ? nil : .infinity)
             .contentShape(Rectangle())
         }
         .buttonStyle(PCodeTitleBarButtonStyle(accented: visible,
