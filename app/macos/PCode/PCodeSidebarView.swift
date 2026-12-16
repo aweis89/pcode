@@ -156,6 +156,7 @@ struct PCodeSidebarView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(sidebarBackground)
+        .background(PCodeSwipeMarker.workspace(workspace))
         .onHover { workspace.sidebar.hoverChanged($0) }
         .overlay(
             RoundedRectangle(cornerRadius: 4)
@@ -850,27 +851,6 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
         }
     }
 
-    private func swipeActions(archive: (() -> Void)?) -> some ViewModifier {
-        PCodeSwipeActions(toggle: { workspace.setUnread(!workspace.isUnread(row), row: row) }) {
-            if state.sessionID != nil {
-                Button {
-                    PCodeRowSwipeRegion.dismiss()
-                    if let id = row.sessionID { workspace.toggleStar(id) }
-                } label: {
-                    Image(systemName: state.isPinned ? "pin.slash" : "pin")
-                }.help(state.isPinned ? "Unpin Session" : "Pin Session")
-            }
-            Menu { menu(row) } label: { Image(systemName: "ellipsis") }
-                .menuStyle(.borderlessButton).fixedSize().help("More Actions")
-            if let archive {
-                Button {
-                    PCodeRowSwipeRegion.dismiss()
-                    archive()
-                } label: { Label("Archive", systemImage: "archivebox") }
-            }
-        }
-    }
-
     @ViewBuilder
     private func paneRow(_ pane: PCodeSessionPane) -> some View {
         let sessionID = state.sessionID
@@ -908,7 +888,6 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             }
         ) { menu(row) }
             .contextMenu { menu(row) }
-            .modifier(swipeActions(archive: archive))
     }
 
     /// A dormant (open, no pcode running yet: started in a pane when selected), hosted or
@@ -951,7 +930,6 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             }
         ) { menu(row) }
             .contextMenu { menu(row) }
-            .modifier(swipeActions(archive: onArchive))
     }
 }
 

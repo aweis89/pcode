@@ -337,9 +337,12 @@ struct PCodeBrowserSpaceBar: View {
     @ObservedObject var registry: PCodeBrowserRegistry
     @Binding var dropTarget: String?
     @State private var showingArchive = false
+    @State private var swipe: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let active = registry.activeSpace
+        let preview = abs(swipe) >= 0.5 ? registry.adjacentSpace(swipe > 0 ? 1 : -1) : nil
         HStack(spacing: 6) {
             Button { showingArchive.toggle() } label: {
                 Image(systemName: "archivebox").frame(width: 18, height: 18).contentShape(Rectangle())
@@ -355,7 +358,7 @@ struct PCodeBrowserSpaceBar: View {
                 .contextMenu { spaceMenu(active) }
             Spacer(minLength: 4)
             ForEach(registry.spaces) { space in
-                dot(space, active: space.id == active.id)
+                dot(space, active: space.id == (preview ?? active).id)
             }
             Button(action: newSpace) {
                 Image(systemName: "plus").frame(width: 18, height: 18).contentShape(Rectangle())
@@ -365,6 +368,15 @@ struct PCodeBrowserSpaceBar: View {
         .buttonStyle(.plain)
         .font(.system(size: 11, weight: .medium))
         .frame(height: 24)
+        .background(PCodeSwipeMarker(kind: .browser, scrub: { amount, ended in
+            if ended {
+                if abs(amount) >= 0.5, let next = registry.adjacentSpace(amount > 0 ? 1 : -1) {
+                    workspace.switchBrowserSpace(next.id)
+                }
+                swipe = 0
+            } else { swipe = amount }
+        }))
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: (preview ?? active).id)
     }
 
     private func dot(_ space: PCodeBrowserSpace, active: Bool) -> some View {
@@ -529,60 +541,5 @@ struct PCodeBrowserArchiveList: View {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
         return formatter.localizedString(for: date, relativeTo: Date())
-    }
-}
-
-/// A horizontal two-finger swipe over the sidebar steps through spaces, once per gesture.
-/// It watches scroll events without taking them, so vertical scrolling is untouched.
-struct PCodeBrowserSpaceSwipe: NSViewRepresentable {
-    let onSwipe: (Int) -> Void
-
-    func makeNSView(context: Context) -> SwipeView {
-        let view = SwipeView()
-        view.onSwipe = onSwipe
-        return view
-    }
-
-    func updateNSView(_ view: SwipeView, context: Context) {
-        view.onSwipe = onSwipe
-    }
-
-    final class SwipeView: NSView {
-        static let threshold: CGFloat = 70
-        var onSwipe: ((Int) -> Void)?
-        private var monitor: Any?
-        private var travel: CGFloat = 0
-        private var fired = false
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
-            guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-                self?.handle(event)
-                return event
-            }
-        }
-
-        private func handle(_ event: NSEvent) {
-            guard event.window === window, event.hasPreciseScrollingDeltas,
-                  bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
-            if event.phase.contains(.began) {
-                travel = 0
-                fired = false
-            }
-            // Momentum after the fingers lift never counts as a second swipe.
-            guard event.momentumPhase.isEmpty, !fired else { return }
-            if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) { travel += event.scrollingDeltaX }
-            if abs(travel) >= Self.threshold {
-                fired = true
-                // Fingers moving left (negative delta with natural scrolling) go to the next space.
-                onSwipe?(travel < 0 ? 1 : -1)
-            }
-            if event.phase.contains(.ended) || event.phase.contains(.cancelled) { travel = 0 }
-        }
     }
 }

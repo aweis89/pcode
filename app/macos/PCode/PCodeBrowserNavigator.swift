@@ -185,9 +185,6 @@ struct PCodeBrowserNavigator: View {
         .padding(9)
         .background(registry.activeSpace.tint.opacity(0.05))
         .background(.bar)
-        .background(PCodeBrowserSpaceSwipe { step in
-            if let next = registry.adjacentSpace(step) { workspace.switchBrowserSpace(next.id) }
-        })
         .onExitCommand { selection.clear() }
         .onChange(of: registry.entries.map(\.id)) { _, ids in selection.prune(keeping: Set(ids)) }
         .onChange(of: shown, initial: true) { _, rows in registry.sidebarRows = rows }

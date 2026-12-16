@@ -6,35 +6,57 @@ import Testing
 @Suite
 struct PCodeSidebarTests {
     @Test func swipeLocksVerticalAndDiagonalScrollOutOfRowActions() {
-        for x: CGFloat in [0, 2, -3] {
-            var swipe = PCodeRowSwipe()
+        for x: CGFloat in [0, 5, -7] {
+            var swipe = PCodeSidebarSwipe()
             swipe.move(x: 0, y: 0)
-            swipe.move(x: x, y: 2)
+            swipe.move(x: x, y: 5)
             swipe.move(x: -120, y: 0)
             #expect(swipe.horizontal == false)
-            #expect(swipe.finish(open: false, canToggle: true) == .unchanged)
+            #expect(swipe.finish(open: false) == .unchanged)
         }
     }
 
     @Test func leftSwipeOnlyRevealsEvenAtFullWidth() {
-        var swipe = PCodeRowSwipe()
+        var swipe = PCodeSidebarSwipe()
         swipe.move(x: -20, y: 3)
-        #expect(swipe.finish(open: false, canToggle: true) == .unchanged)
+        #expect(swipe.finish(open: false) == .unchanged)
         swipe.move(x: -500, y: 0)
-        #expect(swipe.finish(open: false, canToggle: true) == .reveal)
-        #expect(swipe.finish(open: false, canToggle: false) == .reveal)
+        #expect(swipe.finish(open: false) == .reveal)
         swipe.move(x: 510, y: 0)
-        #expect(swipe.finish(open: false, canToggle: true) == .unchanged)
+        #expect(swipe.finish(open: false) == .unchanged)
     }
 
-    @Test func rightSwipeDismissesBeforeTogglingAndNeverTogglesBoardCards() {
-        var swipe = PCodeRowSwipe()
+    @Test func rightSwipeOnlyDismissesOpenInboxActions() {
+        var swipe = PCodeSidebarSwipe()
         swipe.move(x: 40, y: 1)
-        #expect(swipe.finish(open: false, canToggle: true) == .unchanged)
+        #expect(swipe.finish(open: false) == .unchanged)
         swipe.move(x: 30, y: 0)
-        #expect(swipe.finish(open: true, canToggle: true) == .dismiss)
-        #expect(swipe.finish(open: false, canToggle: true) == .toggle)
-        #expect(swipe.finish(open: false, canToggle: false) == .unchanged)
+        #expect(swipe.finish(open: true) == .dismiss)
+        #expect(swipe.finish(open: false) == .unchanged)
+    }
+
+    @Test func sidebarSwipeIgnoresInitialJitterAndReversesBeforeRelease() {
+        var swipe = PCodeSidebarSwipe()
+        swipe.move(x: 0, y: 1)
+        #expect(swipe.horizontal == nil)
+        swipe.move(x: -72, y: 2)
+        #expect(swipe.horizontal == true)
+        #expect(swipe.progress.rounded() == 1)
+        swipe.move(x: 42, y: 0)
+        #expect(swipe.progress.rounded() == 0)
+        swipe.move(x: 500, y: 0)
+        #expect(swipe.progress == -1)
+    }
+
+    @Test func workspaceEdgesResistWithoutWrappingEvenWhenBoardDisabled() {
+        for count in [2, 3] {
+            let first = PCodeSidebarSwipe.preview(-1, index: 0, count: count)
+            let last = PCodeSidebarSwipe.preview(1, index: count - 1, count: count)
+            #expect(first < 0 && first.rounded() == 0)
+            #expect(last > 0 && last.rounded() == 0)
+            #expect(PCodeSidebarSwipe.preview(1, index: 0, count: count) == 1)
+            #expect(PCodeSidebarSwipe.preview(-1, index: 1, count: count) == -1)
+        }
     }
 
     @Test func clampsWidthWithinBounds() {
