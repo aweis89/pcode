@@ -2420,12 +2420,18 @@ final class PCodeWorkspace: ObservableObject {
             NSLog("pcode: left %d expired open session(s) in recents", expired.count)
             saveOpen()
         }
+        // A space chosen while restore ran (Browser, Board, or a `pcode://space/...`
+        // URL that launched the app) stays in front; selecting a session would
+        // otherwise switch back to Sessions.
+        let chosenSpace = spaceLayout.focused
         if openedMeanwhile {
             return
         } else if !panes.isEmpty {
-            select(panes.first { $0.sessionID != nil && $0.sessionID == selectedID } ?? panes[0])
+            select(panes.first { $0.sessionID != nil && $0.sessionID == selectedID } ?? panes[0], recordHistory: chosenSpace == .sessions)
+            if chosenSpace != .sessions { activateSpace(chosenSpace) }
         } else if let first = dormant.first {
             wake(first.id)
+            if chosenSpace != .sessions { activateSpace(chosenSpace) }
         } else {
             // Nothing reopened: stay on the inline project launcher instead of spawning a blank session.
             launcherFocusTrigger += 1

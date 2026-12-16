@@ -123,8 +123,11 @@ final class PCodeSystemURLHandler: NSObject {
         case .browser: .showBrowser
         case .board: .showBoard
         }
+        NSApp.unhide(nil)
         NSApp.activate(ignoringOtherApps: true)
-        if let window = workspace.window {
+        // A popped-out Browser comes forward on its own; the main window stays put.
+        let poppedOutBrowser = space == .browser && workspace.isGlobalBrowserPoppedOut
+        if !poppedOutBrowser, let window = workspace.window {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }

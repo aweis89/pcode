@@ -61,7 +61,9 @@ fi
 # pcode://space/<name> (PCodeSystemURLHandler) lets global hotkey tools open a
 # workspace space. Only the release bundle ID claims it: LaunchServices picks
 # an arbitrary claimant, so a dev or test build would otherwise steal it.
-if [ "$bundle_id" = com.pcode.terminal ] && ! plutil -p "$plist" | grep -q '"pcode"'; then
+# Searched within the URL types only: the bundle name is often "pcode" too.
+if [ "$bundle_id" = com.pcode.terminal ] &&
+    ! plutil -extract CFBundleURLTypes json -o - "$plist" 2>/dev/null | grep -q '"pcode"'; then
     n=$(array_count CFBundleURLTypes)
     [ -n "$n" ] || { pb "Add :CFBundleURLTypes array"; n=0; }
     pb "Add :CFBundleURLTypes:$n dict"
