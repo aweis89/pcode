@@ -385,6 +385,47 @@ struct PCodeSidebarRowPropsTests {
         #expect(drawnAtSwitch.last == "s:a")
     }
 
+    /// Clicks a hosted session row at its title: a press, an optional drift, a release.
+    /// The window is behind the others and not key, as when the click is what brings the
+    /// app forward.
+    private func selections(clicking activity: PCodeSessionPane.Activity, drift: CGFloat = 0) -> Int {
+        var selected = 0
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 40),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(
+            rootView: PCodeSessionRow(title: "Session", activity: activity, onSelect: { selected += 1 }) { EmptyView() }
+                .frame(width: 240, height: 40))
+        window.orderBack(nil)
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        func send(_ type: NSEvent.EventType, x: CGFloat) {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: x, y: 20), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+            else { return }
+            window.sendEvent(event)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        send(.leftMouseDown, x: 100)
+        if drift != 0 { send(.leftMouseDragged, x: 100 + drift) }
+        send(.leftMouseUp, x: 100 + drift)
+        return selected
+    }
+
+    /// A row is a button: it answers the click that brings its window forward, and one
+    /// where the pointer slides a little between press and release. As a tap gesture it
+    /// ignored both, so opening a session took a second click.
+    @Test(.timeLimit(.minutes(1)), arguments: [PCodeSessionPane.Activity.idle, .running])
+    func rowAnswersAClickThatATapGestureDrops(activity: PCodeSessionPane.Activity) {
+        #expect(selections(clicking: activity) == 1)
+        #expect(selections(clicking: activity, drift: 12) == 1)
+    }
+
     @Test func needsYouUsesRequestTimeRatherThanLastAnswer() throws {
         let source = FakeSource()
         let row = PCodeSidebarRow.recent(try makeInfo("q"))

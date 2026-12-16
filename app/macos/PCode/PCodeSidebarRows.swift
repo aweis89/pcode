@@ -279,6 +279,12 @@ private struct PCodeDraftPaneRow<Actions: View>: View {
     }
 }
 
+/// A session row's click target. The row draws its own hover, selected and Peek states,
+/// so pressing changes nothing.
+struct PCodeSidebarRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+
 struct PCodeHoverOverlayWidthKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -385,6 +391,50 @@ struct PCodeSessionRow<Actions: View>: View {
         return "Forked session"
     }
 
+    /// The hover controls as VoiceOver actions: the buttons themselves are only mounted
+    /// under the pointer.
+    @ViewBuilder private var accessibilityRowActions: some View {
+        if let entry = forkEntry, let onToggleForkCollapse {
+            switch entry.collapseControl {
+            case .none:
+                EmptyView()
+            case .manual(let count, let isCollapsed):
+                Button(
+                    isCollapsed
+                        ? "Show \(count) forked session\(count == 1 ? "" : "s")"
+                        : "Collapse forked sessions",
+                    action: onToggleForkCollapse
+                )
+            case .activeQuiet(let count, let isExpanded):
+                Button(
+                    isExpanded
+                        ? "Hide idle forks"
+                        : "Show \(count) idle fork\(count == 1 ? "" : "s")",
+                    action: onToggleForkCollapse
+                )
+            }
+        }
+        if let browserPane, let onOpenBrowser,
+           browserPane.browserStore.hasAnyTabAgentDriving
+            || browserPane.browserStore.hasAnyTabPaused
+            || browserPane.composer?.state.browserPaneEnabled == true
+            || (browserPane.inspectorState.isOpen && browserPane.inspectorState.activeTab == .browser)
+        {
+            Button("Open Browser", action: onOpenBrowser)
+        }
+        if PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
+           let onMarkRead
+        {
+            Button("Mark as Read", action: onMarkRead)
+        }
+        if let onTogglePin {
+            Button(isPinned ? "Unpin" : "Pin", action: onTogglePin)
+        }
+        if let onArchive {
+            Button("Archive", action: onArchive)
+        }
+    }
+
     /// What VoiceOver says of the row's state, e.g. "Unread, running".
     static func stateDescription(
         unread: Bool, activity: PCodeSessionPane.Activity?, attention: PCodeSessionAttention? = nil
@@ -422,7 +472,7 @@ struct PCodeSessionRow<Actions: View>: View {
         let titleFont: Font = isNested
             ? .system(size: 11.5)
             : .system(size: 12.5, weight: (unread || isSelected) ? .medium : .regular)
-        HStack(spacing: isNested ? (hasNestedStatus ? 3.5 : 0) : PCodeSidebarLayout.rowStatusGap) {
+        let rowContent = HStack(spacing: isNested ? (hasNestedStatus ? 3.5 : 0) : PCodeSidebarLayout.rowStatusGap) {
             // Sticky rows can outlive their section's status. Always use the live resolution.
             if !isNested || hasNestedStatus {
                 statusMark(showsUnreadDot: showsUnreadDot, compact: isNested)
@@ -474,50 +524,6 @@ struct PCodeSessionRow<Actions: View>: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
-                    .accessibilityValue(
-                        Self.stateDescription(unread: unread, activity: activity, attention: attention))
-                    .accessibilityActions {
-                        if let entry = forkEntry, let onToggleForkCollapse {
-                            switch entry.collapseControl {
-                            case .none:
-                                EmptyView()
-                            case .manual(let count, let isCollapsed):
-                                Button(
-                                    isCollapsed
-                                        ? "Show \(count) forked session\(count == 1 ? "" : "s")"
-                                        : "Collapse forked sessions",
-                                    action: onToggleForkCollapse
-                                )
-                            case .activeQuiet(let count, let isExpanded):
-                                Button(
-                                    isExpanded
-                                        ? "Hide idle forks"
-                                        : "Show \(count) idle fork\(count == 1 ? "" : "s")",
-                                    action: onToggleForkCollapse
-                                )
-                            }
-                        }
-                        if let browserPane, let onOpenBrowser,
-                           browserPane.browserStore.hasAnyTabAgentDriving
-                            || browserPane.browserStore.hasAnyTabPaused
-                            || browserPane.composer?.state.browserPaneEnabled == true
-                            || (browserPane.inspectorState.isOpen && browserPane.inspectorState.activeTab == .browser)
-                        {
-                            Button("Open Browser", action: onOpenBrowser)
-                        }
-                        if PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
-                           let onMarkRead
-                        {
-                            Button("Mark as Read", action: onMarkRead)
-                        }
-                        if let onTogglePin {
-                            Button(isPinned ? "Unpin" : "Pin", action: onTogglePin)
-                        }
-                        if let onArchive {
-                            Button("Archive", action: onArchive)
-                        }
-                    }
                     if !isFlat, !hovering {
                         restingTrailingControls(compact: isNested)
                             .accessibilityHidden(true)
@@ -577,7 +583,16 @@ struct PCodeSessionRow<Actions: View>: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { onSelect() }
+        // A button, not `onTapGesture`: a tap gesture ignores the click that brings the
+        // window forward and gives up once the pointer drifts a few points between press
+        // and release, so opening a session took a second click. The trailing controls
+        // inside still take their own clicks.
+        Button(action: onSelect) { rowContent }
+        .buttonStyle(PCodeSidebarRowButtonStyle())
+        .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
+        .accessibilityValue(
+            Self.stateDescription(unread: unread, activity: activity, attention: attention))
+        .accessibilityActions { accessibilityRowActions }
         .onHover { inside in
             hoverChanged(inside)
             onHoverChange?(inside)
