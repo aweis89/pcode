@@ -5,6 +5,125 @@ import WebKit
 
 @MainActor
 struct PCodeBrowserAuthHandoffTests {
+    private func waitForReview(_ page: PCodeBrowserTab) async throws {
+        for _ in 0..<100 {
+            if await page.isSafeForSignedInRead() { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        Issue.record("Fixture did not reach a stable document")
+    }
+
+    @Test func sharedProfileRequiresApprovalEvenAfterReopening() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let defaults = PCodeBrowserExtensionTests.makeDefaults()
+        let settings = PCodeBrowserSettingsStore(defaults: defaults, approvalDirectory: root)
+        let profile = try #require(settings.addProfile(name: "Fixture"))
+        defer { settings.deleteProfile(profile.id) }
+        let history = PCodeBrowserProfileTrustTests.makeHistory()
+        let store = PCodeInspectorBrowserStore(settings: settings, history: history)
+        let sibling = PCodeInspectorBrowserStore(settings: settings, history: history)
+        defer { store.teardown(); sibling.teardown() }
+        let tab = store.newTab(profileID: profile.id)
+        let other = sibling.newTab(profileID: profile.id)
+        #expect(!settings.requiresPageApproval(profile.id))
+        await other.withAgentActionLock {
+            #expect(PCodeBitwardenSession.Sites(sharing: tab) == nil)
+        }
+        #expect(!settings.requiresPageApproval(profile.id))
+        let sites = try #require(PCodeBitwardenSession.Sites(sharing: tab))
+        #expect(settings.profile(id: profile.id)?.allowAgent == true)
+        #expect(sites.valid && sites.scoped)
+        #expect(PCodeBrowserSettingsStore(defaults: defaults, approvalDirectory: root).requiresPageApproval(profile.id))
+        #expect(!settings.requiresPageApproval(PCodeBrowserProfile.defaultID))
+        let base = "https://fixture.invalid"
+        let request = Task { @MainActor in
+            let result = await store.performRPCAction("navigate", params: ["tab_id": tab.id.uuidString, "url": base + "/login?callback=private"])
+            return result["elements"] as? String
+        }
+        defer { request.cancel(); settings.loginBoundary?.stop() }
+        for _ in 0..<100 where settings.loginBoundary == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let boundary = try #require(settings.loginBoundary)
+        #expect(boundary.origin.absoluteString == base + "/")
+        #expect(!tab.hasWebView)
+        let vaultID = UUID()
+        let protected = try PCodeBitwardenSession(profile: vaultID, sites: sites, prompter: { _ in false })
+        defer { protected.close() }
+        #expect(protected.store.activeTab.dataStore === tab.dataStore)
+        #expect(protected.store.settings.bitwardenStore !== tab.dataStore)
+        boundary.destination = protected.store
+        await boundary.review(protected.store.activeTab) { _ in Issue.record("Offered extension view"); return true }
+        let url = try #require(URL(string: base + "/home"))
+        #expect(!boundary.allowsReviewLoad(URLRequest(url: URL(string: "https://other.invalid/")!)))
+        #expect(!boundary.allowsReviewLoad(URLRequest(url: URL(string: base + "/callback?code=private")!)))
+        var post = URLRequest(url: url)
+        post.httpMethod = "POST"
+        #expect(!boundary.allowsReviewLoad(post))
+        #expect(boundary.allowsReviewLoad(URLRequest(url: url)))
+        let clean = try #require(boundary.makeReviewBrowser(at: url))
+        defer { clean.teardown() }
+        protected.close()
+        await PCodeBitwardenBrowser.clearStorage(vaultID)
+        boundary.destination = clean
+        let page = clean.activeTab
+        #expect(page.dataStore === other.dataStore)
+        #expect(page.webView.configuration.webExtensionController == nil)
+        #expect(!page.webView.isInspectable)
+        let html = "<button type=button onclick='window.count++'>Expand</button><script>window.count=0</script>"
+        try await PCodeBrowserProfileTrustTests.loadAsUser(page, html, base: url.absoluteString)
+        try await waitForReview(page)
+        await boundary.review(page) { $0.contains("Expand") }
+        try #require(boundary.sharing)
+        let text = try #require(await request.value)
+        let ref = String(try #require(text.split(separator: " ").first))
+        #expect(ref.hasPrefix("@e"))
+        let click = ["ref": ref, "tab_id": tab.id.uuidString]
+        boundary.confirmAction = { _ in Issue.record("Unexpected click prompt"); return false }
+        let grant = PCodeBrowserAssistantGrant(tabIDs: [tab.id])
+        let unauthorized = await store.performAssistantAction("click", params: click, grant: grant)
+        #expect(unauthorized["blocked"] as? Bool == true)
+        for action in ["snapshot", "screenshot", "press", "fill_form", "click", "network", "tabs", "new_tab"] {
+            let result = await sibling.performRPCAction(action, params: click)
+            #expect(result["blocked"] as? Bool == true)
+        }
+        for action in ["screenshot", "press", "type", "click_at", "fill_form", "navigate", "console_logs"] {
+            let result = await store.performRPCAction(action, params: click)
+            #expect(result["blocked"] as? Bool == true)
+        }
+        boundary.confirmAction = { $0.contains("Expand") }
+        let clicked = await store.performRPCAction("click", params: click)
+        #expect(clicked["ok"] as? Bool == true)
+        #expect(!boundary.sharing)
+        let replay = await store.performRPCAction("click", params: click)
+        #expect(replay["blocked"] as? Bool == true)
+        let count = try await page.webView.evaluateJavaScript("window.count") as? Int
+        #expect(count == 1)
+        await boundary.review(page) { _ in true }
+        try #require(boundary.sharing)
+        settings.setAllowAgent(false, forProfile: profile.id)
+        let revoked = await store.performRPCAction("snapshot", params: [:])
+        #expect(revoked["ok"] as? Bool == false)
+        #expect(settings.loginBoundary == nil)
+        settings.setAllowAgent(true, forProfile: profile.id)
+        let direct = await other.performAgentAction("snapshot", params: [:])
+        #expect(direct["blocked"] as? Bool == true)
+        let shot = await sibling.performRPCAction("screenshot", params: ["tab_id": other.id.uuidString])
+        #expect(shot["blocked"] as? Bool == true)
+    }
+
+    @Test func failedProtectionWriteCannotEnableSharing() throws {
+        guard #available(macOS 15.4, *) else { return }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let settings = PCodeBrowserSettingsStore(defaults: PCodeBrowserExtensionTests.makeDefaults(), approvalDirectory: file)
+        let store = PCodeInspectorBrowserStore(settings: settings, history: PCodeBrowserProfileTrustTests.makeHistory())
+        defer { store.teardown() }
+        #expect(PCodeBitwardenSession.Sites(sharing: store.activeTab) == nil)
+        #expect(store.profile(for: store.activeTab).allowAgent)
+    }
+
     @Test func onlyReviewedTextReturnsToTheRequestingAgent() async throws {
         let suite = "auth-handoff-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -54,6 +173,7 @@ struct PCodeBrowserAuthHandoffTests {
             #expect(!boundary.sharing)
         }
         try await PCodeBrowserProfileTrustTests.loadAsUser(page, "<p>Account overview</p><form>Excluded</form>", base: base + "/home")
+        try await waitForReview(page)
         await boundary.review(page) { _ in false }
         #expect(!boundary.sharing)
         await boundary.review(page) { $0 == "Account overview" }

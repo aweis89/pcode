@@ -58,7 +58,9 @@ PANE_BROWSER_INSTRUCTIONS = (
     "When an action lands on a new sign-in page, the pane pauses on its own and "
     "hands the page to the user, who signs in (often with their password manager) "
     "and resumes you. Fields they filled stay `[REDACTED]`; that is expected, so "
-    "don't try to read or re-enter them.\n"
+    "don't try to read or re-enter them. In page-approval mode use only the reviewed "
+    "refs and scroll. Each click needs user confirmation. Wait for a new review after "
+    "an action; never retry it automatically.\n"
     "The pane has tabs. The tools stay on your tab: the one your first browser tool used "
     "(the active tab then), or the one you last opened with `browser_new_tab` or picked "
     "with `browser_switch_tab`, even if the user switches tabs in the pane meanwhile. "
@@ -242,6 +244,8 @@ PageCall = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any] | str]]
 
 def _reviewed_text(result: dict[str, Any]) -> str:
     text = sanitize_agent_text(str(result.get("elements") or ""))
+    if result.get("reviewed_page"):
+        return f"User-reviewed page. Scroll or request one confirmed click on a listed ref:\n{text}"
     return f"User-reviewed page text only (no interactive access):\n{text}"
 
 
@@ -261,7 +265,7 @@ def page_tools(call: PageCall, error: Callable[[dict[str, Any]], str]) -> list[A
             return result
         if not result.get("ok"):
             return error(result)
-        if result.get("read_only"):
+        if result.get("read_only") or result.get("reviewed_page"):
             return _reviewed_text(result)
         return done(result)
 
@@ -685,7 +689,7 @@ def pane_browser_capability(pcode: Any):
             status = "in the background" if background else "and active"
             opened = f" (tab {tab_id} is open {status})" if tab_id else ""
             return _pane_error(result) + opened
-        if result.get("read_only"):
+        if result.get("read_only") or result.get("reviewed_page"):
             return _reviewed_text(result)
         if not url:
             status = "in the background" if background else "active"

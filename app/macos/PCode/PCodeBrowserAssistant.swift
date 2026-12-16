@@ -1320,8 +1320,10 @@ final class PCodeBrowserAssistant: ObservableObject {
             return
         }
         let epoch = store.settings.loginEpoch
-        guard callEpochs[callID, default: epoch] == epoch,
-              store.settings.loginBoundary == nil || action == "snapshot" else {
+        let boundary = store.settings.loginBoundary
+        let reviewed = boundary?.sharing == true && boundary?.owner == grant.ownerID
+            && boundary?.source?.id == tabID && ["snapshot", "click", "scroll"].contains(action)
+        guard callEpochs[callID, default: epoch] == epoch, boundary == nil || reviewed else {
             reply(callID: callID, PCodeBrowserAuthHandoff.blocked)
             return
         }
@@ -1330,7 +1332,9 @@ final class PCodeBrowserAssistant: ObservableObject {
             held.append((callID, turnID, action, params))
             return
         }
-        guard Self.needsApproval(action, params: params), !approvedForRequest else {
+        // A reviewed click has a stricter native prompt bound to its exact DOM
+        // node. Do not queue a second generic prompt behind the protected view.
+        guard !reviewed, Self.needsApproval(action, params: params), !approvedForRequest else {
             run(callID: callID, turnID: turnID, action: action, params: params)
             return
         }
@@ -1386,7 +1390,7 @@ final class PCodeBrowserAssistant: ObservableObject {
 
     private func tabRef(_ id: UUID) -> TabRef? {
         guard let tab = locate(id)?.tab(withID: id), tab.settings.loginBoundary == nil else { return nil }
-        if tab.settings.protectsAgentLogin {
+        if tab.settings.protectsAgentLogin || tab.settings.requiresPageApproval(tab.historyProfileID) {
             return TabRef(id: id, title: "Browser tab", host: "", url: "",
                           agentAllowed: locate(id)?.profile(for: tab).allowAgent ?? false)
         }
@@ -1402,7 +1406,9 @@ final class PCodeBrowserAssistant: ObservableObject {
     /// What the backend's `tabs` sees: only shared tabs, with credential-free URLs.
     private func describe(_ id: UUID) -> [String: Any]? {
         guard let store = locate(id), let tab = store.tab(withID: id), store.settings.loginBoundary == nil, store.profile(for: tab).allowAgent else { return nil }
-        if store.settings.protectsAgentLogin { return ["id": id.uuidString, "active": source.currentTabID() == id] }
+        if store.settings.protectsAgentLogin || store.settings.requiresPageApproval(tab.historyProfileID) {
+            return ["id": id.uuidString, "active": source.currentTabID() == id]
+        }
         var info: [String: Any] = [
             "id": id.uuidString,
             "title": PCodeInspectorBrowserStore.sanitizeAgentText(tab.pageTitle),

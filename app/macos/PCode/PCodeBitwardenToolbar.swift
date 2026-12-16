@@ -67,7 +67,7 @@ struct PCodeBitwardenSessionControls: View {
                     if let sites = host.sites {
                         PCodeObserved(sites.settings) { _ in
                             Label(sites.name, systemImage: "lock.shield.fill")
-                                .help("\(sites.name) · Agent control and CLI Fill off")
+                                .help(sites.scoped ? "Agent paused during sign-in. Review a page to resume." : "\(sites.name) · Agent control and CLI Fill off")
                         }
                     } else {
                         Label("Separate session", systemImage: "lock.shield.fill")
@@ -129,7 +129,9 @@ struct PCodeBitwardenToolbar: View {
     }
 
     var body: some View {
-        if menu {
+        if tab.settings.isReviewBrowser {
+            EmptyView()
+        } else if menu {
             Button(label, systemImage: "shield.lefthalf.filled", action: invoke)
                 .disabled(profile.busy)
             Button(profile.pinned ? "Unpin Bitwarden" : "Pin Bitwarden", systemImage: profile.pinned ? "pin.slash" : "pin") {

@@ -14,15 +14,33 @@ struct PCodeBrowserLoginBanner: View {
             if access.mode != .off || !browser.allowed {
                 Text("Turn off Model Access and close any debug socket to continue securely.")
             } else {
-                Text("Open \(boundary.origin.host ?? "the site") in protected browsing. Sign in there, not in this tab. Only page text you review can be shared.")
+                Text("Agent requests \(boundary.origin.absoluteString). Open the site in your profile to review one page. Sign in only in the protected Bitwarden view.")
+                if let error = browser.error { Text(error).foregroundStyle(.orange) }
             }
             HStack {
                 Button("Cancel") { boundary.stop() }
                 Spacer()
                 if browser.busy { ProgressView().controlSize(.small) }
-                Button("Sign in with Bitwarden", systemImage: "shield.lefthalf.filled") { browser.openLogin(boundary) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!browser.allowed || browser.busy || browser.session != nil)
+                if boundary.scoped {
+                    Button("Review site") { browser.openReview(boundary, url: boundary.origin) }
+                        .disabled(!browser.allowed || browser.busy || browser.embedded != nil)
+                } else {
+                    Button("Keep Separate") { browser.openLogin(boundary) }
+                        .disabled(!browser.allowed || browser.busy || browser.session != nil)
+                }
+                Button("Sign in with Bitwarden", systemImage: "shield.lefthalf.filled") {
+                    if !boundary.scoped {
+                        let alert = NSAlert()
+                        alert.messageText = "Use this profile with Bitwarden?"
+                        alert.informativeText = "Use the profile’s cookies and sign-ins. Agent control stays on, but every page will require your approval from now on, even if you remove Bitwarden."
+                        alert.addButton(withTitle: "Cancel")
+                        alert.addButton(withTitle: "Use This Profile")
+                        guard alert.runModal() == .alertSecondButtonReturn else { return }
+                    }
+                    browser.openLogin(boundary, share: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!browser.allowed || browser.busy || browser.session != nil || browser.profileID == nil)
             }
         }
         .font(.callout).controlSize(.small).padding(10).background(.orange.opacity(0.09))
@@ -37,13 +55,22 @@ struct PCodeBrowserLoginReview: View {
     var body: some View {
         HStack {
             Label {
-                Text(boundary.sharing ? "Agent resumed · Reviewed text only" : boundary.problem ?? "Finish sign-in, including verification, then review the page before resuming.")
+                Text(boundary.sharing ? (boundary.interactive ? "Agent resumed · Confirm each click" : "Agent resumed · Reviewed text only") : boundary.problem ?? "Finish sign-in, including verification, then review the page before resuming.")
                     .fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: boundary.sharing ? "doc.text" : "hand.raised.fill")
             }
             Spacer()
-            if boundary.sharing {
+            if boundary.scoped && !boundary.interactive && tab.dataStore === boundary.source?.dataStore {
+                Button("Close Bitwarden & Review…") {
+                    Task {
+                        guard let url = await boundary.reviewLoginPage(tab) else { return }
+                        PCodeBitwardenBrowser.shared.openReview(boundary, url: url)
+                    }
+                }
+                .disabled(boundary.checking || tab.isLoading || tab.isAgentBlocked)
+                .help("Reopen this page without Bitwarden. Review the new page before granting access.")
+            } else if boundary.sharing {
                 Button("Stop sharing") { PCodeBitwardenBrowser.shared.end() }
             } else {
                 Button("Review & Resume…") {
@@ -58,7 +85,9 @@ struct PCodeBrowserLoginReview: View {
     private func confirm(_ text: String) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Resume agent on this signed-in page?"
-        alert.informativeText = "Only the text below from \(boundary.origin.host ?? "this site") will be sent. Check for private information. The agent cannot click, type, navigate or take screenshots here."
+        alert.informativeText = boundary.interactive
+            ? "Bitwarden is closed. Share the text and controls below from \(boundary.origin.absoluteString). The agent may scroll or ask you to confirm a click. No typing or screenshots."
+            : "Only the text below from \(boundary.origin.host ?? "this site") will be sent. Check for private information. The agent cannot click, type, navigate or take screenshots here."
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 210))
         scroll.hasVerticalScroller = true
         let preview = NSTextView(frame: scroll.bounds)

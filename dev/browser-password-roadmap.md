@@ -82,11 +82,13 @@ unapproved permission changes. Keep native Fill available if an update breaks.
 
 ## 3. Prove agent-safe authentication before sharing tabs
 
-Current fallback: a detected login interrupts the request. The person signs in
-in separate storage and can release an immutable preview of page text to the
-requesting owner. No live DOM, input, screenshots, or cookie access is granted.
-This is not live automation of a signed-in tab. Keep the profile restriction on
-shared website storage until the following checks hold.
+Shared profiles persist a page-approval requirement independently of vault
+settings. The vault view is human-only. After it closes, a fresh extension-free
+view can share a reviewed preview and perform a scroll or a confirmed click.
+Each action consumes the grant. Keep Separate remains an immutable text-only
+handoff. Neither path authorizes the normal automation bridge on a vault page.
+Keep unrestricted automation out of shared profiles; synthetic fixtures are not
+proof of safety on arbitrary sites or against programs with local OS access.
 
 - [ ] Pause before authentication. Block agent input, snapshots, screenshots,
   diagnostics and tab switching while the user controls login or vault UI.

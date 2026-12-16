@@ -10,6 +10,7 @@ extension PCodeBrowserTab {
     /// block is active, and flushes any pending post-auth bridge state reset first.
     func performAgentAction(_ action: String, params: [String: Any]) async -> [String: Any] {
         guard !settings.isBitwardenIsolated, !isClosed, !agentActionRevoked else { return Self.closedResult }
+        if settings.requiresPageApproval(historyProfileID) { return PCodeBrowserAuthHandoff.blocked }
         guard !isAgentBlocked else { return agentBlockedResult(for: action) }
         await awaitPendingBridgeStateReset()
         guard !isClosed, !agentActionRevoked else { return Self.closedResult }

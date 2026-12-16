@@ -31,6 +31,9 @@ extension PCodeInspectorBrowserStore {
         if action == "open" {
             guard let tab = resolveTab(params) else { return missingTabResult(params) }
             if requiresTabConsent && !isAgentAllowed(tab) { return Self.accessDenied }
+            if settings.requiresPageApproval(tab.historyProfileID) {
+                return ["ok": true, "tab_id": tab.id.uuidString, "agent_allowed": isAgentAllowed(tab)]
+            }
             // A restored background tab stays unloaded: its first action loads it and waits.
             if tab.deferredURL == nil { _ = tab.webView }
             if agentBlockedError(for: tab) != nil {
@@ -189,6 +192,9 @@ extension PCodeInspectorBrowserStore {
         }
 
         guard version == tab.agentAccessVersion else { return Self.accessDenied }
+        if settings.requiresPageApproval(tab.historyProfileID) {
+            return requestScopedPage(tab, action: action, params: params)
+        }
         // Every result names its tab, so the agent keeps acting there (see `pane_browser_capability`).
         var result: [String: Any]
         if action == "request_human" {
@@ -329,6 +335,10 @@ extension PCodeInspectorBrowserStore {
     private func runAgentAction(_ action: String, on tab: PCodeBrowserTab, params: [String: Any]) async -> [String: Any] {
         let version = tab.agentAccessVersion
         return await tab.withAgentActionLock {
+            if settings.requiresPageApproval(tab.historyProfileID) {
+                guard version == tab.agentAccessVersion else { return Self.accessDenied }
+                return requestScopedPage(tab, action: action, params: params)
+            }
             guard version == tab.agentAccessVersion, isAgentAllowed(tab) else {
                 return ["ok": false, "error": "The browser tab was closed."]
             }

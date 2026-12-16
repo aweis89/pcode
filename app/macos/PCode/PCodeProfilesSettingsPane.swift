@@ -235,6 +235,11 @@ struct PCodeProfilesSettingsPane: View {
             )
             .toggleStyle(.switch)
 
+            if PCodeBrowserSettingsStore.shared.requiresPageApproval(selectedProfile.id) {
+                Text("This profile shares website logins with protected browsing. Agents need your approval for each page and each click, even after Bitwarden is removed.")
+                    .settingsFooter()
+            }
+
             LabeledContent {
                 Button("Clear Browsing History…") {
                     pendingClearHistory = selectedProfile

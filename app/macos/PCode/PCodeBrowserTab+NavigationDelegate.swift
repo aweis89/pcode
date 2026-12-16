@@ -11,6 +11,10 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     ) {
         MainActor.assumeIsolated {
             let policy = PCodeBrowserDownloads.policy(for: navigationResponse)
+            if self.settings.isReviewBrowser, policy == .download {
+                decisionHandler(.cancel)
+                return
+            }
             if webView === self._webView, navigationResponse.isForMainFrame {
                 self.pendingMainFrameResponse = policy == .allow
                     ? PCodeBrowserPDF.ResponseInfo(response: navigationResponse.response)
@@ -50,6 +54,14 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
             let url = navigationAction.request.url
             let isExternal = url.map(Self.isExternalAppURL) ?? false
+            if self.settings.isReviewBrowser {
+                guard isMainFrame, !navigationAction.shouldPerformDownload,
+                      navigationAction.navigationType != .formSubmitted, navigationAction.navigationType != .formResubmitted,
+                      self.settings.reviewBoundary?.allowsReviewLoad(navigationAction.request) == true else {
+                    decisionHandler(.cancel)
+                    return
+                }
+            }
             if isMainFrame {
                 self.expectHandoffNavigation(navigationAction)
                 let byUser = self.takeUserLoad(navigationAction)
@@ -254,7 +266,10 @@ extension PCodeBrowserTab: WKNavigationDelegate {
 
     nonisolated func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         MainActor.assumeIsolated {
-            if webView === self._webView { self.pendingMainFrameResponse = nil }
+            if webView === self._webView {
+                self.settings.reviewBoundary?.pauseReview()
+                self.pendingMainFrameResponse = nil
+            }
             self.markUsed()
         }
         Task { @MainActor in

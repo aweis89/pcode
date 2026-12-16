@@ -376,6 +376,15 @@ def test_protected_login_returns_reviewed_text_instead_of_action_output():
     assert nav == shot == new == expected
 
 
+def test_shared_login_returns_reviewed_refs_without_claiming_navigation():
+    page = {"ok": True, "tab_id": "A", "reviewed_page": True, "elements": "@e42 Expand"}
+    tools, _ = _pinning_tools([page, page])
+    nav = asyncio.run(tools["browser_navigate"].function("https://fixture.invalid/login"))
+    snapshot = asyncio.run(tools["browser_snapshot"].function())
+    assert nav == snapshot
+    assert "confirmed click" in nav and "@e42 Expand" in nav and "/login" not in nav
+
+
 def test_pane_snapshot_filters_find_and_annotated_screenshot():
     page = {"ok": True, "tab_id": "A", "elements": "@e1 Save", "text": "Save"}
     tools, rpc = _pinning_tools([page, page, {"ok": True, "png_base64": "cG5n"}])

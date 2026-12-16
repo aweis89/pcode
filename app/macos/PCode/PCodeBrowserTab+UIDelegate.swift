@@ -12,7 +12,7 @@ extension PCodeBrowserTab: WKUIDelegate {
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         MainActor.assumeIsolated {
-            guard !self.isClosed else { return nil }
+            guard !self.isClosed, !self.settings.isReviewBrowser else { return nil }
 
             if let url = navigationAction.request.url,
                PCodeBrowserExtensions.isExtensionPage(url),

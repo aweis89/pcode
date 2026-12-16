@@ -1,8 +1,23 @@
 import AppKit
-import SwiftUI
+import Combine
 import WebKit
 
 extension PCodeInspectorBrowserStore {
+    /// In a shared profile even a new blank tab could inherit a signed-in
+    /// session. Request a new human decision before any navigation or read.
+    func requestScopedPage(_ tab: PCodeBrowserTab, action: String, params: [String: Any]) -> [String: Any] {
+        guard isAgentAllowed(tab), !tab.isAgentBlocked, !tab.agentActionRevoked,
+              let request = PCodeBrowserAuthHandoff.requestID,
+              ["navigate", "snapshot", "request_human"].contains(action) else { return PCodeBrowserAuthHandoff.blocked }
+        let url = action == "navigate" ? (params["url"] as? String).flatMap(Self.normalizeURL) : tab.committedURL
+        guard let url, let origin = PCodeBrowserAuthHandoff.root(url) else {
+            return ["ok": false, "error": "Request an HTTPS site for page approval."]
+        }
+        let handoff = PCodeBrowserAuthHandoff(store: self, source: tab, origin: origin, request: request)
+        handoff.start()
+        return PCodeBrowserAuthHandoff.blocked
+    }
+
     /// Positive authentication evidence interrupts the RPC, never just the next
     /// one. A probe that raced another navigation cannot authorize an action.
     func interceptLogin(_ tab: PCodeBrowserTab, explicit: Bool = false) async -> Bool {
@@ -42,6 +57,66 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     private var approvedSerial = 0
     private var approvedURL: URL?
     private var approvedText: String?
+    private var controls: PCodeBrowserSharedPage?
+    private var acting = false
+    var scoped: Bool {
+        guard let source else { return false }
+        return source.settings.requiresPageApproval(source.historyProfileID)
+    }
+    var interactive: Bool { destination?.settings.isReviewBrowser == true }
+    var confirmAction: (String) -> Bool = { detail in
+        let alert = NSAlert()
+        alert.messageText = "Allow this agent click?"
+        alert.informativeText = detail + "\n\nThis may change your signed-in account. Review the page before allowing."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Allow once")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    func makeReviewBrowser(at url: URL) -> PCodeInspectorBrowserStore? {
+        guard current, scoped, let source, let store, Self.root(url) == origin,
+              url.query == nil, url.fragment == nil, source.dataStore.isPersistent,
+              source.dataStore === store.settings.dataStore(for: source.historyProfileID),
+              let defaults = UserDefaults(suiteName: "page-review-\(UUID())") else { return nil }
+        let settings = PCodeBrowserSettingsStore(defaults: defaults, isolatedBitwarden: true, reviewStore: source.dataStore)
+        settings.reviewBoundary = self
+        return PCodeInspectorBrowserStore(supportsAgent: false, settings: settings, history: source.history)
+    }
+
+    func allowsReviewLoad(_ request: URLRequest) -> Bool {
+        guard current, request.httpMethod == "GET", request.httpBody == nil, request.httpBodyStream == nil,
+              let url = request.url, Self.root(url) == origin else { return false }
+        return url.query == nil && url.fragment == nil
+    }
+
+    func reviewLoginPage(_ page: PCodeBrowserTab) async -> URL? {
+        guard !checking else { return nil }
+        checking = true
+        defer { checking = false }
+        let serial = page.documentSerial
+        guard current, let url = page.committedURL, Self.root(url) == origin,
+              destination?.activeTab === page, destination?.tabs.count == 1,
+              await page.isSafeForSignedInRead(), page.documentSerial == serial, page.committedURL == url,
+              current, destination?.activeTab === page, destination?.tabs.count == 1 else {
+            problem = "Finish sign-in, close other tabs and popups, and return to \(origin.host ?? "the site") without login fields, frames or URL parameters."
+            return nil
+        }
+        problem = nil
+        return url
+    }
+
+    private func permitsInteraction(_ page: PCodeBrowserTab) -> Bool {
+        guard current, scoped, interactive, let source, let destination,
+              destination.activeTab === page, destination.tabs.count == 1, !destination.retired,
+              !page.isClosed, !page.isAgentBlocked, page.dataStore === source.dataStore,
+              destination.settings.reviewBoundary === self,
+              destination.settings.extensionHost == nil, let view = page._webView,
+              !page.isExtensionPageWebView, page.openPopupWindows.isEmpty,
+              Self.root(page.committedURL) == origin else { return false }
+        if #available(macOS 15.4, *) { return view.configuration.webExtensionController == nil }
+        return false
+    }
+    private var accessObservation: AnyCancellable?
     private var waiter: CheckedContinuation<Bool, Never>?
     var onStop: (() -> Void)?
     private var finished = false
@@ -86,6 +161,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         }
         source.beginAuthControl(reason: "Sign in with Bitwarden. Browser automation is paused.")
         store.selectTab(source.id)
+        accessObservation = settings.observeAgentAccess(source.historyProfileID, expected: true) { [weak self] in self?.stop() }
     }
 
     func wait() async -> Bool {
@@ -100,8 +176,10 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     func stop() {
         guard !finished else { return }
         finished = true
+        accessObservation = nil
         onStop?()
         onStop = nil
+        controls = nil
         approvedText = nil
         sharing = false
         if let settings = source?.settings ?? store?.settings, settings.loginBoundary === self {
@@ -114,30 +192,73 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         waiter = nil
     }
 
+    func pauseReview() {
+        guard sharing else { return }
+        sharing = false
+        controls = nil
+        approvedText = nil
+        store?.settings.loginEpoch = UUID()
+        problem = "Review the current page before continuing."
+    }
+
     static var blocked: [String: Any] {
-        ["ok": false, "blocked": true, "error": "Protected sign-in. Only the requesting agent may read the reviewed page after explicit approval."]
+        ["ok": false, "blocked": true, "error": "Protected session. Wait for page approval. Only the requesting agent can use reviewed controls."]
     }
 
     private func eligible(_ page: PCodeBrowserTab) async -> Bool {
+        if interactive && !permitsInteraction(page) { return false }
         guard current, let destination, destination.activeTab === page,
               destination.settings.isBitwardenIsolated, page.dataStore === destination.settings.bitwardenStore,
               !destination.supportsAgent, destination.tabs.count == 1, !page.isAgentBlocked,
               Self.root(page.committedURL) == origin,
               await page.isSafeForSignedInRead() else { return false }
-        return current && destination.activeTab === page && destination.tabs.count == 1
+        return current && self.destination === destination && destination.activeTab === page && destination.tabs.count == 1
+            && (!interactive || permitsInteraction(page))
             && Self.root(page.committedURL) == origin
     }
 
     /// Never expose page HTML, form values, AX refs, URLs from the DOM, or
     /// navigation history. The person reviews exactly what the agent will get.
     func review(_ page: PCodeBrowserTab, confirm: (String) -> Bool) async {
-        guard !checking, !sharing else { return }
+        guard !checking, !sharing, !acting else { return }
         checking = true
         defer { checking = false }
         problem = "Finish sign-in and verification, close popups and extra tabs, then return to \(origin.host ?? "the original site") on a page without forms or URL parameters."
         let serial = page.documentSerial
         let url = page.committedURL
         guard await eligible(page), let url else { return }
+        let text: String
+        let candidate = interactive ? PCodeBrowserSharedPage(tab: page) : nil
+        if let candidate {
+            candidate.isAuthorized = { [weak self, weak page] in
+                guard let self, let page else { return false }
+                return self.permitsInteraction(page) && (self.checking || self.sharing)
+            }
+            guard let preview = await candidate.preview(), !preview.isEmpty else { return }
+            text = preview
+        } else {
+            guard let preview = await readOnlyPreview(page) else { return }
+            text = preview
+        }
+        guard await eligible(page), page.documentSerial == serial, page.committedURL == url else { return }
+        problem = nil
+        guard confirm(text) else { return }
+        guard await eligible(page), page.documentSerial == serial, page.committedURL == url else {
+            problem = "The page changed. Review it again before resuming."
+            return
+        }
+        approvedSerial = serial
+        approvedURL = url
+        approvedTab = page
+        approvedText = text
+        controls = candidate
+        store?.settings.loginEpoch = UUID()
+        sharing = true
+        waiter?.resume(returning: true)
+        waiter = nil
+    }
+
+    private func readOnlyPreview(_ page: PCodeBrowserTab) async -> String? {
         let response = await page.evalBridge(#"""
         (() => {
           const rows = [];
@@ -154,30 +275,34 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
           return rows.join('\n').slice(0,6000);
         })()
         """#, arguments: [:], in: nil, timeoutSeconds: 2)
-        guard let raw = response["value"] as? String, !raw.isEmpty,
-              await eligible(page), page.documentSerial == serial, page.committedURL == url else { return }
-        let text = PCodeInspectorBrowserStore.sanitizeAgentText(raw)
-        problem = nil
-        guard confirm(text) else { return }
-        guard await eligible(page), page.documentSerial == serial, page.committedURL == url else {
-            problem = "The page changed. Review it again before resuming."
-            return
-        }
-        approvedSerial = serial
-        approvedURL = url
-        approvedTab = page
-        approvedText = text
-        sharing = true
-        waiter?.resume(returning: true)
-        waiter = nil
+        guard let raw = response["value"] as? String, !raw.isEmpty else { return nil }
+        return PCodeInspectorBrowserStore.sanitizeAgentText(raw)
     }
 
     func result(for caller: PCodeInspectorBrowserStore, action: String, params: [String: Any]) async -> [String: Any] {
-        guard sharing, caller === store, caller.currentAgentOwnerID == owner, let source,
+        guard sharing, !acting, caller === store, caller.currentAgentOwnerID == owner, let source,
               params["tab_id"] == nil || (params["tab_id"] as? String).flatMap(UUID.init(uuidString:)) == source.id,
-              action == "snapshot", let page = approvedTab, await eligible(page), sharing,
-              page.documentSerial == approvedSerial, page.committedURL == approvedURL,
-              let text = approvedText else { return Self.blocked }
+              let page = approvedTab, let text = approvedText else { return Self.blocked }
+        acting = true
+        defer { acting = false }
+        guard await eligible(page), sharing, page.documentSerial == approvedSerial, page.committedURL == approvedURL else {
+            pauseReview()
+            return Self.blocked
+        }
+        if let controls {
+            if action == "snapshot" {
+                return ["ok": true, "tab_id": source.id.uuidString, "elements": text, "reviewed_page": true,
+                        "message": "Approved page. Scroll or request a confirmed click on a listed ref."]
+            }
+            guard action == "click" || action == "scroll" else { return Self.blocked }
+            var arguments = params
+            for key in ["tab_id", "return_snapshot", "wait_for"] { arguments[key] = nil }
+            let ok = await controls.perform(action, params: arguments, confirm: confirmAction)
+            pauseReview()
+            guard ok, current else { return Self.blocked }
+            return ["ok": true, "tab_id": source.id.uuidString, "message": "Action performed. Ask the user to review the updated page before the next snapshot."]
+        }
+        guard action == "snapshot" else { return Self.blocked }
         return ["ok": true, "tab_id": source.id.uuidString, "elements": text, "read_only": true,
                 "status": "resumed", "auth_wall": ["status": "resumed"],
                 "message": "User-approved page text only. No browser input, navigation or screenshots are authorized."]

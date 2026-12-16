@@ -140,22 +140,27 @@ You never need to paste a password, 2FA code, or session cookie into chat:
 On macOS 15.4 or later, click the **blue shield** next to the address bar. If hidden, use **⋯ → Pin Bitwarden**. The first click offers setup, not an automatic install. Turn off **Settings → General → Model access to Pcode** and close any debug socket first. General extension support can stay off.
 
 1. For Touch ID, enable browser integration and Touch ID in Bitwarden Desktop first. Select **Allow Bitwarden Desktop pairing for Touch ID** during setup.
-2. Choose **Use This Profile** to keep your current website logins. This turns off agent control for **all tabs in that profile**, even after you leave protected browsing. Choose **Keep Separate** instead to leave your regular tabs and their agent permissions unchanged. Review the extension permissions before approving.
+2. Choose **Use This Profile** to use your existing website logins. If agent control is on, it stays on with **page approval**. All tabs in that profile now require approval before the agent can use a page. This restriction survives restarting Pcode, changing the website session choice and removing Bitwarden. It does not enable agent control if you turned it off. Choose **Keep Separate** to leave the profile unchanged instead. Review the extension permissions before approving.
 3. Sign in through Bitwarden’s popup, not a website or an agent prompt. Use the same account as Desktop and enable biometrics in the extension. Keep page-load autofill off. Test with a disposable account first: this WebKit integration is experimental.
 4. In protected browsing, click the shield to open Bitwarden for the active page. With **Use This Profile**, Pcode starts at the current HTTPS site’s home page. It does not replay forms, links containing credentials or sign-in callbacks. Navigate to the login page if needed. Otherwise you start on a blank tab.
 5. Choose **Done** to return to your original tabs. Reload a page to pick up the new website login. This does not copy form fields or transfer vault access. With **Keep Separate**, logins stay in Bitwarden’s own browser storage.
 
 #### When an agent reaches sign-in
 
-With a saved Bitwarden profile, Pcode checks for login pages, password and verification fields, and popups during browser actions. When it detects sign-in, it pauses browser tools across regular tabs, including other sessions. Choose **Sign in with Bitwarden** in the requesting tab. Pcode opens the HTTPS site root in separate protected storage, even if you normally use **Use This Profile**. You may need to find the sign-in link again. Finish login, Touch ID and any second factor yourself.
+On a shared profile Pcode pauses before opening or reading a site for the agent, even on a fresh tab that might inherit a login. On other profiles with Bitwarden set up, it checks for login pages, password and verification fields, and popups. Browser tools pause across sessions during the handoff.
 
-Return to the original site, close other protected tabs and popups, then choose **Review & Resume…**. Check the preview for private information before choosing **Resume agent**. Only that text goes to the requesting agent. It cannot operate the signed-in page, take screenshots or receive subsequent changes. **Stay paused** shares nothing. **Done** ends the handoff and restores normal browser permissions without transferring the login. It cannot retract text you already shared.
+1. Check the requested site. Choose **Sign in with Bitwarden** and complete login, Touch ID and any second factor yourself. Pcode starts at the HTTPS site root. If the shared profile is already signed in, choose **Review site** instead and navigate to the page you want to share.
+2. Return to the original site, close popups and extra tabs, and choose **Close Bitwarden & Review…**. Pcode closes the vault view and reloads the page in a fresh browser view without extensions, using the same website storage. Unsaved page state does not transfer.
+3. Choose **Review & Resume…**. Check the visible text and controls for private information before choosing **Resume agent**. Only the requesting agent receives this preview. It can scroll or request a click on a listed link or button. Check the action and destination before choosing **Allow once**. Even an ordinary button may change your account.
+4. Review again after an action or navigation. The agent cannot type, fill forms, submit via keyboard, inspect network activity or take screenshots. **Done** or **Stop sharing** ends access but cannot retract text already shared.
+
+**Keep Separate** still offers a text-only preview, with no interactive access or shared website session.
 
 If the page still has sign-in fields, embedded frames, a query string, or a different origin, keep working manually. Detection can miss custom sign-in flows. Never enter credentials on an agent-controlled tab.
 
 Bitwarden controls vault locking. **Done** is not sign-out. Pcode verifies the Firefox package on each open and keeps vault storage separate from website sessions. The protected view excludes browser agent tools, CLI Fill and regular history. Enabling Model Access closes it. The clipboard and local account are still shared.
 
-To restore automation, turn on agent control in **Settings → Profiles** for the relevant profile. This closes its protected view. Agents may then use sites you signed in to; sign out first if that is not intended.
+If a previous version switched agent control off, it stays off. To use page approval, sign out of sensitive sites first, turn on agent control in **Settings → Profiles**, then choose **Use This Profile** before sharing a tab. For unrestricted automation use a different profile without shared website logins.
 
 In **Settings → Browser → Passwords & Login**, choose **Ask next time** to change the website session choice. Close protected browsing before changing Desktop pairing. To start over, sign out in the extension, then choose **Remove local profile**. This clears Bitwarden’s local extension data, separate website storage and approvals. It does not clear regular website sessions, synced vault items or downloads.
 

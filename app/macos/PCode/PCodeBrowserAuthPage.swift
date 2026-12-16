@@ -60,7 +60,7 @@ extension PCodeBrowserTab {
 
     // Only a boolean crosses the isolated-world boundary. Don't read field values, serialize
     // forms, or rely on visibility: a hidden step of a multi-stage login is still sensitive.
-    private static let authPageJS = #"""
+    static let authPageJS = #"""
     (() => {
       const loginRoute = /(?:^|[^a-z0-9])(?:log[-_]?in|sign[-_]?(?:in|up|on)|sso|oauth2?|oidc|saml2?|auth(?:n|z|entication|enticate|orize|orization)?|challenge|verify|verification|mfa|2fa|otp|totp|passkey|password|two[-_]?(?:step|factor))(?:$|[^a-z0-9])/i;
       const unsafeRoute = /redirect|callback|return[-_]?url|log[-_]?out|sign[-_]?out|consent|approv|confirm|recover|reset|token|secret|session[-_]?id|magic[-_]?link|login|sign[-_]?in|challenge|password|oauth|authenticate|authorize/i;

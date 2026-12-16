@@ -633,7 +633,8 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
 @MainActor
 final class PCodeBrowserSettingsStore: ObservableObject {
     static let defaultsKey = "PCodeBrowserSettings"
-    static let shared = PCodeBrowserSettingsStore(profileStore: .shared)
+    static let shared = PCodeBrowserSettingsStore(profileStore: .shared, approvalDirectory:
+        PCodeBrowserExtensions.defaultDirectory.deletingLastPathComponent().appendingPathComponent("browser-page-approval"))
 
     /// Named data stores (`WKWebsiteDataStore(forIdentifier:)`) need macOS 14.
     /// On older macOS only Default exists: `addProfile` does nothing and
@@ -684,6 +685,46 @@ final class PCodeBrowserSettingsStore: ObservableObject {
         !isBitwardenIsolated && defaults.string(forKey: "BitwardenProfileID").flatMap(UUID.init(uuidString:)) != nil
     }
     private let protectedSites: WKWebsiteDataStore?
+    let approvalDirectory: URL?
+    private var protectedProfiles: Set<UUID> = []
+    let isReviewBrowser: Bool
+    weak var reviewBoundary: PCodeBrowserAuthHandoff?
+
+    /// A shared cookie jar never goes back to unrestricted automation, even
+    /// after switching vaults, removing Bitwarden or resetting its preferences.
+    func requiresPageApproval(_ id: UUID) -> Bool {
+        guard let directory = approvalDirectory else { return false }
+        if protectedProfiles.contains(id) { return true }
+        do {
+            _ = try directory.appendingPathComponent(id.uuidString).resourceValues(forKeys: [.isRegularFileKey])
+            protectedProfiles.insert(id)
+            return true
+        } catch CocoaError.fileReadNoSuchFile { return false }
+        catch CocoaError.fileNoSuchFile { return false }
+        catch { return true }
+    }
+
+    func requirePageApproval(for tab: PCodeBrowserTab) -> Bool {
+        let id = tab.historyProfileID
+        guard let directory = approvalDirectory, tab.settings === self, !tab.isClosed,
+              !isBitwardenIsolated, profile(id: id)?.allowAgent == true, tab.dataStore.isPersistent,
+              tab.dataStore === dataStore(for: id),
+              browserTabs.allObjects.filter({ $0.dataStore === tab.dataStore }).allSatisfy({
+                  !$0.agentIsActing && !$0.agentActionLockHeld && !$0.isClosed && $0.pendingUpload == nil
+              }) else { return false }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent(id.uuidString)
+            let marker = Data("page-approval".utf8)
+            try marker.write(to: url, options: .atomic)
+            guard try Data(contentsOf: url) == marker else { return false }
+        } catch { return false }
+        protectedProfiles.insert(id)
+        loginEpoch = UUID()
+        for sibling in browserTabs.allObjects where sibling.dataStore === tab.dataStore { sibling.revokeAgentAccess() }
+        objectWillChange.send()
+        return true
+    }
     lazy var downloadList: PCodeBrowserDownloadList = isBitwardenIsolated ? PCodeBrowserDownloadList(file: nil) : .shared
     var isBitwardenIsolated: Bool { bitwardenStore != nil }
     /// `PCodeBrowserExtensionHost` (macOS 15.4+) when extensions are opted in, else nil.
@@ -721,12 +762,19 @@ final class PCodeBrowserSettingsStore: ObservableObject {
         isolatedBitwarden: Bool = false,
         bitwardenProfile: UUID? = nil,
         protectedSites: WKWebsiteDataStore? = nil,
+        approvalDirectory: URL? = nil,
+        reviewStore: WKWebsiteDataStore? = nil,
         profileDeleted: (@MainActor (UUID) -> Void)? = nil
     ) {
         self.defaults = defaults
         precondition(protectedSites == nil || (isolatedBitwarden && bitwardenProfile != nil))
+        self.approvalDirectory = approvalDirectory
+        isReviewBrowser = reviewStore != nil
         self.protectedSites = protectedSites
-        if #available(macOS 15.4, *), let bitwardenProfile {
+        if let reviewStore {
+            precondition(isolatedBitwarden && bitwardenProfile == nil && protectedSites == nil)
+            self.bitwardenStore = reviewStore
+        } else if #available(macOS 15.4, *), let bitwardenProfile {
             precondition(isolatedBitwarden && bitwardenProfile != PCodeBrowserProfile.defaultID)
             self.bitwardenStore = WKWebsiteDataStore(forIdentifier: bitwardenProfile)
         } else {
@@ -740,6 +788,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
             settings = PCodeBrowserSettings()
             settings.profiles[0].allowAgent = false
             settings.profiles[0].name = bitwardenProfile == nil ? "Bitwarden Trial" : "Bitwarden"
+            if isReviewBrowser { extensionHost = nil }
             settings.loginChoice = .manual
             settings.autoSaveDownloads = false
         }
@@ -870,14 +919,14 @@ final class PCodeBrowserSettingsStore: ObservableObject {
 
     /// Observe the incoming value, not objectWillChange's stale snapshot. Close
     /// the protected browser before control can be granted to an agent again.
-    func observeAgentAccess(_ id: UUID, revoke: @escaping () -> Void) -> AnyCancellable {
+    func observeAgentAccess(_ id: UUID, expected: Bool = false, revoke: @escaping () -> Void) -> AnyCancellable {
         if let profileStore {
             return profileStore.$config.sink { config in
-                if config.profile(id: id)?.allowAgent != false { revoke() }
+                if config.profile(id: id)?.allowAgent != expected { revoke() }
             }
         }
         return $settings.sink { settings in
-            if settings.profile(id: id)?.allowAgent != false { revoke() }
+            if settings.profile(id: id)?.allowAgent != expected { revoke() }
         }
     }
 
