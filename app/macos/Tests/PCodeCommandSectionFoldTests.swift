@@ -39,6 +39,13 @@ extension PCodeTranscriptTests {
             spacingAfter: 5)
     }
 
+    private static func foldAnswer(
+        _ id: String = "answer", _ text: String = "The build is running."
+    ) -> PCodeTranscriptItem {
+        PCodeTranscriptItem(
+            id: id, payload: .prose(markdown: text, referenceDefinitions: "", copyMarkdown: nil), spacingAfter: 10)
+    }
+
     /// Reads split by `jobs`, so the stretch is sectioned; `tail` follows the last read.
     private static func foldStretch(
         _ jobs: [PCodeTranscriptItem], tail: [PCodeTranscriptItem] = []
@@ -52,20 +59,44 @@ extension PCodeTranscriptTests {
     }
 
     private static func foldProject(
-        _ raw: [PCodeTranscriptItem], expanded: Set<String> = [], heldOpenIDs: Set<String> = []
+        _ raw: [PCodeTranscriptItem], expanded: Set<String> = [], listed: Set<String> = []
     ) -> PCodeToolGrouper.Projection {
         PCodeToolGrouper.project(
             rawItems: raw, groupTools: true, expandedGroupIDs: expanded, absorbPulses: [:],
-            heldOpenIDs: heldOpenIDs)
+            listedSectionIDs: listed)
     }
 
     private static let foldSectionID = PCodeToolGrouper.commandSectionIDPrefix + "call-r0"
     private static let foldDigestID = PCodeToolGrouper.digestIDPrefix + "call-r0"
+    private static let foldHeadingID = "section-commands-call-r0"
+    private static let foldListedIDs = [foldHeadingID, "call-j1", "call-j2", "call-j3", "call-j4"]
+
+    @MainActor private static func foldDoc() -> (NSWindow, PCodeTranscriptScrollView, PCodeTranscriptDocumentView) {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = false
+        doc.minimumRunningLookSeconds = 0
+        doc.minimumLiveCardSeconds = 0.15
+        return (window, scrollView, doc)
+    }
+
+    @MainActor private static func foldScreenY(
+        _ id: String, _ doc: PCodeTranscriptDocumentView, _ scrollView: PCodeTranscriptScrollView
+    ) -> CGFloat? {
+        guard let idx = doc.indexOfItem(id: id), doc.layoutEngine.entries.indices.contains(idx) else { return nil }
+        return doc.layoutEngine.entries[idx].yOffset - scrollView.contentView.bounds.origin.y
+    }
 
     @Test func aCommandsSectionListsUpToItsLimitThenFoldsIntoItsHeading() throws {
         let limit = PCodeToolGrouper.sectionListLimit
         let listed = Self.foldProject(Self.foldStretch((1...limit).map { Self.foldJob("j\($0)") })).items
-        #expect(listed.map(\.id) == ["section-commands-call-r0"] + (1...limit).map { "call-j\($0)" } + [Self.foldDigestID])
+        #expect(listed.map(\.id) == [Self.foldHeadingID] + (1...limit).map { "call-j\($0)" } + [Self.foldDigestID])
 
         let jobs = (1...limit).map { Self.foldJob("j\($0)") } + [Self.foldJob("j\(limit + 1)", exit: 2)]
         let projection = Self.foldProject(Self.foldStretch(jobs))
@@ -81,32 +112,35 @@ extension PCodeTranscriptTests {
         // Summed background time measures nothing, and the chevron is the row's only mark.
         #expect(section.rowElapsedText == nil)
         #expect(PCodeToolGroupCardView.glyphStatus(for: section) == .none)
+        // The hover peek marks the failed command as its own row does.
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        #expect(PCodeToolGroupCardView.windowGlyph(for: section.entries[limit], theme: theme).0 == "✗")
+        #expect(PCodeToolGroupCardView.windowGlyph(for: section.entries[0], theme: theme).0 == "✓")
         // Find and reveal reach every folded command through the row.
         #expect(projection.groupIDByRawItemID["call-j1"] == Self.foldSectionID)
     }
 
-    @Test func aFoldedCommandsSectionOpensToItsRowsAndKeepsAnOpenCommandListed() {
+    @Test func aFoldedCommandsSectionOpensToItsRowsAndListsWhenTheDocumentSaysSo() {
         let jobs = (1...4).map { Self.foldJob("j\($0)") }
         let opened = Self.foldProject(Self.foldStretch(jobs), expanded: [Self.foldSectionID])
-        #expect(opened.items.map(\.id) == [Self.foldSectionID, "call-j1", "call-j2", "call-j3", "call-j4", Self.foldDigestID])
+        #expect(opened.items.map(\.id)
+            == [Self.foldSectionID, "call-j1", "call-j2", "call-j3", "call-j4", Self.foldDigestID])
         #expect(opened.items[1...4].allSatisfy { $0.depth == 1 })
         #expect(opened.groupIDByRawItemID["call-j1"] == nil)
 
-        // A command the reader has open keeps the list rather than shutting under them.
+        // The document keeps a section listed while folding it would disturb the reader.
+        #expect(Self.foldProject(Self.foldStretch(jobs), listed: [Self.foldSectionID]).items.map(\.id)
+            == Self.foldListedIDs + [Self.foldDigestID])
+        #expect(PCodeToolGrouper.commandHeadingID(forSectionID: Self.foldSectionID) == Self.foldHeadingID)
+        // An open command does not by itself keep the list: only the document decides, so
+        // the section's form never depends on which projection happens to run next.
         var reading = jobs
         reading[1] = Self.foldJob("j2", isExpanded: true)
-        #expect(Self.foldProject(Self.foldStretch(reading)).items.map(\.id)
-            == ["section-commands-call-r0", "call-j1", "call-j2", "call-j3", "call-j4", Self.foldDigestID])
+        #expect(Self.foldProject(Self.foldStretch(reading)).items.map(\.id) == [Self.foldSectionID, Self.foldDigestID])
     }
 
-    @Test func aHeldCommandWaitsInTheTailAndSubAgentsAreAlwaysListed() {
-        let jobs = (1...4).map { Self.foldJob("j\($0)") }
-        // Held: three are listed and the fourth keeps its place below the rollup.
-        let held = Self.foldProject(Self.foldStretch(jobs), heldOpenIDs: ["call-j4"]).items
-        #expect(held.map(\.id) == ["section-commands-call-r0", "call-j1", "call-j2", "call-j3", Self.foldDigestID, "call-j4"])
-
-        // Sub-agents stay listed however many there are, a gap below the folded commands.
-        var raw = Self.foldStretch(jobs)
+    @Test func subAgentsAreAlwaysListedBelowAFoldedCommandsSection() {
+        var raw = Self.foldStretch((1...4).map { Self.foldJob("j\($0)") })
         for n in 1...5 {
             raw.append(Self.foldAgent("w\(n)"))
             raw.append(Self.foldRead("s\(n)"))
@@ -153,60 +187,171 @@ extension PCodeTranscriptTests {
         #expect(note.textView.frame.minY == groupText.minY)
     }
 
-    @Test @MainActor func aCommandSettlingIntoAFoldedSectionWaitsWhileAnswerTextIsOnScreen() async throws {
-        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
-        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
-        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
-        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.contentView = scrollView
-        scrollView.layoutSubtreeIfNeeded()
-        defer { window.contentView = nil }
-        let doc = scrollView.transcriptDocumentView
-        doc.groupTools = true
-        doc.demoteNotes = false
-        doc.minimumRunningLookSeconds = 0
-        doc.minimumLiveCardSeconds = 0.15
-        let answer = PCodeTranscriptItem(
-            id: "answer", payload: .prose(markdown: "The build is running.", referenceDefinitions: "", copyMarkdown: nil),
-            spacingAfter: 10)
-        doc.setItems(
-            Self.foldStretch((1...3).map { Self.foldJob("j\($0)") }, tail: [Self.foldJob("j4", running: true), answer]),
-            pinToBottom: true)
-        doc.layoutSubtreeIfNeeded()
-        func screenY(_ id: String) -> CGFloat? {
-            guard let idx = doc.indexOfItem(id: id), doc.layoutEngine.entries.indices.contains(idx) else { return nil }
-            return doc.layoutEngine.entries[idx].yOffset - scrollView.contentView.bounds.origin.y
-        }
-        #expect(doc.items.map(\.id).suffix(3) == [Self.foldDigestID, "call-j4", "answer"])
-        let before = try #require(screenY("answer"))
+    @Test @MainActor func aSectionStaysListedWhileFoldingWouldMoveTheAnswerThenFoldsOffScreen() async throws {
+        // However the fourth command settles: revealed, or the way a `JobFinished` notice does.
+        for reveal in [true, false] {
+            let (window, scrollView, doc) = Self.foldDoc()
+            defer { window.contentView = nil }
+            doc.setItems(
+                Self.foldStretch(
+                    (1...3).map { Self.foldJob("j\($0)") },
+                    tail: [Self.foldJob("j4", running: true), Self.foldAnswer()]),
+                pinToBottom: true)
+            doc.layoutSubtreeIfNeeded()
+            #expect(doc.items.map(\.id).suffix(3) == [Self.foldDigestID, "call-j4", "answer"])
+            let before = try #require(Self.foldScreenY("answer", doc, scrollView))
 
-        // Filing the fourth command would fold four rows into one above the answer.
-        doc.upsertItem(Self.foldJob("j4"), reveal: true)
-        doc.layoutSubtreeIfNeeded()
-        #expect(doc.items.map(\.id).suffix(3) == [Self.foldDigestID, "call-j4", "answer"])
-        #expect(try #require(screenY("answer")) >= before - 0.5)
-        // It keeps waiting for as long as the answer is in view.
-        try await Task.sleep(nanoseconds: 400_000_000)
-        doc.layoutSubtreeIfNeeded()
-        #expect(doc.indexOfItem(id: "section-commands-call-r0") != nil)
-        #expect(try #require(screenY("answer")) >= before - 0.5)
+            doc.upsertItem(Self.foldJob("j4"), reveal: reveal)
+            doc.layoutSubtreeIfNeeded()
+            // The command files into its section, which stays a list: nothing above the
+            // answer got shorter.
+            #expect(doc.items.map(\.id) == Self.foldListedIDs + [Self.foldDigestID, "answer"])
+            #expect(doc.isHoldingSectionFold(id: Self.foldSectionID))
+            #expect(try #require(Self.foldScreenY("answer", doc, scrollView)) >= before - 0.5)
+            // Neither time nor an unrelated projection folds it while the answer is in view.
+            try await Task.sleep(nanoseconds: 100_000_000)
+            doc.showThinking.toggle()
+            doc.layoutSubtreeIfNeeded()
+            #expect(doc.indexOfItem(id: Self.foldHeadingID) != nil)
+            #expect(try #require(Self.foldScreenY("answer", doc, scrollView)) >= before - 0.5)
+
+            // The conversation moves on and the section scrolls out of view: it folds there.
+            let filler = (1...40).map { "Line \($0) of a long later answer." }.joined(separator: "\n\n")
+            doc.upsertItem(Self.foldAnswer("later", filler), reveal: false)
+            doc.scrollToBottomAndPin()
+            doc.layoutSubtreeIfNeeded()
+            #expect(try #require(Self.foldScreenY("call-j4", doc, scrollView)) < -40)
+            try await Task.sleep(nanoseconds: 100_000_000)
+            doc.layoutSubtreeIfNeeded()
+            #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "answer", "later"])
+            #expect(!doc.isHoldingSectionFold(id: Self.foldSectionID))
+        }
     }
 
-    @Test @MainActor func aCommandSettlingAtTheTailFoldsItsSectionAtOnce() throws {
-        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
-        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
-        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
-        scrollView.layoutSubtreeIfNeeded()
-        let doc = scrollView.transcriptDocumentView
-        doc.groupTools = true
-        doc.demoteNotes = false
-        doc.minimumRunningLookSeconds = 0
-        doc.minimumLiveCardSeconds = 0.15
+    @Test @MainActor func aCommandJoiningAFoldedSectionKeepsItsRowWhileTheAnswerIsOnScreen() async throws {
+        let (window, scrollView, doc) = Self.foldDoc()
+        defer { window.contentView = nil }
+        // Loaded with five settled commands, the section is folded from the start.
+        doc.setItems(
+            Self.foldStretch(
+                (1...5).map { Self.foldJob("j\($0)") }, tail: [Self.foldJob("j6", running: true), Self.foldAnswer()]),
+            pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "call-j6", "answer"])
+        let before = try #require(Self.foldScreenY("answer", doc, scrollView))
+
+        // Joining it would take the command's row away above the answer.
+        doc.upsertItem(Self.foldJob("j6"), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "call-j6", "answer"])
+        #expect(doc.items[0].plainText == "Commands · 5 completed")
+        #expect(try #require(Self.foldScreenY("answer", doc, scrollView)) >= before - 0.5)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.indexOfItem(id: "call-j6") != nil)
+
+        // Out of view, it joins.
+        let filler = (1...40).map { "Line \($0) of a long later answer." }.joined(separator: "\n\n")
+        doc.upsertItem(Self.foldAnswer("later", filler), reveal: false)
+        doc.scrollToBottomAndPin()
+        doc.layoutSubtreeIfNeeded()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID, "answer", "later"])
+        #expect(doc.items[0].plainText == "Commands · 6 completed")
+    }
+
+    @Test @MainActor func aFinishedJobNoticeNeverFoldsItsSectionAboveAVisibleAnswer() throws {
+        let (window, scrollView, doc) = Self.foldDoc()
+        defer { window.contentView = nil }
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Ship it", isSide: false, runID: "r1"), reveal: false)
+        func read(_ id: String) {
+            reducer.apply(.toolSummary(
+                callID: id, parentCallID: "", name: "read_file", detail: "\(id).swift", command: "", failed: false,
+                elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        }
+        func start(_ n: Int) {
+            reducer.apply(.toolStarted(
+                callID: "bg\(n)", parentCallID: "", name: "shell", detail: "make \(n)", command: "make \(n)",
+                purpose: "Build \(n)"), reveal: false)
+            reducer.apply(.toolSummary(
+                callID: "bg\(n)", parentCallID: "", name: "shell", detail: "make \(n) → j\(n) · still running",
+                command: "make \(n)", failed: false, elapsedSeconds: 0.01, error: "",
+                result: "[j\(n) · running · pid 10 · 1ms]", isBackgroundJob: true), reveal: false)
+        }
+        func finish(_ n: Int) {
+            reducer.apply(.toolSummary(
+                callID: "", parentCallID: "", name: "shell", detail: "make \(n) → j\(n) · exit 0",
+                command: "make \(n)", failed: false, elapsedSeconds: 5, error: "",
+                result: "ok\n[j\(n) · exit 0 · 5s]", isBackgroundJob: true, exitCode: 0, isJobFinished: true),
+                reveal: false)
+        }
+        read("r0")
+        for n in 1...4 {
+            start(n)
+            if n < 4 { finish(n) }
+            read("r\(n)")
+        }
+        reducer.apply(.message(markdown: "Three built; waiting on the fourth."), reveal: false)
+        reducer.apply(.turnEnded(status: .complete), reveal: false)
+        doc.scrollToBottomAndPin()
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.filter { $0.kind == .tool }.map(\.id) == ["call-bg1", "call-bg2", "call-bg3", "call-bg4"])
+        let headingID = try #require(doc.items.first { $0.kind == .note }?.id)
+        let sectionID = PCodeToolGrouper.commandSectionIDPrefix
+            + headingID.dropFirst(PCodeToolGrouper.commandHeadingIDPrefix.count)
+        let answerID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        let before = try #require(Self.foldScreenY(answerID, doc, scrollView))
+
+        finish(4)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.isHoldingSectionFold(id: sectionID))
+        #expect(doc.items.filter { $0.kind == .tool }.count == 4)
+        #expect(try #require(Self.foldScreenY(answerID, doc, scrollView)) >= before - 0.5)
+    }
+
+    @Test @MainActor func anOpenCommandKeepsItsSectionListedUntilTheReaderShutsIt() async throws {
+        let (window, _, doc) = Self.foldDoc()
+        defer { window.contentView = nil }
         doc.setItems(
             Self.foldStretch((1...3).map { Self.foldJob("j\($0)") }, tail: [Self.foldJob("j4", running: true)]),
             pinToBottom: true)
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.items.map(\.id).first == "section-commands-call-r0")
+        doc.toggleExpansionForAccessibility(id: "call-j2")
+        doc.layoutSubtreeIfNeeded()
+
+        // No answer is on screen, but folding would shut the command being read.
+        doc.upsertItem(Self.foldJob("j4"), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id) == Self.foldListedIDs + [Self.foldDigestID])
+        #expect(doc.isItemExpanded(id: "call-j2"))
+
+        // Shut, nothing holds the section any longer.
+        doc.toggleExpansionForAccessibility(id: "call-j2")
+        doc.layoutSubtreeIfNeeded()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID])
+
+        // Opened by the reader, with a command inside opened too, it shuts when they shut it.
+        doc.toggleExpansionForAccessibility(id: Self.foldSectionID)
+        doc.layoutSubtreeIfNeeded()
+        doc.toggleExpansionForAccessibility(id: "call-j3")
+        doc.layoutSubtreeIfNeeded()
+        doc.toggleExpansionForAccessibility(id: Self.foldSectionID)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id) == [Self.foldSectionID, Self.foldDigestID])
+    }
+
+    @Test @MainActor func aCommandSettlingWithNothingBelowFoldsItsSectionAtOnce() throws {
+        let (window, _, doc) = Self.foldDoc()
+        defer { window.contentView = nil }
+        doc.setItems(
+            Self.foldStretch((1...3).map { Self.foldJob("j\($0)") }, tail: [Self.foldJob("j4", running: true)]),
+            pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id).first == Self.foldHeadingID)
 
         // Nothing is being read below it, so there is nothing to hold still.
         doc.upsertItem(Self.foldJob("j4"), reveal: true)
@@ -216,6 +361,7 @@ extension PCodeTranscriptTests {
         // The reader opens it: the commands are back, one level in.
         doc.toggleExpansionForAccessibility(id: Self.foldSectionID)
         doc.layoutSubtreeIfNeeded()
-        #expect(doc.items.map(\.id) == [Self.foldSectionID, "call-j1", "call-j2", "call-j3", "call-j4", Self.foldDigestID])
+        #expect(doc.items.map(\.id)
+            == [Self.foldSectionID, "call-j1", "call-j2", "call-j3", "call-j4", Self.foldDigestID])
     }
 }

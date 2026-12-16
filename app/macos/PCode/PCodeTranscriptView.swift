@@ -503,6 +503,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Rows kept taller than their content so answer text below never moves up (see
     /// "Answers never jump upward").
     private var heldShrinkIDs: Set<String> = []
+    /// `Commands` sections kept as a list though they are over
+    /// `PCodeToolGrouper.sectionListLimit` (see `holdCommandSectionFolds`).
+    private var listedSectionIDs: Set<String> = []
+    /// Settled commands kept below their stretch's rollup rather than joining its folded
+    /// `Commands` section (see `holdCommandSectionFolds`).
+    private var tailHeldCommandIDs: Set<String> = []
+    private var sectionFoldCheckPending = false
     /// Rows the reader just expanded or collapsed: their next height change is theirs.
     private var userResizedIDs: Set<String> = []
     private var activeFoldGhostLayers: [CALayer] = []
@@ -1174,6 +1181,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         tickerRefreshToken &+= 1
         liveOutputShownIDs.removeAll(keepingCapacity: false)
         heldShrinkIDs.removeAll(keepingCapacity: false)
+        listedSectionIDs.removeAll(keepingCapacity: false)
+        tailHeldCommandIDs.removeAll(keepingCapacity: false)
         userResizedIDs.removeAll(keepingCapacity: false)
         let loadNow = CACurrentMediaTime()
         for item in newItems where PCodeToolGrouper.isActive(item) {
@@ -2132,27 +2141,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
         }
 
-        // A background command settling files into its stretch's `Commands` section, and a
-        // long section is one folded row (`PCodeToolGrouper.sectionListLimit`), so the
-        // stretch gets shorter. Above answer text on screen that would pull the text up:
-        // the command waits where it is and files once nobody can see it move.
-        var commandFilesLive = false
-        if reveal, groupTools, !isNested, wasActiveBefore, !isActiveAfter,
-           case .tool(let call, _) = item.payload, call.isBackgroundJob
-        {
-            if minimumLiveCardSeconds > 0, foldWouldMoveVisibleAnswer(item.id) {
-                holdOpen(item.id, now: now)
-            } else {
-                commandFilesLive = true
-            }
-        }
-
         // Capture a visual snapshot right before a live active tool/diff (or waiting batch)
         // folds into a collapsed group.
         let foldSnapshot: FoldSnapshot? = if groupTools, !settlesInExpandedGroup {
             if !foldingBatchIDs.isEmpty {
                 captureFoldSnapshot(forRawItemIDs: foldingBatchIDs)
-            } else if settlesLive || commandFilesLive {
+            } else if settlesLive {
                 captureFoldSnapshot(for: item.id)
             } else {
                 nil
@@ -2252,8 +2246,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         // Grouped path: re-project and apply minimal diff.
         let revealIDs: Set<String> = (reveal && existingRawIdx == nil) ? [item.id] : []
-        let pulseRawID: String? =
-            (settlesLive && !settlesInExpandedGroup && PCodeToolGrouper.isGroupable(item)) || commandFilesLive
+        let pulseRawID: String? = (settlesLive && !settlesInExpandedGroup && PCodeToolGrouper.isGroupable(item))
             ? item.id
             : foldingBatchIDs.last
         let parentSettledWithChildren = reveal && hasRawNestedChildren && wasActiveBefore && !isActiveAfter
@@ -2359,10 +2352,115 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             hideThinking: !showThinking,
             expandedGroupIDs: expandedGroupIDs,
             absorbPulses: absorbPulseByGroupID,
-            heldOpenIDs: heldOpenIDs,
+            heldOpenIDs: tailHeldCommandIDs.isEmpty ? heldOpenIDs : heldOpenIDs.union(tailHeldCommandIDs),
             demoteNotes: demoteNotes,
-            expandedNoteIDs: expandedNoteIDs)
+            expandedNoteIDs: expandedNoteIDs,
+            listedSectionIDs: listedSectionIDs)
     }
+
+    // MARK: Folding a `Commands` section
+    //
+    // A `Commands` section over `PCodeToolGrouper.sectionListLimit` folds into one row, and
+    // a command that settles later joins that row. Either takes rows that are on display
+    // off the screen, so it waits while it would pull answer text on screen upward (the
+    // hard rule in "Answers never jump upward") or shut a command the reader has open or
+    // selected:
+    //
+    // - a listed section about to fold stays a list (`listedSectionIDs`), the settling
+    //   command filing into it as it always did;
+    // - a command about to join an already folded section keeps its row below the rollup
+    //   (`tailHeldCommandIDs`), as if still running.
+    //
+    // Every projection passes through `holdCommandSectionFolds`, whatever caused it, and
+    // the holds are decided afresh each time from what the projection would do unhindered,
+    // so no path folds rows the reader is looking at and nothing stays held by mistake. A
+    // section that arrives over the limit (history, a catch-up) has nothing on display
+    // and folds.
+
+    /// The commands listed under the heading at `headingIndex`, by ID.
+    private func listedCommandIDs(underHeadingAt headingIndex: Int) -> [String] {
+        var ids: [String] = []
+        var scan = headingIndex + 1
+        while scan < items.count {
+            let row = items[scan]
+            if row.depth > 0 {
+                scan += 1
+                continue
+            }
+            guard case .tool(let call, _) = row.payload, call.isBackgroundJob else { break }
+            ids.append(row.id)
+            scan += 1
+        }
+        return ids
+    }
+
+    /// Whether folding `commandIDs` away, the first row on display being `firstShownID`,
+    /// would take something from the reader.
+    private func commandFoldDisturbsReader(firstShownID: String, commandIDs: [String]) -> Bool {
+        let inUse = commandIDs.contains { id in
+            rawItemIndexByID[id].map { isInUse(rawItem: rawItems[$0]) } ?? false
+        }
+        return inUse || foldWouldMoveVisibleAnswer(firstShownID)
+    }
+
+    /// Keep `projection` from folding commands that are on display into a `Commands`
+    /// section row while that would disturb the reader.
+    private func holdCommandSectionFolds(_ projection: inout PCodeToolGrouper.Projection) {
+        let hadHolds = !listedSectionIDs.isEmpty || !tailHeldCommandIDs.isEmpty
+        listedSectionIDs.removeAll(keepingCapacity: true)
+        tailHeldCommandIDs.removeAll(keepingCapacity: true)
+        guard groupTools else { return }
+        if hadHolds { projection = projectRawItems() }
+
+        for item in projection.items {
+            guard case .toolGroup(let payload) = item.payload,
+                  payload.isCommandSection, !payload.isExpanded
+            else { continue }
+            let shown = payload.entries.map(\.id).filter { itemIndexByID[$0] != nil }
+            guard !shown.isEmpty else { continue }
+            if let index = itemIndexByID[item.id] {
+                // The reader is collapsing a section they opened: theirs to shut.
+                if case .toolGroup(let displayed) = items[index].payload, displayed.isExpanded { continue }
+                // Already folded: these settled below it and are about to join it.
+                for id in shown where commandFoldDisturbsReader(firstShownID: id, commandIDs: [id]) {
+                    tailHeldCommandIDs.insert(id)
+                }
+            } else {
+                let headingID = PCodeToolGrouper.commandHeadingID(forSectionID: item.id)
+                let firstShownID = itemIndexByID[headingID] != nil ? headingID : shown[0]
+                if commandFoldDisturbsReader(firstShownID: firstShownID, commandIDs: shown) {
+                    listedSectionIDs.insert(item.id)
+                }
+            }
+        }
+        if !listedSectionIDs.isEmpty || !tailHeldCommandIDs.isEmpty { projection = projectRawItems() }
+    }
+
+    /// Scrolling can take held commands out of the reader's way with nothing re-projecting,
+    /// so look again once this layout pass is over (projecting inside one would re-enter it).
+    private func scheduleSectionFoldCheck() {
+        guard !sectionFoldCheckPending, !listedSectionIDs.isEmpty || !tailHeldCommandIDs.isEmpty else { return }
+        sectionFoldCheckPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.sectionFoldCheckPending = false
+            guard !self.isReloadingHistory, self.projectionBatchDepth == 0 else { return }
+            let sectionCanFold = self.listedSectionIDs.contains { sectionID in
+                let headingID = PCodeToolGrouper.commandHeadingID(forSectionID: sectionID)
+                guard let headingIndex = self.itemIndexByID[headingID] else { return true }
+                return !self.commandFoldDisturbsReader(
+                    firstShownID: headingID, commandIDs: self.listedCommandIDs(underHeadingAt: headingIndex))
+            }
+            let commandCanJoin = self.tailHeldCommandIDs.contains { id in
+                !self.commandFoldDisturbsReader(firstShownID: id, commandIDs: [id])
+            }
+            guard sectionCanFold || commandCanJoin else { return }
+            self.syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
+        }
+    }
+
+    /// True while a `Commands` section over the limit is kept as a list (for tests).
+    func isHoldingSectionFold(id: String) -> Bool { listedSectionIDs.contains(id) }
 
     /// Fold every held-open card into its group, in one motion: the batch's fold timer ran
     /// out, or prose is about to stream below (which must not jump upward seconds later) or
@@ -2582,6 +2680,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         // First projection to discover target group ID for any absorb pulse.
         var projection = projectRawItems()
+        holdCommandSectionFolds(&projection)
 
         // If a brand-new collapsed work group forms while the reader already has one of its
         // notes, inner tool groups, or visible level-1 tools expanded, auto-open the work group
@@ -2609,7 +2708,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     case .note(let id, _, _): return expandedNoteIDs.contains(id)
                     case .toolGroup(let id, _, _, _, _): return expandedGroupIDs.contains(id)
                     case .entry(let entry): return isRawItemExpanded(entry.id)
-                    // Listed in its section, where it stays open whatever the rollup does.
+                    // Its row is in the `Commands` or `Sub-agents` section, not the rollup.
                     case .marker: return false
                     }
                 }
@@ -5173,6 +5272,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let viewportTop = enclosingScrollView?.contentView.bounds.origin.y ?? 0
         let viewportHeight = enclosingScrollView?.contentView.bounds.height ?? 0
         releaseShrinkHolds(viewportTop: viewportTop, viewportHeight: viewportHeight)
+        scheduleSectionFoldCheck()
         var accumulatedScrollDelta: CGFloat = 0
         // While pinned, how far rows wholly above the viewport moved what is on screen
         // (estimates corrected as rows scroll into the overscan band, mostly).
@@ -7515,6 +7615,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let rows = payload.windowEntries.count
             guard rows > 0 else { return PCodeToolGroupCardView.rowHeight }
             return PCodeToolGroupCardView.windowHeight(rowCount: rows, lineHeight: PCodeToolGroupCardView.lineHeight(typography))
+        case .note(_, let tone) where tone.isHeading:
+            return PCodeToolRowHeader.height
         case .note(let text, _):
             let newlineLines = Self.utf8LineCount(of: text, cap: 40)
             let wrappedLines = text.utf8.count / 84 + 1

@@ -344,7 +344,8 @@ struct PCodeToolGroupPayload: Equatable {
         case toolGroup(id: String, summary: String, elapsed: String?, failedCount: Int, succeededCount: Int)
         case entry(PCodeToolGroupEntry)
         /// Where a background command or sub-agent ran in a sectioned stretch's timeline.
-        /// It is listed in the sections above the rollup, not counted among its entries.
+        /// Its row is in the sections above the rollup (listed, or folded into the
+        /// `Commands` row), not counted among the rollup's entries.
         case marker(PCodeToolGroupEntry)
 
         var id: String {
@@ -774,7 +775,8 @@ enum PCodeToolGrouper {
         absorbPulses: [String: UInt64],
         heldOpenIDs: Set<String> = [],
         demoteNotes: Bool = false,
-        expandedNoteIDs: Set<String> = []
+        expandedNoteIDs: Set<String> = [],
+        listedSectionIDs: Set<String> = []
     ) -> Projection {
         var rawItems = hideThinking ? rawItems.filter { $0.kind != .thinking } : rawItems
         var narrationMap: [String: String] = [:]
@@ -1133,7 +1135,8 @@ enum PCodeToolGrouper {
             absorbPulses: absorbPulses,
             heldOpenIDs: heldOpenIDs,
             narrationMap: narrationMap,
-            groupMap: groupMap)
+            groupMap: groupMap,
+            listedSectionIDs: listedSectionIDs)
         return Projection(
             items: sectioned.items,
             groupIDByRawItemID: sectioned.groupMap,
@@ -1531,6 +1534,13 @@ extension PCodeToolGrouper {
     /// Prefix of a folded `Commands` section's row. Like `digestIDPrefix` it extends
     /// `workGroupIDPrefix`, so its hidden rows are found and revealed the same way.
     static let commandSectionIDPrefix = workGroupIDPrefix + "commands-"
+    /// Prefix of the plain heading over a listed `Commands` section.
+    static let commandHeadingIDPrefix = "section-commands-"
+
+    /// The heading a folded section's row (`commandSectionIDPrefix`) stands in for.
+    static func commandHeadingID(forSectionID sectionID: String) -> String {
+        commandHeadingIDPrefix + sectionID.dropFirst(commandSectionIDPrefix.count)
+    }
 
     static let commandSectionTitle = "Commands"
     static let agentSectionTitle = "Sub-agents"
@@ -1542,7 +1552,7 @@ extension PCodeToolGrouper {
     static let headingSpacingAfter: CGFloat = 2
 
     private enum StretchRole: Equatable {
-        /// A settled background command, or a settled sub-agent: listed in its section.
+        /// A settled background command, or a settled sub-agent: filed in its section.
         case command, agent
         /// Settled tools, edits, groups and notes: folded into the stretch's rollup.
         case step
@@ -1593,8 +1603,8 @@ extension PCodeToolGrouper {
         case .tool(let call, _) where call.isDelegate:
             role = call.isRunning || (call.nestedSummary?.runningCount ?? 0) > 0 ? .live(listed: true) : .agent
         case .tool(let call, _) where call.isBackgroundJob:
-            // Held: settled, but filing it now would fold its section above answer text on
-            // screen, so it waits below as if still running.
+            // Held: settled, but joining its folded section now would take its row from
+            // the reader, so it keeps its place below as if still running.
             role = call.isRunning || heldOpenIDs.contains(head.id) ? .live(listed: true) : .command
         case .tool, .diff:
             role = items[index..<end].contains { isLive($0, heldOpenIDs: heldOpenIDs) } ? .live(listed: false) : .step
@@ -1648,16 +1658,17 @@ extension PCodeToolGrouper {
     /// Rows only move within their own stretch. Moving a settled row from the running tail
     /// into a listed section leaves the stretch's height alone; adding a section's first
     /// heading (or a marker inside an expanded rollup) only grows the stretch downward, so
-    /// visible prose below never moves upward. A command filing into a section that folds
-    /// does shorten the stretch: the document holds it in the tail (`heldOpenIDs`) while
-    /// that would move answer text on screen.
+    /// visible prose below never moves upward. Folding a section does shorten the stretch,
+    /// so the document names in `listedSectionIDs` the sections that stay a list for now
+    /// (`PCodeTranscriptDocumentView.holdCommandSectionFolds`).
     static func sectionStretches(
         items: [PCodeTranscriptItem],
         expandedGroupIDs: Set<String>,
         absorbPulses: [String: UInt64],
         heldOpenIDs: Set<String>,
         narrationMap: [String: String],
-        groupMap: [String: String]
+        groupMap: [String: String],
+        listedSectionIDs: Set<String> = []
     ) -> (items: [PCodeTranscriptItem], groupMap: [String: String]) {
         guard items.count >= sectionChunkFloor else { return (items, groupMap) }
 
@@ -1826,12 +1837,7 @@ extension PCodeToolGrouper {
             }
             let commandSectionID = commandSectionIDPrefix + anchorID
             let commandsExpanded = expandedGroupIDs.contains(commandSectionID)
-            // A command the reader has open keeps the list: folding would shut it under them.
-            let readerHasOneOpen = commands.contains { block in
-                if case .tool(_, true) = items[block.rows.lowerBound].payload { return true }
-                return false
-            }
-            if commands.count > sectionListLimit, commandsExpanded || !readerHasOneOpen {
+            if commands.count > sectionListLimit, commandsExpanded || !listedSectionIDs.contains(commandSectionID) {
                 // Too many to list: the heading becomes a row holding them.
                 result.append(PCodeTranscriptItem(
                     id: commandSectionID,
@@ -1850,7 +1856,7 @@ extension PCodeToolGrouper {
                 for block in commands {
                     for row in block.rows {
                         if commandsExpanded {
-                            result.append(items[row].withDepth(items[row].depth + 1))
+                            result.append(items[row].withDepth(items[row].depth + 1).withSpacingAfter(4))
                         } else {
                             hiddenIn[items[row].id] = commandSectionID
                         }
@@ -1864,7 +1870,7 @@ extension PCodeToolGrouper {
                     toolCall(of: block).map { $0.failed || $0.exitedNonZero } ?? false
                 }.count
                 result.append(PCodeTranscriptItem(
-                    id: "section-commands-\(anchorID)",
+                    id: commandHeadingIDPrefix + anchorID,
                     payload: .note(
                         text: sectionHeading(
                             commandSectionTitle, [(commands.count - failed, "completed"), (failed, "failed")]),

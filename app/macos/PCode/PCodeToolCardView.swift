@@ -1432,6 +1432,11 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     static func windowGlyph(for entry: PCodeToolGroupEntry, theme: PCodeTranscriptTheme) -> (String, NSColor) {
         if entry.isRunning { return ("◌", theme.accent) }
         if entry.failed { return ("✗", theme.toolFailureForeground) }
+        // A background command that exits non-zero failed at its job (`glyphStatus(for:)`
+        // on its own row); a tool in a pill that did only has news.
+        if entry.exitedNonZero, case .tool(let call) = entry.content, call.isBackgroundJob {
+            return ("✗", theme.toolFailureForeground)
+        }
         if entry.exitedNonZero { return ("•", theme.secondaryForeground.withAlphaComponent(0.68)) }
         return ("✓", theme.secondaryForeground.withAlphaComponent(0.55))
     }
