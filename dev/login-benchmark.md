@@ -116,6 +116,32 @@ but choose by required APIs and test results, not manifest version alone.
   WebKit may lack JavaScript features (`Symbol.dispose`) as well as extension
   APIs (`scripting.ExecutionWorld`). Never fake a permission grant to fix startup.
 
+### Browser extension functional audit
+
+On macOS 27.2.1, the Firefox builds below were exercised on synthetic pages. No signed-in GitHub session or real article is needed. The test host approves the pinned packages in throwaway profiles. Like any extension, the packages may make their own network requests. Do not use a personal profile. An XPI is imported as ZIP data, not run by Firefox.
+
+| Build | Probe | Result |
+| --- | --- | --- |
+| Dark Reader 4.9.137 | Light page switches to dark scheme and computed background changes | Pass |
+| Refined GitHub 26.12.12 | Issue title gains a working issue link in a GitHub-shaped document | Pass |
+| Tranquility Reader 3.0.26 | Invoke toolbar action, retain article and remove navigation | Pass |
+| uBlock Origin Lite 2026.1214.1444 | EasyList path fails while local control succeeds | Intermittent miss on initial load |
+| uBlock Origin 1.77.4 | Same test as Lite | Missed the request (known issue) |
+
+Two extended runs of Lite blocked all six later probes (fresh loads about six seconds apart) but missed one of the two initial requests. Record a cold miss as an intermittent known issue, not a pass for immediate protection. Later misses still fail the audit. No readiness signal or safe delay is established by this observation.
+
+These checks do not establish full compatibility, persistence, live site support or complete filter coverage. The blocking test disables Pcode's own filtering. Firefox's Open in Reader View relies on `tabs.toggleReaderMode`, so test Tranquility's own extraction instead.
+
+Reproduce with Mozilla-hosted packages. The test checks the exact SHA-256 values before installation. Review new versions and their permissions before changing the pins.
+
+```sh
+audit=$(mktemp -d)
+for pair in darkreader:5370005/darkreader-4.9.137 refined-github-:5392743/refined_github-26.12.12 tranquility-1:4300302/tranquility_1-3.0.26 ublock-origin-lite:5402647/ublock_origin_lite-2026.1214.1444 ublock-origin:5316374/ublock_origin-1.77.4; do
+  curl -fsSL "https://addons.mozilla.org/firefox/downloads/file/${pair#*:}.xpi" -o "$audit/${pair%%:*}.xpi" || exit 1
+done
+TEST_RUNNER_PCODE_EXTENSION_AUDIT="$audit" make app-test ONLY=PCodeBrowserExtensionAuditTests
+```
+
 ### Bitwarden smoke probe
 
 This is **not** the classifier benchmark. In a fresh test profile the optional

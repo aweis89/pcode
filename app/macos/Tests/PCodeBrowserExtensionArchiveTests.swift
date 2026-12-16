@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import Ghostty
 
-/// `.zip` and `.crx` extensions are unpacked into folders on install, so the compat shims can
+/// `.zip`, `.xpi` and `.crx` extensions are unpacked into folders on install, so the compat shims can
 /// patch them, and nothing in an archive can land outside its folder.
 @Suite(.serialized)
 @MainActor
@@ -275,17 +275,22 @@ struct PCodeBrowserExtensionArchiveTests {
         let crx = try Self.makeTemp("crx").appendingPathComponent("Probe.crx")
         try Self.crx2(Data(contentsOf: zip)).write(to: crx)
         let fromCRX = try #require(try await host.install(from: crx, profileID: profile, window: nil))
+        let xpi = zip.deletingPathExtension().appendingPathExtension("XPI")
+        try FileManager.default.copyItem(at: zip, to: xpi)
+        #expect(Archive.isArchive(xpi))
+        let fromXPI = try #require(try await host.install(from: xpi, profileID: profile, window: nil))
+        #expect(fromXPI == "Probe 3")
         #expect(fromZip == "Probe")
         #expect(fromCRX == "Probe 2")
         for url in host.installedURLs(profileID: profile) {
             #expect((try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true, "\(url.lastPathComponent)")
             #expect(FileManager.default.fileExists(atPath: url.appendingPathComponent("manifest.json").path))
         }
-        #expect(await host.installed(profileID: profile).map(\.name) == ["Archive Probe", "Archive Probe"])
+        #expect(await host.installed(profileID: profile).map(\.name) == ["Archive Probe", "Archive Probe", "Archive Probe"])
 
-        let broken = try Self.makeTemp("broken").appendingPathComponent("Broken.zip")
+        let broken = try Self.makeTemp("broken").appendingPathComponent("Broken.xpi")
         try Self.handmadeZip(["../evil"]).write(to: broken)
         await #expect(throws: Archive.Failure.self) { try await host.install(from: broken, profileID: profile, window: nil) }
-        #expect(host.installedURLs(profileID: profile).count == 2, "a refused archive leaves nothing behind")
+        #expect(host.installedURLs(profileID: profile).count == 3, "a refused archive leaves nothing behind")
     }
 }

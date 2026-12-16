@@ -1,6 +1,7 @@
 import Foundation
 
-/// Unpacks a `.zip` or `.crx` extension into a folder at install time.
+/// Unpacks ZIP, Firefox XPI or CRX into a folder at install time. An XPI is a ZIP;
+/// like CRX, importing it does not authenticate the publisher's signature.
 ///
 /// WebKit can read a ZIP in place, but `PCodeBrowserExtensionCompat` only patches folders, so an
 /// archive is unpacked once on install and the folder is what lands in the managed directory.
@@ -38,7 +39,7 @@ enum PCodeBrowserExtensionArchive {
     }
 
     static func isArchive(_ url: URL) -> Bool {
-        ["zip", "crx"].contains(url.pathExtension.lowercased())
+        ["zip", "xpi", "crx"].contains(url.pathExtension.lowercased())
     }
 
     /// The ZIP inside a `.crx`. A file that is already a plain ZIP is returned unchanged, since
@@ -114,7 +115,7 @@ enum PCodeBrowserExtensionArchive {
         return !parts.contains("..")
     }
 
-    /// Extracts `archive` (`.zip` or `.crx`) under `work`, which the caller owns and removes,
+    /// Extracts `archive` (`.zip`, `.xpi` or `.crx`) under `work`, which the caller owns and removes,
     /// and returns the folder holding `manifest.json`.
     static func unpack(_ archive: URL, in work: URL) throws -> URL {
         let fileManager = FileManager.default

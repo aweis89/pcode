@@ -15,7 +15,7 @@ struct PCodeBrowserExtensionsSettingsView: View {
                 set: { store.setExtensionsEnabled($0) }
             ))
             .toggleStyle(.checkbox)
-            Text("Runs web extensions (unpacked folders, ZIPs or CRX files) in non-private tabs. Each one asks before it gets any permission or site access. Bitwarden uses its own protected browser and doesn’t need this switch.")
+            Text("Runs web extensions (unpacked folders, ZIP, Firefox XPI or CRX files) in non-private tabs. Each one asks before it gets any permission or site access. Bitwarden uses its own protected browser and doesn’t need this switch.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -50,7 +50,7 @@ struct PCodeBrowserExtensionsSettingsView: View {
                 }
             }
             .pickerStyle(.segmented).labelsHidden()
-            Text("Results cover the listed versions on macOS 27.2.1, not every feature. For manual installs, download the publisher’s ZIP, enable extensions and choose Install… next to your profile.")
+            Text("Results cover the listed versions on macOS 27.2.1, not every feature. For manual installs, save the listed XPI or ZIP from the publisher, enable extensions and choose Install… next to your profile.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ForEach(PCodeBrowserExtensionPick.picks(matching: filter)) { pick in
@@ -65,10 +65,10 @@ struct PCodeBrowserExtensionsSettingsView: View {
                             Text(pick.name).font(.callout.weight(.semibold))
                             Spacer(minLength: 4)
                             Link(destination: pick.releases) {
-                                Label("Releases", systemImage: "arrow.up.right.square")
+                                Label(pick.releases.host == "addons.mozilla.org" ? "Firefox Add-ons" : "Releases", systemImage: "arrow.up.right.square")
                             }
                             .font(.callout)
-                            .accessibilityLabel("\(pick.name) releases on GitHub")
+                            .accessibilityLabel("\(pick.name) releases")
                         }
                         HStack(alignment: .firstTextBaseline) {
                             Label(pick.status.rawValue, systemImage: pick.status.symbol)
@@ -109,7 +109,7 @@ struct PCodeBrowserExtensionsSettingsView: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button("Install…") { install(host, profile.id) }
-                            .help("Install a folder, ZIP or CRX in \(profile.name)")
+                            .help("Install a folder, ZIP, XPI or CRX in \(profile.name)")
                             .controlSize(.small)
                             .disabled(model.busy)
                         Button {
@@ -201,12 +201,12 @@ struct PCodeBrowserExtensionsSettingsView: View {
     private func install(_ host: PCodeBrowserExtensionHost, _ profileID: UUID) {
         let panel = NSOpenPanel()
         panel.title = "Install Browser Extension"
-        panel.message = "Choose an unpacked extension folder (with a manifest.json), a ZIP of one, or a .crx file."
+        panel.message = "Choose a trusted extension folder, ZIP, Firefox XPI or CRX. Pcode does not verify publisher signatures."
         panel.prompt = "Install"
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.folder, .zip] + [UTType(filenameExtension: "crx")].compactMap { $0 }
+        panel.allowedContentTypes = [.folder, .zip] + [UTType(filenameExtension: "crx"), UTType(filenameExtension: "xpi")].compactMap { $0 }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         run { _ = try await host.install(from: url, profileID: profileID, window: NSApp.keyWindow) }
     }
@@ -278,19 +278,28 @@ struct PCodeBrowserExtensionPick: Identifiable {
              releases: URL(string: "https://github.com/bitwarden/clients/releases/tag/browser-v2026.11.1")!,
              result: "Firefox 2026.11.1: autofill and Touch ID tested in protected browsing. Don’t install the Chrome ZIP; sign-in failed."),
         Self(status: .tested, name: "Dark Reader", symbol: "moon", purpose: "Dark mode for websites",
-             archive: "darkreader-chrome.zip",
-             releases: URL(string: "https://github.com/darkreader/darkreader/releases/latest")!,
-             result: "Tested 4.9.137: added page styles and opened the popup. The separate MV3 build had a popup error."),
+             archive: "Firefox XPI · 4.9.137",
+             releases: URL(string: "https://addons.mozilla.org/firefox/addon/darkreader/versions/")!,
+             result: "Changed a light test page to dark mode."),
+        Self(status: .issues, name: "uBlock Origin Lite", symbol: "shield", purpose: "Request blocking",
+             archive: "Firefox XPI · 2026.1214.1444",
+             releases: URL(string: "https://addons.mozilla.org/firefox/addon/ublock-origin-lite/versions/")!,
+             result: "Sometimes missed the first request after installation. Blocked the test request on later reloads. Don’t rely on it for immediate protection."),
+        Self(status: .tested, name: "Refined GitHub", symbol: "chevron.left.forwardslash.chevron.right", purpose: "GitHub enhancements",
+             archive: "Firefox XPI · 26.12.12",
+             releases: URL(string: "https://addons.mozilla.org/firefox/addon/refined-github-/versions/")!,
+             result: "Linked an issue reference on a simulated GitHub issue page."),
+        Self(status: .tested, name: "Tranquility Reader", symbol: "text.book.closed", purpose: "Distraction-free reading",
+             archive: "Firefox XPI · 3.0.26",
+             releases: URL(string: "https://addons.mozilla.org/firefox/addon/tranquility-1/versions/")!,
+             result: "Kept the article and removed navigation on a test page."),
         Self(status: .issues, name: "uBlock Origin", symbol: "shield", purpose: "Ad and tracker blocking",
-             archive: "uBlock0_<version>.chromium.zip",
+             archive: "Firefox and Chromium · 1.77.4",
              releases: URL(string: "https://github.com/gorhill/uBlock/releases/latest")!,
-             result: "Issues in 1.77.4: missing browser APIs caused script errors. Don’t rely on it for blocking."),
+             result: "Firefox missed the test request. Chromium had script errors. Don’t rely on it for blocking."),
         Self(name: "SponsorBlock", symbol: "forward.end", purpose: "Skip sponsored video segments",
              archive: "ChromeExtension.zip",
              releases: URL(string: "https://github.com/ajayyy/SponsorBlock/releases/latest")!),
-        Self(name: "Refined GitHub", symbol: "chevron.left.forwardslash.chevron.right", purpose: "GitHub navigation and code review",
-             archive: "refined-github-<version>-for-local-testing-only.zip",
-             releases: URL(string: "https://github.com/refined-github/refined-github/releases/latest")!),
     ]
 }
 

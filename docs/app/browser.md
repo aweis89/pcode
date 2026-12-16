@@ -103,6 +103,12 @@ Drag a link out of a page onto a sidebar folder to open it there as a background
 
 Press `⌥⌘3` to open Browser beside a conversation. The tab picker puts tabs from that session and its project first. You can also pop Browser out onto a second display. Switching views keeps the live page, including form and scroll state. Closing a session leaves its tabs available in Browser. After a restart, Browser reopens saved addresses with their profiles, pins, folders, spaces, and custom names, but without session connections or agent grants. Page titles aren't saved, so archived tabs show their address after a restart. A restart doesn't preserve unsaved page state.
 
+## Try a browser extension
+
+On macOS 15.4 or later, go to **Settings → Browser → Extensions → Tested**. Each entry says which feature was checked and on which version. For Firefox builds, open **Firefox Add-ons** and save the matching `.xpi` file from the version list. Enable extensions, choose **Install…** next to your profile and review the permissions. Only import files from sources you trust. Pcode does not verify the publisher’s signature. Bitwarden has [separate setup](#use-bitwarden-in-the-main-browser).
+
+Try **Dark Reader** for dark colors, **Tranquility Reader** for article view, or **Refined GitHub** for issue links. Don’t rely on either uBlock build for blocking yet. **uBlock Origin Lite** missed a test request intermittently, and full **uBlock Origin** failed the same check.
+
 ## Share tabs with a coding session
 
 Run `/browser` in [the composer](composer.md). Pick an open tab to show it beside the conversation and let the session's agent use it, or choose **New tab** to start fresh. The picker lists this session's tabs first and marks every shared tab. If sharing fails, it tells you why.
