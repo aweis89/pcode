@@ -132,10 +132,16 @@ def test_resolution_order(tmp_path):
     assert (eff(team=team).model, eff(team=team).source) == (SPILL, "routing_auto")
     assert eff(team=team).reason == "Quota spill"
 
-    # Global `same` and `auto` are no choice: spill still applies.
-    for mode in ("same", "auto"):
-        set_global("model", mode)
-        assert eff(team=team).source == "routing_auto"
+    # Global `auto` is no choice: spill still applies.
+    set_global("model", "auto")
+    assert eff(team=team).source == "routing_auto"
+    # An explicit global `same` is a choice: the lead, never spill, team, or manager.
+    set_global("model", "same")
+    got = eff(team=team, manager_worker_model="openai:gpt-5-mini")
+    assert (got.model, got.source) == (FABLE, "policy_same")
+    # Clearing it falls through again.
+    set_global("model", None)
+    assert eff(team=team).source == "routing_auto"
 
     # c. A global worker spec beats spill, team, and manager.
     set_global("model", SONNET)
@@ -194,26 +200,65 @@ def test_lead_matching_exact_then_model_name():
 # --- Writing ---
 
 
-def test_set_pairing_preserves_other_keys_and_unpairs_every_match():
+def test_set_pairing_preserves_other_keys_and_unknown_keys():
+    _write_global({"$schema": "https://example.invalid/agents.json", "custom": {"a": 1}})
     set_global("token_budget", 1000)
     pol = set_pairing(FABLE, OPUS)
     assert pairing_for(FABLE, policy=pol) == OPUS
-    # Other writers keep pairings and unknown-to-them global keys.
+    # Other writers keep pairings and keys pcode doesn't know.
     set_global("usage", "prefer")
     raw = json.loads(global_policy_path().read_text())
     assert raw["workers"] == {FABLE: OPUS} and raw["token_budget"] == 1000
-
-    _write_global({**raw, "workers": {FABLE: OPUS, "anthropic:claude-fable-5-2": SONNET}})
-    set_pairing("anthropic:claude-fable-5-2", None)
+    assert raw["$schema"] == "https://example.invalid/agents.json"
+    assert raw["custom"] == {"a": 1}
     set_pairing(FABLE, None)
+    set_global("usage", None)
+    set_global("token_budget", None)
     raw = json.loads(global_policy_path().read_text())
-    assert "workers" not in raw
-    assert pairing_for("claude@work:claude-fable-5-2") is None
+    assert raw == {
+        "version": 1,
+        "$schema": "https://example.invalid/agents.json",
+        "custom": {"a": 1},
+    }
 
     with pytest.raises(ValueError):
         set_pairing("team:duo", OPUS)
     with pytest.raises(ValueError):
         set_pairing(FABLE, "bare")
+
+
+def test_unpair_drops_exact_key_and_pins_lead_when_another_provider_matches():
+    anth = "anthropic:claude-fable-5-2"
+    _write_global({"workers": {FABLE: OPUS}})
+    # Unpairing a lead that only matches by model name keeps the other provider's
+    # pairing and pins this lead to itself.
+    set_pairing(anth, None)
+    raw = json.loads(global_policy_path().read_text())
+    assert raw["workers"] == {FABLE: OPUS, anth: anth}
+    assert pairing_for(FABLE) == OPUS
+    got = effective_worker_model(anth)
+    assert (got.model, got.source) == (anth, "pairing_same")
+
+    # Pairing a lead with itself is the same as unpairing it.
+    _write_global({"workers": {FABLE: OPUS, anth: SONNET}})
+    set_pairing(anth, anth)
+    assert json.loads(global_policy_path().read_text())["workers"] == {FABLE: OPUS, anth: anth}
+
+    # No other match: the key just goes away.
+    _write_global({"usage": "prefer", "workers": {FABLE: OPUS}})
+    set_pairing(FABLE, None)
+    assert "workers" not in json.loads(global_policy_path().read_text())
+
+
+def test_self_pairing_runs_workers_on_the_live_session_model():
+    _spill()
+    _write_global({"model": SONNET, "workers": {FABLE: FABLE}})
+    got = effective_worker_model(FABLE)
+    assert (got.model, got.source) == (FABLE, "pairing_same")
+    cap = TeamCapability(None)
+    # Like `same`: no `model` argument, so the worker inherits the session's model object.
+    assert "model" not in asyncio.run(_delegate(cap, FABLE, {"task": "x", "model": ""}))
+    assert "model" not in asyncio.run(_delegate(cap, FABLE))
 
 
 def test_set_pairing_refuses_to_clobber_unreadable_file():
@@ -264,6 +309,41 @@ def test_no_teams_writes_nothing_and_unwritable_config_never_raises(monkeypatch)
 
     monkeypatch.setattr(agent_policy, "_write_policy_json", deny)
     assert dict(load_policy().workers) == {}
+
+
+def test_migration_preserves_unknown_keys_and_skips_with_a_global_spec():
+    save_team("duo", FABLE, OPUS)
+    _write_global({"$schema": "x", "model": SONNET})
+    pol = load_policy()
+    assert dict(pol.workers) == {}
+    raw = json.loads(global_policy_path().read_text())
+    assert raw == {"version": 1, "$schema": "x", "model": SONNET, "teams_migrated": True}
+
+
+def test_migration_first_team_in_teams_json_wins_for_a_shared_lead():
+    teams_path().parent.mkdir(parents=True, exist_ok=True)
+    teams_path().write_text(
+        json.dumps(
+            {
+                "teams": {
+                    "zeta": {"lead": FABLE, "worker": OPUS},
+                    "alpha": {"lead": FABLE, "worker": SONNET},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    _write_global({"$schema": "x"})
+    assert dict(load_policy().workers) == {FABLE: OPUS}
+    assert json.loads(global_policy_path().read_text())["$schema"] == "x"
+
+
+def test_migration_marks_done_when_teams_json_has_no_teams():
+    teams_path().parent.mkdir(parents=True, exist_ok=True)
+    teams_path().write_text(json.dumps({"teams": {}}), encoding="utf-8")
+    load_policy()
+    raw = json.loads(global_policy_path().read_text())
+    assert raw == {"version": 1, "teams_migrated": True}
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")

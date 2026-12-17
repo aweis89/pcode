@@ -31,11 +31,24 @@ extension PCodeComposerTests {
         #expect(bare.effectiveWorker(lead: lead) == PCodeEffectiveWorker(spec: lead, source: .lead))
         #expect(bare.effectiveWorker(lead: lead, spillRoute: Self.neon)
             == PCodeEffectiveWorker(spec: Self.neon, source: .quotaSpill))
-        // Global `same` and `auto` are not specs, so they fall through to spill too.
-        for model in ["same", "auto"] {
-            let policy = PCodeSessionAgentPolicySnapshot.resolve(globalRaw: ["model": model], sessionRaw: [:])
-            #expect(policy.effectiveWorker(lead: lead, spillRoute: Self.neon).source == .quotaSpill)
-        }
+        // Global `auto` is no choice, so it falls through to spill too.
+        let globalAuto = PCodeSessionAgentPolicySnapshot.resolve(globalRaw: ["model": "auto"], sessionRaw: [:])
+        #expect(globalAuto.effectiveWorker(lead: lead, spillRoute: Self.neon).source == .quotaSpill)
+        // An explicit global `same` is a choice: the lead, never spill.
+        let globalSame = PCodeSessionAgentPolicySnapshot.resolve(globalRaw: ["model": "same"], sessionRaw: [:])
+        #expect(globalSame.effectiveWorker(lead: lead, spillRoute: Self.neon)
+            == PCodeEffectiveWorker(spec: lead, source: .globalDefault))
+        #expect(PCodeSessionAgents.pillWorker(policy: globalSame, lead: lead, team: nil, spillRoute: Self.neon) == nil)
+
+        // A pairing back to the lead itself acts like `same`: the lead, beating global and spill.
+        let selfPinned = PCodeSessionAgentPolicySnapshot.resolve(
+            globalRaw: ["model": Self.neon, "workers": [lead: lead]], sessionRaw: [:])
+        #expect(selfPinned.effectiveWorker(lead: lead, spillRoute: "google:x")
+            == PCodeEffectiveWorker(spec: lead, source: .lead))
+        // ...but only for that exact lead: another provider's same model still gets a real worker.
+        let agLead = "antigravity:claude-fable-5-2"
+        #expect(selfPinned.effectiveWorker(lead: agLead)
+            == PCodeEffectiveWorker(spec: lead, source: .pairing(lead: lead)))
 
         // (c) A global spec beats spill.
         let global = PCodeSessionAgentPolicySnapshot.resolve(globalRaw: ["model": Self.neon], sessionRaw: [:])

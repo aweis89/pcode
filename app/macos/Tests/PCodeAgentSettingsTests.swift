@@ -193,6 +193,33 @@ struct PCodeAgentSettingsTests {
         #expect(!PCodeAgentSettings.isStoredWorkerModelSpec("@work:model"))
     }
 
+    /// Pairing keys and values accept exactly what the core's `validate_model_member` does.
+    @Test func pairingSpecsMatchTheCoreValidator() throws {
+        for good in [
+            "claude:claude-opus-5-5", "chain:fast", "claude@work:claude-opus-5-5",
+            "claude@*:claude-opus-5-5", "ollama:llama3:8b",
+        ] {
+            #expect(PCodeAgentSettings.isPairingSpec(good), "\(good)")
+        }
+        for bad in [
+            "", "same", "auto", "team:duo", "TEAM:duo", "CHAIN:fast", "chain:", "chain:bad name",
+            "unknown-provider:model", "claude@:model", "@work:model", "claude@bad.profile:model",
+            "claude:", "bare",
+        ] {
+            #expect(!PCodeAgentSettings.isPairingSpec(bad), "\(bad)")
+        }
+        let opus = "claude:claude-opus-5-5"
+        #expect(PCodeAgentSettings.parseWorkers([
+            "unknown-provider:x": opus, opus: "unknown-provider:x", " claude:claude-fable-5-2 ": opus,
+        ]) == ["claude:claude-fable-5-2": opus])
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(throws: PCodeAgentSettingsError.self) {
+            try PCodeAgentSettings.setPairing(lead: "unknown-provider:x", worker: opus, directory: dir)
+        }
+    }
+
     @Test @MainActor func writesPreserveSlashesAndResetDefaultsIsNoOpWhenMissing() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
