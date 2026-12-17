@@ -1179,7 +1179,11 @@ final class PCodeInspectorState: ObservableObject {
         reveal()
     }
 
-    func openAgent(callID: String? = nil) {
+    /// Consumed once the expanded worker's Answer field is mounted.
+    var pendingAnswerAgentID: String?
+
+    func openAgent(callID: String? = nil, focusAnswer: Bool = false) {
+        pendingAnswerAgentID = focusAnswer ? callID : nil
         if let callID {
             focusedAgentID = callID
             focusedCommandID = nil
@@ -1191,6 +1195,7 @@ final class PCodeInspectorState: ObservableObject {
     }
 
     func openCommand(callID: String? = nil) {
+        pendingAnswerAgentID = nil
         if let callID {
             focusedCommandID = callID
             focusedAgentID = nil
