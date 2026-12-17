@@ -352,7 +352,7 @@ enum PCodeNativeCommands {
         teams: [PCodeModelTeamInfo] = [], context: Context,
         completion: @escaping (String?) -> Void
     ) -> PCodePicker {
-        let picker = PCodePicker()
+        let picker = PCodePicker(preferModelsFrom: current)
         var answered = false
         let finish: (String?) -> Void = { choice in
             guard !answered else { return }

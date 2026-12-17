@@ -1042,7 +1042,7 @@ struct PCodeBtwSideChatCard: View {
         guard !justDismissed("model") else { return }
         session.btwCompletion.close()
         let choices = session.cachedModelChoices().filter { !$0.hasPrefix("team:") }
-        let picker = PCodePicker()
+        let picker = PCodePicker(preferModelsFrom: effectiveModel)
         picker.onClosed = { [weak picker] in
             if let picker, modelPicker === picker { modelPicker = nil }
         }

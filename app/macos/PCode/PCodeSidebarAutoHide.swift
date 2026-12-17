@@ -53,6 +53,13 @@ final class PCodeSidebarAutoHide: ObservableObject {
         }
     }
 
+    /// The pointer need not be over the sidebar during a keyboard resize.
+    var dividerFocused = false {
+        didSet {
+            if dividerFocused { cancelHide() } else { scheduleHideIfPointerOutside() }
+        }
+    }
+
     /// True while a Finder folder drag is hovering over the sidebar.
     var isDropTargeted = false {
         didSet {
@@ -187,12 +194,14 @@ final class PCodeSidebarAutoHide: ObservableObject {
         isDropTargeted = false
         isDraggingFolder = false
         revealed = false
+        dividerFocused = false
     }
 
     private var canAutoHide: Bool {
         autoHide && revealed
             && !(host?.sidebarHideBlocked ?? false)
             && !isResizing
+            && !dividerFocused
             && !isDropTargeted
             && !isDraggingFolder
             && menuTrackingDepth == 0

@@ -263,6 +263,22 @@ struct PCodeNativeCommandsTests {
         #expect(picked == nil)
     }
 
+    @Test func modelFilterPrefersTheCurrentProviderWithoutHidingOtherMatches() {
+        let models = ["a:small", "b:large", "b:small", "c:small"]
+        let picker = PCodeNativeCommands.chooseModel(
+            values: models, providers: ["a", "b", "c"], current: "b:large",
+            context: Self.context(Recorder())) { _ in }
+        defer { picker.cancel() }
+        #expect(picker.rows.map(\.id) == models)
+        picker.query = "small"
+        #expect(picker.rows.map(\.id) == ["b:small", "a:small", "c:small"])
+        #expect(picker.current?.id == "b:small")
+        picker.query = "c:custom"
+        #expect(picker.current?.id == "c:custom")
+        picker.query = ""
+        #expect(picker.rows.map(\.id) == models)
+    }
+
     @Test func linksAsPcodeFindsThem() {
         let links = PCodeNativeCommands.extractLinks(
             "See [the docs](https://example.com/docs). Also https://example.com/a), and (https://w.org/A_(b)).",

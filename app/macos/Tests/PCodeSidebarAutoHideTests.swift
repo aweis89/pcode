@@ -99,6 +99,17 @@ final class PCodeSidebarAutoHideTests {
         #expect(!sidebar.revealed)
     }
 
+    @Test func keyboardResizingKeepsTheRevealedSidebarMounted() {
+        let (sidebar, _, _) = make(autoHide: true)
+        sidebar.reveal()
+        sidebar.dividerFocused = true
+        sidebar.windowDidResignKey()
+        #expect(sidebar.revealed)
+        sidebar.dividerFocused = false
+        sidebar.windowDidResignKey()
+        #expect(!sidebar.revealed)
+    }
+
     @Test func windowCloseResetsDragAndRevealState() {
         let (sidebar, _, _) = make(autoHide: true)
         sidebar.reveal()

@@ -126,11 +126,16 @@ struct PCodeInspectorFilesTabView: View {
 
     /// What the diff needs beside the list to show its code instead of clipping it; 0
     /// when the viewer isn't a diff.
-    private var minDiffViewerWidth: CGFloat {
-        guard viewerMode == .diff, !showsSessionStart else { return 0 }
+    private func minDiffViewerWidth(tabWidth: CGFloat) -> CGFloat {
+        typealias Files = PCodeInspectorFiles
+        guard tabWidth >= Files.listCollapseWidth, viewerMode == .diff, !showsSessionStart else { return 0 }
         let advance = max(6, ("M" as NSString).size(withAttributes: [.font: codeFont]).width)
-        return PCodeInspectorFiles.minDiffViewerWidth(
-            codeColumns: PCodeInspectorFiles.widestCodeColumns(in: viewerDiffs),
+        // No need to scan a patch when even the widest line we accommodate fits.
+        let available = tabWidth - Files.listWidth(tabWidth: tabWidth) - 1 - Files.diffGutterAllowance
+        let capacity = Int(available / advance)
+        guard capacity < (state.wrapDiffLines ? Files.diffWrappedColumns : Files.diffReadableColumns) else { return 0 }
+        return Files.minDiffViewerWidth(
+            codeColumns: Files.widestCodeColumns(in: viewerDiffs, cap: capacity + 1),
             charAdvance: advance,
             wrapsLines: state.wrapDiffLines)
     }
@@ -145,7 +150,7 @@ struct PCodeInspectorFilesTabView: View {
     var body: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
-            let minViewerWidth = minDiffViewerWidth
+            let minViewerWidth = minDiffViewerWidth(tabWidth: width)
             let collapses = PCodeInspectorFiles.collapsesList(tabWidth: width, minViewerWidth: minViewerWidth)
             let hasOpenFile = filesStore.activeBuffer != nil
             let showsColumn = PCodeInspectorFiles.showsListColumn(

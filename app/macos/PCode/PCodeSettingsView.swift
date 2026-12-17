@@ -203,9 +203,8 @@ struct PCodeSettingsView: View {
     /// The highlighted search result's entry id.
     @State private var searchSelection: String?
 
-    private var searchResults: [PCodeSettingsSearch.Entry] {
-        PCodeSettingsSearch.results(for: searchQuery, in: PCodeSettingsSearch.entries)
-    }
+    /// Rebuild the dynamic index when typing, not again on every selection or highlight.
+    @State private var searchResults: [PCodeSettingsSearch.Entry] = []
 
     private var selection: Binding<PCodeSettingsPane?> {
         Binding(
@@ -264,7 +263,10 @@ struct PCodeSettingsView: View {
                 searchResultList
             }
         }
-        .onChange(of: searchQuery) { _, _ in searchSelection = searchResults.first?.id }
+        .onChange(of: searchQuery) { _, query in
+            searchResults = PCodeSettingsSearch.results(for: query, in: PCodeSettingsSearch.entries)
+            searchSelection = searchResults.first?.id
+        }
     }
 
     private var paneList: some View {

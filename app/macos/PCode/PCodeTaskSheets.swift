@@ -950,7 +950,7 @@ struct PCodeTaskModelPill: View {
         if let current, !models.contains(current) {
             models.insert(current, at: 0)
         }
-        let next = PCodePicker()
+        let next = PCodePicker(preferModelsFrom: current)
         next.onClosed = { [weak next] in
             if picker === next { picker = nil }
         }

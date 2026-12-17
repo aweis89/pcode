@@ -233,6 +233,7 @@ struct PCodeWorkspaceView: View {
     /// `workspace.sidebarWidth` when the current resize drag began.
     @State private var sidebarDragStart: CGFloat?
     @State private var sidebarHandleHovered = false
+    @FocusState private var sidebarHandleFocused: Bool
     @State private var projectSettingsGroup: PCodeProjectGroup?
     @StateObject private var folderDrag = PCodeSidebarFolderDragState()
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
@@ -386,7 +387,12 @@ struct PCodeWorkspaceView: View {
                                 action: { workspace.resetSidebarWidth() },
                                 resize: { workspace.sidebarWidth = PCodeSidebarLayout.clampedWidth($0, totalWidth: totalWidth) }
                             ))
-                            .overlay { PCodeResizeGrip(hovered: sidebarHandleHovered, dragging: sidebarDragStart != nil) }
+                            .focused($sidebarHandleFocused)
+                            .onChange(of: sidebarHandleFocused) { _, focused in sidebar.dividerFocused = focused }
+                            .onDisappear { sidebar.dividerFocused = false }
+                            .overlay {
+                                PCodeResizeGrip(hovered: sidebarHandleHovered || sidebarHandleFocused, dragging: sidebarDragStart != nil)
+                            }
                             .offset(x: sidebarWidth - 5)
                             .zIndex(5)
                         }

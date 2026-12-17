@@ -153,6 +153,17 @@ final class PCodePicker: ObservableObject {
     private var localPick: ((_ id: String?, _ action: String?) -> Void)?
     private var keyMonitor: Any?
     private var pendingFilter: DispatchWorkItem?
+    private let preferredPrefix: String?
+
+    /// Native model pickers keep matches on the current provider together. Other pickers
+    /// (and the unfiltered catalogue) always keep the host's order.
+    init(preferModelsFrom model: String? = nil) {
+        if let model, let colon = model.firstIndex(of: ":"), !model.hasPrefix("team:") {
+            preferredPrefix = String(model[...colon])
+        } else {
+            preferredPrefix = nil
+        }
+    }
 
     // MARK: The connection
 
@@ -296,12 +307,19 @@ final class PCodePicker: ObservableObject {
            !payload.items.contains(where: { $0.id == trimmed }) {
             shown.append(Row(id: trimmed, label: trimmed, detail: "", marker: Self.customMarker, guide: "", confirm: ""))
         }
+        var otherProviders: [Row] = []
         for (index, item) in payload.items.enumerated()
         where terms.isEmpty || PCodePickMatch.matches(item.search, terms: terms, fuzzy: fuzzy) {
-            shown.append(Row(
+            let row = Row(
                 id: item.id, label: item.label, detail: item.detail, marker: item.marker,
-                guide: nested ? guides[index] : "", confirm: item.confirm))
+                guide: nested ? guides[index] : "", confirm: item.confirm)
+            if !terms.isEmpty, let preferredPrefix, !item.id.hasPrefix(preferredPrefix), item.id != trimmed {
+                otherProviders.append(row)
+            } else {
+                shown.append(row)
+            }
         }
+        shown.append(contentsOf: otherProviders)
         rows = shown
         labelColumns = shown.contains { !$0.detail.isEmpty }
             ? shown.lazy.map { $0.label.count + PCodePickGuide.columns($0.guide) }.max()

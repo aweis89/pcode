@@ -138,6 +138,19 @@ struct PCodeSessionSearchTests {
         #expect(Model.restoredSelection(pendingID: nil, ids: ["aaa"]) == nil)
     }
 
+    @Test @MainActor func aMissingRememberedRowDoesNotOverrideLaterSelection() {
+        let model = Model()
+        model.begin(projectPath: "/repo")
+        model.query = "a"  // Local titles only; no outstanding content search.
+        model.end(openedID: "archived")
+        model.begin(projectPath: "/repo")
+        #expect(model.pendingSelectionID == "archived")
+        #expect(!model.applyPendingSelection(ids: ["remaining"]))
+        #expect(model.pendingSelectionID == nil)
+        #expect(!model.applyPendingSelection(ids: ["remaining", "archived"]))
+        #expect(model.selection == 0)
+    }
+
     @Test func searchKeysMoveOpenPeekAndCloseInOrder() {
         typealias Key = PCodeSessionSearchKey
         let none: NSEvent.ModifierFlags = []

@@ -93,9 +93,9 @@ enum PCodeInspectorFiles {
                     var columns = 0
                     for byte in line.text.utf8 where byte & 0xC0 != 0x80 {  // one per character start
                         columns += byte == 9 ? 4 : 1
+                        if columns >= cap { return cap }
                     }
                     widest = max(widest, columns)
-                    if widest >= cap { return cap }
                 }
             }
         }
