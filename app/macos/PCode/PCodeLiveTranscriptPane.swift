@@ -80,8 +80,11 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// Forwarded every decoded host event (including initial history and catch-up calls)
     /// so the pane's Session Inspector stores stay in sync with the transcript.
     var onHostEvent: ((PCodeHostEvent) -> Void)?
-    /// Runs a burst of `onHostEvent` calls (a connect's catch-up) so their receivers can
-    /// rebuild once at the end; nil runs them as they come.
+    /// A remounted pane can already be showing the live team. A journal alone would
+    /// settle those workers before the host sends their outstanding calls.
+    var deferInspectorPreload: (() -> Bool)?
+    private var deferredInspectorHistory: [PCodeHostEvent]?
+    /// Apply a history and its catch-up as a single inspector snapshot.
     var coalescingHostEvents: ((() -> Void) -> Void)?
     /// Called when `preloadJournal` recovers a settled plan from `transcript.jsonl`
     /// before the session host has attached.
@@ -420,6 +423,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
         connectedSocketPath = nil
         isConnectingSocket = false
         shownHistory = nil
+        deferredInspectorHistory = nil
         hostHistoryDrawn = false
         isHydratingInspectorFromJournal = false
         bufferedInspectorLiveEvents.removeAll()
@@ -632,7 +636,6 @@ final class PCodeLiveTranscriptController: ObservableObject {
                         reducer.loadHistory(welcome.history, showThinking: thinking)
                     }
                     self.restoreLocalPrompts(after: welcome.history)
-                    self.onHostEvent?(.history(welcome.history))
                 } else if thinkingChanged, let thinking {
                     // History already matches the disk preload; re-project existing rows
                     // directly without re-parsing the journal or animating a shift.
@@ -660,7 +663,10 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 var state = PCodeHostSessionState(welcome: welcome)
                 // Catch-up replays the whole unsettled turn (thousands of calls in a long busy
                 // one): project its rows once rather than once per call.
-                let replayCatchUp = {
+                let inspectorHistory = historyChanged ? welcome.history : self.deferredInspectorHistory
+                self.deferredInspectorHistory = nil
+                self.replayInspectorEvents {
+                    if let inspectorHistory { self.onHostEvent?(.history(inspectorHistory)) }
                     documentView.coalescingProjection {
                         for event in welcome.catchUpCalls {
                             state.apply(event)
@@ -669,11 +675,6 @@ final class PCodeLiveTranscriptController: ObservableObject {
                             self.onHostEvent?(event)
                         }
                     }
-                }
-                if let coalesce = self.coalescingHostEvents {
-                    coalesce(replayCatchUp)
-                } else {
-                    replayCatchUp()
                 }
                 if (self.attachedSessionID ?? "").isEmpty, !state.sessionID.isEmpty {
                     self.attachedSessionID = state.sessionID
@@ -695,6 +696,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                     self.hydrateInspectorFromJournal(
                         sessionID: sid,
                         generation: generation,
+                        history: welcome.history,
                         catchUpCalls: welcome.catchUpCalls)
                 }
                 // Kept rows keep the reader's scroll position; catch-up on top of them
@@ -783,6 +785,18 @@ final class PCodeLiveTranscriptController: ObservableObject {
         }
     }
 
+    private func replayInspectorEvents(_ body: () -> Void) {
+        if let coalescingHostEvents { coalescingHostEvents(body) } else { body() }
+    }
+
+    private func preloadInspector(_ events: [PCodeHostEvent]) {
+        if deferInspectorPreload?() == true {
+            deferredInspectorHistory = events
+        } else {
+            onHostEvent?(.history(events))
+        }
+    }
+
     /// Draw `sessionID`'s settled journal from disk unless a host's history beats it here.
     private func preloadJournal(
         sessionID: String?,
@@ -807,7 +821,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
             self.shownHistory = cached.events
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.attachGeneration == generation, !self.hostHistoryDrawn else { return }
-                self.onHostEvent?(.history(cached.events))
+                self.preloadInspector(cached.events)
                 if !cached.plan.isEmpty {
                     self.onPlanPreloaded?(cached.plan)
                 }
@@ -823,7 +837,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 reducer.loadHistory(initial.events)
             }
             self.shownHistory = initial.events
-            self.onHostEvent?(.history(initial.events))
+            self.preloadInspector(initial.events)
             if !initial.plan.isEmpty {
                 self.onPlanPreloaded?(initial.plan)
             }
@@ -853,6 +867,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
     private func hydrateInspectorFromJournal(
         sessionID: String,
         generation: UInt64,
+        history: [PCodeHostEvent],
         catchUpCalls: [PCodeHostEvent]
     ) {
         let dir = sessionsRoot.appendingPathComponent(sessionID)
@@ -868,13 +883,14 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 let buffered = self.bufferedInspectorLiveEvents
                 self.isHydratingInspectorFromJournal = false
                 self.bufferedInspectorLiveEvents.removeAll()
-                guard !initial.events.isEmpty else { return }
-                self.onHostEvent?(.history(initial.events))
-                for event in catchUpCalls {
-                    self.onHostEvent?(event)
-                }
-                for event in buffered {
-                    self.onHostEvent?(event)
+                // Disk may already contain the live turn. Settling that tail as history
+                // would make the following catch-up unable to restore a waiting worker.
+                let settled = Array(initial.events.prefix(history.count))
+                guard PCodeHostEvent.history(settled, covers: history) else { return }
+                self.replayInspectorEvents {
+                    self.onHostEvent?(.history(settled))
+                    for event in catchUpCalls { self.onHostEvent?(event) }
+                    for event in buffered { self.onHostEvent?(event) }
                 }
             }
         }
@@ -946,6 +962,10 @@ final class PCodeLiveTranscriptController: ObservableObject {
             }
         case .failed(let detail):
             waitStartedAt = nil
+            if let history = deferredInspectorHistory {
+                deferredInspectorHistory = nil
+                onHostEvent?(.history(history))
+            }
             connectionState = .failedToStart(detail)
         }
     }

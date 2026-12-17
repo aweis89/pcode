@@ -72,6 +72,8 @@ final class PCodeComposerTextView: NSTextView {
     var placeholderColor = NSColor.placeholderTextColor { didSet { needsDisplay = true } }
     /// Moved into a window: the session may have asked for focus before it was mounted.
     var onWindowChange: (() -> Void)?
+    /// AppKit can also propose this view directly during key-view traversal.
+    var isInputCovered: () -> Bool = { false }
     /// First-responder transitions so the composer card can subtly accent its border.
     var onFocusChange: ((Bool) -> Void)?
 
@@ -344,6 +346,7 @@ final class PCodeComposerTextView: NSTextView {
     }
 
     override func becomeFirstResponder() -> Bool {
+        guard !isInputCovered() else { return false }
         let ok = super.becomeFirstResponder()
         if ok { onFocusChange?(true) }
         return ok

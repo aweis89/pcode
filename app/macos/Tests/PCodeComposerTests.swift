@@ -6,6 +6,54 @@ import Testing
 
 /// The native composer's host protocol: RPC framing, mirrored state, spawn output and keys.
 struct PCodeComposerTests {
+    @Test @MainActor func expandedOverviewRejectsImmediateAndDeferredParentFocus() throws {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,
+                                           launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: nil)
+        let overview = pane.agentsStore.overview
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let content = try #require(window.contentView)
+        let editor = session.editor
+        content.addSubview(editor)
+        pane.focusInput()
+        #expect(window.firstResponder === editor.textView)
+
+        // Selection may have already focused the editor before the expanded grid appears.
+        overview.toggleExpanded()
+        pane.setAgentOverviewMounted(true)
+        #expect(window.firstResponder !== editor.textView)
+        window.makeFirstResponder(editor.textView)
+        #expect(window.firstResponder !== editor.textView)
+        let card = NSTextView(frame: content.bounds)
+        content.addSubview(card)
+        window.makeFirstResponder(card)
+        pane.focusInput()
+        #expect(window.firstResponder === card)
+
+        // A deferred request made while visible must recheck coverage at window attachment.
+        editor.removeFromSuperview()
+        overview.toggleExpanded()
+        session.focus()
+        overview.toggleExpanded()
+        content.addSubview(editor)
+        #expect(window.firstResponder === card)
+
+        // Peek/alongside have no grid, even when this session remembers expanded mode.
+        editor.removeFromSuperview()
+        pane.setAgentOverviewMounted(false)
+        content.addSubview(editor)
+        #expect(window.firstResponder === card)
+        pane.focusInput()
+        #expect(window.firstResponder === editor.textView)
+        pane.setAgentOverviewMounted(true)
+        overview.toggleExpanded()
+        pane.focusInput()
+        #expect(window.firstResponder === editor.textView)
+    }
+
     @Test @MainActor func emptyComposerHintDoesNotGrowNarrowEditors() {
         let editor = PCodeComposerEditorView()
         #expect(editor.textView.placeholder == "Message pcode… @ for files")

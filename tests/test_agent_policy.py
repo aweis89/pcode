@@ -96,6 +96,14 @@ def _write_routing(payload: dict) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
+def _write_spill(worker: str = FIRST) -> None:
+    """Quota spill (`mode: auto`) sending openai-codex leads to `worker`."""
+    snapshot = {"routes": {"openai-codex": worker}, "updated_at": 9999}
+    _write_routing(
+        {"version": 1, "mode": "auto", "models": [FIRST, SECOND], "profiles": {"aabb": snapshot}}
+    )
+
+
 # --- Storage, inheritance, validation, malformed files ---
 
 
@@ -106,7 +114,7 @@ def test_defaults_and_global_session_inheritance(tmp_path):
     # Unset defaults.
     pol = load_policy(session_dir)
     assert pol.usage == DEFAULT_USAGE == "auto"
-    assert pol.model == DEFAULT_MODEL == "auto"
+    assert pol.model == DEFAULT_MODEL == "same"
     assert pol.max_concurrent == DEFAULT_MAX_CONCURRENT == 10
     assert pol.token_budget == DEFAULT_TOKEN_BUDGET == 0
     assert pol.allowed_models == ()
@@ -133,6 +141,7 @@ def test_defaults_and_global_session_inheritance(tmp_path):
         "max_concurrent": "global",
         "token_budget": "global",
         "allowed_models": "global",
+        "workers": "default",
     }
     assert pol.has_explicit_settings
 
@@ -274,7 +283,7 @@ def test_malformed_model_and_allowed_models_fail_closed(tmp_path):
 def test_policy_model_precedence_over_routing_team_and_manager(tmp_path):
     session_dir = tmp_path / "sess"
     session_dir.mkdir()
-    _write_routing({"version": 1, "mode": "manual", "models": [FIRST, SECOND]})
+    _write_spill()
     tool_def = SimpleNamespace(name="delegate_task")
     cap = TeamCapability(TEAM, session_dir=session_dir)
 
@@ -286,7 +295,7 @@ def test_policy_model_precedence_over_routing_team_and_manager(tmp_path):
             args=dict(args),
         )
 
-    # Default model=auto: routing wins over team.
+    # Default (nothing configured): quota spill wins over team.
     out = asyncio.run(call_delegate({"task": "a"}))
     assert out["model"] == FIRST
 
@@ -306,14 +315,12 @@ def test_policy_model_precedence_over_routing_team_and_manager(tmp_path):
     assert "model" not in out
     assert cap.sources["c1"][1] == "Session model (policy: same)"
 
-    # Explicit model=auto with routing off falls back to `same` (NOT team or manager).
+    # Session model=auto is no choice: with spill off it falls through to the team.
     _write_routing({"version": 1, "mode": "off", "models": [FIRST]})
     set_session(session_dir, "model", "auto")
-    out = asyncio.run(
-        call_delegate({"task": "a", "model": "openai:gpt-5-mini"}, raw_args={"task": "a"})
-    )
-    assert "model" not in out
-    assert cap.sources["c1"][1] == "Session model (policy: auto)"
+    out = asyncio.run(call_delegate({"task": "a"}))
+    assert out["model"] == TEAM.worker
+    assert cap.sources["c1"][1] == f"Model team: {TEAM.name}"
 
     # Clearing `model` (unset) restores legacy fallback: team, then hook-injected manager model.
     set_session(session_dir, "model", None)
@@ -557,12 +564,12 @@ def test_explicit_auto_and_team_same_align_prompt_call_and_status(tmp_path):
     assert note.startswith(TEAM_REMINDER_TAG)
     assert TEAM.lead in note and "`same`" in note and TEAM.worker not in note
 
-    # 2. team + explicit auto without usable route: falls back to same (not team or manager).
+    # 2. team + session auto (no choice at that layer) without a route: the team's worker.
     set_session(session_dir, "model", "auto")
     eff_auto = effective_worker_model(
         TEAM.lead, directory=session_dir, team=TEAM, manager_worker_model="openai:gpt-5-mini"
     )
-    assert eff_auto.model == TEAM.lead and eff_auto.source == "policy_auto_same"
+    assert eff_auto.model == TEAM.worker and eff_auto.source == "team"
     out_auto = asyncio.run(
         cap.before_tool_execute(
             _ctx(model=TEAM.lead),
@@ -571,14 +578,14 @@ def test_explicit_auto_and_team_same_align_prompt_call_and_status(tmp_path):
             args={"task": "x", "model": "openai:gpt-5-mini"},
         )
     )
-    assert "model" not in out_auto
+    assert out_auto["model"] == TEAM.worker
     req2 = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("implement")])])
     asyncio.run(
         cap.before_model_request(_ctx("r-auto", model=TEAM.lead, messages=req2.messages), req2)
     )
     note2 = str(req2.messages[0].parts[-1].content)
     assert note2.startswith(TEAM_REMINDER_TAG)
-    assert TEAM.lead in note2 and "no active route" in note2 and TEAM.worker not in note2
+    assert TEAM.worker in note2 and "no active route" not in note2
 
     # 3. Unset model preserves legacy team/manager fallback in status, call, and prompt.
     set_session(session_dir, "model", None)
@@ -1252,11 +1259,11 @@ def test_effective_worker_model_and_format_status(tmp_path, monkeypatch):
     assert eff.model == TEAM.worker
     assert eff.source == "team"
 
-    # 4. Implementation routing beats team when model=auto.
-    _write_routing({"version": 1, "mode": "manual", "models": [FIRST, SECOND]})
+    # 4. Quota spill beats team when nothing is configured.
+    _write_spill()
     eff = effective_worker_model(TEAM.lead, directory=session_dir, team=TEAM)
     assert eff.model == FIRST
-    assert eff.source == "routing_manual"
+    assert eff.source == "routing_auto"
 
     # 5. Explicit policy model beats routing and team.
     set_session(session_dir, "model", "anthropic:claude-haiku-4-5")

@@ -914,13 +914,13 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         var controls = CGRect.zero
         if onInspect != nil {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
-            inspectButton.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Open in Inspector")?
-                .withSymbolConfiguration(symCfg)
             inspectButton.toolTip = call.isDelegate
-                ? "Open agent in Inspector"
+                ? "Focus in Sub-agent Overview"
                 : (PCodeReadFileReference.isInspectableFileTool(call.name)
                     ? "Open file in Inspector"
                     : (call.isShellLike ? "Open command in Inspector" : "Open tool in Inspector"))
+            inspectButton.image = NSImage(systemSymbolName: call.isDelegate ? "viewfinder" : "sidebar.right",
+                                          accessibilityDescription: inspectButton.toolTip)?.withSymbolConfiguration(symCfg)
             inspectButton.contentTintColor = theme.secondaryForeground
             inspectButton.frame = CGRect(
                 x: controlsX,
@@ -1615,9 +1615,9 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         controlsRect = .zero
         if onInspect != nil {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
-            inspectButton.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Show in Activity")?
-                .withSymbolConfiguration(symCfg)
             inspectButton.toolTip = inspectTooltip ?? "Show in Activity"
+            inspectButton.image = NSImage(systemSymbolName: payload.isNestedGroup ? "viewfinder" : "sidebar.right",
+                                          accessibilityDescription: inspectButton.toolTip)?.withSymbolConfiguration(symCfg)
             inspectButton.contentTintColor = theme.secondaryForeground
             inspectButton.frame = CGRect(
                 x: header.controlsStartX(layout: layout, rowWidth: width, controlsWidth: controlsWidth),

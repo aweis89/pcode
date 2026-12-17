@@ -26,8 +26,9 @@ touches your own Pcode.app, its sessions, or its logins.
    ```
 
    Each `capture` pass runs its own clean `setup` under `/tmp/pcode-appshots`,
-   drives the isolated app in the foreground, captures all 34 views at `@2x`
-   retina resolution, and losslessly optimizes the PNGs with Pillow.
+   drives the isolated app in the foreground, captures the native workspace at
+   `@2x` resolution, and losslessly optimizes the PNGs with Pillow. The CSV
+   review scene captures the default Sub-agent Overview before opening Activity.
 
 ## What is real vs. faked
 

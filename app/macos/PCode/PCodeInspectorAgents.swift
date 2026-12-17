@@ -11,6 +11,7 @@ import SwiftUI
 @MainActor
 final class PCodeInspectorAgentsStore: ObservableObject {
     @Published private(set) var agents: [PCodeInspectorAgentItem] = []
+    let overview = PCodeAgentOverviewState()
 
     /// Number of active (`.running` or `.waiting`) sub-agents, used for the Inspector tab badge.
     var activeCount: Int {
@@ -144,6 +145,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
 
     func reset() {
         resetInternal()
+        overview.dismiss()
         agents = []
         streamSubject.send(("", .reload))
     }
@@ -192,12 +194,18 @@ final class PCodeInspectorAgentsStore: ObservableObject {
     /// Apply a burst of live events (a host's catch-up on connect) with one rebuild of
     /// `agents` at the end instead of a full re-sort per event.
     func coalescingRebuilds(_ body: () -> Void) {
+        let previousTurn = currentTurnIndex
         rebuildBatchDepth += 1
         defer {
             rebuildBatchDepth -= 1
-            if rebuildBatchDepth == 0, rebuildPending {
-                rebuildPending = false
-                rebuildAgents()
+            if rebuildBatchDepth == 0 {
+                // A welcome replays turn_started even for the turn we just left. Its
+                // RPC carries no run ID; compare the main-turn ordinal after replay.
+                if previousTurn > 0, currentTurnIndex > previousTurn { overview.dismiss() }
+                if rebuildPending {
+                    rebuildPending = false
+                    rebuildAgents()
+                }
             }
         }
         body()
@@ -372,6 +380,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 if !runID.isEmpty { currentTurnID = runID }
                 return
             }
+            if !replayingHistory, rebuildBatchDepth == 0, activeCount == 0 { overview.dismiss() }
             currentTurnIndex += 1
             currentTurnID = runID.isEmpty ? nil : runID
             currentTurnTitle = Self.firstLineSnippet(prompt)
@@ -639,6 +648,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
 
         case .conversationReset:
             resetInternal()
+            overview.dismiss()
             agents = []
             streamSubject.send(("", .reload))
 
@@ -1197,6 +1207,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             return lhs.sequence < rhs.sequence
         }
         agents = sorted.map { $0.makeItem() }
+        overview.workersChanged(agents)
     }
 
     static func isDelegateTool(_ name: String) -> Bool {
@@ -1908,6 +1919,12 @@ extension PCodeInspectorActivityView {
         )
     }
 
+    private func focusRequestedAnswer(for agent: PCodeInspectorAgentItem) {
+        guard state.pendingAnswerAgentID == agent.id else { return }
+        state.pendingAnswerAgentID = nil
+        if PCodeSessionAgents.isWaiting(agent) { focusedReplyAgentID = agent.id }
+    }
+
     func activeActionBar(for agent: PCodeInspectorAgentItem) -> some View {
         let isWaiting = agent.status == .waiting || (agent.pendingQuestion?.isEmpty == false)
         let workerID = agent.workerID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1929,6 +1946,9 @@ extension PCodeInspectorActivityView {
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 11.5))
                 .disabled(isBusy)
+                .focused($focusedReplyAgentID, equals: agent.id)
+                .onAppear { focusRequestedAnswer(for: agent) }
+                .onChange(of: state.activityRevealToken) { _ in focusRequestedAnswer(for: agent) }
                 .onSubmit {
                     guard !isBusy else { return }
                     if canSteerDirectly {

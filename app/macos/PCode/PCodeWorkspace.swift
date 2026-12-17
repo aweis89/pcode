@@ -63,6 +63,24 @@ final class PCodeWorkspace: ObservableObject {
         selectedPane?.focusInput()
     }
 
+    /// Only the main pane hosts the overview. Promote an interactive secondary pane
+    /// through normal selection, but never switch sessions for a background request.
+    @MainActor
+    func prepareForAgentOverview(_ pane: PCodeSessionPane) {
+        if Self.shouldPromoteForAgentOverview(
+            pane.id, selected: selected, alongside: alongsideID, peeked: peek.target?.paneID
+        ), panes.contains(where: { $0 === pane }) {
+            select(pane)
+        }
+        if selectedPane === pane { dismissDockedConductorIfNeeded() }
+    }
+
+    static func shouldPromoteForAgentOverview(
+        _ target: UUID, selected: UUID?, alongside: UUID?, peeked: UUID?
+    ) -> Bool {
+        target != selected && (target == alongside || target == peeked)
+    }
+
     let spaceSwipe = PCodeSpaceSwipeProgress()
     @Published var spaceLayout = PCodeSpaceLayout() {
         didSet {
@@ -213,6 +231,9 @@ final class PCodeWorkspace: ObservableObject {
     }
     /// `projectGroups`' last build (see `PCodeProjectGroupsCache` for what clears it).
     let projectGroupsCache = PCodeProjectGroupsCache()
+
+    /// The saved session with this exact ID, if the history list has it.
+    func savedSessionInfo(_ id: String) -> PCodeSessionInfo? { historyByID[id] }
     private var hostWatcherSubscription: AnyCancellable?
     let taskWatcher = PCodeTaskWatcher()
     private var taskWatcherSubscription: AnyCancellable?
@@ -3989,8 +4010,6 @@ final class PCodeWorkspace: ObservableObject {
                 composer.pendingPopover = .model
             case .openEffortPopover:
                 composer.pendingPopover = .effort
-            case .openAgentsPopover:
-                composer.pendingPopover = .agents
             case .openSandboxPopover:
                 composer.pendingPopover = .sandbox
             case .openMCPPopover:

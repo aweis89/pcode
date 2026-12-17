@@ -150,8 +150,10 @@ struct PCodeAgentSettings: Equatable, Sendable {
         static let maxConcurrent = "max_concurrent"
         static let tokenBudget = "token_budget"
         static let allowedModels = "allowed_models"
+        /// Global-only lead → worker pairings (`{"<lead spec>": "<worker spec>"}`).
+        static let workers = "workers"
 
-        static let all = [usage, model, maxConcurrent, tokenBudget, allowedModels]
+        static let all = [usage, model, maxConcurrent, tokenBudget, allowedModels, workers]
     }
 
     static let filename = "agents.json"
@@ -173,6 +175,8 @@ struct PCodeAgentSettings: Equatable, Sendable {
     var tokenBudget: Int
     /// Optional hard restriction on exact worker model specs; empty means unrestricted.
     var allowedModels: [String]
+    /// Lead spec → default worker spec. Only meaningful in the global file.
+    var workers: [String: String] = [:]
 
     var hasExplicitUsage: Bool
     var hasExplicitModel: Bool
@@ -255,6 +259,86 @@ struct PCodeAgentSettings: Equatable, Sendable {
             self.allowedModels = Self.defaultAllowedModels
             self.hasExplicitAllowedModels = false
         }
+
+        self.workers = Self.parseWorkers(raw[Key.workers])
+    }
+
+    /// Valid `"workers"` entries (both sides `isPairingSpec`, trimmed), the same set the
+    /// Python core keeps, so the app never shows a pairing the core ignores.
+    static func parseWorkers(_ raw: Any?) -> [String: String] {
+        guard let dict = raw as? [String: Any] else { return [:] }
+        var result: [String: String] = [:]
+        for (rawLead, value) in dict {
+            guard let rawWorker = value as? String else { continue }
+            let lead = rawLead.trimmingCharacters(in: .whitespacesAndNewlines)
+            let worker = rawWorker.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isPairingSpec(lead), isPairingSpec(worker) else { continue }
+            result[lead] = worker
+        }
+        return result
+    }
+
+    /// A pairing lead or worker: what the core's `validate_model_member` accepts, i.e.
+    /// `provider:model`, `provider@profile:model`, `provider@*:model` for a known provider,
+    /// or `chain:NAME`; never `team:*`, `same`, or `auto`.
+    static func isPairingSpec(_ spec: String) -> Bool {
+        PCodeProfileStore.isValidFallbackSpec(spec)
+    }
+
+    /// The pairing entry that applies to `lead`: an exact spec first, else one whose model
+    /// name matches ignoring the provider (`claude:x` pairs `antigravity:x`). Ties go to the
+    /// alphabetically first key so the answer never depends on dictionary order.
+    static func pairingKey(for lead: String, in workers: [String: String]) -> String? {
+        let trimmed = lead.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if workers[trimmed] != nil { return trimmed }
+        let name = modelName(trimmed)
+        guard !name.isEmpty else { return nil }
+        return workers.keys.sorted().first { modelName($0) == name }
+    }
+
+    /// The paired worker for `lead`, per `pairingKey(for:in:)`.
+    static func pairedWorker(for lead: String, in workers: [String: String]) -> String? {
+        pairingKey(for: lead, in: workers).flatMap { workers[$0] }
+    }
+
+    /// The model part of a spec (`provider[@profile]:model` → `model`; `chain:NAME` stays whole,
+    /// so chains only ever match exactly).
+    static func modelName(_ spec: String) -> String {
+        guard !spec.hasPrefix("chain:"), let colon = spec.firstIndex(of: ":") else { return "" }
+        return String(spec[spec.index(after: colon)...])
+    }
+
+    /// Save (or with `worker == nil`, clear) the global pairing for `lead`. Clearing writes an
+    /// explicit `lead → lead` entry when a provider-insensitive pairing would otherwise still
+    /// apply, so "Same as lead" always wins for the lead the user picked.
+    static func setPairing(
+        lead rawLead: String,
+        worker rawWorker: String?,
+        directory: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws {
+        let lead = rawLead.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isPairingSpec(lead) else { throw PCodeAgentSettingsError.invalidValue(Key.workers) }
+        let worker = rawWorker?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let worker, !isPairingSpec(worker) {
+            throw PCodeAgentSettingsError.invalidValue(Key.workers)
+        }
+        try update(directory: directory, environment: environment) { raw in
+            // Keep entries we don't understand (a future format) rather than dropping them.
+            var map = raw[Key.workers] as? [String: Any] ?? [:]
+            map.removeValue(forKey: lead)
+            if let worker, worker != lead {
+                map[lead] = worker
+            } else if let fallback = pairedWorker(for: lead, in: parseWorkers(map)), fallback != lead {
+                map[lead] = lead
+            }
+            if map.isEmpty {
+                raw.removeValue(forKey: Key.workers)
+            } else {
+                raw[Key.workers] = map
+            }
+        }
     }
 
     var isModelRestricted: Bool { !allowedModels.isEmpty }
@@ -265,12 +349,7 @@ struct PCodeAgentSettings: Equatable, Sendable {
             || hasExplicitMaxConcurrent
             || hasExplicitTokenBudget
             || hasExplicitAllowedModels
-    }
-
-    /// True when global `agents.json` explicitly pins workers to `same` or a fixed spec,
-    /// overriding Subscription Quota Routing (`implementation-routing.json`).
-    var blocksQuotaRouting: Bool {
-        hasExplicitModel && model != .auto
+            || !workers.isEmpty
     }
 
     /// True when a fixed worker model is configured and excluded by `allowedModels`.
@@ -715,6 +794,36 @@ final class PCodeAgentSettingsStore: ObservableObject {
 
     func setTokenBudget(_ value: Int) {
         persist(key: PCodeAgentSettings.Key.tokenBudget, value: max(0, value))
+    }
+
+    /// Save (or with `nil`, clear) the worker paired with `lead` in global `agents.json`.
+    func setPairing(lead: String, worker: String?) {
+        do {
+            try PCodeAgentSettings.setPairing(
+                lead: lead, worker: worker, directory: directory, environment: activeEnvironment)
+            reload()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Drop a pairing entry exactly as stored (Settings' remove button), with no fallback entry.
+    func removePairing(lead: String) {
+        guard settings.workers[lead] != nil else { return }
+        do {
+            try PCodeAgentSettings.update(directory: directory, environment: activeEnvironment) { raw in
+                var map = raw[PCodeAgentSettings.Key.workers] as? [String: Any] ?? [:]
+                map.removeValue(forKey: lead)
+                if map.isEmpty {
+                    raw.removeValue(forKey: PCodeAgentSettings.Key.workers)
+                } else {
+                    raw[PCodeAgentSettings.Key.workers] = map
+                }
+            }
+            reload()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     @discardableResult

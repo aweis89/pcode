@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-private struct PCodeSubscriptionRoutingControls: View {
+/// Quota spill (`implementation-routing.json`): on/off, the worker pool, and the reserve.
+private struct PCodeQuotaSpillControls: View {
     @ObservedObject private var routing = PCodeImplementationRouting.shared
     var choices: [String] = []
     @State private var candidate = ""
@@ -12,56 +13,14 @@ private struct PCodeSubscriptionRoutingControls: View {
 
     var body: some View {
         Group {
-            Picker(selection: $routing.mode) {
-                Text("Off").tag("off")
-                Text("Manual").tag("manual")
-                Text("Auto").tag("auto")
-            } label: {
+            Toggle(isOn: $routing.spillEnabled) {
                 PCodeSettingLabel(
-                    "Routing mode",
+                    "When a plan runs hot, send workers to:",
                     detail: routing.saveError
-                        ?? (routing.canEnable ? routing.summary : "Add a worker model below to enable quota routing."),
+                        ?? (routing.canEnable ? routing.summary : "Add a worker model below to turn on quota spill."),
                     detailColor: routing.saveError == nil ? .secondary : .red)
             }
-            .pickerStyle(.segmented)
-            .disabled(!routing.canEnable)
-
-            if routing.mode == "manual" {
-                Toggle("Turn off automatically", isOn: Binding(
-                    get: { routing.expiry != nil },
-                    set: { routing.expiry = $0 ? Date().addingTimeInterval(3600) : nil }
-                ))
-
-                if let expiry = routing.expiry {
-                    DatePicker("Until", selection: Binding(
-                        get: { routing.expiry ?? expiry }, set: { routing.expiry = $0 }
-                    ), in: Date()...)
-                }
-            }
-
-            Stepper(value: $routing.reserve, in: 0...100) {
-                PCodeSettingLabel(
-                    "Auto reserve: \(routing.reserve)%",
-                    detail: "Auto delegates when the lead provider is over pace or reaches its reserve.")
-            }
-
-            LabeledContent {
-                Menu("Set Worker Pair") {
-                    Button("Neon 4 and Opus 5.5 (Default)") {
-                        routing.models = PCodeImplementationRouting.preferredWorkers
-                    }
-                    Button("Hydrogen and Sonnet 5") {
-                        routing.models = PCodeImplementationRouting.alternateWorkers
-                    }
-                }
-                .fixedSize()
-                .help("Replace the worker pool with this pair")
-            } label: {
-                PCodeSettingLabel(
-                    "Worker pool",
-                    detail: "Manual uses the first model. Auto picks the model with the most quota to spare; "
-                        + "list order only breaks ties and ranks models without usage data.")
-            }
+            .disabled(!routing.canEnable && !routing.spillEnabled)
 
             ForEach(Array(routing.models.enumerated()), id: \.element) { index, item in
                 HStack(spacing: 6) {
@@ -108,6 +67,12 @@ private struct PCodeSubscriptionRoutingControls: View {
                 Button("Add") { addModel() }
                     .disabled(!canAdd)
             }
+
+            Stepper(value: $routing.reserve, in: 0...100) {
+                PCodeSettingLabel(
+                    "Reserve: \(routing.reserve)%",
+                    detail: "Spill once the lead's plan is over pace or has less than this much left.")
+            }
         }
     }
 
@@ -120,21 +85,24 @@ private struct PCodeSubscriptionRoutingControls: View {
 
 struct PCodeAgentsSettingsPane: View {
     nonisolated static let tab = PCodeAgentSettings.settingsTab
+    /// Deep-link anchor for the GUI Sandbox section.
+    nonisolated static let guiSandboxAnchor = "agents.guiSandbox"
 
     @ObservedObject private var store = PCodeAgentSettingsStore.shared
     @ObservedObject private var routing = PCodeImplementationRouting.shared
     @ObservedObject private var profileStore = PCodeProfileStore.shared
 
-    @State private var selectedModelKind: PCodeAgentWorkerModel.Kind = .same
-    @State private var fixedModelDraft = ""
     @State private var tokenBudgetDraft = ""
     @State private var tokenBudgetError: String?
     @State private var allowedCandidate = ""
     @State private var modelChoices: [String] = []
+    @State private var showAdvanced = false
     @State private var showLegacyTeams = false
     @State private var selectedTeamProfileID: UUID = PCodeProfile.defaultID
+    @State private var newPairingLead = ""
+    @State private var newPairingWorker = ""
 
-    private enum Field { case fixedModel, tokenBudget, allowedModel }
+    private enum Field { case tokenBudget, allowedModel }
     @FocusState private var focusedField: Field?
 
     private static let tokenBudgetPresets: [(label: String, tokens: Int)] = [
@@ -156,28 +124,6 @@ struct PCodeAgentsSettingsPane: View {
 
     private var routingEligibleChoices: [String] {
         modelChoices.filter(PCodeImplementationRouting.validModel)
-    }
-
-    private var trimmedFixedDraft: String {
-        fixedModelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var isFixedDraftValid: Bool {
-        PCodeAgentSettings.isValidWorkerModelSpec(trimmedFixedDraft, knownProviders: knownProviders)
-    }
-
-    private var fixedDraftNotice: (text: String, isError: Bool)? {
-        guard !trimmedFixedDraft.isEmpty else { return nil }
-        if trimmedFixedDraft.hasPrefix("team:") {
-            return ("Model teams can't be used here. Pick a provider:model or chain:NAME.", true)
-        }
-        if !isFixedDraftValid {
-            return (
-                "Use provider:model (for example claude:claude-sonnet-5 or antigravity:gemini-4-neon) or chain:NAME without spaces.",
-                true
-            )
-        }
-        return nil
     }
 
     private var trimmedAllowedCandidate: String {
@@ -225,35 +171,35 @@ struct PCodeAgentsSettingsPane: View {
         )
     }
 
-    private var workerModelKindBinding: Binding<PCodeAgentWorkerModel.Kind> {
-        Binding(
-            get: { selectedModelKind },
-            set: { next in
-                selectedModelKind = next
-                switch next {
-                case .same:
-                    store.setModel(.same)
-                case .auto:
-                    // Never turns on Subscription Routing implicitly;
-                    // falls back to the session's model when routing is off.
-                    store.setModel(.auto)
-                case .fixed:
-                    // Wait for an explicit model choice before saving so switching
-                    // to Fixed never opts into another provider accidentally.
-                    if case .fixed(let existing) = store.settings.model {
-                        fixedModelDraft = existing
-                    } else if isFixedDraftValid {
-                        store.setModel(.fixed(trimmedFixedDraft), knownProviders: knownProviders)
-                    }
-                }
-            }
-        )
-    }
-
     private var maxConcurrentBinding: Binding<Int> {
         Binding(
             get: { store.settings.maxConcurrent },
             set: { store.setMaxConcurrent($0) }
+        )
+    }
+
+    /// The Default row's tag for an explicit `"model": "same"` (specs always hold a `:`).
+    private static let sameAsLeadTag = "same"
+
+    /// The Default row: `""` is Automatic (key cleared: the lead, or quota spill when it's on),
+    /// `sameAsLeadTag` writes `"same"` (always the lead), anything else is a spec.
+    private var defaultWorkerBinding: Binding<String> {
+        Binding(
+            get: {
+                let settings = store.settings
+                switch settings.model {
+                case .fixed(let spec): return spec
+                case .same where settings.hasExplicitModel: return Self.sameAsLeadTag
+                case .same, .auto: return ""
+                }
+            },
+            set: { tag in
+                switch tag {
+                case "": store.clearModel()
+                case Self.sameAsLeadTag: store.setModel(.same)
+                default: store.setModel(.fixed(tag), knownProviders: knownProviders)
+                }
+            }
         )
     }
 
@@ -264,7 +210,7 @@ struct PCodeAgentsSettingsPane: View {
                     LabeledContent {
                         Button("Reload") {
                             store.reload()
-                            syncDraftsFromStore(forceModelKind: true)
+                            syncDraftsFromStore()
                         }
                     } label: {
                         Label {
@@ -279,12 +225,17 @@ struct PCodeAgentsSettingsPane: View {
                 }
             }
 
-            subAgentsSection
-            subscriptionRoutingSection
+            usageSection
+            workerModelsSection
             limitsSection
-            allowedModelsSection
+            advancedSection
+            if showAdvanced {
+                quotaSpillSection
+                allowedModelsSection
+                legacyTeamsSection
+            }
             PCodeGUISandboxSettingsSection()
-            legacyTeamsSection
+                .id(Self.guiSandboxAnchor)
             resetSection
         }
         .formStyle(.grouped)
@@ -293,19 +244,12 @@ struct PCodeAgentsSettingsPane: View {
             profileStore.reload()
             selectedTeamProfileID = profileStore.profile(id: selectedTeamProfileID)?.id ?? PCodeProfile.defaultID
             loadModelChoices()
-            syncDraftsFromStore(forceModelKind: true)
+            syncDraftsFromStore()
         }
-        .onChange(of: store.settings) { old, next in
-            let modelChanged = old.model != next.model || old.hasExplicitModel != next.hasExplicitModel
-            syncDraftsFromStore(forceModelKind: modelChanged)
-        }
-        .onChange(of: routing.mode) { _, _ in
-            if !store.settings.hasExplicitModel {
-                selectedModelKind = routing.mode == "off" ? .same : .auto
-            }
+        .onChange(of: store.settings) { _, _ in
+            syncDraftsFromStore()
         }
         .onChange(of: focusedField) { old, _ in
-            if old == .fixedModel { commitFixedModelDraft() }
             if old == .tokenBudget { commitTokenBudgetDraft() }
         }
         .onChange(of: showLegacyTeams) { _, expanded in
@@ -322,55 +266,13 @@ struct PCodeAgentsSettingsPane: View {
             loadModelChoices()
         }
         .onDisappear {
-            commitFixedModelDraft()
             commitTokenBudgetDraft()
         }
     }
 
     // MARK: - Sections
 
-    /// What the selected worker-model choice does, or what is wrong with it.
-    private var workerModelCaption: (text: String, color: Color) {
-        switch selectedModelKind {
-        case .same:
-            return ("Workers run on the same model and provider as the active session.", .secondary)
-        case .auto:
-            if routing.mode == "off" {
-                return (
-                    "Uses Subscription Routing when it's on, and the session's model otherwise. "
-                        + "Routing is currently off.",
-                    .secondary
-                )
-            }
-            return (
-                "Following Subscription Routing (\(routing.summary)). Falls back to the session's model "
-                    + "when no route applies.",
-                .secondary
-            )
-        case .fixed:
-            if let notice = fixedDraftNotice {
-                return (notice.text, notice.isError ? .red : .secondary)
-            }
-            if store.settings.fixedModelOutsideAllowedList {
-                return (
-                    "This model isn't in Allowed Worker Models below and will be blocked until allowed.",
-                    .orange
-                )
-            }
-            if store.settings.model.fixedSpec == nil {
-                return (
-                    "Pick or enter a model to save. Workers stay on the session's model until a fixed model is applied.",
-                    .secondary
-                )
-            }
-            return (
-                "Workers always use \(store.settings.model.displayLabel) unless overridden per session.",
-                .secondary
-            )
-        }
-    }
-
-    private var subAgentsSection: some View {
+    private var usageSection: some View {
         Section {
             Picker(selection: usageBinding) {
                 ForEach(PCodeAgentUsageMode.allCases) { mode in
@@ -380,50 +282,146 @@ struct PCodeAgentsSettingsPane: View {
                 PCodeSettingLabel("Usage", detail: store.settings.usage.summary)
             }
             .pickerStyle(.segmented)
+        } header: {
+            Text("Usage")
+        } footer: {
+            Text("Override per session with /agents.")
+                .settingsFooter()
+        }
+    }
 
-            Picker(selection: workerModelKindBinding) {
-                ForEach(PCodeAgentWorkerModel.Kind.allCases) { kind in
-                    Text(kind.label).tag(kind)
-                }
-            } label: {
-                let caption = workerModelCaption
-                PCodeSettingLabel("Worker model", detail: caption.text, detailColor: caption.color)
+    /// `spec` in short form with its provider, for menus (`Opus 5.5 · claude`).
+    private func choiceLabel(_ spec: String) -> String {
+        let short = PCodeSessionAgents.shortModelName(spec)
+        let provider = PCodeModelPickerWorkers.provider(spec)
+        guard !provider.isEmpty, short != spec else { return spec }
+        return "\(short) · \(provider)"
+    }
+
+    /// Catalog choices plus any saved value the catalog doesn't list, so a menu always shows it.
+    private func choices(including extra: [String]) -> [String] {
+        var seen = Set<String>()
+        return (extra.filter { !$0.isEmpty } + modelChoices).filter { seen.insert($0).inserted }
+    }
+
+    private func modelMenu(
+        _ selection: Binding<String>, placeholder: String, extra: [String], sameAsLead: Bool = false
+    ) -> some View {
+        Picker(placeholder, selection: selection) {
+            Text(placeholder).tag("")
+            if sameAsLead {
+                Text("Same as lead").tag(Self.sameAsLeadTag)
             }
-            .pickerStyle(.segmented)
+            Divider()
+            ForEach(choices(including: extra), id: \.self) { spec in
+                Text(choiceLabel(spec)).tag(spec)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .fixedSize()
+    }
 
-            if selectedModelKind == .fixed {
-                LabeledContent("Fixed model") {
-                    HStack(spacing: 6) {
-                        TextField(
-                            "Fixed model", text: $fixedModelDraft,
-                            prompt: Text("provider:model or chain:NAME"))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .frame(minWidth: 180, maxWidth: 280)
-                            .focused($focusedField, equals: .fixedModel)
-                            .onSubmit { commitFixedModelDraft() }
+    private var workerModelsSection: some View {
+        Section {
+            LabeledContent {
+                modelMenu(
+                    defaultWorkerBinding, placeholder: "Automatic",
+                    extra: [store.settings.model.fixedSpec ?? ""], sameAsLead: true)
+            } label: {
+                PCodeSettingLabel(
+                    "Default",
+                    detail: store.settings.fixedModelOutsideAllowedList
+                        ? "Not in Allowed Worker Models, so workers will be blocked until it's allowed."
+                        : "Workers for any lead without a pairing below. Automatic uses the lead, "
+                            + "or quota spill when it's on; Same as lead skips quota spill.",
+                    detailColor: store.settings.fixedModelOutsideAllowedList ? .orange : .secondary)
+            }
 
-                        if !modelChoices.isEmpty {
-                            Menu("Choose") {
-                                ForEach(modelChoices, id: \.self) { choice in
-                                    Button(choice) {
-                                        fixedModelDraft = choice
-                                        store.setModel(.fixed(choice), knownProviders: knownProviders)
-                                    }
-                                }
-                            }
-                            .fixedSize()
-                        }
-
-                        Button("Apply") { commitFixedModelDraft() }
-                            .disabled(!isFixedDraftValid || store.settings.model.fixedSpec == trimmedFixedDraft)
+            ForEach(store.settings.workers.keys.sorted(), id: \.self) { lead in
+                // A pairing back to the lead itself is "Same as lead", never `X → X`.
+                let stored = store.settings.workers[lead] ?? lead
+                let worker = stored == lead ? "" : stored
+                HStack(spacing: 6) {
+                    Text(choiceLabel(lead))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(lead)
+                    Image(systemName: "arrow.right")
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("workers use")
+                    Spacer(minLength: 4)
+                    modelMenu(
+                        Binding(
+                            get: { worker },
+                            set: { store.setPairing(lead: lead, worker: $0.isEmpty ? nil : $0) }),
+                        placeholder: "Same as lead",
+                        extra: [worker])
+                    Button { store.removePairing(lead: lead) } label: {
+                        Image(systemName: "minus.circle")
                     }
+                    .buttonStyle(.borderless)
+                    .help("Remove pairing")
+                    .accessibilityLabel("Remove pairing for \(lead)")
                 }
+            }
+
+            HStack(spacing: 6) {
+                modelMenu($newPairingLead, placeholder: "Lead…", extra: [newPairingLead])
+                Image(systemName: "arrow.right")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                modelMenu($newPairingWorker, placeholder: "Workers…", extra: [newPairingWorker])
+                Spacer(minLength: 4)
+                Button("Add") {
+                    store.setPairing(lead: newPairingLead, worker: newPairingWorker)
+                    newPairingLead = ""
+                    newPairingWorker = ""
+                }
+                .disabled(newPairingLead.isEmpty || newPairingWorker.isEmpty || newPairingLead == newPairingWorker)
             }
         } header: {
-            Text("Sub-Agents")
+            Text("Worker Models")
         } footer: {
-            Text("Saved to agents.json. Override them per session with /agents.")
+            Text(
+                "Pair a lead with the model its sub-agents use, here or from the Workers row in the "
+                    + "\(PCodeShortcutAction.modelHint) model picker. A pairing matches the exact model first, then "
+                    + "the same model from any provider. Override per session with /agents model.")
+                .settingsFooter()
+        }
+    }
+
+    private var advancedSection: some View {
+        Section {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) { showAdvanced.toggle() }
+            } label: {
+                HStack {
+                    Image(systemName: "chevron.right")
+                        .rotationEffect(.degrees(showAdvanced ? 90 : 0))
+                        .foregroundStyle(.secondary)
+                    Text("Advanced")
+                    Spacer()
+                    Text(routing.spillEnabled ? "Quota spill on" : "Quota spill, allowed models, teams")
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showAdvanced ? "Hide advanced agent settings" : "Show advanced agent settings")
+        }
+    }
+
+    private var quotaSpillSection: some View {
+        Section {
+            PCodeQuotaSpillControls(choices: routingEligibleChoices)
+        } header: {
+            Text("Quota Spill")
+        } footer: {
+            Text(
+                "Only used when nothing else picked the worker: a session override, a pairing, or the "
+                    + "Default above come first. Picks the pool model with the most quota to spare; "
+                    + "list order breaks ties.")
                 .settingsFooter()
         }
     }
@@ -566,31 +564,6 @@ struct PCodeAgentsSettingsPane: View {
         }
     }
 
-    private var subscriptionRoutingSection: some View {
-        Section {
-            if routing.mode != "off" && store.settings.blocksQuotaRouting {
-                LabeledContent {
-                    Button("Use Automatic") {
-                        selectedModelKind = .auto
-                        store.setModel(.auto)
-                    }
-                } label: {
-                    Text(
-                        "Worker model is pinned to \(store.settings.model.displayLabel) above. "
-                            + "Switch it to Automatic to let sub-agents use quota routing.")
-                        .settingsFooter(color: .orange)
-                }
-            }
-
-            PCodeSubscriptionRoutingControls(choices: routingEligibleChoices)
-        } header: {
-            Text("Subscription Routing")
-        } footer: {
-            Text("Applies to Automatic workers across sessions. Manual uses the first model. Auto balances usage based on each plan’s reserve and pace.")
-                .settingsFooter()
-        }
-    }
-
     private var legacyTeamsSection: some View {
         Section {
             DisclosureGroup(isExpanded: $showLegacyTeams) {
@@ -627,7 +600,7 @@ struct PCodeAgentsSettingsPane: View {
             LabeledContent {
                 Button("Reset Defaults") {
                     store.resetDefaults()
-                    syncDraftsFromStore(forceModelKind: true)
+                    syncDraftsFromStore()
                 }
                 .disabled(!store.settings.hasAnyExplicitSetting)
             } label: {
@@ -640,18 +613,7 @@ struct PCodeAgentsSettingsPane: View {
 
     // MARK: - Actions & Sync
 
-    private func syncDraftsFromStore(forceModelKind: Bool = false) {
-        if forceModelKind {
-            if store.settings.hasExplicitModel {
-                selectedModelKind = store.settings.model.kind
-                fixedModelDraft = store.settings.model.fixedSpec ?? ""
-            } else {
-                selectedModelKind = routing.mode == "off" ? .same : .auto
-                fixedModelDraft = ""
-            }
-        } else if case .fixed(let spec) = store.settings.model {
-            fixedModelDraft = spec
-        }
+    private func syncDraftsFromStore() {
         tokenBudgetDraft = PCodeAgentSettings.formatTokenBudget(store.settings.tokenBudget)
         tokenBudgetError = nil
     }
@@ -683,16 +645,6 @@ struct PCodeAgentsSettingsPane: View {
             }
         }
         modelChoices = collected
-    }
-
-    private func commitFixedModelDraft() {
-        guard selectedModelKind == .fixed else { return }
-        let trimmed = trimmedFixedDraft
-        guard !trimmed.isEmpty, isFixedDraftValid else { return }
-        fixedModelDraft = trimmed
-        if store.settings.model.fixedSpec != trimmed {
-            store.setModel(.fixed(trimmed), knownProviders: knownProviders)
-        }
     }
 
     private func commitTokenBudgetDraft() {

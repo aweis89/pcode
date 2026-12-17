@@ -1179,11 +1179,14 @@ final class PCodeInspectorState: ObservableObject {
         reveal()
     }
 
-    func openAgent(callID: String? = nil) {
-        if let callID {
-            focusedAgentID = callID
-            focusedCommandID = nil
-        }
+    /// Consumed once the expanded worker's Answer field is mounted.
+    var pendingAnswerAgentID: String?
+
+    func openAgent(callID: String? = nil, focusAnswer: Bool = false) {
+        pendingAnswerAgentID = focusAnswer ? callID : nil
+        // A list request must not re-reveal a nested command and switch back to Tools.
+        focusedAgentID = callID
+        focusedCommandID = nil
         if activityFilter == .commands { activityFilter = .all }
         activityRevealToken &+= 1
         activeTab = .activity
@@ -1191,6 +1194,7 @@ final class PCodeInspectorState: ObservableObject {
     }
 
     func openCommand(callID: String? = nil) {
+        pendingAnswerAgentID = nil
         if let callID {
             focusedCommandID = callID
             focusedAgentID = nil

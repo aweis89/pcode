@@ -128,6 +128,9 @@ final class PCodePicker: ObservableObject {
     /// The shortcut that opened this picker, which closes it again while its search
     /// field has the keyboard (⌘⇧A for the composer's `@` popover).
     var closeChord: (key: String, modifiers: NSEvent.ModifierFlags)?
+    /// Tab (`false`) or Shift-Tab (`true`) in the search field, for a list with a secondary
+    /// control (the model picker's Workers row). Without one, the search line keeps the keys.
+    var onTab: ((_ backward: Bool) -> Void)?
 
     /// The list's title, for the popup's header; called on each list.
     var onList: ((String) -> Void)?
@@ -655,8 +658,10 @@ final class PCodePickField: NSTextField, NSTextFieldDelegate {
             picker.accept()
         case #selector(NSResponder.cancelOperation(_:)):
             picker.escape()
-        case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
-            break  // The search line keeps the keyboard: there is nothing else to focus.
+        case #selector(NSResponder.insertTab(_:)):
+            picker.onTab?(false)  // The search line keeps the keyboard either way.
+        case #selector(NSResponder.insertBacktab(_:)):
+            picker.onTab?(true)
         case #selector(NSResponder.deleteForward(_:)):
             // Only the forward-delete key: AppKit sends Ctrl+D here too.
             guard NSApp.currentEvent?.keyCode == 0x75, let action = picker.deleteAction else { return false }

@@ -17,6 +17,48 @@ extension PCodeTranscriptTests {
         return (scrollView, doc)
     }
 
+    @Test @MainActor func automatedCardsKeepTheirHeightUntilReaderExpands() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        let text = "[j7] Run tests → exit 0 after 2s. Read its output with job_output(\"j7\")."
+        func prompt(_ id: String, source: String, main: Bool = false) -> PCodeTranscriptItem {
+            PCodeTranscriptItem(id: id, payload: .prompt(label: "", text: text, isSide: false), isMainTurnPrompt: main, promptSource: source)
+        }
+        var opened = ""
+        doc.onOpenEvent = { opened = $0 + ":" + $1 }
+        let job = prompt("job", source: "job")
+        let human = prompt("human", source: "", main: true)
+        doc.setItems([job, human, Self.prose("answer", "Done")], pinToBottom: true)
+        let row = try #require(doc.mountedRow(forItemID: "job") as? PCodePromptRowView)
+        #expect(!row.eventDisclosure.isHidden && row.textView.isHidden)
+        #expect(human.eventCard == nil)
+        #expect(!doc.isFullBleedBand(job))
+        row.eventAction.performClick(nil)
+        #expect(opened == "job:j7")
+        let initial = doc.layoutEngine.entries[2].yOffset
+        doc.upsertItem(Self.prose("next", "Another answer"), reveal: false)
+        #expect(doc.layoutEngine.entries[2].yOffset == initial)
+        row.eventDisclosure.performClick(nil)
+        #expect(doc.layoutEngine.entries[2].yOffset > initial)
+        doc.toggleEvent(id: "job")
+        #expect(doc.layoutEngine.entries[2].yOffset == initial)
+        doc.setItems([job, prompt("other", source: "job"), human], pinToBottom: true)
+        #expect(doc.items.map(\.id) == ["events-job", "human"])
+        doc.toggleEvent(id: "events-job")
+        #expect(doc.items.map(\.id) == ["events-job", "job", "other", "human"])
+        doc.setItems([prompt("wake", source: "job", main: true), job, human], pinToBottom: true)
+        doc.reconcilePromptTurnIDs(["first", "second"])
+        #expect(doc.items.compactMap(\.turnID) == ["first", "second"])
+    }
+
+    @Test func mixedJobWakeHighlightsFailureInsteadOfFolding() {
+        let card = PCodeTranscriptEventCard(source: "job", text: "[j1] Tests → exit 0 after 1s.\n\n[j2] Build → exit 1 after 5s.\nError")
+        #expect(card?.expanded == true)
+        #expect(card?.quiet == false)
+        #expect(card?.target == "j2")
+        #expect(card?.title.contains("failed") == true)
+    }
+
     @Test @MainActor func thinkingCaptionKeepsItsHeightWhenSettled() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let typography = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false)

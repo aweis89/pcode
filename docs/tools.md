@@ -79,7 +79,7 @@ What the sandbox does not cover:
 
 ## Sub-agents
 
-The built-in `worker` sub-agent is a full tool-using agent (file tools, shell, web tools, enabled MCP servers, and extensions) that starts with fresh context and its own plan. See [Sub-agents](subagents.md) for usage/model policy (`Settings → Agents`, composer **Agents**, `/agents`), automatic review gates, token budgets, and `allowed_models`, and [Parallel agents](guide/parallel.md) for patterns across workers and sessions.
+The built-in `worker` sub-agent is a full tool-using agent (file tools, shell, web tools, enabled MCP servers, and extensions) that starts with fresh context and its own plan. See [Sub-agents](subagents.md) for usage/model policy (`Settings → Agents`, the ⌘L **Workers** row, `/agents`), automatic review gates, token budgets, and `allowed_models`, and [Parallel agents](guide/parallel.md) for patterns across workers and sessions.
 
 Workers are launched via `delegate_task`, can nest up to three levels deep (`w1.1`), and have no request cap or timeout. Steering the parent while it waits on a sub-agent moves that sub-agent to the background so your message reaches the parent immediately; Ctrl+C cancels active sub-agents with the turn. Concurrency defaults to `max_concurrent: 10` in `agents.json` (`0` for unlimited; legacy `worker_concurrency` still applies when unset).
 
@@ -91,13 +91,13 @@ Every worker gets a short ID (`w1`, `w2`, ...) for the life of the session:
 - Structured reports: workers return a summary, changed files, commands run, what was actually verified vs. unverified, open questions, and decisions for other workers.
 - Background runs and resuming: the parent can launch workers in the background and keep working, and can **resume a finished worker** with its full context for follow-ups ("add the test you skipped") instead of briefing a fresh one (works for shared-workspace workers, not isolated worktree workers).
 - Workers ask instead of guessing: when a brief is genuinely ambiguous, a worker finishes independent steps, then calls `ask_parent` and waits (falling back to a stated assumption if unanswered in time).
-- Stepping in yourself: open `/agents` (`? asks parent` marks waiting workers) and press `a` to answer, `m` to message any worker, or `r` to read its report, or simply tell the agent in chat ("stop w2", "tell w1 to skip the migration").
+- Stepping in yourself: in Pcode.app, reply on a [worker card](app/agents.md#sub-agent-overview). In the terminal, open `/agents` (`? asks parent` marks waiting workers) and press `a` to answer, `m` to message any worker, or `r` to read its report, or simply tell the agent in chat ("stop w2", "tell w1 to skip the migration").
 
 Plan steps linked to workers automatically enforce review gates before being checked off, without writing extra memory files by default. Legacy [Manager mode](manager.md) (`/manager`) remains available if you also want `.pcode/manager/` memory across turns.
 
 ### Sub-agents on other models
 
-Workers default to `same` (the session's current model, with no cross-provider routing without opt-in). Configure a default worker model or quota-aware `auto` routing globally in **Settings → Agents** (`agents.json`), or override it for the current session with `/agents model same|auto|inherit|SPEC` (and optionally restrict worker models with `allowed_models`). See [Sub-agents](subagents.md#usage-and-model-policies).
+Workers default to the session's current model. To send them elsewhere, pair a worker model with your lead ("Fable → Opus") from the `⌘L` model picker's **Workers** row in Pcode.app or with `/agents model SPEC --save`, override it for the current session with `/agents model same|inherit|SPEC`, or turn on the optional quota spill in **Settings → Agents → Advanced** (and optionally restrict worker models with `allowed_models`). See [how the worker model is chosen](subagents.md#how-the-worker-model-is-chosen).
 
 Any delegation can also specify a `provider:model` on demand (unless restricted by `allowed_models`):
 
@@ -166,18 +166,15 @@ Every command the model runs becomes a tracked **job** (`j1`, `j2`, ...) that ke
 
 ## Web search
 
-Search and page fetching use the best backend available:
+By default, `web_search auto` sends queries to Exa whenever `EXA_API_KEY` is set. Without a key, it uses provider-native search where supported (`anthropic:`, `claude:`, OpenAI, Gemini 3+) and DuckDuckGo elsewhere. `web_search native` prefers provider search and uses Exa or DuckDuckGo only when native search is unavailable.
 
-| Backend | Search | Fetch a URL |
-| --- | --- | --- |
-| Native (`anthropic:`, `claude:`, OpenAI, Gemini 3+) | Provider server-side search | Anthropic & Gemini server-side; OpenAI & `claude:` default to local `get_page` |
-| `EXA_API_KEY` set | Exa `web_search` | Exa `get_page` |
-| Otherwise | DuckDuckGo `web_search` | HTTP `get_page` converted to Markdown |
+Both modes choose page fetching separately. Anthropic and supported Gemini models fetch pages natively by default. Local `get_page` uses Exa when configured, otherwise HTTP converted to Markdown.
 
 On `claude:` models, `get_page` is used by default so the model receives verbatim page text instead of Claude Code's small-model summary (set `web_fetch native` to opt into summaries, or `web_fetch local` for `get_page` everywhere).
 
 ```sh
-pcode config set web_search local   # Force local Exa/DDG instead of native search
+pcode config set web_search native  # Prefer provider search even with an Exa key
+pcode config set web_search local   # Force local search and page fetching
 pcode config set web_search off     # Disable all web tools
 pcode config set web_fetch local    # Always use local get_page
 pcode config set web_fetch native   # Allow Claude Code's summarizing fetch

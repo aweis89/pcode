@@ -7884,6 +7884,72 @@ struct PCodeTranscriptTests {
         }
     }
 
+    @Test @MainActor func workerPromptsProjectOnceAcrossLiveAndReplay() throws {
+        let journal = #"""
+        {"kind":"turn_started","prompt":"Delegate","run_id":"r"}
+        {"kind":"ToolStarted","name":"delegate_task","call_id":"d"}
+        {"kind":"WorkerStatus","call_id":"d","worker_id":"w1","model":"model"}
+        {"kind":"ToolStarted","name":"delegate_task","call_id":"d","activity":"Working"}
+        {"kind":"ToolStarted","name":"ask_parent","call_id":"d:q","parent_call_id":"d","arguments":"{\"question\":\"A or B?\"}"}
+        {"kind":"ToolStarted","name":"manage_worker","call_id":"a","arguments":"{\"worker_id\":\"w1\",\"action\":\"answer\",\"text\":\"B\"}"}
+        {"kind":"ToolSummary","name":"manage_worker","call_id":"a","result":"Answered worker w1."}
+        {"kind":"ToolSummary","name":"ask_parent","call_id":"d:q","parent_call_id":"d","result":"The parent answered: B"}
+        {"kind":"ToolStarted","name":"ask_parent","call_id":"d:q2","parent_call_id":"d","arguments":"{\"question\":\"Sure?\"}"}
+        {"kind":"ToolSummary","name":"ask_parent","call_id":"d:q2","parent_call_id":"d","result":"Timed out"}
+        {"kind":"ToolSummary","name":"delegate_task","call_id":"d","execution":"background","result":"---\nworker_id: w1\nworkspace_mode: shared\n---\n\n## Done\n\nWith B"}
+        {"kind":"turn_completed","run_id":"r"}
+        """#
+        let events = try journal.split(separator: "\n").map { line in
+            let fields = try #require(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+            return try #require(PCodeHostEventDecoder.decodeJournalRecord(fields))
+        }
+        let history = PCodeTranscriptEventReducer.prepareHistory(events, preproject: false)
+        let peek = PCodeTranscriptItem.flatten(turns: PCodeTranscriptLoader.parseTranscript(Data(journal.utf8)))
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        let doc = scrollView.transcriptDocumentView
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        for event in events {
+            reducer.apply(event, reveal: false)
+            if case .toolStarted("d:q", _, "ask_parent", _, _, _, _, _, _, _, _, _, _, _) = event {
+                let echo = try #require(PCodeHostEventDecoder.decodeRuntimeEvent(
+                    kind: "WorkerStatus", fields: ["call_id": "d", "worker_id": "w1", "question": "A or B?"]))
+                reducer.apply(echo, reveal: false)
+                let pending = PCodeTranscriptItem.projectWorkerPrompts(in: doc.rawItems)
+                #expect(pending.filter { $0.promptSource == "worker_question" }.count == 1)
+            }
+        }
+        let expected = ["worker_question", "worker_message", "worker_question", "worker"]
+        #expect(doc.items.filter { $0.kind == .prompt && $0.hasWorkerPrompt }.map(\.promptSource) == expected)
+        for raw in [history.rawItems, peek, doc.rawItems] {
+            #expect(raw.filter { $0.kind == .tool }.count == 4)
+            let projected = PCodeTranscriptItem.projectWorkerPrompts(in: raw)
+            #expect(projected.filter { $0.kind == .tool }.count == 1)
+            let prompts = projected.filter { $0.kind == .prompt && !$0.isMainTurnPrompt }
+            #expect(prompts.map(\.promptSource) == expected)
+            let text = prompts.compactMap { item -> String? in
+                guard case .prompt(_, let text, false) = item.payload else { return nil }
+                return text
+            }
+            #expect(text == ["w1\nA or B?", "w1\nB", "w1\nSure?", "w1\n## Done\n\nWith B"])
+            #expect(prompts.allSatisfy { $0.withPayload($0.payload).promptSource == $0.promptSource })
+        }
+    }
+
+    @Test func workerPromptProjectionPreservesToolErrorsAndIgnoresNonMessages() throws {
+        let message = try #require(PCodeWorkerPrompt.started(
+            name: "manage_worker", arguments: #"{"worker_id":"w2","action":"message","text":"Check"}"#,
+            parentWorkerID: nil))
+        #expect(message.text == "w2\nCheck")
+        let failed = PCodePeekToolCall(
+            id: 1, name: "manage_worker", detail: "Failed", failed: true, elapsedSeconds: nil,
+            command: "", workerPrompt: message)
+        let raw = PCodeTranscriptItem(id: "call-a", payload: .tool(failed, isExpanded: false))
+        #expect(PCodeTranscriptItem.projectWorkerPrompts(in: [raw]).first?.kind == .tool)
+        #expect(PCodeWorkerPrompt.started(name: "manage_worker", arguments: #"{"action":"list"}"#, parentWorkerID: nil) == nil)
+        #expect(PCodeWorkerPrompt.report(name: "delegate_task", result: "Still running.") == nil)
+    }
+
     @Test @MainActor func conductorPromptSourcePropagatesAndRendersCompactMarkdown() {
         let rpcTurn = PCodeHostEventDecoder.decodeRPCCall(
             method: "turn_started",

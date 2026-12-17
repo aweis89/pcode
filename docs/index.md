@@ -92,15 +92,15 @@ Switch models mid-conversation (<kbd>⌘</kbd><kbd>L</kbd>), route a single prom
 
 ## Delegate across providers, steer workers live
 
-Ask a Claude session in plain English to delegate a review to Gemini or a test sweep to Codex, optionally in isolated git worktrees. Workers can nest up to three levels deep, plan steps linked to workers get automatic review gates, and you can tune delegation usage and worker models independently in **Settings → Agents**, the composer, or `/agents` ([Sub-agents](subagents.md)).
+Ask a Claude session in plain English to delegate a review to Gemini or a test sweep to Codex, optionally in isolated git worktrees. Workers can nest up to three levels deep, plan steps linked to workers get automatic review gates, and you can tune delegation usage and worker models independently in **Settings → Agents** or with `/agents` subcommands ([Sub-agents](subagents.md)).
 
-Nothing runs in a black box. Open **Activity** (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>2</kbd>) to follow the plan, every worker's live stream and tool calls, and every command output. Answer a worker's question or steer it directly without interrupting the parent turn.
+The [Sub-agent Overview](app/agents.md#sub-agent-overview) opens below the conversation as work starts. Follow workers side by side, answer questions, and send messages right on their cards.
 
 [Working with many agents →](app/agents.md){ .pcode-feature-row__link }
 </div>
 <div class="pcode-feature-row__media" markdown>
-![Inspector Activity tab showing Plan progress, gemini-4-neon and gpt-6.2-sol sub-agents, and shell commands](assets/screenshots/app/activity-overview-light.png#only-light)
-![Inspector Activity tab showing Plan progress, gemini-4-neon and gpt-6.2-sol sub-agents, and shell commands](assets/screenshots/app/activity-overview-dark.png#only-dark)
+![Sub-agent Overview with live worker cards below the conversation](assets/screenshots/app/subagent-overview-light.png#only-light)
+![Sub-agent Overview with live worker cards below the conversation](assets/screenshots/app/subagent-overview-dark.png#only-dark)
 </div>
 </div>
 
@@ -227,7 +227,7 @@ Dock a real browser in the **Browser** tab (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>4</
 
 ### Sub-agents, `/advisor`, and fallback chains
 
-Control delegation (`off`, `auto`, `prefer`) and worker models (`same`, `auto`, or a specific model) independently, consult a stronger `/advisor` only when stuck, or set automatic cross-provider fallback chains when a subscription hits its limit.
+Control delegation (`off`, `auto`, `prefer`) and worker models (`same` or a specific model) independently, consult a stronger `/advisor` only when stuck, or set automatic cross-provider fallback chains when a subscription hits its limit.
 
 [Sub-agents →](subagents.md){ .pcode-card__link }
 </div>

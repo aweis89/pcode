@@ -25,6 +25,18 @@ struct PCodeNativeCommandsTests {
         #expect(offered.union(PCodeCommandCatalog.hiddenCommands) == Set(Self.terminalCommands))
     }
 
+    @Test func explicitAgentOverviewPromotesOnlyInteractiveSecondaryPanes() {
+        let main = UUID(), side = UUID(), peek = UUID()
+        func promotes(_ target: UUID) -> Bool {
+            PCodeWorkspace.shouldPromoteForAgentOverview(
+                target, selected: main, alongside: side, peeked: peek)
+        }
+        #expect(promotes(side))
+        #expect(promotes(peek))
+        #expect(!promotes(main))
+        #expect(!promotes(UUID()))
+    }
+
     @Test func sessionCommandsGoToTheHost() {
         for line in ["/model", "/compact now", "/btw what?", "/new", "/new   ", "/usage claude", "/usage all", "/agents off", "/agents model same", "/agents status", "hello", "", "/unknown"] {
             #expect(PCodeNativeCommands.route(for: line) == nil, "\(line)")
@@ -48,7 +60,7 @@ struct PCodeNativeCommandsTests {
             ("/tools failed", .action(.inspector("commands"))),
             ("/tools edits", .action(.inspector("changes"))),
             ("/tree", .action(.tree)),
-            ("/agents", .action(.inspector("agents"))),
+            ("/agents", .action(.agentOverview)),
             ("/switch", .action(.switchSession(nil))),
             ("/resume", .action(.switchSession(nil))),
             ("/attach", .action(.switchSession(nil))),

@@ -240,7 +240,7 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
         "allowed_models", ["openai-codex:gpt-5.4", "anthropic:claude-sonnet-4-6"]
     )
     (config_dir() / "implementation-routing.json").write_text(
-        json.dumps({"version": 1, "mode": "manual", "models": ["openai-codex:gpt-5.4"]}) + "\n"
+        json.dumps({"version": 1, "mode": "auto", "models": ["openai-codex:gpt-5.4"]}) + "\n"
     )
     app, stream = _make_app(tmp_path, runtime=_runtime())
     app.controller.team = Team("duo", "anthropic:claude-opus-4-6", "openai-codex:gpt-5.4")
@@ -248,20 +248,20 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
     asyncio.run(app.controller.run_command("/agents model"))
     text = stream.getvalue()
     assert "Sub-agent worker model: auto (global)" in text
-    assert "Effective: openai-codex:gpt-5.4 (Manual routing)" in text
+    assert "Effective: openai-codex:gpt-5.4 (Model team: duo)" in text
     assert "Allowed models: openai-codex:gpt-5.4, anthropic:claude-sonnet-4-6" in text
     assert "inherit (global: auto)" in text
 
     # Disallowed route is skipped; fallback session model outside allowlist is shown as blocked.
     app.controller.team = None
     (config_dir() / "implementation-routing.json").write_text(
-        json.dumps({"version": 1, "mode": "manual", "models": ["openai:gpt-5"]}) + "\n"
+        json.dumps({"version": 1, "mode": "auto", "models": ["openai:gpt-5"]}) + "\n"
     )
     stream.seek(0)
     stream.truncate()
     asyncio.run(app.controller.run_command("/agents model"))
     assert (
-        "Effective: anthropic:claude-opus-4-6 (Session model (policy: auto)) — blocked:"
+        "Effective: anthropic:claude-opus-4-6 (Default worker model) — blocked:"
         in stream.getvalue()
     )
 
@@ -308,15 +308,19 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
             assert controller.session_state()["agents"]["model"] == "auto"
             await controller.run_command("/agents model openai:gpt-5")
             assert controller.session_state()["agents"]["model"] == "openai:gpt-5"
+            # `auto` clears the session override, the same as inherit.
             await controller.run_command("/agents model auto")
             assert controller.session_state()["agents"]["model"] == "auto"
+            assert controller.session_state()["agents"]["sources"]["model"] == "global"
+            assert "model" not in json.loads((saved.directory / "agents.json").read_text())
 
             # Malformed allowed_models fails closed.
             (config_dir() / "agents.json").write_text(
                 json.dumps({"version": 1, "allowed_models": "not-a-list"}) + "\n"
             )
             await controller.run_command("/agents model openai:gpt-5")
-            assert controller.session_state()["agents"]["model"] == "auto"
+            assert controller.session_state()["agents"]["model"] == "same"
+            assert controller.session_state()["agents"]["sources"]["model"] == "default"
 
         asyncio.run(run())
         out = stream.getvalue()
@@ -327,6 +331,7 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
         assert "not in allowed_models (openai:gpt-5)" in out
         assert "allowed_models) in agents.json is malformed" in out
         assert "Sub-agent worker model for this session: inherit (effective: auto)." in out
+        assert "inherit (auto now means inherit) (effective: auto)." in out
     finally:
         saved.close()
 
@@ -348,10 +353,7 @@ def test_agents_status_reuses_format_policy_status_and_overview(tmp_path):
         text = stream.getvalue()
         assert "Sub-agents usage: prefer (session)" in text
         assert "Configured model: auto (global)" in text
-        assert (
-            "Effective worker model: anthropic:claude-opus-4-6 (Session model (policy: auto))"
-            in text
-        )
+        assert "Effective worker model: openai:gpt-5 (Model team: duo)" in text
         assert "Max concurrent: unlimited (global), 1 active" in text
         assert "Token budget: 25,000 (global), 1,250 used" in text
         assert "Legacy /subagents list: openai:gpt-5" in text
@@ -402,12 +404,14 @@ def test_agents_completions_local_and_hosted(tmp_path, monkeypatch):
     assert complete("/agents off ") == []
 
     model_items = [text for text, _ in complete("/agents model ")]
-    assert model_items[:4] == ["same", "auto", "inherit", "chain:fast"]
+    assert model_items[:3] == ["same", "inherit", "chain:fast"]
     assert "anthropic:claude-opus-4-6" in model_items
     assert "openai:gpt-5.4" in model_items
     assert "team:duo" not in model_items
     assert complete("/agents model claude") == [("anthropic:claude-opus-4-6", -6)]
-    assert complete("/agents model auto ") == []
+    assert complete("/agents model same ") == [("--save", 0)]
+    assert complete("/agents model openai:gpt-5 --s") == [("--save", -3)]
+    assert complete("/agents model same --save ") == []
 
     assert "agents_completions" in COMPLETERS
     remote = RemoteController(Mock(), app.activity)
@@ -421,9 +425,8 @@ def test_agents_completions_local_and_hosted(tmp_path, monkeypatch):
         "model",
         "status",
     ]
-    assert [t for t, _ in complete("/agents model ", remote_comp)][:4] == [
+    assert [t for t, _ in complete("/agents model ", remote_comp)][:3] == [
         "same",
-        "auto",
         "inherit",
         "chain:fast",
     ]
@@ -433,7 +436,6 @@ def test_agents_completions_local_and_hosted(tmp_path, monkeypatch):
         remote.apply_state(app.controller.session_state())
         assert [t for t, _ in complete("/agents model ", comp)] == [
             "same",
-            "auto",
             "inherit",
             "openai:gpt-5",
         ]
@@ -443,7 +445,7 @@ def test_agents_completions_local_and_hosted(tmp_path, monkeypatch):
     )
     remote.apply_state(app.controller.session_state())
     for comp in (completer, remote_comp):
-        assert [t for t, _ in complete("/agents model ", comp)] == ["same", "auto", "inherit"]
+        assert [t for t, _ in complete("/agents model ", comp)] == ["same", "inherit"]
 
 
 def test_app_state_exposure_and_real_hosted_session(tmp_path):
@@ -515,5 +517,65 @@ def test_app_state_exposure_and_real_hosted_session(tmp_path):
                     await host.close()
 
         asyncio.run(run_hosted())
+    finally:
+        saved.close()
+
+
+def test_agents_model_save_pairs_with_the_lead(tmp_path):
+    saved = SavedSession.create("anthropic:claude-opus-4-6", tmp_path, tmp_path / "sessions")
+    try:
+        app, stream = _make_app(tmp_path, runtime=_runtime(session=saved))
+        controller = app.controller
+
+        async def run(*commands):
+            for command in commands:
+                await controller.run_command(command)
+
+        # A session override is cleared so the saved pairing takes effect.
+        asyncio.run(run("/agents model openai:gpt-5", "/agents model openai:gpt-5.4 --save"))
+        assert agent_policy.pairing_for("anthropic:claude-opus-4-6") == "openai:gpt-5.4"
+        assert controller.session_state()["agents"]["session_overrides"] == {}
+        assert controller.session_state()["agents"]["pairing"] == "openai:gpt-5.4"
+        text = stream.getvalue()
+        assert (
+            "Saved pairing: when the lead is anthropic:claude-opus-4-6, workers use openai:gpt-5.4."
+            " Cleared this session's worker model override." in text
+        )
+
+        # Without an override to clear, the reply doesn't claim one.
+        stream.seek(0)
+        stream.truncate()
+        asyncio.run(run("/agents model openai:gpt-5.4 --save"))
+        assert "Cleared this session's" not in stream.getvalue()
+
+        stream.seek(0)
+        stream.truncate()
+        asyncio.run(run("/agents status", "/agents model"))
+        text = stream.getvalue()
+        assert "Pairing: anthropic:claude-opus-4-6 → openai:gpt-5.4 (global)" in text
+        assert (
+            "Effective worker model: openai:gpt-5.4 (Pairing for anthropic:claude-opus-4-6)" in text
+        )
+        assert "Pairing for this lead: openai:gpt-5.4" in text
+
+        # A bare name takes the session's provider when the catalog lists it there.
+        asyncio.run(run("/agents model claude-sonnet-4-6 --save"))
+        assert agent_policy.pairing_for("anthropic:claude-opus-4-6") == (
+            "anthropic:claude-sonnet-4-6"
+        )
+
+        stream.seek(0)
+        stream.truncate()
+        asyncio.run(run("/agents model same --save", "/agents model inherit --save"))
+        assert agent_policy.pairing_for("anthropic:claude-opus-4-6") is None
+        text = stream.getvalue()
+        assert "Removed the worker pairing for anthropic:claude-opus-4-6" in text
+        assert "same --save to unpair" in text
+
+        # Team sessions refuse --save.
+        controller.team = Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5")
+        asyncio.run(run("/agents model openai:gpt-5 --save"))
+        assert "--save pairs a worker with one lead model" in stream.getvalue()
+        assert agent_policy.pairing_for("anthropic:claude-opus-4-6") is None
     finally:
         saved.close()

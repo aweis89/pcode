@@ -451,6 +451,8 @@ def capture(args: argparse.Namespace) -> None:
     # sub-agents (`gemini-4-neon`, `gpt-6.2-sol`) and a background job.
     say(script.CSV_PROMPT)
     time.sleep(14.0)
+    # Capture the default split while still connected to the original live workers.
+    snap(f"subagent-overview{suffix}")
 
     # Relaunch app only (hosts stay alive) so live transcript and Activity load
     # cleanly from the host and disk journal.

@@ -83,7 +83,7 @@ struct PCodeAgentSettingsTests {
         #expect(defaults.tokenBudget == 0)
         #expect(defaults.allowedModels.isEmpty)
         #expect(!defaults.hasAnyExplicitSetting)
-        #expect(!defaults.blocksQuotaRouting)
+        #expect(defaults.workers.isEmpty)
 
         let quirky = PCodeAgentSettings(raw: [
             "usage": "bogus",
@@ -193,6 +193,33 @@ struct PCodeAgentSettingsTests {
         #expect(!PCodeAgentSettings.isStoredWorkerModelSpec("@work:model"))
     }
 
+    /// Pairing keys and values accept exactly what the core's `validate_model_member` does.
+    @Test func pairingSpecsMatchTheCoreValidator() throws {
+        for good in [
+            "claude:claude-opus-5-5", "chain:fast", "claude@work:claude-opus-5-5",
+            "claude@*:claude-opus-5-5", "ollama:llama3:8b",
+        ] {
+            #expect(PCodeAgentSettings.isPairingSpec(good), "\(good)")
+        }
+        for bad in [
+            "", "same", "auto", "team:duo", "TEAM:duo", "CHAIN:fast", "chain:", "chain:bad name",
+            "unknown-provider:model", "claude@:model", "@work:model", "claude@bad.profile:model",
+            "claude:", "bare",
+        ] {
+            #expect(!PCodeAgentSettings.isPairingSpec(bad), "\(bad)")
+        }
+        let opus = "claude:claude-opus-5-5"
+        #expect(PCodeAgentSettings.parseWorkers([
+            "unknown-provider:x": opus, opus: "unknown-provider:x", " claude:claude-fable-5-2 ": opus,
+        ]) == ["claude:claude-fable-5-2": opus])
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(throws: PCodeAgentSettingsError.self) {
+            try PCodeAgentSettings.setPairing(lead: "unknown-provider:x", worker: opus, directory: dir)
+        }
+    }
+
     @Test @MainActor func writesPreserveSlashesAndResetDefaultsIsNoOpWhenMissing() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -233,19 +260,19 @@ struct PCodeAgentSettingsTests {
         #expect(store.addAllowedModel("claude:claude-sonnet-5"))
         #expect(!store.addAllowedModel("team:duo"))
 
-        // Setting model to Automatic must NOT turn on Subscription Quota Routing.
+        // Setting model to Automatic must NOT turn on quota spill.
         #expect(routing.mode == "off")
         #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("implementation-routing.json").path))
-        #expect(!store.settings.blocksQuotaRouting)
 
-        // Pinning a fixed model outside allowed_models flags the mismatch and blocks quota routing.
+        // Pinning a fixed model outside allowed_models flags the mismatch.
         store.setModel(.fixed("antigravity:gemini-4-neon"))
-        #expect(store.settings.blocksQuotaRouting)
         #expect(store.settings.fixedModelOutsideAllowedList)
 
         store.setModel(.same)
-        #expect(store.settings.blocksQuotaRouting)
         #expect(!store.settings.fixedModelOutsideAllowedList)
+
+        store.setPairing(lead: "claude:claude-fable-5-2", worker: "claude:claude-opus-5-5")
+        #expect(store.settings.workers == ["claude:claude-fable-5-2": "claude:claude-opus-5-5"])
 
         // Resetting clears managed keys while keeping unknown keys intact.
         store.resetDefaults()
@@ -263,6 +290,56 @@ struct PCodeAgentSettingsTests {
         #expect(rawAfterReset["max_concurrent"] == nil)
         #expect(rawAfterReset["token_budget"] == nil)
         #expect(rawAfterReset["allowed_models"] == nil)
+        #expect(rawAfterReset["workers"] == nil)
+    }
+
+    @Test @MainActor func pairingWritesPreserveUnknownKeysAndSameAsLeadClearsOrPins() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fable = "claude:claude-fable-5-2"
+        let opus = "claude:claude-opus-5-5"
+        let agFable = "antigravity:claude-fable-5-2"
+
+        // Python's migration flag and other unknown keys survive pairing writes.
+        try PCodeAgentSettings.set("teams_migrated", value: true, directory: dir)
+        try PCodeAgentSettings.setPairing(lead: fable, worker: opus, directory: dir)
+        var raw = PCodeAgentSettings.read(directory: dir)
+        #expect(raw["teams_migrated"] as? Bool == true)
+        #expect(raw["workers"] as? [String: String] == [fable: opus])
+        #expect(PCodeAgentSettings(raw: raw).workers == [fable: opus])
+
+        // "Same as lead" removes the exact entry, and the key once the map is empty.
+        try PCodeAgentSettings.setPairing(lead: fable, worker: nil, directory: dir)
+        raw = PCodeAgentSettings.read(directory: dir)
+        #expect(raw["workers"] == nil)
+        #expect(raw["teams_migrated"] as? Bool == true)
+
+        // A pairing to the lead itself is stored as a removal too.
+        try PCodeAgentSettings.setPairing(lead: fable, worker: fable, directory: dir)
+        #expect(PCodeAgentSettings.read(directory: dir)["workers"] == nil)
+
+        // When a provider-insensitive pairing would still apply, "Same" pins lead → lead.
+        try PCodeAgentSettings.setPairing(lead: fable, worker: opus, directory: dir)
+        try PCodeAgentSettings.setPairing(lead: agFable, worker: nil, directory: dir)
+        raw = PCodeAgentSettings.read(directory: dir)
+        #expect(raw["workers"] as? [String: String] == [fable: opus, agFable: agFable])
+        #expect(PCodeAgentSettings.pairedWorker(for: agFable, in: PCodeAgentSettings(raw: raw).workers) == agFable)
+
+        // Invalid specs never reach the file.
+        #expect(throws: PCodeAgentSettingsError.self) {
+            try PCodeAgentSettings.setPairing(lead: "team:duo", worker: opus, directory: dir)
+        }
+        #expect(throws: PCodeAgentSettingsError.self) {
+            try PCodeAgentSettings.setPairing(lead: fable, worker: "same", directory: dir)
+        }
+
+        // The store's remove drops one entry exactly as stored, with no pinned fallback.
+        let store = PCodeAgentSettingsStore(directory: dir)
+        store.removePairing(lead: fable)
+        #expect(store.settings.workers == [agFable: agFable])
+        store.removePairing(lead: agFable)
+        #expect(PCodeAgentSettings.read(directory: dir)["workers"] == nil)
+        #expect(PCodeAgentSettings.read(directory: dir)["teams_migrated"] as? Bool == true)
     }
 
     @Test func legacyRoutingTabNormalizesToAgents() {

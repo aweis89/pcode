@@ -32,6 +32,8 @@ struct PCodeNativePickerView: View {
     /// A close button in the header, for a sheet (a popover closes on a click outside).
     var onClose: (() -> Void)?
     var rowText: (PCodePicker.Row) -> RowText = Self.defaultText
+    /// A control under the list (the model picker's Workers row).
+    var footer: AnyView?
 
     @State private var listHeight: CGFloat?
     /// The row the pointer last selected, which the list must not scroll to.
@@ -67,6 +69,10 @@ struct PCodeNativePickerView: View {
                     .foregroundStyle(.orange)
                     .lineLimit(2)
                     .padding(.horizontal, 4)
+            }
+            if let footer {
+                PCodeCardDivider()
+                footer
             }
         }
         .padding(PCodeFloatingCard.padding)

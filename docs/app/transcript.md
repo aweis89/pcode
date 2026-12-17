@@ -19,6 +19,8 @@ Completed Markdown blocks settle before they appear, so streamed replies never f
 
 Prompts keep your literal text, style inline `` `code` `` spans, and link workspace file paths. Change how prompts are framed (**Full-Bleed Band** by default, **Left Soft Wash**, **Right Soft Pill**, or **Accent Bar**) via `/prompt-style` or the context menu. Hover any prompt to edit it and start a new branch; when sibling branches exist, an inline `‹ 2/3 ›` switcher lets you flip between them right in place.
 
+Automated messages use **event cards** instead of your prompt style. Click a card header to expand or collapse it. Successful jobs, scheduled follow-ups, and agent reports start compact; failures, questions, and instructions from Conductor or a side thread open with their text visible. Adjacent routine results share a summary you can expand to see each one. Use the action on a card to inspect output or answer a worker without losing your place.
+
 Short progress notes the agent writes before calling tools are automatically dimmed and clamped to two lines so final answers stand out (click to expand, or disable in **Settings > General > Notes**). Final answers and direct replies to steering messages stay full size, with actions to copy raw Markdown, branch, or fork into a new session.
 
 Model reasoning renders inline as muted text beside a left hairline rail that pulses while streaming. Toggle reasoning session-wide with the **Thinking** pill above the composer or `/show-thinking`; hidden thoughts stay recorded and appear immediately when turned back on.
@@ -42,7 +44,7 @@ A long stretch of work would otherwise alternate between those rows and the summ
 
 - Click any folded tool group, shell command, or edit row to expand full output or a color-coded inline unified diff (long cards include a **Collapse** bar at the bottom so you do not have to scroll back up).
 - Hover a collapsed row for a moment to float a non-blocking preview card (the calls inside a tool group, the start of a command's output or patch, or a sub-agent's report) without shifting the transcript.
-- Hover buttons on tool, edit, file-read, and sub-agent rows jump straight to that diff, file line, command, or agent stream in the [Files](files.md) or [Activity](activity.md) inspector tabs.
+- Hover buttons on tool, edit, and file-read rows jump straight to the diff, file line, or command in [Files](files.md) or [Activity](activity.md). On a sub-agent row, the inspect button focuses that worker's card in the [Sub-agent Overview](agents.md#sub-agent-overview).
 
 ## Finding, selecting, and copying
 

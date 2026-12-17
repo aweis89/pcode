@@ -38,22 +38,26 @@ Delegate two workers in parallel:
 2. Have openai-codex:gpt-6.2-sol review the diff in acme_api/pricing.py for rounding bugs and report any issues without editing files.
 ```
 
-Configure global sub-agent defaults in **Settings → Agents** (`⌘,`) or override usage (`off`, `auto`, `prefer`) and worker model (`same`, `auto`, or a specific model) independently for a single session from the composer's **Agents** control or `/agents`. Pcode does not route workers across providers without opt-in. You can also register a standing list of extra models with `/subagents antigravity:gemini-4-neon openai-codex:gpt-6.2-sol`. For parallel editing without collisions, turn on worktrees and worker isolation (`pcode config project set worktree on` and `worker_isolation on`) so each worker gets its own branch for review and merge. See [Sub-agents](../subagents.md) and [worker worktrees](../tools.md#worker-worktrees).
+Pair each lead model with the model its workers use straight from the **Workers** row in the `⌘L` picker ("when Fable leads, workers use Opus"). The model pill then shows `Fable 5.2 → Opus 5.5`. Manage pairings, limits, and the optional quota spill in **Settings → Agents** (`⌘,`), or override usage (`off`, `auto`, `prefer`) and worker model (`same` or a specific model) for a single session with `/agents` subcommands. Pcode does not route workers across providers without opt-in. You can also register a standing list of extra models with `/subagents antigravity:gemini-4-neon openai-codex:gpt-6.2-sol`. For parallel editing without collisions, turn on worktrees and worker isolation (`pcode config project set worktree on` and `worker_isolation on`) so each worker gets its own branch for review and merge. See [Sub-agents](../subagents.md) and [worker worktrees](../tools.md#worker-worktrees).
 
-### Watch and steer workers live in Activity
+### Sub-agent Overview
 
-Open **Activity** (`⌥⌘2`, or `/agents`) to watch every worker's live stream, plan, tool calls, token usage, and final report.
+When the agent delegates work, the **Sub-agent Overview** opens below the conversation. Each worker gets a card so you can follow several workers side by side. Type an answer or a message on a card and press `Return` to [steer that worker](../tools.md#talking-to-workers) without interrupting the main turn. For nested workers (`w1.1`, `w1.1.1`), this fills in the main composer instead. Send the message there for the parent to relay.
 
-![Claude session delegating sub-agents to gemini-4-neon and gpt-6.2-sol in the Activity tab](../assets/screenshots/app/activity-overview-light.png#only-light)
-![Claude session delegating sub-agents to gemini-4-neon and gpt-6.2-sol in the Activity tab](../assets/screenshots/app/activity-overview-dark.png#only-dark)
+![Sub-agent Overview with live worker cards below the conversation](../assets/screenshots/app/subagent-overview-light.png#only-light)
+![Sub-agent Overview with live worker cards below the conversation](../assets/screenshots/app/subagent-overview-dark.png#only-dark)
 
-*A Claude session delegating two parallel workers (`gemini-4-neon` on Antigravity and `gpt-6.2-sol` on OpenAI Codex) watched live in Activity.*
+- **Reopen the grid:** click the agent count in the composer (`2 agents`). It appears only while workers run and turns orange when one needs an answer.
+- **Resize or collapse:** drag the divider, or click **Sub-agents** or its chevron to hide or show the cards. Pcode remembers the collapsed state for this session.
+- **Focus one worker:** double-click its title or click **Focus worker** to fill the pane. Double-click again or click the grid icon to see all workers. The inspect button on a delegation in the transcript also focuses its worker.
+- **Find a question:** click the orange waiting count to focus the worker that needs an answer, even when its card is offscreen.
+- **Expand the grid:** click the two arrows at the top right to use the conversation space. Click again to restore the conversation. When you're not editing, `Escape` leaves a focused card first, then restores the conversation.
 
-- **Answer or steer directly:** use the input box on any worker card to answer a question or redirect the worker without interrupting the parent turn.
-- **Nest up to three levels deep:** workers can spawn sub-agents of their own (`w1.1`, `w1.1.1`), shown indented under their parent and folded once settled.
-- **Automatic review gates:** when a plan step is linked to a worker, pcode automatically enforces diff and verification review before that step can be checked off, with no extra setup or memory files by default. Legacy [Manager mode](../manager.md) remains available only if you want `.pcode/manager/` project memory files.
+When a worker returns a report, its card shows the report in place. Use **Show activity** to review how it got there, then **Show report** to switch back. Once the team finishes, the next turn clears the pane. Use `/agents` to reopen this session's most recent team, or [Activity](activity.md) (`⌥⌘2`) for the full history.
 
-See [activity and sub-agents](activity.md) and [talking to workers](../tools.md#talking-to-workers).
+### Automatic review gates
+
+When a plan step is linked to a worker, pcode requires diff and verification review before that step can be checked off. Legacy [Manager mode](../manager.md) remains available if you want `.pcode/manager/` project memory files.
 
 ## Sessions driving other sessions, plus Conductor
 

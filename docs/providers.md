@@ -118,10 +118,9 @@ You can also set profile-wide **Rate-Limit Backups** with
 different ways:
 
 - [Sub-agents](subagents.md) let you configure delegation usage (`off`, `auto`,
-  `prefer`) and worker model policy (`same`, quota-aware `auto`, or a specific
-  `provider:model`) independently, globally in
-  **Settings → Agents** or per session via the composer **Agents** control or
-  `/agents`. Pcode does not route workers across providers without opt-in.
+  `prefer`) and worker model independently: pair a worker with each lead model (the ⌘L
+  **Workers** row or `/agents model SPEC --save`), set a default in
+  **Settings → Agents**, or override one session with `/agents`. Pcode does not route workers across providers without opt-in.
 - [`/advisor`](model-teams.md#advisor) keeps one model driving and lets it
   consult a stronger model only when stuck (zero advisor tokens until asked).
 

@@ -130,13 +130,22 @@ def _session_directory(hub: worker_channel.WorkerHub | None) -> Path | None:
     return workers_dir.parent if isinstance(workers_dir, Path) else None
 
 
-def _policy_snapshot(session_directory: Path | None) -> _PolicySnapshot:
-    from pcode.agent_policy import load_policy
+def _policy_snapshot(session_directory: Path | None, session_model=None) -> _PolicySnapshot:
+    """`explicit_model` is set when /agents (session, pairing, global) picks the worker."""
+    from pcode.agent_policy import SAME_SOURCES, configured_worker, load_policy, resolve_model_spec
 
     policy = load_policy(session_directory)
+    choice = configured_worker(policy, session_model) if policy.invalid_model is None else None
+    explicit = (
+        None
+        if choice is None
+        else resolve_model_spec(choice.model) or "the session model"
+        if choice.source in SAME_SOURCES
+        else str(choice.model)
+    )
     return _PolicySnapshot(
         usage=policy.usage,
-        explicit_model=policy.model if policy.sources["model"] != "default" else None,
+        explicit_model=explicit,
         explicit_budget=policy.token_budget
         if policy.sources["token_budget"] != "default"
         else None,
@@ -520,8 +529,8 @@ def setup(pcode) -> None:
     def total(hub) -> int:
         return hub.total_tokens() if hub is not None else 0
 
-    def check_delegation(hub, args: dict) -> dict:
-        policy = _policy_snapshot(_session_directory(hub))
+    def check_delegation(hub, args: dict, session_model=None) -> dict:
+        policy = _policy_snapshot(_session_directory(hub), session_model)
         if policy.explicit_budget is None:
             limit = budget()
             if limit and (spent := total(hub)) >= limit:
@@ -622,7 +631,7 @@ def setup(pcode) -> None:
             check_plan(hub, name, args)
             return args
         if name == DELEGATE and active():
-            return check_delegation(hub, args)
+            return check_delegation(hub, args, getattr(ctx, "model", None))
         return args
 
     @pcode.hooks.on.before_model_request
