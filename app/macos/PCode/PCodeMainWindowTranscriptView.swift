@@ -44,16 +44,37 @@ enum PCodeTranscriptEventTarget {
             .max { $0.createdSequence < $1.createdSequence }
     }
 
-    // Scheduled sends carry the prompt, not the schedule ID. An edited prompt is
-    // still resolvable if only one schedule targets this session.
+    // Scheduled sends carry the prompt, not the schedule ID. Never open another
+    // schedule's editor if the original has been edited or deleted.
     static func schedule(_ prompt: String, sessionID: String?, in schedules: [PCodeSchedule]) -> PCodeSchedule? {
         guard let sessionID, !sessionID.isEmpty else { return nil }
-        let candidates = schedules.filter {
-            $0.sessionID == sessionID || $0.lastSessionID == sessionID || $0.runs.contains(sessionID)
+        let matches = schedules.filter {
+            $0.prompt == prompt && ($0.sessionID == sessionID || $0.lastSessionID == sessionID || $0.runs.contains(sessionID))
         }
-        if candidates.count == 1 { return candidates.first }
-        let matches = candidates.filter { $0.prompt == prompt }
         return matches.count == 1 ? matches.first : nil
+    }
+}
+
+/// Opening a side thread marks it read. When a summary has no thread ID, let
+/// the reader choose rather than opening an unrelated unread conversation.
+private final class PCodeSideThreadMenu: NSMenu {
+    weak var composer: PCodeComposerSession?
+
+    func show(for session: PCodeComposerSession) {
+        let threads = PCodeComposerSession.threads(session.asideList)
+        guard threads.count > 1 else {
+            session.openBtw(thread: threads.first)
+            return
+        }
+        composer = session
+        for thread in threads.reversed() {
+            addItem(withTitle: thread, action: #selector(openThread(_:)), keyEquivalent: "").target = self
+        }
+        popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    @objc private func openThread(_ item: NSMenuItem) {
+        composer?.openBtw(thread: item.title)
     }
 }
 
@@ -347,7 +368,12 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 case "conductor":
                     PCodeWorkspaceController.existing?.workspace.showConductor()
                 case "side":
-                    pane.composer?.openBtw(thread: id.isEmpty ? nil : id)
+                    guard let composer = pane.composer else { return }
+                    if id.isEmpty {
+                        PCodeSideThreadMenu(title: "Side chats").show(for: composer)
+                    } else {
+                        composer.openBtw(thread: id)
+                    }
                 default:
                     break
                 }

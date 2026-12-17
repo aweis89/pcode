@@ -687,7 +687,8 @@ struct PCodeInspectorModelsTests {
         ]
         #expect(PCodeTranscriptEventTarget.schedule("review", sessionID: "one", in: schedules)?.id == "b")
         #expect(PCodeTranscriptEventTarget.schedule("edited", sessionID: "one", in: schedules) == nil)
-        #expect(PCodeTranscriptEventTarget.schedule("edited", sessionID: "two", in: schedules)?.id == "c")
+        #expect(PCodeTranscriptEventTarget.schedule("review", sessionID: "two", in: schedules)?.id == "c")
+        #expect(PCodeTranscriptEventTarget.schedule("deleted", sessionID: "two", in: schedules) == nil)
         #expect(PCodeTranscriptEventTarget.schedule("review", sessionID: nil, in: schedules) == nil)
     }
 
