@@ -679,10 +679,12 @@ enum PCodeActivitySpinnerStyle: String, CaseIterable {
         }
     }
 
+    static let defaultStyle: Self = .nebula
+
     /// The style for a stored preference. One that no longer names a style
     /// (the retired `gyro`, `helix` and `shimmer+dot`) gets the default.
     static func resolve(_ stored: String) -> Self {
-        Self(rawValue: stored) ?? .adaptive
+        Self(rawValue: stored) ?? .defaultStyle
     }
 
     /// Whether the spinner reshapes itself per activity state (and shifts to
@@ -704,7 +706,7 @@ enum PCodeActivitySpinnerStyle: String, CaseIterable {
 
     func next() -> Self {
         let all = Self.allCases
-        guard let idx = all.firstIndex(of: self) else { return .adaptive }
+        guard let idx = all.firstIndex(of: self) else { return .defaultStyle }
         return all[(idx + 1) % all.count]
     }
 }
@@ -965,7 +967,7 @@ struct PCodeStripActivityIndicator: View {
     var phaseStabilized: Bool = false
 
     @AppStorage("pcode.activitySpinnerStyle")
-    private var styleRaw: String = PCodeActivitySpinnerStyle.adaptive.rawValue
+    private var styleRaw: String = PCodeActivitySpinnerStyle.defaultStyle.rawValue
 
     private var style: PCodeActivitySpinnerStyle {
         PCodeActivitySpinnerStyle.resolve(styleRaw)

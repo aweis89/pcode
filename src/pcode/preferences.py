@@ -877,7 +877,7 @@ SETTINGS = {
         description="Vi normal-mode j/k move by wrapped screen row, not by line (next launch)",
     ),
     "theme": Setting(
-        "auto",
+        "dark",
         ("dark", "light", "auto"),
         description="Palette for the terminal background; auto detects it",
     ),

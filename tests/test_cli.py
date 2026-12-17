@@ -40,7 +40,7 @@ def test_cli_passes_model_and_workspace(monkeypatch, tmp_path):
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     with patch("pcode.app.PreviewApp") as app:
         main()
-    assert app.call_args.kwargs["theme"] == "auto"
+    assert app.call_args.kwargs["theme"] == "dark"
     assert "color_style" not in app.call_args.kwargs
     assert app.call_args.kwargs["model"] == "openai-codex:gpt-5.6-luna"
     assert app.call_args.kwargs["workspace"] == tmp_path

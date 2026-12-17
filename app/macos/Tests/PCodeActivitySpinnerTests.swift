@@ -218,7 +218,7 @@ struct PCodeActivitySpinnerTests {
 
     @Test func retiredSpinnerStylesResolveToTheDefault() {
         for raw in ["gyro", "helix", "shimmer+dot", ""] {
-            #expect(PCodeActivitySpinnerStyle.resolve(raw) == .adaptive)
+            #expect(PCodeActivitySpinnerStyle.resolve(raw) == .nebula)
         }
         for style in PCodeActivitySpinnerStyle.allCases {
             #expect(PCodeActivitySpinnerStyle.resolve(style.rawValue) == style)

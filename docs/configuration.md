@@ -161,7 +161,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 
 | Key | Built-in default | Values |
 | --- | --- | --- |
-| `theme` | `auto` | `dark`, `light`, `auto` |
+| `theme` | `dark` | `dark`, `light`, `auto` |
 | `syntax_dark` | `terminal` | `terminal` or a Pygments style for the dark palette |
 | `syntax_light` | `terminal` | `terminal` or a Pygments style for the light palette |
 | `spinner` | `dots` | Status row spinner: Rich name (`dots`, `line`, `point`) or Kitty smooth style (`helix`, `gyro`, `octa`, `swept`, `dual`, `orbit`, `wave`, `comet`). Next launch |
