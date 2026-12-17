@@ -1,0 +1,186 @@
+import AppKit
+import Foundation
+import Testing
+@testable import Ghostty
+
+/// The native composer toolbar's width tiers: Send/Stop and every control stay reachable
+/// at narrow split widths, with large fonts and long paired model labels.
+struct PCodeComposerToolbarLayoutTests {
+    typealias Layout = PCodeComposerToolbarLayout
+
+    /// The toolbar's width in a pane `paneWidth` wide, as the composer card sizes it.
+    private static func toolbarWidth(paneWidth: CGFloat) -> CGFloat {
+        min(paneWidth - 2 * PCodeNativeSessionPaneContent.horizontalPadding, PCodeNativeSessionPaneContent.maxCardWidth)
+    }
+
+    private static let single = PCodeNativeSessionPaneContent.modelPillDisplay(
+        model: "claude:claude-opus-5-5", team: nil)!
+    private static let paired = PCodeNativeSessionPaneContent.modelPillDisplay(
+        model: "antigravity:claude-opus-5-5",
+        team: PCodeModelTeamInfo(
+            name: "review", lead: "antigravity:claude-opus-5-5", worker: "google-cloud:gemini-3.1-pro-preview"))!
+    private static let longPaired = PCodeComposerModelPillDisplay(
+        provider: nil, model: "antigravity-claude-opus-5-5-extended-thinking", isTeam: true,
+        worker: "google-cloud-gemini-3.1-pro-preview-latest")
+
+    private static func content(
+        model: PCodeComposerModelPillDisplay?,
+        badge: Layout.Badge = .none,
+        sendMode: String = "steering",
+        conductor: Bool = false
+    ) -> Layout.Content {
+        Layout.Content(
+            model: model,
+            effort: "default",
+            showsAgents: !conductor,
+            badge: badge,
+            context: "21.1k/1m",
+            access: conductor ? nil : "Full access",
+            showsClear: conductor,
+            sendMode: sendMode)
+    }
+
+    private static let largeFont = Layout.controlScale(typographySize: PCodeTypography.maxSize)
+
+    private static let paneWidths: [CGFloat] = [340, 400, 500, 600, 732, 900]
+
+    /// Whatever tier it picks, the row it lays out fits, so nothing (above all Send/Stop)
+    /// is pushed past the card's edge; even the long paired label at 340pt with a large font.
+    @Test(arguments: [CGFloat(1), CGFloat(1.2)])
+    func everyTierFitsItsToolbar(scale: CGFloat) {
+        for model in [Self.single, Self.paired, Self.longPaired] {
+            for badge in [Layout.Badge.none, .shell, .command, .unknown("Unknown command")] {
+                for pane in Self.paneWidths {
+                    let width = Self.toolbarWidth(paneWidth: pane)
+                    let content = Self.content(model: model, badge: badge)
+                    let layout = Layout.make(width: width, content: content, scale: scale)
+                    let required = Layout.requiredWidth(content, layout: layout, scale: scale)
+                    #expect(
+                        required <= width - 2 * Layout.horizontalPadding,
+                        "\(model.model) \(badge) at \(pane)pt, scale \(scale): \(layout.tier) needs \(required)")
+                }
+            }
+        }
+    }
+
+    @Test func narrowSplitWidthsPickCompactTiers() {
+        let tiers = [340, 400, 500].map { pane in
+            Layout.make(width: Self.toolbarWidth(paneWidth: pane), content: Self.content(model: Self.single)).tier
+        }
+        #expect(tiers == [.narrow, .narrow, .compact])
+        let wide = Layout.make(width: Self.toolbarWidth(paneWidth: 900), content: Self.content(model: Self.single))
+        #expect(wide.tier == .wide)
+        #expect(wide.showsProvider && wide.effort == .full && wide.access == .full)
+        #expect(wide.contextInline && wide.sendModeInline && !wide.showsOverflow)
+    }
+
+    @Test func narrowerNeverShowsMore() {
+        for model in [Self.single, Self.paired, Self.longPaired] {
+            for scale in [CGFloat(1), Self.largeFont] {
+                var previous = PCodeComposerToolbarTier.wide
+                for pane in Self.paneWidths.reversed() {
+                    let tier = Layout.make(
+                        width: Self.toolbarWidth(paneWidth: pane), content: Self.content(model: model), scale: scale).tier
+                    #expect(tier >= previous, "\(model.model) at \(pane)pt went back to \(tier)")
+                    previous = tier
+                }
+            }
+        }
+    }
+
+    @Test func largeFontGivesUpLabelsSooner() {
+        let width = Self.toolbarWidth(paneWidth: 500)
+        let regular = Layout.make(width: width, content: Self.content(model: Self.single), scale: 1)
+        let large = Layout.make(width: width, content: Self.content(model: Self.single), scale: Self.largeFont)
+        #expect(large.tier > regular.tier)
+        #expect(Self.largeFont == 1.2)
+        #expect(Layout.controlScale(typographySize: PCodeTypography.minSize) == 1)
+        #expect(Layout.controlScale(typographySize: PCodeTypography.defaultSize) == 1)
+    }
+
+    /// Hidden controls move to the overflow menu, never away: send mode and context at
+    /// `narrow`, effort and access too at `minimal`.
+    @Test func hiddenControlsMoveIntoTheOverflowMenu() {
+        let narrow = Layout.preset(.narrow, badge: .none)
+        #expect(narrow.showsOverflow && !narrow.sendModeInline && !narrow.contextInline)
+        #expect(narrow.effort == .icon && narrow.access == .icon)
+
+        let minimal = Layout.make(
+            width: Self.toolbarWidth(paneWidth: 340), content: Self.content(model: Self.longPaired), scale: Self.largeFont)
+        #expect(minimal.tier == .minimal)
+        #expect(minimal.effort == .menu && minimal.access == .menu && minimal.clear == .menu)
+        #expect(minimal.showsOverflow)
+
+        let value = PCodeNativeSessionPaneContent.overflowAccessibilityValue(
+            layout: minimal, sendMode: "queue (once)", context: "21.1k/1m", effort: "high", access: "Sandbox")
+        #expect(value == "Thinking effort high, Sandbox, Send mode queue (once), Context 21.1k/1m")
+        #expect(PCodeNativeSessionPaneContent.overflowAccessibilityValue(
+            layout: Layout.preset(.wide, badge: .none), sendMode: "steering", context: "1k/1m",
+            effort: "default", access: "Full access").isEmpty)
+    }
+
+    @Test func pairedLabelsKeepBothHalvesUntilMinimal() {
+        let compact = Layout.preset(.compact, badge: .none)
+        #expect(compact.modelDisplay(Self.paired)
+            == PCodeComposerModelPillDisplay(provider: nil, model: "claude-opus-5-5", isTeam: true, worker: Self.paired.worker))
+        #expect(Layout.preset(.narrow, badge: .none).modelDisplay(Self.paired).worker == Self.paired.worker)
+        #expect(Layout.preset(.minimal, badge: .none).modelDisplay(Self.paired).worker == nil)
+        #expect(compact.modelDisplay(Self.single).provider == nil)
+        #expect(Layout.preset(.wide, badge: .none).modelDisplay(Self.single) == Self.single)
+
+        // A long paired label truncates in compact rather than costing send mode and context.
+        let atSix = Layout.make(width: Self.toolbarWidth(paneWidth: 600), content: Self.content(model: Self.longPaired))
+        #expect(atSix.tier == .compact)
+        #expect(atSix.sendModeInline && atSix.contextInline)
+    }
+
+    @Test func draftBadgesYieldBeforeSend() {
+        let width = Self.toolbarWidth(paneWidth: 400)
+        let command = Layout.make(width: width, content: Self.content(model: Self.single, badge: .command))
+        #expect(!command.badgeInline)
+        let unknown = Layout.make(width: width, content: Self.content(model: Self.single, badge: .unknown("Not available here")))
+        let plain = Layout.make(width: width, content: Self.content(model: Self.single))
+        #expect(unknown.tier >= plain.tier)
+    }
+
+    @Test func conductorToolbarFitsItsDockedCard() {
+        for pane in [340, 400, 500] as [CGFloat] {
+            let width = Self.toolbarWidth(paneWidth: pane)
+            let content = Self.content(model: Self.single, conductor: true)
+            let layout = Layout.make(width: width, content: content, scale: Self.largeFont)
+            #expect(Layout.requiredWidth(content, layout: layout, scale: Self.largeFont) <= width - 2 * Layout.horizontalPadding)
+        }
+    }
+
+    // MARK: Destination and focus
+
+    @Test func destinationTagsNamePeekAndConductor() {
+        #expect(!PCodeComposerDestination.session.showsTag)
+        let peek = PCodeComposerDestination.peek(title: "  Add CSV export ")
+        #expect(peek.showsTag)
+        #expect(peek.detail() == "Add CSV export")
+        #expect(peek.accessibilityLabel == "Message composer for Add CSV export in Peek")
+        #expect(PCodeComposerDestination.peek(title: "").detail() == nil)
+
+        let conductor = PCodeComposerDestination.conductor
+        #expect(conductor.showsTag)
+        #expect(conductor.detail(scope: "acme-api") == "acme-api")
+        #expect(conductor.spokenLabel(scope: "acme-api") == "Conductor composer, acme-api")
+        #expect(PCodeComposerDestination.conductorScopeLabel(isProjectScope: false, projectName: "acme-api") == "All projects")
+        #expect(PCodeComposerDestination.conductorScopeLabel(isProjectScope: true, projectName: "acme-api") == "acme-api")
+        #expect(PCodeComposerDestination.conductorScopeLabel(isProjectScope: true, projectName: " ") == "All projects")
+    }
+
+    @Test(arguments: [false, true])
+    func focusedComposerStandsOut(isDark: Bool) {
+        let focused = PCodeComposerFocusCue.make(focused: true, interactive: true, isDark: isDark, increasedContrast: false)
+        let idle = PCodeComposerFocusCue.make(focused: false, interactive: true, isDark: isDark, increasedContrast: false)
+        let snapshot = PCodeComposerFocusCue.make(focused: false, interactive: false, isDark: isDark, increasedContrast: false)
+        #expect(focused.borderOpacity > idle.borderOpacity && idle.borderOpacity > snapshot.borderOpacity)
+        #expect(focused.borderWidth > idle.borderWidth)
+        #expect(focused.glowOpacity > 0 && idle.glowOpacity == 0 && snapshot.glowOpacity == 0)
+
+        let contrast = PCodeComposerFocusCue.make(focused: false, interactive: true, isDark: isDark, increasedContrast: true)
+        #expect(contrast.borderOpacity >= 0.5)
+    }
+}
