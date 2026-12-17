@@ -911,12 +911,46 @@ final class PCodeInspectorState: ObservableObject {
     @Published var isOpen: Bool {
         didSet {
             if !isOpen { dismissTransientOverlays() }
+            refreshVisibleInlinePlan()
         }
     }
     @Published var activeTab: PCodeInspectorTab = .files {
         didSet {
             if activeTab != .files { dismissTransientOverlays() }
+            refreshVisibleInlinePlan()
         }
+    }
+
+    // MARK: Inline plan
+
+    /// Where the plan is drawn inline right now, whether or not its tab is showing.
+    private var mountedPlanSurfaces: Set<PCodeInlinePlanSurface> = [] {
+        didSet { refreshVisibleInlinePlan() }
+    }
+    /// The inline plan in view, which the composer's floating plan defers to.
+    @Published private(set) var visibleInlinePlan: PCodeInlinePlanSurface?
+    /// Bumped to bring the inline plan into view and highlight it.
+    @Published private(set) var planRevealToken = 0
+
+    /// An inline plan appeared or went away (its view's appear and disappear).
+    func setPlanSurface(_ surface: PCodeInlinePlanSurface, mounted: Bool) {
+        if mounted {
+            mountedPlanSurfaces.insert(surface)
+        } else {
+            mountedPlanSurfaces.remove(surface)
+        }
+    }
+
+    /// The plan shortcut, with the plan inline: open its steps and point at them.
+    func revealInlinePlan(_ surface: PCodeInlinePlanSurface) {
+        if surface == .activity { isPlanExpanded = true }
+        planRevealToken &+= 1
+    }
+
+    private func refreshVisibleInlinePlan() {
+        let visible = PCodePlanPlacement.visibleInlineSurface(
+            inspectorOpen: isOpen, activeTab: activeTab, mounted: mountedPlanSurfaces)
+        if visible != visibleInlinePlan { visibleInlinePlan = visible }
     }
 
     // MARK: Files tab

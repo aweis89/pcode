@@ -369,7 +369,8 @@ struct PCodeDiffViewer: View {
                             if followsBottom && state.followAgent {
                                 state.followAgent = false
                             }
-                        }
+                        },
+                        onToggleWrap: { state.wrapDiffLines.toggle() }
                     )
                     .onAppear {
                         if let focused = state.focusedFilePath {

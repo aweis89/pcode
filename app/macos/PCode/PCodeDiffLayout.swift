@@ -757,6 +757,36 @@ struct PCodeDiffLayoutSnapshot {
         }
         return nil
     }
+
+    /// A point on one row, as a share of its height: survives a rebuild that keeps the rows
+    /// and changes only their heights (wrap toggled, or the wrap width moved).
+    struct RowAnchor: Equatable {
+        let rowIndex: Int
+        let fraction: CGFloat
+        let rowCount: Int
+    }
+
+    /// The row containing `y` and how far down it `y` lies.
+    func rowAnchor(atY y: CGFloat) -> RowAnchor? {
+        guard !rows.isEmpty else { return nil }
+        // Last row whose top is at or above `y`.
+        var lo = 0
+        var hi = yOffsets.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if yOffsets[mid] <= y { lo = mid + 1 } else { hi = mid }
+        }
+        let index = max(0, lo - 1)
+        let height = heights[index]
+        let fraction = height > 0 ? min(1, max(0, (y - yOffsets[index]) / height)) : 0
+        return RowAnchor(rowIndex: index, fraction: fraction, rowCount: rows.count)
+    }
+
+    /// Where `anchor` sits in this snapshot, or nil when the rows themselves changed.
+    func y(of anchor: RowAnchor) -> CGFloat? {
+        guard anchor.rowCount == rows.count, rows.indices.contains(anchor.rowIndex) else { return nil }
+        return yOffsets[anchor.rowIndex] + anchor.fraction * heights[anchor.rowIndex]
+    }
 }
 
 // MARK: - CoreText Line Cache

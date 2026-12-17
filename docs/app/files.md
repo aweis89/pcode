@@ -17,7 +17,9 @@ In the default **Session** scope, diffs appear as soon as the model starts gener
 
 Providers that report completed tool calls without streaming previews show each diff as soon as the edit finishes. Session diffs track changes from file-editing tools (`edit_file`, `write_file`, and equivalents); for changes written by shell commands (formatters, codegen, `git apply`), switch to **Branch**.
 
-Under `…`, switch **Session Edits** between **Edits as They Happen** (chronological append-only stream, default) and **Combined per File** (grouped by file, most recently changed first), or toggle **Side by Side** and **Wrap Lines**.
+Under `…`, switch **Session Edits** between **Edits as They Happen** (chronological append-only stream, default) and **Combined per File** (grouped by file, most recently changed first), or toggle **Side by Side** and **Wrap Lines**. Wrapping also has its own toolbar button, and `⌥Z` toggles it while focus is in the diff; the line at the top of the view stays put either way. **Expand to Full Width** (`⇧⌘F`) is in `…` too.
+
+When the inspector is too narrow to show the diff's code beside the file list, the list folds into the **N files** dropdown in the toolbar so the code gets the room.
 
 The pin button (**Follow incoming edits**, on by default) keeps new edits in view. Scrolling up pauses Follow automatically so you can read earlier hunks without getting pulled back down; files that change while Follow is paused show a steady accent dot until you visit them or re-enable Follow.
 
@@ -36,10 +38,10 @@ In Pcode.app, `/diffs` opens this tab instead of the terminal diff browser. The 
 
 Before the session's first edit lands, the Files tab shows a session start view instead of an empty diff:
 
-- **Plan**, the agent's live checklist as soon as it has one (shared with the composer meter and [Activity](activity.md)).
+- **Plan**, the agent's live checklist as soon as it has one (shared with the composer meter and [Activity](activity.md)). While it's on screen here or in Activity, the composer doesn't float a second copy, and the plan shortcut (`⇧⌘K`) points at this one instead.
 - **Read by the agent**, up to 12 recently read files (newest first); click any row to open it in **Source**.
 - **Start on a backlog task**, up to 5 unstarted, unblocked tasks from [the Task Board](board.md) on a blank session.
-- **Already changed**, when git already has uncommitted or branch changes, with a **Show** jump straight to **Branch**.
+- **Existing working-tree changes**, when git already has uncommitted or branch changes this session didn't make, with a **Show** jump straight to **Branch**.
 - **This session**, listing the active model and effort, sandbox state, every loaded skill, enabled MCP servers, and clickable instruction files (`AGENTS.md`, `CLAUDE.md`, and similar).
 
 As soon as the first edit lands, the list switches to **Session** automatically unless you already picked another view or opened a file.

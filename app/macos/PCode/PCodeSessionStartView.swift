@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// What the Files tab's viewer shows for a session with no edits, in place of an empty
@@ -30,7 +31,7 @@ enum PCodeSessionStart {
 
     static func title(isBlank: Bool, readCount: Int) -> String {
         if isBlank { return "New session" }
-        return readCount > 0 ? "Reading" : "No edits yet"
+        return readCount > 0 ? "Reading" : "No edits by this session yet"
     }
 
     /// The header's symbol, following the title.
@@ -40,11 +41,16 @@ enum PCodeSessionStart {
     }
 
     static func subtitle(isBlank: Bool, readCount: Int) -> String {
-        if isBlank { return "Edits the agent makes will show here as diffs." }
+        if isBlank { return "Edits this session makes will show here as diffs." }
         return readCount > 0
-            ? "No edits yet. These are the files the agent has read so far."
-            : "Edits the agent makes will show here as diffs."
+            ? "This session hasn't edited anything yet. These are the files the agent has read so far."
+            : "Edits this session makes will show here as diffs."
     }
+
+    /// The card for a tree that was already dirty: named for where the changes are, and
+    /// said outright not to be this session's, so they don't read as its edits.
+    static let workingTreeTitle = "Existing working-tree changes"
+    static let workingTreeDetail = "Made before or outside this session"
 
     /// Backlog tasks a new session could start on, in board order: not done, not started
     /// or starting, and not blocked. `more` counts the ones past `limit`.
@@ -109,12 +115,27 @@ struct PCodeSessionStartView: View {
     private var readPaths: [String] { filesStore.recentlyReadPaths }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            content
+                // A publisher, not `onChange`: this view watches the pane, not its inspector.
+                .onReceive(pane.inspectorState.$planRevealToken.dropFirst()) { _ in
+                    withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
+                        proxy.scrollTo(PCodeSessionStartPlan.scrollID, anchor: .top)
+                    }
+                }
+        }
+    }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var content: some View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 12) {
                 header
                     .padding(.bottom, 4)
                 if let composer = pane.composer {
-                    PCodeSessionStartPlan(session: composer)
+                    PCodeSessionStartPlan(session: composer, inspector: pane.inspectorState)
+                        .id(PCodeSessionStartPlan.scrollID)
                 }
                 if !readPaths.isEmpty {
                     readSection
@@ -197,10 +218,11 @@ struct PCodeSessionStartView: View {
                branchChanged: changesStore.branchFiles.count,
                baseBranch: changesStore.baseBranchName)
         {
-            PCodeSessionStartSection(icon: "arrow.triangle.branch", title: "Already changed") {
+            PCodeSessionStartSection(icon: "arrow.triangle.branch", title: PCodeSessionStart.workingTreeTitle) {
                 PCodeSessionStartRow(
                     icon: "plusminus", title: summary, detail: nil,
-                    help: "Show the branch's changes", trailing: "Show", action: onShowBranch)
+                    help: "Show these changes in the Branch list", trailing: "Show", action: onShowBranch)
+                PCodeSessionStartNote(PCodeSessionStart.workingTreeDetail)
             }
         }
     }
@@ -264,6 +286,14 @@ struct PCodeSessionStartView: View {
 /// edit. Its own view so only this part follows the session's plan.
 private struct PCodeSessionStartPlan: View {
     @ObservedObject var session: PCodeComposerSession
+    /// Told when this plan is on the page, so the composer doesn't float a second copy,
+    /// and asks it to come into view (`planRevealToken`).
+    @ObservedObject var inspector: PCodeInspectorState
+
+    static let scrollID = "session-start-plan"
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var highlighted = false
 
     var body: some View {
         let items = session.state.plan
@@ -282,7 +312,13 @@ private struct PCodeSessionStartPlan: View {
                 PCodePlanStepRows(items: items, lineLimit: 2)
                     .padding(.horizontal, 2)
             }
+            .overlay(PCodePlanRevealHighlight(isOn: highlighted, cornerRadius: 9))
             .accessibilityLabel(PCodeTaskStripSummary.accessibilityLabel(items))
+            .onAppear { inspector.setPlanSurface(.files, mounted: true) }
+            .onDisappear { inspector.setPlanSurface(.files, mounted: false) }
+            .onChange(of: inspector.planRevealToken) { _, _ in
+                PCodePlanRevealHighlight.flash($highlighted, reduceMotion: reduceMotion)
+            }
         }
     }
 }

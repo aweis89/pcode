@@ -61,6 +61,11 @@ struct PCodeNativeSessionPaneContent: View {
     /// The plan's checklist as a popover on the strip's meter, where the pane has no room
     /// for the card (`session.planCardPinned`).
     @State private var planPopoverShown = false
+    /// The plan the inspector shows inline (Activity, or the Files page before the first
+    /// edit), mirrored from `pane.inspectorState`; the floating copies defer to it.
+    @State private var inspectorInlinePlan: PCodeInlinePlanSurface?
+    /// An open `/btw` card hides the inspector, and the inline plan with it.
+    @State private var btwHidesInspector = false
     /// Measured height of the upper transcript region so the gutter card never pushes or
     /// overflows a short pane.
     @State private var transcriptHeight: CGFloat = 0
@@ -243,8 +248,9 @@ struct PCodeNativeSessionPaneContent: View {
             let cardWidth = min(max(0, geometry.size.width - 2 * Self.horizontalPadding), Self.cardWidth(for: typography.snapshot))
             let planCardWidth = PCodePlanCardLayout.cardWidth(
                 paneWidth: geometry.size.width, typography: typography.snapshot)
-            let showsPlanCard = interactive && session.planCardPinned && !session.state.plan.isEmpty
-                && planCardWidth != nil
+            let showsPlanCard = interactive && PCodePlanPlacement.showsFloatingCard(
+                pinned: session.planCardPinned, cardFits: planCardWidth != nil,
+                hasPlan: !session.state.plan.isEmpty, inlineVisible: inlinePlan != nil)
             VStack(spacing: 0) {
                 // Upper region: transcript, ending cleanly above the composer tray.
                 ZStack(alignment: .bottom) {
@@ -319,7 +325,7 @@ struct PCodeNativeSessionPaneContent: View {
                         mcp: session.mcpState,
                         mcpPopoverShown: $mcpPopoverShown,
                         planPopoverShown: $planPopoverShown,
-                        planShown: showsPlanCard || planPopoverShown,
+                        planShown: showsPlanCard || planPopoverShown || inlinePlan != nil,
                         interactive: interactive,
                         session: session,
                         btwDrawer: session.btwDrawer,
@@ -394,6 +400,15 @@ struct PCodeNativeSessionPaneContent: View {
             .onChange(of: session.planToggleToken) { _, _ in
                 if interactive { togglePlan(cardFits: planCardWidth != nil) }
             }
+            .onReceive(pane.inspectorState.$visibleInlinePlan) { inspectorInlinePlan = $0 }
+            .onReceive(session.btwDrawer.objectWillChange) { _ in
+                // `objectWillChange` fires before the change lands; read it after.
+                DispatchQueue.main.async { btwHidesInspector = session.btwDrawer.isOpen }
+            }
+            .onChange(of: inlinePlan != nil) { _, inline in
+                // The plan came into view in the inspector: drop the floating copy.
+                if inline { planPopoverShown = false }
+            }
             .onChange(of: isFocused) { _, focused in
                 if focused { onInteract?() }
             }
@@ -437,6 +452,7 @@ struct PCodeNativeSessionPaneContent: View {
             .onAppear {
                 syncPopoverCount()
                 consumePendingPopover()
+                btwHidesInspector = session.btwDrawer.isOpen
             }
             .onChange(of: session.pendingPopover) { _, _ in
                 consumePendingPopover()
@@ -458,10 +474,28 @@ struct PCodeNativeSessionPaneContent: View {
     /// A click on the strip's plan meter, or Cmd+Shift+K: the card where the pane has room
     /// for one, which stays put; else the popover.
     private func togglePlan(cardFits: Bool) {
-        PCodePlanCardLayout.toggle(
-            pinned: &session.planCardPinned,
-            popoverShown: &planPopoverShown,
-            cardFits: cardFits)
+        let action = PCodePlanPlacement.toggleAction(
+            inline: inlinePlan,
+            inlineExpanded: pane.inspectorState.isPlanExpanded,
+            floatingShown: planPopoverShown)
+        switch action {
+        case .floating:
+            PCodePlanCardLayout.toggle(
+                pinned: &session.planCardPinned,
+                popoverShown: &planPopoverShown,
+                cardFits: cardFits)
+        case .revealInline(let surface):
+            pane.inspectorState.revealInlinePlan(surface)
+        case .collapseInline:
+            withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
+                pane.inspectorState.isPlanExpanded = false
+            }
+        }
+    }
+
+    /// The inspector's inline plan while the reader can see it.
+    private var inlinePlan: PCodeInlinePlanSurface? {
+        interactive && !btwHidesInspector ? inspectorInlinePlan : nil
     }
 
     /// The plan's checklist in the gutter beside the transcript, dressed as the composer card.

@@ -32,7 +32,12 @@ struct PCodeSessionStartTests {
 
     @Test func titleFollowsWhatTheSessionHasDone() {
         #expect(PCodeSessionStart.title(isBlank: true, readCount: 0) == "New session")
-        #expect(PCodeSessionStart.title(isBlank: false, readCount: 0) == "No edits yet")
+        #expect(PCodeSessionStart.title(isBlank: false, readCount: 0) == "No edits by this session yet")
+        // The session's own edits and a tree that was already dirty are told apart.
+        #expect(PCodeSessionStart.subtitle(isBlank: false, readCount: 0).contains("this session"))
+        #expect(PCodeSessionStart.subtitle(isBlank: false, readCount: 3).contains("This session hasn't edited"))
+        #expect(PCodeSessionStart.workingTreeTitle.contains("working-tree"))
+        #expect(PCodeSessionStart.workingTreeDetail.contains("outside this session"))
         #expect(PCodeSessionStart.title(isBlank: false, readCount: 3) == "Reading")
         #expect(PCodeSessionStart.subtitle(isBlank: false, readCount: 3).contains("read so far"))
         #expect(

@@ -67,6 +67,92 @@ enum PCodePlanCardLayout {
     }
 }
 
+/// Where the inspector draws the plan inline: pinned atop Activity, or first on the Files
+/// viewer's page before the session's first edit (`PCodeSessionStartView`).
+enum PCodeInlinePlanSurface: Hashable, Sendable {
+    case activity
+    case files
+
+    var tab: PCodeInspectorTab {
+        switch self {
+        case .activity: return .activity
+        case .files: return .files
+        }
+    }
+}
+
+/// One plan on screen at a time: while the inspector shows it inline, the composer's
+/// floating card and popover step aside, and the plan shortcut works on the inline copy.
+enum PCodePlanPlacement {
+    /// The inline plan the reader can see, or nil: the inspector is open (and not hidden by
+    /// `/btw`) on a tab whose plan is drawn.
+    static func visibleInlineSurface(
+        inspectorOpen: Bool,
+        activeTab: PCodeInspectorTab,
+        mounted: Set<PCodeInlinePlanSurface>
+    ) -> PCodeInlinePlanSurface? {
+        guard inspectorOpen else { return nil }
+        return mounted.first { $0.tab == activeTab }
+    }
+
+    /// What the plan shortcut (or a click on the strip's plan meter) does.
+    enum ToggleAction: Equatable {
+        /// No inline plan in view: the card or popover as usual (`PCodePlanCardLayout.toggle`).
+        case floating
+        /// Open the inline plan's steps and draw the eye to them.
+        case revealInline(PCodeInlinePlanSurface)
+        /// Fold the inline plan back to its header: the toggle's "hide".
+        case collapseInline
+    }
+
+    static func toggleAction(
+        inline: PCodeInlinePlanSurface?,
+        inlineExpanded: Bool,
+        floatingShown: Bool
+    ) -> ToggleAction {
+        // Something floating is showing: hiding it comes first, as before.
+        guard let inline, !floatingShown else { return .floating }
+        switch inline {
+        case .activity:
+            return inlineExpanded ? .collapseInline : .revealInline(.activity)
+        case .files:
+            // The page has no folded state: bring the plan into view.
+            return .revealInline(.files)
+        }
+    }
+
+    /// Whether the composer's gutter card draws: pinned, with room, and not already inline.
+    static func showsFloatingCard(pinned: Bool, cardFits: Bool, hasPlan: Bool, inlineVisible: Bool) -> Bool {
+        pinned && cardFits && hasPlan && !inlineVisible
+    }
+}
+
+/// The accent wash an inline plan shows for a moment when the plan shortcut lands on it.
+struct PCodePlanRevealHighlight: View {
+    let isOn: Bool
+    var cornerRadius: CGFloat = 0
+
+    static let holdSeconds = 0.9
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(Color.accentColor.opacity(isOn ? 0.10 : 0))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(isOn ? 0.55 : 0), lineWidth: 1.5))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    @MainActor
+    static func flash(_ isOn: Binding<Bool>, reduceMotion: Bool) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { isOn.wrappedValue = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + holdSeconds) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.45)) { isOn.wrappedValue = false }
+        }
+    }
+}
+
 /// The plan's steps, as tall as they are up to `maxHeight` and scrolling inside past it,
 /// with the step in flight kept in view.
 struct PCodePlanStepList: View {
