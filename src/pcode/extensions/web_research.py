@@ -1,14 +1,12 @@
 """Web search and page fetching, choosing the best backend that is configured.
 
 Search and fetch are separate concerns because provider-native search returns
-snippets only: reading documentation needs a page fetch either way. Each half
-prefers the model's native tool (Anthropic, OpenAI, Gemini and `claude:` models
-search natively; Anthropic, Gemini and `claude:` also fetch) and otherwise exposes a local
-tool. Exa backs the local tools when `EXA_API_KEY` is set; DuckDuckGo and a
-plain HTTP fetch otherwise.
+snippets only: reading documentation needs a page fetch either way. Exa backs
+local tools when `EXA_API_KEY` is set; DuckDuckGo and plain HTTP otherwise.
 
-The `web_search` preference picks the policy: `auto` (native when supported),
-`local` (never advertise native tools), or `off`. Under `auto`, `web_fetch`
+The `web_search` preference picks the policy: `auto` (Exa, then native search,
+then DuckDuckGo), `native` (prefer native search over local tools), `local`
+(never advertise native tools), or `off`. Under `auto` and `native`, `web_fetch`
 picks the fetch: `auto` uses a native fetch only where it returns the page
 text, so `claude:` models read pages through `get_page` (the CLI's WebFetch
 answers with a small model's summary instead); `native` opts into that summary
@@ -125,14 +123,14 @@ def setup(pcode) -> None:
         return
     from pydantic_ai.capabilities import WebFetch, WebSearch
 
-    if os.environ.get("EXA_API_KEY", "").strip():
-        search, fetch = _exa_tools()
-    else:
-        search, fetch = _local_tools()
-    native = mode == "auto"
+    has_exa = bool(os.environ.get("EXA_API_KEY", "").strip())
+    search, fetch = _exa_tools() if has_exa else _local_tools()
+    prefer_native = mode == "native" or (mode == "auto" and not has_exa)
     # Ids name the prompt sources in /status; they never reach the model.
     pcode.add_capability(
-        WebSearch(id="web_research", native=native and _native_search(), local=search)
+        WebSearch(id="web_research", native=prefer_native and _native_search(), local=search)
     )
-    pcode.add_capability(WebFetch(id="web_fetch", native=_native_fetch(native), local=fetch))
+    pcode.add_capability(
+        WebFetch(id="web_fetch", native=_native_fetch(mode != "local"), local=fetch)
+    )
     pcode.instructions(INSTRUCTIONS)

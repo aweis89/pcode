@@ -96,8 +96,17 @@ def test_coder_itself_has_no_web_tools(tmp_path, monkeypatch):
     assert shape["native"] == []
 
 
-@pytest.mark.parametrize("key", [None, "", "   ", "test-exa-key"])
-def test_native_search_and_fetch_hide_the_local_tools(tmp_path, monkeypatch, key):
+def test_auto_prefers_exa_without_disabling_native_fetch(tmp_path, monkeypatch):
+    monkeypatch.setenv("EXA_API_KEY", "test-exa-key")
+    capabilities = web_extension(tmp_path).capabilities
+    assert request_shape(capabilities) == {"tools": ["web_search"], "native": ["web_fetch"]}
+
+
+@pytest.mark.parametrize(
+    "mode,key", [("auto", None), ("auto", ""), ("auto", "   "), ("native", "test-exa-key")]
+)
+def test_native_search_and_fetch_hide_the_local_tools(tmp_path, monkeypatch, mode, key):
+    save_preferences(web_search=mode)
     monkeypatch.delenv("EXA_API_KEY", raising=False)
     if key is not None:
         monkeypatch.setenv("EXA_API_KEY", key)

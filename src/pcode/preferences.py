@@ -955,8 +955,8 @@ SETTINGS = {
     # Read by the bundled web_research extension. Applies on /reload or next launch.
     "web_search": Setting(
         "auto",
-        ("auto", "local", "off"),
-        description="Web tools: provider-native when available, local-only, or none",
+        ("auto", "native", "local", "off"),
+        description="Web search: Exa first, provider first, local tools only, or all web tools off",
     ),
     # Read by the bundled web_research extension, under `web_search`: `off` there
     # removes fetching too. `native` admits fetches that return a summary, not the page.

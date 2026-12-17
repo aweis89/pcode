@@ -212,7 +212,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 
 | Key | Built-in default | Values |
 | --- | --- | --- |
-| `web_search` | `auto` | `auto`, `local`, `off` (provider-native search, local Exa/DDG, or off; see [web search](tools.md#web-search)) |
+| `web_search` | `auto` | `auto`, `native`, `local`, `off` (Exa first, provider first, local tools only, or all web tools off; see [web search](tools.md#web-search)) |
 | `web_fetch` | `auto` | `auto`, `native`, `local` (provider-native fetch when verbatim, any native fetch including Claude summaries, or local `get_page`) |
 | `job_wake` | `on` | `on`, `off` (start a turn when a backgrounded shell job finishes while idle; see [shell jobs](tools.md#shell-jobs)) |
 | `tool_retries` | `3` | Validation retries per turn for malformed tool arguments |

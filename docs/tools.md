@@ -166,18 +166,15 @@ Every command the model runs becomes a tracked **job** (`j1`, `j2`, ...) that ke
 
 ## Web search
 
-Search and page fetching use the best backend available:
+By default, `web_search auto` sends queries to Exa whenever `EXA_API_KEY` is set. Without a key, it uses provider-native search where supported (`anthropic:`, `claude:`, OpenAI, Gemini 3+) and DuckDuckGo elsewhere. `web_search native` prefers provider search and uses Exa or DuckDuckGo only when native search is unavailable.
 
-| Backend | Search | Fetch a URL |
-| --- | --- | --- |
-| Native (`anthropic:`, `claude:`, OpenAI, Gemini 3+) | Provider server-side search | Anthropic & Gemini server-side; OpenAI & `claude:` default to local `get_page` |
-| `EXA_API_KEY` set | Exa `web_search` | Exa `get_page` |
-| Otherwise | DuckDuckGo `web_search` | HTTP `get_page` converted to Markdown |
+Both modes choose page fetching separately. Anthropic and supported Gemini models fetch pages natively by default. Local `get_page` uses Exa when configured, otherwise HTTP converted to Markdown.
 
 On `claude:` models, `get_page` is used by default so the model receives verbatim page text instead of Claude Code's small-model summary (set `web_fetch native` to opt into summaries, or `web_fetch local` for `get_page` everywhere).
 
 ```sh
-pcode config set web_search local   # Force local Exa/DDG instead of native search
+pcode config set web_search native  # Prefer provider search even with an Exa key
+pcode config set web_search local   # Force local search and page fetching
 pcode config set web_search off     # Disable all web tools
 pcode config set web_fetch local    # Always use local get_page
 pcode config set web_fetch native   # Allow Claude Code's summarizing fetch
