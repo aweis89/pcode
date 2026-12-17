@@ -10,7 +10,7 @@ In **All**, type a title, address, folder or space name to find closed pins, rec
 
 The first row, **New Blank Tab**, keeps the old `⌘T`: press `⌘T` then Return for an empty tab. Closing your last Browser tab opens the palette instead of a blank page. `⌃⌘G` opens the same palette showing only tabs; switch between **All** and **Tabs** at the top.
 
-The top of the Browser sidebar shows the site and port. Click it or press `⌘L` to edit the full URL above the page. To keep the address in the title bar, choose **Settings → Browser → Address bar → Integrated Toolbar**. Split views and hidden sidebars use a toolbar automatically. Less-used controls move into **⋯** when space is tight. Split pages and the session inspector keep their own controls.
+The address bar uses the available title bar space to show the full URL. If the title bar gets too narrow, the site and port move to the top of the visible Browser sidebar. Click the address or press `⌘L` to edit it. You can override **Automatic** in **Settings → Browser → Address bar**. With the sidebar hidden, the address stays in the toolbar. Each split page has its own toolbar, with less-used controls under **⋯** when space is tight.
 
 ## Ask about a page without opening a project
 

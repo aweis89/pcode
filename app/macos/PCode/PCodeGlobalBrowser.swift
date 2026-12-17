@@ -23,7 +23,8 @@ extension PCodeWorkspace {
     func usesBrowserSidebarAddress(_ settings: PCodeBrowserSettingsStore, sidebarVisible: Bool) -> Bool {
         settings.settings.addressPlacement.usesSidebar(
             sidebarVisible: sidebarVisible && !sessionSearchActive,
-            workspaceSplit: spaceLayout.isSplit, browserSplit: !globalBrowserSplitTabIDs.isEmpty)
+            workspaceSplit: spaceLayout.isSplit, browserSplit: !globalBrowserSplitTabIDs.isEmpty,
+            toolbarFits: browserToolbarFitsAddress)
     }
 
     var browserAddressShortcutEnabled: Bool {

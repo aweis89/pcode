@@ -21,11 +21,18 @@ enum PCodeBrowserTitleBarLayout {
     static let downloadsExtraWidth: CGFloat = PCodeChromeStyle.titleBarIconWidth + spacing
 
     /// Actual rendered fixed floor when all optional controls are folded into `⋯`:
-    /// Back (`28`) + 2×`Spacer(minLength: 4)` + 4×`spacing(4)` (`24`) + compact `[⌖ | ✨]` (`55`)
+    /// Back (`28`) + address margins and spacing (budget `24`) + compact `[⌖ | ✨]` (`55`)
     /// + `spacing(4)` + `⋯` (`28`) + border margin (`1`) = `140pt`.
     /// Address horizontal padding lives inside the address field's frame so it does not add to this.
     static let fixedWidth: CGFloat = 140
     static let restingAddressWidth: CGFloat = 216
+    static let controlReserve = PCodeChromeStyle.titleBarIconWidth + spacing
+
+    /// Use the resting budget even while editing so focus never moves the field.
+    static func fitsAddress(width: CGFloat) -> Bool {
+        width >= fixedWidth + controlReserve + restingAddressWidth
+    }
+
     /// Focus widens the address floor, folding more controls away to make room to edit.
     static let focusedAddressWidth: CGFloat = 380
 
@@ -169,7 +176,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             viewportActive: tab.viewport != nil
         )
         return PCodeBrowserTitleBarLayout.layout(
-            width: width - PCodeChromeStyle.titleBarIconWidth - PCodeBrowserTitleBarLayout.spacing,
+            width: width - PCodeBrowserTitleBarLayout.controlReserve,
             widths: widths,
             addressFocused: addressFocused,
             hasDownloads: !downloads.items.isEmpty,
@@ -189,10 +196,10 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                 }
             }
 
-            Spacer(minLength: 4)
-            if !addressInSidebar {
-                addressField
+            if addressInSidebar {
                 Spacer(minLength: 4)
+            } else {
+                addressField.padding(.horizontal, 4)
             }
 
             if #available(macOS 15.4, *), store.settings.isBitwardenIsolated {
@@ -249,7 +256,6 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             PCodeBrowserAddressField(
                 tab: tab, workspace: store.settings.isBitwardenIsolated ? nil : workspace,
                 askAgent: store.settings.isBitwardenIsolated ? nil : { tab, prompt in workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) },
-                compactAtRest: true,
                 onFocusChange: { addressFocused = $0 },
                 commandLEnabled: { [weak workspace = workspace] in
                     // Only while this bar is what the window shows; the Conductor and Peek keep ⌘L.
@@ -275,7 +281,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
         .padding(.leading, 9)
         .padding(.trailing, addressFocused ? 9 : 4)
         // Padding stays inside the frame so the pill never exceeds its layout budget.
-        .frame(minWidth: 100, maxWidth: addressFocused ? .infinity : 440)
+        .frame(minWidth: 100, maxWidth: .infinity)
         .frame(height: PCodeChromeStyle.titleBarControlHeight)
         .layoutPriority(1)
         .background(

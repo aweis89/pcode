@@ -3,8 +3,7 @@ import Foundation
 import Testing
 @testable import Ghostty
 
-/// The docked Browser's title-bar toolbar: the address field resting on the site and
-/// expanding to the full URL on focus, ⌘L, and which controls fold into the ⋯ menu.
+/// Address display, ⌘L, and which controls fold into the browser toolbar's ⋯ menu.
 struct PCodeBrowserTitleBarTests {
     // MARK: - Compact idle text
 
@@ -172,6 +171,14 @@ struct PCodeBrowserTitleBarTests {
     private typealias Layout = PCodeBrowserTitleBarLayout
     private var allWidths: [Layout.Item: CGFloat] {
         Layout.itemWidths(isConnectedOrBusy: true, showsProfile: true)
+    }
+
+    @Test
+    func automaticPlacementKeepsTheAddressUntilOptionalControlsAreGone() {
+        let minimum = Layout.fixedWidth + Layout.restingAddressWidth + Layout.controlReserve
+        #expect(Layout.fitsAddress(width: minimum))
+        #expect(!Layout.fitsAddress(width: minimum - 1))
+        #expect(Layout.inlineItems(width: minimum - Layout.controlReserve, widths: allWidths, addressFocused: false).isEmpty)
     }
 
     @Test

@@ -139,9 +139,7 @@ extension PCodeBrowserSearchEngine {
 
 // MARK: - Idle display
 
-/// What an unfocused address field shows. In the title bar the field rests on the page's
-/// site (`github.com`) and expands to the full, editable URL when focused, so copying or
-/// editing always works on the real address.
+/// The toolbar shows the full URL. Compact sidebar fields show the site until focused.
 enum PCodeBrowserAddressDisplay {
     /// The full host and port for web pages (`localhost:3000` and `localhost:5173` must stay
     /// apart, as must `docs.example.com` and `www.example.com`), the file name for local
@@ -233,10 +231,10 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         context.coordinator.onFocusChange = onFocusChange
         context.coordinator.commandLEnabled = commandLEnabled
         let hint = askAgent == nil ? nil : "Return opens · Shift-Return asks the browser assistant"
-        if compactAtRest, !tab.currentURLString.isEmpty {
-            // The idle field shows only the site; the full address stays one hover away.
+        if !tab.currentURLString.isEmpty {
+            // The full address stays one hover away even when a long URL is truncated.
             field.toolTip = [tab.currentURLString, hint].compactMap { $0 }.joined(separator: "\n")
-            field.setAccessibilityValueDescription(tab.currentURLString)
+            field.setAccessibilityValueDescription(compactAtRest ? tab.currentURLString : nil)
         } else {
             field.toolTip = hint
             field.setAccessibilityValueDescription(nil)

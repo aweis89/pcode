@@ -98,12 +98,13 @@ struct PCodeBrowserSettingsPane: View {
 
             Section("Appearance") {
                 Picker(selection: Binding(get: { store.settings.addressPlacement }, set: { store.setAddressPlacement($0) })) {
-                    Text("Sidebar").tag(PCodeBrowserAddressPlacement.sidebar)
+                    Text("Automatic").tag(PCodeBrowserAddressPlacement.automatic)
+                    Text("Sidebar").tag(PCodeBrowserAddressPlacement.alwaysSidebar)
                     Text("Integrated Toolbar").tag(PCodeBrowserAddressPlacement.toolbar)
                 } label: {
                     PCodeSettingLabel(
                         "Address bar",
-                        detail: "Click the site or press ⌘L to edit the full address. Split views and hidden sidebars use the toolbar.")
+                        detail: "Automatic moves the address to the sidebar when the title bar is too narrow. Press ⌘L to edit.")
                 }
                 .pickerStyle(.menu)
                 .settingsAnchor("browser.addressBar")

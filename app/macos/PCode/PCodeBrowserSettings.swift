@@ -485,10 +485,13 @@ enum PCodeBrowserLoginChoice: String, Codable, CaseIterable, Sendable {
 }
 
 enum PCodeBrowserAddressPlacement: String, Codable, Sendable {
-    case sidebar, toolbar
+    // The old default "sidebar" was saved even without an explicit choice. Let it
+    // decode through the automatic fallback; keep new explicit choices distinct.
+    case automatic, alwaysSidebar, toolbar
 
-    func usesSidebar(sidebarVisible: Bool, workspaceSplit: Bool, browserSplit: Bool) -> Bool {
-        self == .sidebar && sidebarVisible && !workspaceSplit && !browserSplit
+    func usesSidebar(sidebarVisible: Bool, workspaceSplit: Bool, browserSplit: Bool, toolbarFits: Bool) -> Bool {
+        guard sidebarVisible, !workspaceSplit, !browserSplit else { return false }
+        return self == .alwaysSidebar || (self == .automatic && !toolbarFits)
     }
 }
 
@@ -499,7 +502,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     var projectDefaults: [String: UUID] = [:]
     var trust = PCodeBrowserTrust()
     var searchEngine = PCodeBrowserSearchEngine()
-    var addressPlacement: PCodeBrowserAddressPlacement = .sidebar
+    var addressPlacement: PCodeBrowserAddressPlacement = .automatic
     var openLinksIn: PCodeBrowserLinkTarget = .system
     /// Where a session's links show up when they open in Pcode Browser.
     var sessionLinks: PCodeSessionLinkMode = .automatic
@@ -562,7 +565,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         trust = try container.decodeIfPresent(PCodeBrowserTrust.self, forKey: .trust) ?? PCodeBrowserTrust()
         searchEngine = try container.decodeIfPresent(PCodeBrowserSearchEngine.self, forKey: .searchEngine)
             ?? PCodeBrowserSearchEngine()
-        addressPlacement = (try? container.decode(PCodeBrowserAddressPlacement.self, forKey: .addressPlacement)) ?? .sidebar
+        addressPlacement = (try? container.decode(PCodeBrowserAddressPlacement.self, forKey: .addressPlacement)) ?? .automatic
         openLinksIn = (try? container.decodeIfPresent(PCodeBrowserLinkTarget.self, forKey: .openLinksIn)) ?? .system
         sessionLinks = ((try? container.decodeIfPresent(PCodeSessionLinkMode.self, forKey: .sessionLinks)) ?? nil)
             ?? .automatic

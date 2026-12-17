@@ -5,23 +5,32 @@ import WebKit
 
 /// The side-pane browser's settings model and history (dev/agentic-browser-plan.md, v2.5).
 struct PCodeBrowserSettingsTests {
-    @Test func sidebarAddressIsDefaultAndToolbarPreferencePersists() throws {
-        var settings = try JSONDecoder().decode(PCodeBrowserSettings.self, from: Data("{}".utf8))
-        #expect(settings.addressPlacement == .sidebar)
-        #expect(PCodeBrowserSettings().addressPlacement == .sidebar)
-        settings.addressPlacement = .toolbar
-        let saved = try JSONEncoder().encode(settings)
-        let restored = try JSONDecoder().decode(PCodeBrowserSettings.self, from: saved)
-        #expect(restored.addressPlacement == .toolbar)
+    @Test func automaticAddressReplacesOldDefaultAndExplicitChoicesPersist() throws {
+        var settings = PCodeBrowserSettings()
+        #expect(settings.addressPlacement == .automatic)
+        for json in ["{}", #"{"addressPlacement":"sidebar"}"#] {
+            let legacy = try JSONDecoder().decode(PCodeBrowserSettings.self, from: Data(json.utf8))
+            #expect(legacy.addressPlacement == .automatic)
+        }
+        for placement in [PCodeBrowserAddressPlacement.toolbar, .alwaysSidebar, .automatic] {
+            settings.addressPlacement = placement
+            let saved = try JSONEncoder().encode(settings)
+            let restored = try JSONDecoder().decode(PCodeBrowserSettings.self, from: saved)
+            #expect(restored.addressPlacement == placement)
+        }
     }
 
     @Test func sidebarAddressRequiresVisibleSidebarAndUnsplitBrowser() {
-        let placement = PCodeBrowserAddressPlacement.sidebar
-        #expect(placement.usesSidebar(sidebarVisible: true, workspaceSplit: false, browserSplit: false))
-        #expect(!placement.usesSidebar(sidebarVisible: false, workspaceSplit: false, browserSplit: false))
-        #expect(!placement.usesSidebar(sidebarVisible: true, workspaceSplit: true, browserSplit: false))
-        #expect(!placement.usesSidebar(sidebarVisible: true, workspaceSplit: false, browserSplit: true))
-        #expect(!PCodeBrowserAddressPlacement.toolbar.usesSidebar(sidebarVisible: true, workspaceSplit: false, browserSplit: false))
+        let placement = PCodeBrowserAddressPlacement.automatic
+        #expect(placement.usesSidebar(sidebarVisible: true, workspaceSplit: false, browserSplit: false, toolbarFits: false))
+        #expect(!placement.usesSidebar(sidebarVisible: true, workspaceSplit: false, browserSplit: false, toolbarFits: true))
+        #expect(!placement.usesSidebar(sidebarVisible: false, workspaceSplit: false, browserSplit: false, toolbarFits: false))
+        #expect(!placement.usesSidebar(sidebarVisible: true, workspaceSplit: true, browserSplit: false, toolbarFits: false))
+        #expect(!placement.usesSidebar(sidebarVisible: true, workspaceSplit: false, browserSplit: true, toolbarFits: false))
+        #expect(!PCodeBrowserAddressPlacement.toolbar.usesSidebar(
+            sidebarVisible: true, workspaceSplit: false, browserSplit: false, toolbarFits: false))
+        #expect(PCodeBrowserAddressPlacement.alwaysSidebar.usesSidebar(
+            sidebarVisible: true, workspaceSplit: false, browserSplit: false, toolbarFits: true))
     }
 
     // MARK: Trust

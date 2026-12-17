@@ -154,6 +154,13 @@ struct PCodeWindowTitleBar: View {
                         trailingClearance: trailing,
                         sidebarVisible: sidebar.visible
                     )
+                    .onChange(of: PCodeBrowserTitleBarLayout.fitsAddress(
+                        width: titleBarWidth - browserLeadingClearance - trailing
+                    ), initial: true) { _, fits in
+                        if workspace.browserToolbarFitsAddress != fits {
+                            workspace.browserToolbarFitsAddress = fits
+                        }
+                    }
                 } else if showingGlobalBrowserTitle {
                     PCodeGlobalBrowserTitleContent(
                         store: workspace.displayedBrowserStore,

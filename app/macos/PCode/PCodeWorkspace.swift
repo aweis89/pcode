@@ -135,6 +135,9 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     var showingBoard: Bool { spaceLayout.focused == .board }
+    /// Shared by the title bar, browser sidebar and page overlay. Publish only threshold crossings.
+    @Published var browserToolbarFitsAddress = true
+
     var browserOwnsSidebar: Bool {
         spaceLayout.visible.contains(.browser) && !spaceLayout.visible.contains(.sessions)
     }
