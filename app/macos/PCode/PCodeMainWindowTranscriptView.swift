@@ -28,6 +28,35 @@ extension EnvironmentValues {
     }
 }
 
+enum PCodeTranscriptEventTarget {
+    // Registry IDs can restart when a host restarts. Use the most recent top-level
+    // call, never a child command from a separate worker's registry.
+    static func command(_ id: String, in commands: [PCodeInspectorCommandItem]) -> String? {
+        guard !id.isEmpty else { return nil }
+        return commands.lazy.filter {
+            $0.parentCallID.isEmpty && ($0.jobID == id || $0.id == "job:\(id)" || $0.id == id)
+        }.max { $0.createdSequence < $1.createdSequence }?.id
+    }
+
+    static func worker(_ id: String, in agents: [PCodeInspectorAgentItem]) -> PCodeInspectorAgentItem? {
+        guard !id.isEmpty else { return nil }
+        return agents.lazy.filter { $0.workerID == id || $0.id == id }
+            .max { $0.createdSequence < $1.createdSequence }
+    }
+
+    // Scheduled sends carry the prompt, not the schedule ID. An edited prompt is
+    // still resolvable if only one schedule targets this session.
+    static func schedule(_ prompt: String, sessionID: String?, in schedules: [PCodeSchedule]) -> PCodeSchedule? {
+        guard let sessionID, !sessionID.isEmpty else { return nil }
+        let candidates = schedules.filter {
+            $0.sessionID == sessionID || $0.lastSessionID == sessionID || $0.runs.contains(sessionID)
+        }
+        if candidates.count == 1 { return candidates.first }
+        let matches = candidates.filter { $0.prompt == prompt }
+        return matches.count == 1 ? matches.first : nil
+    }
+}
+
 /// SwiftUI `NSViewRepresentable` hosting `PCodeTranscriptScrollView` connected to
 /// `PCodeLiveTranscriptController`.
 struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
@@ -275,27 +304,66 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                     PCodeTaskEditTarget(projectPath: found.projectPath, task: found.task)
             }
         }
+        @MainActor func prepareActivity(_ pane: PCodeSessionPane) {
+            if let workspace = PCodeWorkspaceController.existing?.workspace, workspace.selectedPane === pane {
+                workspace.dismissDockedConductorIfNeeded()
+            }
+            pane.flushDeferredInspectorEvents()
+        }
+        scrollView.transcriptDocumentView.onOpenEvent = { source, id in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                let state = pane.inspectorState
+                switch source {
+                case "job":
+                    prepareActivity(pane)
+                    let call = PCodeTranscriptEventTarget.command(id, in: pane.commandsStore.commands)
+                    if call == nil {
+                        state.focusedCommandID = nil
+                        state.focusedAgentID = nil
+                        state.activityFilter = .commands
+                        state.activityToolFilter = .kind(.shell)
+                    }
+                    state.openCommand(callID: call)
+                case "worker", "worker_message", "worker_question":
+                    prepareActivity(pane)
+                    let agent = PCodeTranscriptEventTarget.worker(id, in: pane.agentsStore.agents)
+                    if agent == nil {
+                        state.focusedCommandID = nil
+                        state.focusedAgentID = nil
+                        state.activityFilter = .agents
+                    }
+                    state.openAgent(callID: agent?.id, focusAnswer: source == "worker_question")
+                case "schedule":
+                    guard let workspace = PCodeWorkspaceController.existing?.workspace else { return }
+                    let path = workspace.projectPath(for: pane)
+                    guard let schedule = PCodeTranscriptEventTarget.schedule(
+                        id, sessionID: pane.sessionID, in: workspace.schedules(for: path)
+                    ) else {
+                        pane.composer?.showToast("Couldn't identify this schedule. Check Scheduled in the sidebar.")
+                        return
+                    }
+                    workspace.presentSchedule(schedule, projectPath: path)
+                case "conductor":
+                    PCodeWorkspaceController.existing?.workspace.showConductor()
+                case "side":
+                    pane.composer?.openBtw(thread: id.isEmpty ? nil : id)
+                default:
+                    break
+                }
+            }
+        }
         scrollView.transcriptDocumentView.onInspectAgent = { callID in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
-                if let workspace = PCodeWorkspaceController.existing?.workspace,
-                   workspace.selectedPane === pane
-                {
-                    workspace.dismissDockedConductorIfNeeded()
-                }
-                pane.flushDeferredInspectorEvents()
+                prepareActivity(pane)
                 pane.inspectorState.openAgent(callID: callID)
             }
         }
         scrollView.transcriptDocumentView.onInspectCommand = { callID, command in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
-                if let workspace = PCodeWorkspaceController.existing?.workspace,
-                   workspace.selectedPane === pane
-                {
-                    workspace.dismissDockedConductorIfNeeded()
-                }
-                pane.flushDeferredInspectorEvents()
+                prepareActivity(pane)
                 if pane.commandsStore.command(for: callID) != nil {
                     pane.inspectorState.openCommand(callID: callID)
                 } else if !command.isEmpty,
