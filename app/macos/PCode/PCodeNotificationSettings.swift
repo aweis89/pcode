@@ -98,12 +98,17 @@ struct PCodeNotificationSettingsPane: View {
         Form {
             Section {
                 Toggle("Show in-app notifications", isOn: $inApp)
+                    .settingsAnchor("notifications.inApp")
                 Toggle("Send macOS notifications", isOn: $native)
+                    .settingsAnchor("notifications.native")
                 Toggle("Only when Pcode is in the background", isOn: $backgroundOnly)
                     .padding(.leading, 18)
                     .disabled(!native)
+                    .settingsAnchor("notifications.backgroundOnly")
                 Toggle("Play sounds", isOn: $sounds)
+                    .settingsAnchor("notifications.sounds")
                 Toggle("Show Dock badge", isOn: $badge)
+                    .settingsAnchor("notifications.badge")
             } footer: {
                 if native && backgroundOnly && inApp {
                     Text("After a minute away, macOS reminds you once about unread requests that still need you.")
@@ -115,9 +120,13 @@ struct PCodeNotificationSettingsPane: View {
             }
             Section("Notify me about") {
                 Toggle("Questions and approvals", isOn: $questions)
+                    .settingsAnchor("notifications.questions")
                 Toggle("Blocked, failed or incomplete turns", isOn: $issues)
+                    .settingsAnchor("notifications.issues")
                 Toggle("Completions", isOn: $completions)
+                    .settingsAnchor("notifications.completions")
                 Toggle("Informational updates", isOn: $info)
+                    .settingsAnchor("notifications.info")
             }
             Section("In-app banners") {
                 Picker("Position", selection: $position) {
@@ -126,20 +135,25 @@ struct PCodeNotificationSettingsPane: View {
                     Text("Bottom right").tag(Settings.Position.bottomRight)
                     Text("Bottom left").tag(Settings.Position.bottomLeft)
                 }
+                .settingsAnchor("notifications.position")
                 Picker("Duration", selection: $seconds) {
                     Text("Automatic (5 or 15 seconds)").tag(0)
                     ForEach([5, 10, 15, 30], id: \.self) { value in
                         Text("\(value) seconds").tag(value)
                     }
                 }
+                .settingsAnchor("notifications.duration")
             }
             Section("macOS notifications") {
                 Picker("Previews", selection: $previews) {
                     Text("Use system setting").tag(true)
                     Text("Hidden").tag(false)
                 }
+                .settingsAnchor("notifications.previews")
                 Toggle("Group by session", isOn: $groupBySession)
+                    .settingsAnchor("notifications.groupBySession")
                 LabeledContent("Permission", value: permission)
+                    .settingsAnchor("notifications.permission")
                 HStack {
                     Button("Open Notification Settings…") {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)

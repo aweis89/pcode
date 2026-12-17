@@ -104,6 +104,7 @@ struct PCodeShortcutsSettingsPane: View {
         } label: {
             PCodeSettingLabel("Show \(space.rawValue.capitalized)", detail: globalWarning(for: space), detailColor: .orange)
         }
+        .settingsAnchor(PCodeSettingsSearch.Anchor.globalShortcut(space))
     }
 
     private func globalWarning(for space: PCodeSpace) -> String? {
@@ -148,6 +149,7 @@ struct PCodeShortcutsSettingsPane: View {
         } label: {
             PCodeSettingLabel(action.title, detail: warning(for: action), detailColor: .orange)
         }
+        .settingsAnchor(PCodeSettingsSearch.Anchor.shortcut(action))
     }
 
     private func warning(for action: PCodeShortcutAction) -> String? {

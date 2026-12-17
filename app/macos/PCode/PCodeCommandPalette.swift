@@ -163,7 +163,8 @@ struct PCodeCommandPalette: Equatable {
         var tasks: [TaskRow] = []
         var tabs: [PCodeBrowserPalette.Tab] = []
         var commands: [Command] = Command.all
-        var settings: [PCodeSettingsPane] = PCodeSettingsPane.allCases
+        /// Settings panes and rows (`PCodeSettingsSearch.entries`); the panes alone by default.
+        var settings: [PCodeSettingsSearch.Entry] = PCodeSettingsSearch.paneEntries
         /// The session already on screen, left out of the empty list.
         var currentSessionID: String?
     }
@@ -174,7 +175,7 @@ struct PCodeCommandPalette: Equatable {
         case task(TaskRow)
         case tab(PCodeBrowserPalette.Tab)
         case command(Command)
-        case setting(PCodeSettingsPane)
+        case setting(PCodeSettingsSearch.Entry)
         /// Hand the text to the full-text session search (⇧⌘O).
         case searchContent(String)
 
@@ -197,7 +198,7 @@ struct PCodeCommandPalette: Equatable {
         case openTask(projectPath: String, id: String)
         case switchToTab(UUID, beside: Bool)
         case run(Command)
-        case openSettings(PCodeSettingsPane)
+        case openSettings(PCodeSettingsSearch.Entry)
         case searchContent(String)
     }
 
@@ -205,7 +206,7 @@ struct PCodeCommandPalette: Equatable {
 
     /// Per-section caps while searching everything; a prefix lifts them to `scopedLimit`.
     static let limits: [String: Int] = [
-        "Sessions": 8, "Projects": 5, "Commands": 6, "Settings": 3, "Tasks": 6, "Browser Tabs": 6,
+        "Sessions": 8, "Projects": 5, "Commands": 6, "Settings": 4, "Tasks": 6, "Browser Tabs": 6,
     ]
     static let scopedLimit = 60
     /// Sections in the order ties (and the empty list) show them.
@@ -259,9 +260,10 @@ struct PCodeCommandPalette: Equatable {
         add("Commands", sources.commands.map { command in
             (.command(command), Self.score(terms, title: command.title, details: command.keywords, fuzzy: false))
         })
-        add("Settings", sources.settings.map { pane in
-            (.setting(pane), Self.score(terms, title: pane.title, details: ["settings", "preferences", pane.rawValue],
-                                        fuzzy: false))
+        // Before anything is typed, only panes; rows come up by name or synonym.
+        let settings = terms.isEmpty ? sources.settings.filter { $0.anchor == nil } : sources.settings
+        add("Settings", settings.map { entry in
+            (.setting(entry), PCodeSettingsSearch.score(entry, terms: terms))
         })
         let tasks = sources.tasks.filter { !$0.done } + sources.tasks.filter(\.done)
         add("Tasks", tasks.map { task in
@@ -331,7 +333,7 @@ struct PCodeCommandPalette: Equatable {
         case .task(let task): return .openTask(projectPath: task.projectPath, id: task.id)
         case .tab(let tab): return .switchToTab(tab.id, beside: modifiers.contains(.option))
         case .command(let command): return .run(command)
-        case .setting(let pane): return .openSettings(pane)
+        case .setting(let entry): return .openSettings(entry)
         case .searchContent(let text): return .searchContent(text)
         }
     }
@@ -343,7 +345,7 @@ struct PCodeCommandPalette: Equatable {
         case .task: return "Show Task"
         case .tab: return "Switch to Tab"
         case .command: return "Run"
-        case .setting: return "Open Settings"
+        case .setting(let entry): return entry.anchor == nil ? "Open Settings" : "Show Setting"
         case .searchContent: return "Search"
         case nil: return "Open"
         }
@@ -482,7 +484,7 @@ extension PCodeWorkspace {
         return PCodeCommandPalette.Sources(
             sessions: sessions, projects: projects, tasks: tasks,
             tabs: browserRegistry.entries.map { PCodeBrowserPalette.Tab($0) },
-            commands: commands, currentSessionID: selectedPane?.sessionID)
+            commands: commands, settings: PCodeSettingsSearch.entries, currentSessionID: selectedPane?.sessionID)
     }
 
     /// Closes the palette; the choice runs from the sheet's `onDismiss`
@@ -526,8 +528,8 @@ extension PCodeWorkspace {
             newSession()
         case .run(.archivedSessions):
             showingArchivedSessions = true
-        case .openSettings(let pane):
-            PCodeSettingsController.shared.show(tab: pane.rawValue)
+        case .openSettings(let entry):
+            PCodeSettingsController.shared.show(entry)
         case .searchContent(let text):
             beginSessionSearch()
             sessionSearch.scope = .all
@@ -700,6 +702,8 @@ private struct PCodeCommandPaletteRow: View {
         .frame(minHeight: 32)
         .background(selected ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var icon: String {
@@ -709,7 +713,7 @@ private struct PCodeCommandPaletteRow: View {
         case .task(let task): return task.done ? "checkmark.circle" : "circle"
         case .tab(let tab): return tab.pinned ? "pin.fill" : "globe"
         case .command(let command): return command.icon
-        case .setting(let pane): return pane.symbol
+        case .setting(let entry): return entry.pane.symbol
         case .searchContent: return "text.magnifyingglass"
         }
     }
@@ -721,7 +725,7 @@ private struct PCodeCommandPaletteRow: View {
         case .task(let task): return task.title.isEmpty ? "Untitled task" : task.title
         case .tab(let tab): return tab.title.isEmpty ? "New Tab" : tab.title
         case .command(let command): return command.title
-        case .setting(let pane): return "Settings: \(pane.title)"
+        case .setting(let entry): return entry.anchor == nil ? "Settings: \(entry.title)" : entry.title
         case .searchContent(let text): return "Search conversations for \u{201C}\(text)\u{201D}"
         }
     }
@@ -736,7 +740,8 @@ private struct PCodeCommandPaletteRow: View {
             let url = tab.url.isEmpty ? [] : [PCodeBrowserHistory.displayURL(tab.url)]
             let text = (url + tab.details.prefix(1)).joined(separator: " · ")
             return text.isEmpty ? nil : text
-        case .command, .setting, .searchContent: return nil
+        case .setting(let entry): return entry.anchor == nil ? nil : "Settings › \(entry.location)"
+        case .command, .searchContent: return nil
         }
     }
 

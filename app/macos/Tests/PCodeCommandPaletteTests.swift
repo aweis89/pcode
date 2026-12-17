@@ -80,7 +80,7 @@ struct PCodeCommandPaletteTests {
         let palette = Palette(query: ">tb", sources: sources)
         #expect(palette.items.isEmpty)
         let settings = Palette(query: ">keyboard", sources: sources)
-        #expect(settings.items.contains(.setting(.shortcuts)))
+        #expect(settings.items.contains(.setting(.forPane(.shortcuts))))
     }
 
     @Test func terminalSpaceCommandsAreSearchable() {

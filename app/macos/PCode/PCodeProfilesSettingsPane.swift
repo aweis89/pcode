@@ -83,6 +83,7 @@ struct PCodeProfilesSettingsPane: View {
                 }
             }
             .pickerStyle(.menu)
+            .settingsAnchor("profiles.profile")
 
             LabeledContent("Name") {
                 HStack(spacing: 6) {
@@ -121,9 +122,11 @@ struct PCodeProfilesSettingsPane: View {
     private var foldersSection: some View {
         Section {
             if selectedProfile.isDefault {
+                // The folders row is one or the other, so both carry the anchor.
                 Text("Used for projects that don't match any other profile's folders or overrides.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .settingsAnchor("profiles.folders")
             } else {
                 ForEach(selectedProfile.directories, id: \.self) { dir in
                     folderRow(dir)
@@ -132,6 +135,7 @@ struct PCodeProfilesSettingsPane: View {
                     Spacer()
                     Button("Add Folder…") { pickFolder(for: selectedProfile.id) }
                 }
+                .settingsAnchor("profiles.folders")
             }
         } header: {
             Text("Folders")
@@ -176,6 +180,7 @@ struct PCodeProfilesSettingsPane: View {
         Section {
             ForEach(PCodeProfileStore.orderedAuthProviders, id: \.id) { item in
                 providerLoginRow(providerID: item.id, label: item.label)
+                    .settingsAnchor(PCodeSettingsSearch.Anchor.login(item.id))
             }
 
             if store.pendingAntigravityCode, store.activeSignIn?.profileID == selectedProfile.id {
@@ -234,6 +239,7 @@ struct PCodeProfilesSettingsPane: View {
                 )
             )
             .toggleStyle(.switch)
+            .settingsAnchor("profiles.allowAgent")
 
             if PCodeBrowserSettingsStore.shared.requiresPageApproval(selectedProfile.id) {
                 Text("This profile shares website logins with protected browsing. Agents need your approval for each page and each click, even after Bitwarden is removed.")
@@ -247,6 +253,7 @@ struct PCodeProfilesSettingsPane: View {
             } label: {
                 PCodeSettingLabel("Browsing history", detail: "Includes your visits and saved agent visits. Cookies and logins are kept.")
             }
+            .settingsAnchor("profiles.history")
         } header: {
             Text("Browser")
         } footer: {
@@ -473,6 +480,7 @@ struct PCodeProfileFallbacksSection: View {
                     showingAdd = true
                 }
             }
+            .settingsAnchor("profiles.fallbacks")
             .sheet(isPresented: $showingAdd) {
                 PCodeAddFallbackSheet(store: store, profileID: profile.id)
             }
@@ -1245,6 +1253,7 @@ struct PCodeProfileMCPSection: View {
                 Spacer()
                 Button("Add Remote Server…") { showingAdd = true }
             }
+            .settingsAnchor("profiles.mcp")
             .sheet(isPresented: $showingAdd) {
                 PCodeAddMCPServerSheet(
                     store: store,
@@ -1559,6 +1568,7 @@ struct PCodeProfileEnvSection: View {
                 Spacer()
                 Button("Add Variable…") { editor = .add }
             }
+            .settingsAnchor("profiles.env")
             .sheet(item: $editor) { mode in
                 PCodeEnvVarSheet(
                     store: store,

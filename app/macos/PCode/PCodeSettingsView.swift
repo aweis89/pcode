@@ -42,13 +42,35 @@ final class PCodeSettingsController: NSWindowController, NSWindowDelegate {
         fatalError("init(coder:) is not supported")
     }
 
+    /// Opens Settings on `tab`: a pane tag, or a search entry id such as `general.sandbox`,
+    /// which also scrolls to and highlights that row.
     func show(tab: String? = nil) {
         if let tab {
-            UserDefaults.standard.set(PCodeSettingsPane(tag: tab).rawValue, forKey: PCodeSettingsPane.storageKey)
+            if let entry = PCodeSettingsSearch.entry(id: tab), entry.anchor != nil {
+                PCodeSettingsNavigator.shared.open(entry)
+            } else {
+                UserDefaults.standard.set(PCodeSettingsPane(tag: tab).rawValue, forKey: PCodeSettingsPane.storageKey)
+            }
         }
+        present()
+    }
+
+    /// Opens Settings at a search hit (the ⌘K palette's Settings rows).
+    func show(_ entry: PCodeSettingsSearch.Entry) {
+        PCodeSettingsNavigator.shared.open(entry)
+        present()
+    }
+
+    private func present() {
         PCodeProfileStore.shared.reload()
         PCodeAgentSettingsStore.shared.reload()
         guard let window else { return }
+        // A harness-launched test app (PCODE_BACKGROUND_LAUNCH) stays behind the user's
+        // apps, as `PCodeWorkspaceController` does, so deep links can be checked unseen.
+        if ProcessInfo.processInfo.environment["PCODE_BACKGROUND_LAUNCH"] != nil && !NSApp.isActive {
+            window.orderBack(nil)
+            return
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -174,6 +196,15 @@ struct PCodeSettingsView: View {
     /// The pane shown last, so Settings reopens where it was left.
     @AppStorage(PCodeSettingsPane.storageKey) private var selectedTag = PCodeSettingsPane.general.rawValue
     var onPaneChange: (PCodeSettingsPane) -> Void = { _ in }
+    @ObservedObject private var navigator = PCodeSettingsNavigator.shared
+
+    @State private var searchQuery = ""
+    /// The highlighted search result's entry id.
+    @State private var searchSelection: String?
+
+    private var searchResults: [PCodeSettingsSearch.Entry] {
+        PCodeSettingsSearch.results(for: searchQuery, in: PCodeSettingsSearch.entries)
+    }
 
     private var selection: Binding<PCodeSettingsPane?> {
         Binding(
@@ -187,9 +218,13 @@ struct PCodeSettingsView: View {
             sidebar
                 .frame(width: 210)
             Divider()
-            detail(for: pane)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .id(pane)
+            // Only the detail column: sidebar search rows share their entries' ids.
+            ScrollViewReader { proxy in
+                detail(for: pane)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .id(pane)
+                    .task(id: navigator.request) { await reveal(navigator.request, proxy: proxy) }
+            }
         }
         .frame(
             minWidth: PCodeSettingsController.minimumContentSize.width,
@@ -204,7 +239,34 @@ struct PCodeSettingsView: View {
         }
     }
 
+    /// Scrolls the requested row into view once the pane (and any disclosure it opened) has laid out.
+    private func reveal(_ request: PCodeSettingsNavigator.Request?, proxy: ScrollViewProxy) async {
+        guard let request else { return }
+        try? await Task.sleep(for: .milliseconds(150))
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(request.anchor, anchor: .center) }
+        navigator.finish(request)
+    }
+
     private var sidebar: some View {
+        VStack(spacing: 0) {
+            PCodeSettingsSearchField(
+                query: $searchQuery,
+                move: moveSearchSelection,
+                submit: { openSearchResult(searchSelection) })
+                .padding(.horizontal, 10)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+            if PCodePickMatch.terms(searchQuery).isEmpty {
+                paneList
+            } else {
+                searchResultList
+            }
+        }
+        .onChange(of: searchQuery) { _, _ in searchSelection = searchResults.first?.id }
+    }
+
+    private var paneList: some View {
         List(selection: selection) {
             ForEach(Array(PCodeSettingsPane.groups.enumerated()), id: \.offset) { _, group in
                 Section {
@@ -215,6 +277,44 @@ struct PCodeSettingsView: View {
             }
         }
         .listStyle(.sidebar)
+    }
+
+    /// Search hits in place of the pane list. Clicking (or arrowing within the list) opens a
+    /// hit; from the field, ↑/↓ move the selection and Return opens it.
+    private var searchResultList: some View {
+        let results = searchResults
+        return List(selection: Binding(
+            get: { searchSelection },
+            set: { id in
+                searchSelection = id
+                openSearchResult(id)
+            })
+        ) {
+            if results.isEmpty {
+                Text("No Results")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .selectionDisabled()
+            }
+            ForEach(results) { entry in
+                PCodeSettingsSearchResultRow(entry: entry).tag(entry.id)
+            }
+        }
+        .listStyle(.sidebar)
+        .accessibilityLabel("Settings search results")
+    }
+
+    private func moveSearchSelection(_ delta: Int) {
+        let ids = searchResults.map(\.id)
+        guard !ids.isEmpty else { return }
+        let current = searchSelection.flatMap { ids.firstIndex(of: $0) } ?? (delta > 0 ? -1 : 0)
+        searchSelection = ids[((current + delta) % ids.count + ids.count) % ids.count]
+    }
+
+    private func openSearchResult(_ id: String?) {
+        guard let id, let entry = searchResults.first(where: { $0.id == id }) else { return }
+        // Switches the pane through `selectedTag`; never brings the app forward.
+        navigator.open(entry)
     }
 
     @ViewBuilder
@@ -243,16 +343,97 @@ private struct PCodeSettingsSidebarRow: View {
         Label {
             Text(pane.title)
         } icon: {
-            Image(systemName: pane.symbol)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 20, height: 20)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(pane.tint.gradient)
-                )
+            PCodeSettingsPaneIcon(pane: pane)
         }
         .padding(.vertical, 1)
+    }
+}
+
+/// A pane's symbol, white on its coloured rounded tile.
+private struct PCodeSettingsPaneIcon: View {
+    let pane: PCodeSettingsPane
+
+    var body: some View {
+        Image(systemName: pane.symbol)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 20, height: 20)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(pane.tint.gradient)
+            )
+    }
+}
+
+/// A search hit: the row's title over where it lives.
+private struct PCodeSettingsSearchResultRow: View {
+    let entry: PCodeSettingsSearch.Entry
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(entry.title).lineLimit(1)
+                if entry.anchor != nil {
+                    Text(entry.location)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        } icon: {
+            PCodeSettingsPaneIcon(pane: entry.pane)
+        }
+        .padding(.vertical, 1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(entry.anchor == nil ? "\(entry.title) pane" : "\(entry.title), \(entry.location)")
+    }
+}
+
+/// The sidebar's search field. ↑/↓ move through the results and Return opens one; Escape
+/// clears the search before it can close the window.
+private struct PCodeSettingsSearchField: View {
+    @Binding var query: String
+    let move: (Int) -> Void
+    let submit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("Search Settings", text: $query, prompt: Text("Search"))
+                .textFieldStyle(.plain)
+                .onSubmit(submit)
+                .onKeyPress(.downArrow) {
+                    move(1)
+                    return .handled
+                }
+                .onKeyPress(.upArrow) {
+                    move(-1)
+                    return .handled
+                }
+                .onKeyPress(.escape) {
+                    guard !query.isEmpty else { return .ignored }
+                    query = ""
+                    return .handled
+                }
+                .accessibilityLabel("Search Settings")
+                .accessibilityHint("Lists matching settings. Use the arrow keys to choose one and Return to show it.")
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Clear search")
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }
 
