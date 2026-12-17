@@ -52,11 +52,11 @@ The old "manual" routing mode, which pinned every worker to one model for a whil
 ### In Pcode.app
 
 - **Global defaults:** open **Settings → Agents** (`⌘,`) to configure usage, worker pairings, the optional quota spill, concurrency limit, optional worker token budget, and optional `allowed_models` list. Changes write `~/.config/pcode/agents.json` (or `$PCODE_CONFIG_DIR/agents.json`). See [Settings → Agents](app/settings.md#agents).
-- **Per-session overrides:** use `/agents` (below) to override usage or worker model for the current session only, or `inherit` to fall back to your global defaults. The composer's **Agents** pill appears only while workers run and opens Activity. Session overrides are saved in `<saved session directory>/agents.json`.
+- **Per-session overrides:** use `/agents` subcommands (below) to override usage or worker model for the current session only, or `inherit` to fall back to your global defaults. Session overrides are saved in `<saved session directory>/agents.json`.
 
 ### In the CLI and composer (`/agents`)
 
-Bare `/agents` remains the live sub-agent monitor: in the terminal it opens the live worker dashboard, and in Pcode.app it opens the [Activity](app/activity.md) tab.
+Bare `/agents` opens the [Sub-agent Overview](app/agents.md#sub-agent-overview) for the session's most recent team in Pcode.app, or the live worker dashboard in the terminal.
 
 Use `/agents` subcommands to inspect or override policy for the current session:
 
@@ -114,8 +114,8 @@ By default, sub-agent runs do not create project-level memory files. Cross-sessi
 
 ## Watching, steering, and isolating workers
 
-- **Live visibility:** watch every worker's plan, streamed output, tool calls, and report in the [Activity tab](app/activity.md) (`⌥⌘2`) in Pcode.app or the `/agents` dashboard in the terminal. Workers can nest up to three levels deep (`w1.1`, `w1.1.1`).
-- **Direct steering:** answer a waiting worker's question (`a` in `/agents`, or the reply box on its Activity card) or send it a steering message (`m`) without interrupting the parent turn. See [talking to workers](tools.md#talking-to-workers).
+- **Live visibility:** Pcode.app opens the [Sub-agent Overview](app/agents.md#sub-agent-overview) automatically on delegation. Open [Activity](app/activity.md) (`⌥⌘2`) for the full session history. In the terminal, use `/agents`. Workers can nest up to three levels deep (`w1.1`, `w1.1.1`).
+- **Direct steering:** answer a question or send a message from a worker's card without interrupting the parent turn. In the terminal dashboard, press `a` to answer or `m` to message. See [talking to workers](tools.md#talking-to-workers).
 - **Worktree isolation:** workers share the session's checkout by default. To give each editing worker its own git worktree and branch so parallel edits never collide, enable `worktree` and `worker_isolation`. See [worker worktrees](tools.md#worker-worktrees) and [parallel agents](guide/parallel.md).
 
 ## Compatibility with older workflows

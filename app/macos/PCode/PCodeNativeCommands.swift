@@ -20,6 +20,7 @@ enum PCodeNativeCommands {
         /// Open the Session Inspector on what an old tab name showed (`changes`, `agents`,
         /// `commands`) or on a current tab (`PCodeInspectorTabMigration`).
         case inspector(String)
+        case agentOverview
         /// The conversation tree popup (`/tree`).
         case tree
         /// Pcode.app's Settings window (`/config`).
@@ -171,7 +172,7 @@ enum PCodeNativeCommands {
         case "/tree":
             return .action(.tree)
         case "/agents":
-            return argument.isEmpty ? .action(.inspector("agents")) : nil
+            return argument.isEmpty ? .action(.agentOverview) : nil
         case "/switch", "/resume", "/attach":
             if argument == "-" {
                 return .unsupported("\(name) - isn't native yet: pick the previous session in the sidebar.")

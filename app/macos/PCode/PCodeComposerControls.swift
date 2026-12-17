@@ -557,7 +557,7 @@ struct PCodeEffortPopover: View {
 }
 
 /// Status-only Agents pill: hidden while no workers run, else `N agents` (orange when one waits
-/// for an answer). A click opens the Activity inspector on its sub-agents. It observes
+/// for an answer). A click opens the Sub-agent Overview. It observes
 /// `agentsStore` directly so live worker updates redraw only this pill.
 struct PCodeComposerAgentsButton: View {
     @ObservedObject var pane: PCodeSessionPane
@@ -584,7 +584,7 @@ struct PCodeComposerAgentsButton: View {
         {
             let pill = PCodeSessionAgentsPillLabel(display: display, accent: accent, isDark: isDark)
             if clickable {
-                Button(action: openActivity) { pill }
+                Button { pane.showAgentOverview(in: workspace) } label: { pill }
                     .modifier(PCodeComposerControl())
                     .help(display.tooltip)
                     .accessibilityLabel(display.accessibilityLabel)
@@ -594,13 +594,6 @@ struct PCodeComposerAgentsButton: View {
                     .accessibilityLabel(display.accessibilityLabel)
             }
         }
-    }
-
-    private func openActivity() {
-        workspace?.dismissDockedConductorIfNeeded()
-        pane.flushDeferredInspectorEvents()
-        pane.inspectorState.activityFilter = .agents
-        pane.inspectorState.openAgent(callID: nil)
     }
 }
 

@@ -206,6 +206,12 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             wireSurfaceRecovery(composer: composer)
         }
         paneFor()?.startDebugActivityFeed()
+        controller.deferInspectorPreload = {
+            MainActor.assumeIsolated {
+                guard let pane = paneFor() else { return false }
+                return pane.agentsStore.overview.mode != .hidden
+            }
+        }
         controller.coalescingHostEvents = { body in
             // Catch-up is applied on the main queue (`connectToHost`).
             MainActor.assumeIsolated {
@@ -349,11 +355,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 case "worker", "worker_message", "worker_question":
                     prepareActivity(pane)
                     let agent = PCodeTranscriptEventTarget.worker(id, in: pane.agentsStore.agents)
-                    if agent == nil {
-                        state.focusedCommandID = nil
-                        state.focusedAgentID = nil
-                        state.activityFilter = .agents
-                    }
+                    if agent == nil { state.activityFilter = .agents }
                     state.openAgent(callID: agent?.id, focusAnswer: source == "worker_question")
                 case "schedule":
                     guard let workspace = PCodeWorkspaceController.existing?.workspace else { return }
@@ -382,8 +384,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onInspectAgent = { callID in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
-                prepareActivity(pane)
-                pane.inspectorState.openAgent(callID: callID)
+                pane.showAgentOverview(in: PCodeWorkspaceController.existing?.workspace, callID: callID)
             }
         }
         scrollView.transcriptDocumentView.onInspectCommand = { callID, command in

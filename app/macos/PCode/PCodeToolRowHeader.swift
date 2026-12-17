@@ -554,7 +554,7 @@ final class PCodeRowDisclosureGlyph: NSView {
 /// while mouse presses and drags forward seamlessly to the row's disclosure header or document.
 final class PCodeDelegateModelBadgeView: NSButton {
     private var presentation: PCodeAgentModelPresentation?
-    private var providerIcon: NSImage? {
+    static func providerIcon(_ presentation: PCodeAgentModelPresentation?) -> NSImage? {
         let symbol: String
         switch presentation?.palette {
         case .claude, .anthropic: symbol = "asterisk"
@@ -654,7 +654,7 @@ final class PCodeDelegateModelBadgeView: NSButton {
         presentation = PCodeAgentModelPresentation.parse(identity.model)
         lastTheme = theme
         lastRunning = running
-        iconView.image = providerIcon
+        iconView.image = Self.providerIcon(presentation)
         iconView.setAccessibilityLabel(presentation?.providerLabel)
         labelView.stringValue = identity.shortName
         toolTip = identity.help

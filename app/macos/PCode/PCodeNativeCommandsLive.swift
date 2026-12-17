@@ -89,6 +89,11 @@ extension PCodeNativeCommands {
             session.onCloseRequested?()
         case .pasteImage:
             if !session.pasteImage(from: .general) { toast("The clipboard holds no image.") }
+        case .agentOverview:
+            guard let pane else { return }
+            MainActor.assumeIsolated {
+                pane.showAgentOverview(in: workspace)
+            }
         case .inspector(let name):
             guard let pane else { return }
             MainActor.assumeIsolated {

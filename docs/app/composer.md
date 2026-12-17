@@ -55,7 +55,7 @@ Beside the access pill, the context meter tracks input tokens against the model'
 
 ## Session Agents override
 
-While [sub-agents](../subagents.md) are running, an **Agents** pill in the composer toolbar shows how many (`2 agents`). It turns orange when a worker is waiting for your answer. Click it to open the [Activity](activity.md) tab, where you can watch, answer, steer, or stop workers. With no workers running, the pill is hidden.
+While [sub-agents](../subagents.md) are running, an **Agents** pill in the composer toolbar shows how many (`2 agents`). It turns orange when a worker is waiting for your answer. Click it to open the [Sub-agent Overview](agents.md#sub-agent-overview) grid. When no workers are running, the pill disappears. Use `/agents` to reopen the most recent team. Open [Activity](activity.md) (`⌥⌘2`) to stop a worker or review the full history.
 
 To change delegation for just this session without touching your global defaults, use `/agents`:
 
@@ -78,7 +78,7 @@ Press `Ctrl+Q`, click **`Side`** in the status strip, or send `/side QUESTION` (
 
 Start a line with `!` (such as `!uv run pytest tests/test_discounts.py`) to run a command directly in your shell instead of sending it to the model; the border tints orange with a **Shell** badge (see [`!command`](../commands.md#running-a-command-yourself-command)). Start a line with `/` for built-in app commands, session commands, and installed skills (absolute paths like `/tmp/trace.log` stay normal prompts).
 
-Many slash commands open native UI directly: `/diffs` jumps to [Files](files.md), bare `/agents` and `/tools` jump to [Activity](activity.md) (while `/agents off|auto|prefer|model|status` adjusts session sub-agent policy), `/tree` opens the conversation tree, `/switch` opens session search, `/usage` opens Plan Usage, and `/config` opens Settings. See [slash commands](../commands.md#slash-commands) for the full list.
+Many slash commands open native UI directly: `/diffs` jumps to [Files](files.md), bare `/agents` opens the [Sub-agent Overview](agents.md#sub-agent-overview), `/tools` opens **Tools** in [Activity](activity.md), `/tree` opens the conversation tree, `/switch` opens session search, `/usage` opens Plan Usage, and `/config` opens Settings. See [slash commands](../commands.md#slash-commands) for the full list.
 
 ![Composer slash-command completion popup anchored above the caret](../assets/screenshots/app/slash-menu-light.png#only-light){ .shot-medium }
 ![Composer slash-command completion popup anchored above the caret](../assets/screenshots/app/slash-menu-dark.png#only-dark){ .shot-medium }

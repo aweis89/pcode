@@ -44,7 +44,7 @@ A long stretch of work would otherwise alternate between those rows and the summ
 
 - Click any folded tool group, shell command, or edit row to expand full output or a color-coded inline unified diff (long cards include a **Collapse** bar at the bottom so you do not have to scroll back up).
 - Hover a collapsed row for a moment to float a non-blocking preview card (the calls inside a tool group, the start of a command's output or patch, or a sub-agent's report) without shifting the transcript.
-- Hover buttons on tool, edit, file-read, and sub-agent rows jump straight to that diff, file line, command, or agent stream in the [Files](files.md) or [Activity](activity.md) inspector tabs.
+- Hover buttons on tool, edit, and file-read rows jump straight to the diff, file line, or command in [Files](files.md) or [Activity](activity.md). On a sub-agent row, the inspect button focuses that worker's card in the [Sub-agent Overview](agents.md#sub-agent-overview).
 
 ## Finding, selecting, and copying
 

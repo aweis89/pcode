@@ -170,7 +170,7 @@ extension PCodeComposerTests {
         let one = PCodeSessionAgentsPillDisplay.make(activeCount: 1)
         #expect(one?.label == "1 agent")
         #expect(one?.tone == .active)
-        #expect(one?.tooltip.contains("Activity") == true)
+        #expect(one?.tooltip.contains("Sub-agent Overview") == true)
 
         let waiting = PCodeSessionAgentsPillDisplay.make(activeCount: 2, waitingCount: 5)
         #expect(waiting?.label == "2 agents")

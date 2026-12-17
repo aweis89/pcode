@@ -62,6 +62,24 @@ final class PCodeWorkspace: ObservableObject {
         selectedPane?.focusInput()
     }
 
+    /// Only the main pane hosts the overview. Promote an interactive secondary pane
+    /// through normal selection, but never switch sessions for a background request.
+    @MainActor
+    func prepareForAgentOverview(_ pane: PCodeSessionPane) {
+        if Self.shouldPromoteForAgentOverview(
+            pane.id, selected: selected, alongside: alongsideID, peeked: peek.target?.paneID
+        ), panes.contains(where: { $0 === pane }) {
+            select(pane)
+        }
+        if selectedPane === pane { dismissDockedConductorIfNeeded() }
+    }
+
+    static func shouldPromoteForAgentOverview(
+        _ target: UUID, selected: UUID?, alongside: UUID?, peeked: UUID?
+    ) -> Bool {
+        target != selected && (target == alongside || target == peeked)
+    }
+
     let spaceSwipe = PCodeSpaceSwipeProgress()
     @Published var spaceLayout = PCodeSpaceLayout() {
         didSet {

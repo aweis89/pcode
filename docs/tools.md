@@ -91,7 +91,7 @@ Every worker gets a short ID (`w1`, `w2`, ...) for the life of the session:
 - Structured reports: workers return a summary, changed files, commands run, what was actually verified vs. unverified, open questions, and decisions for other workers.
 - Background runs and resuming: the parent can launch workers in the background and keep working, and can **resume a finished worker** with its full context for follow-ups ("add the test you skipped") instead of briefing a fresh one (works for shared-workspace workers, not isolated worktree workers).
 - Workers ask instead of guessing: when a brief is genuinely ambiguous, a worker finishes independent steps, then calls `ask_parent` and waits (falling back to a stated assumption if unanswered in time).
-- Stepping in yourself: open `/agents` (`? asks parent` marks waiting workers) and press `a` to answer, `m` to message any worker, or `r` to read its report, or simply tell the agent in chat ("stop w2", "tell w1 to skip the migration").
+- Stepping in yourself: in Pcode.app, reply on a [worker card](app/agents.md#sub-agent-overview). In the terminal, open `/agents` (`? asks parent` marks waiting workers) and press `a` to answer, `m` to message any worker, or `r` to read its report, or simply tell the agent in chat ("stop w2", "tell w1 to skip the migration").
 
 Plan steps linked to workers automatically enforce review gates before being checked off, without writing extra memory files by default. Legacy [Manager mode](manager.md) (`/manager`) remains available if you also want `.pcode/manager/` memory across turns.
 

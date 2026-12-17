@@ -257,7 +257,7 @@ struct PCodeSessionAgentsPillDisplay: Equatable, Sendable {
             tone: waiting > 0 ? .waiting : .active,
             activeCount: active,
             waitingCount: waiting,
-            tooltip: interactive ? "\(summary) — click to open Activity" : summary,
+            tooltip: interactive ? "\(summary) — click to open Sub-agent Overview" : summary,
             accessibilityLabel: summary
         )
     }

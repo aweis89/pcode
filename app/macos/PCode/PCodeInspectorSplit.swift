@@ -418,6 +418,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         return PCodeInspectorActions(
             insertIntoComposer: { text in
                 guard !text.isEmpty else { return }
+                if pane.agentsStore.overview.mode == .expanded { pane.agentsStore.overview.toggleExpanded() }
                 if state.isExpanded {
                     state.isExpanded = false
                 }
@@ -557,8 +558,11 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             let transcriptCovered = detailCovered || isOverlay || isExpanded || btwIsFloatingOverlay
             return ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
-                    mainContent()
-                        .environment(\.pcodeTranscriptPausePolicy, .coverage(covered: transcriptCovered))
+                    PCodeAgentOverviewSplit(
+                        pane: pane, state: agentsStore.overview, store: agentsStore,
+                        actions: actions(isOverlay: isOverlay), background: inspectorBackground,
+                        foreground: ghostty.config.foregroundColor, inspectorOverlays: useOverlay, covered: transcriptCovered,
+                        conversation: mainContent)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .pcodeInsetPanel(
                             background: ghostty.config.backgroundColor,
