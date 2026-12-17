@@ -178,15 +178,26 @@ struct PCodeAgentsSettingsPane: View {
         )
     }
 
-    /// The Default row: `""` is "Same as lead" (no global spec).
+    /// The Default row's tag for an explicit `"model": "same"` (specs always hold a `:`).
+    private static let sameAsLeadTag = "same"
+
+    /// The Default row: `""` is Automatic (key cleared: the lead, or quota spill when it's on),
+    /// `sameAsLeadTag` writes `"same"` (always the lead), anything else is a spec.
     private var defaultWorkerBinding: Binding<String> {
         Binding(
-            get: { store.settings.model.fixedSpec ?? "" },
-            set: { spec in
-                if spec.isEmpty {
-                    store.clearModel()
-                } else {
-                    store.setModel(.fixed(spec), knownProviders: knownProviders)
+            get: {
+                let settings = store.settings
+                switch settings.model {
+                case .fixed(let spec): return spec
+                case .same where settings.hasExplicitModel: return Self.sameAsLeadTag
+                case .same, .auto: return ""
+                }
+            },
+            set: { tag in
+                switch tag {
+                case "": store.clearModel()
+                case Self.sameAsLeadTag: store.setModel(.same)
+                default: store.setModel(.fixed(tag), knownProviders: knownProviders)
                 }
             }
         )
@@ -293,9 +304,14 @@ struct PCodeAgentsSettingsPane: View {
         return (extra.filter { !$0.isEmpty } + modelChoices).filter { seen.insert($0).inserted }
     }
 
-    private func modelMenu(_ selection: Binding<String>, placeholder: String, extra: [String]) -> some View {
+    private func modelMenu(
+        _ selection: Binding<String>, placeholder: String, extra: [String], sameAsLead: Bool = false
+    ) -> some View {
         Picker(placeholder, selection: selection) {
             Text(placeholder).tag("")
+            if sameAsLead {
+                Text("Same as lead").tag(Self.sameAsLeadTag)
+            }
             Divider()
             ForEach(choices(including: extra), id: \.self) { spec in
                 Text(choiceLabel(spec)).tag(spec)
@@ -310,19 +326,22 @@ struct PCodeAgentsSettingsPane: View {
         Section {
             LabeledContent {
                 modelMenu(
-                    defaultWorkerBinding, placeholder: "Same as lead",
-                    extra: [store.settings.model.fixedSpec ?? ""])
+                    defaultWorkerBinding, placeholder: "Automatic",
+                    extra: [store.settings.model.fixedSpec ?? ""], sameAsLead: true)
             } label: {
                 PCodeSettingLabel(
                     "Default",
                     detail: store.settings.fixedModelOutsideAllowedList
                         ? "Not in Allowed Worker Models, so workers will be blocked until it's allowed."
-                        : "Workers for any lead without a pairing below.",
+                        : "Workers for any lead without a pairing below. Automatic uses the lead, "
+                            + "or quota spill when it's on; Same as lead skips quota spill.",
                     detailColor: store.settings.fixedModelOutsideAllowedList ? .orange : .secondary)
             }
 
             ForEach(store.settings.workers.keys.sorted(), id: \.self) { lead in
-                let worker = store.settings.workers[lead] ?? lead
+                // A pairing back to the lead itself is "Same as lead", never `X → X`.
+                let stored = store.settings.workers[lead] ?? lead
+                let worker = stored == lead ? "" : stored
                 HStack(spacing: 6) {
                     Text(choiceLabel(lead))
                         .lineLimit(1)

@@ -308,15 +308,19 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
             assert controller.session_state()["agents"]["model"] == "auto"
             await controller.run_command("/agents model openai:gpt-5")
             assert controller.session_state()["agents"]["model"] == "openai:gpt-5"
+            # `auto` clears the session override, the same as inherit.
             await controller.run_command("/agents model auto")
             assert controller.session_state()["agents"]["model"] == "auto"
+            assert controller.session_state()["agents"]["sources"]["model"] == "global"
+            assert "model" not in json.loads((saved.directory / "agents.json").read_text())
 
             # Malformed allowed_models fails closed.
             (config_dir() / "agents.json").write_text(
                 json.dumps({"version": 1, "allowed_models": "not-a-list"}) + "\n"
             )
             await controller.run_command("/agents model openai:gpt-5")
-            assert controller.session_state()["agents"]["model"] == "auto"
+            assert controller.session_state()["agents"]["model"] == "same"
+            assert controller.session_state()["agents"]["sources"]["model"] == "default"
 
         asyncio.run(run())
         out = stream.getvalue()
@@ -327,6 +331,7 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
         assert "not in allowed_models (openai:gpt-5)" in out
         assert "allowed_models) in agents.json is malformed" in out
         assert "Sub-agent worker model for this session: inherit (effective: auto)." in out
+        assert "inherit (auto now means inherit) (effective: auto)." in out
     finally:
         saved.close()
 
@@ -534,8 +539,14 @@ def test_agents_model_save_pairs_with_the_lead(tmp_path):
         text = stream.getvalue()
         assert (
             "Saved pairing: when the lead is anthropic:claude-opus-4-6, workers use openai:gpt-5.4."
-            in text
+            " Cleared this session's worker model override." in text
         )
+
+        # Without an override to clear, the reply doesn't claim one.
+        stream.seek(0)
+        stream.truncate()
+        asyncio.run(run("/agents model openai:gpt-5.4 --save"))
+        assert "Cleared this session's" not in stream.getvalue()
 
         stream.seek(0)
         stream.truncate()

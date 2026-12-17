@@ -46,7 +46,6 @@ All keys are optional. Missing keys in a session file inherit from global `agent
 ```json
 {
   "usage": "auto",
-  "model": "same",
   "workers": {"claude:claude-fable-5-2": "claude:claude-opus-5-5"},
   "max_concurrent": 10,
   "token_budget": 0,
@@ -55,7 +54,7 @@ All keys are optional. Missing keys in a session file inherit from global `agent
 ```
 
 - `usage`: `"off"`, `"auto"` (default, practical delegation), or `"prefer"`.
-- `model` (independent of `usage`): `"same"` (default) or a `provider:model` spec. A session `model` beats any pairing; a global spec applies only to leads without a pairing. `"auto"` from older files is accepted and means "no choice here".
+- `model` (independent of `usage`): unset (default), `"same"`, or a `provider:model` spec. A session `model` beats any pairing; a global spec or `same` applies only to leads without a pairing, and a global `same` also skips quota spill. Unset (or `"auto"` from older files) means "no choice here".
 - `workers` (global file only): worker model pairings, `{"<lead provider:model>": "<worker provider:model>"}`. This is the main way to choose worker models; see [how the worker model is chosen](subagents.md#how-the-worker-model-is-chosen). Malformed entries are skipped.
 - `max_concurrent`: max concurrent workers per session (default `10`; `0` unlimited).
 - `token_budget`: optional worker token cap per session (default `0`, unlimited).

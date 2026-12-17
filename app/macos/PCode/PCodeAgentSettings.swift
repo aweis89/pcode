@@ -263,18 +263,26 @@ struct PCodeAgentSettings: Equatable, Sendable {
         self.workers = Self.parseWorkers(raw[Key.workers])
     }
 
-    /// Valid `"workers"` entries: both sides stored specs (never `team:*`, `same`, or `auto`).
+    /// Valid `"workers"` entries (both sides `isPairingSpec`, trimmed), the same set the
+    /// Python core keeps, so the app never shows a pairing the core ignores.
     static func parseWorkers(_ raw: Any?) -> [String: String] {
         guard let dict = raw as? [String: Any] else { return [:] }
         var result: [String: String] = [:]
-        for (lead, value) in dict {
-            guard let worker = value as? String,
-                  isStoredWorkerModelSpec(lead),
-                  isStoredWorkerModelSpec(worker)
-            else { continue }
+        for (rawLead, value) in dict {
+            guard let rawWorker = value as? String else { continue }
+            let lead = rawLead.trimmingCharacters(in: .whitespacesAndNewlines)
+            let worker = rawWorker.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isPairingSpec(lead), isPairingSpec(worker) else { continue }
             result[lead] = worker
         }
         return result
+    }
+
+    /// A pairing lead or worker: what the core's `validate_model_member` accepts, i.e.
+    /// `provider:model`, `provider@profile:model`, `provider@*:model` for a known provider,
+    /// or `chain:NAME`; never `team:*`, `same`, or `auto`.
+    static func isPairingSpec(_ spec: String) -> Bool {
+        PCodeProfileStore.isValidFallbackSpec(spec)
     }
 
     /// The pairing entry that applies to `lead`: an exact spec first, else one whose model
@@ -311,9 +319,9 @@ struct PCodeAgentSettings: Equatable, Sendable {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws {
         let lead = rawLead.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isStoredWorkerModelSpec(lead) else { throw PCodeAgentSettingsError.invalidValue(Key.workers) }
+        guard isPairingSpec(lead) else { throw PCodeAgentSettingsError.invalidValue(Key.workers) }
         let worker = rawWorker?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let worker, !isStoredWorkerModelSpec(worker) {
+        if let worker, !isPairingSpec(worker) {
             throw PCodeAgentSettingsError.invalidValue(Key.workers)
         }
         try update(directory: directory, environment: environment) { raw in
