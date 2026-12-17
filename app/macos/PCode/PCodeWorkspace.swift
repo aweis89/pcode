@@ -4011,7 +4011,10 @@ final class PCodeWorkspace: ObservableObject {
         openForPeek(target) { [weak self] pane in
             guard let self else { return }
             MainActor.assumeIsolated { self.presentWokenPeek(pane) }
-            guard let composer = pane.composer else { return }
+            guard let composer = pane.composer else {
+                DispatchQueue.main.async { pane.focusInput() }
+                return
+            }
             switch action {
             case .focusEditor:
                 DispatchQueue.main.async { composer.focus() }
@@ -4088,6 +4091,9 @@ final class PCodeWorkspace: ObservableObject {
                     guard let self else { return }
                     MainActor.assumeIsolated { self.presentWokenPeek(pane) }
                     pane.composer?.adjustEffort(direction)
+                    // A mounted editor replaces search and its focused field. A
+                    // newly live preview leaves search open for keyboard navigation.
+                    if !self.peek.isShowing { DispatchQueue.main.async { pane.focusInput() } }
                 }
             }
             return

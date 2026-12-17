@@ -595,7 +595,10 @@ struct PCodeSessionSearchPanel: View {
     }
 
     private func dismissSearchPreview() {
-        if workspace.sessionSearchActive && workspace.peek.isShowing { workspace.peek.dismiss(restoreFocus: false) }
+        guard workspace.sessionSearchActive, workspace.peek.isShowing else { return }
+        // Clearing or switching scope can remove the focused Peek editor. When the
+        // reader is already typing in search, don't interrupt its field editor.
+        workspace.peek.dismiss(restoreFocus: !fieldFocused)
     }
 
     private var field: some View {
