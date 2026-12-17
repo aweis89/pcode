@@ -654,6 +654,15 @@ private struct PCodeBrowserListRow: View {
     var close: (() -> Void)?
     /// Double-clicking the title edits it in place; an empty name goes back to the page's.
     var rename: ((String?) -> Void)?
+
+    private struct TabButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .background(Color.accentColor.opacity(configuration.isPressed ? 0.22 : 0),
+                            in: RoundedRectangle(cornerRadius: 6))
+        }
+    }
+
     @State private var hovered = false
     @State private var editing = false
     @State private var draft = ""
@@ -679,8 +688,10 @@ private struct PCodeBrowserListRow: View {
                             .help(entry.sessionName ?? "Connected to session")
                     }
                 }
+                .padding([.vertical, .leading], 6)
                 .contentShape(Rectangle())
             }
+            .buttonStyle(TabButtonStyle())
             .help([entry.title, entry.url.isEmpty ? nil : entry.url, entry.profileName, entry.sessionName]
                 .compactMap { $0 }.joined(separator: "\n"))
             PCodeBrowserAudioButton(tab: entry.tab)
@@ -697,7 +708,7 @@ private struct PCodeBrowserListRow: View {
         }
         .font(.system(size: 10, weight: .medium))
         .buttonStyle(.plain)
-        .padding(6)
+        .padding(.trailing, 6)
         .background(background, in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor.opacity(marked ? 0.55 : 0)))
         .onHover { hovered = $0 }
@@ -719,8 +730,10 @@ private struct PCodeBrowserListRow: View {
                 .onAppear { fieldFocused = true }
         } else {
             Text(entry.title).font(.system(size: 12, weight: selected ? .semibold : .regular))
-                .simultaneousGesture(TapGesture(count: 2).onEnded {
-                    guard rename != nil else { return }
+                // Let the first click open immediately rather than waiting for a second tap.
+                .simultaneousGesture(TapGesture().onEnded {
+                    guard rename != nil, let event = NSApp.currentEvent,
+                          event.type == .leftMouseUp, event.clickCount == 2 else { return }
                     draft = entry.customTitle ?? entry.title
                     editing = true
                 })
