@@ -49,6 +49,14 @@ enum PCodeBtwSideChatLayout {
     static func reservedSplitWidth(cardWidth: CGFloat) -> CGFloat {
         cardWidth + trailingInset + splitGap
     }
+
+    /// Maximum height for the `/btw` completion menu above its mini-composer input so it
+    /// stays below the card header and inside the clipped card frame.
+    static func completionMaxHeight(transcriptHeight: CGFloat) -> CGFloat {
+        // The input sits 6pt below the transcript (plus any banners); leaving `margin` above
+        // the input guarantees at least 6pt clearance under the header divider.
+        max(0, floor(transcriptHeight - PCodeCompletionLayer.margin))
+    }
 }
 
 // MARK: - Dedicated mini-chat input
@@ -427,6 +435,9 @@ struct PCodeBtwSideChatCard: View {
     /// A first question sent from a new thread and still in the input, waiting for its
     /// thread to open: sending it again would start a second thread.
     @State private var sentFirstQuestion: String?
+    /// Measured height of the transcript region between the header divider and mini-composer,
+    /// so the completion menu never covers the header or clips against the card frame.
+    @State private var transcriptHeight: CGFloat = 0
 
     private var isDark: Bool {
         !NSColor(ghostty.config.backgroundColor).isLightColor
@@ -561,6 +572,7 @@ struct PCodeBtwSideChatCard: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
             .zIndex(0)
 
             if !model.note.isEmpty {
@@ -875,6 +887,9 @@ struct PCodeBtwSideChatCard: View {
                 PCodeComposerCompletionLayer(
                     completion: session.btwCompletion,
                     maxWidth: max(0, cardWidth - 20),
+                    maxHeight: transcriptHeight > 0
+                        ? PCodeBtwSideChatLayout.completionMaxHeight(transcriptHeight: transcriptHeight)
+                        : nil,
                     anchorX: { btwMenuAnchorX() },
                     onAccept: { acceptBtwCompletionRow($0) }
                 )

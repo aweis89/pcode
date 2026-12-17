@@ -68,6 +68,8 @@ struct PCodeNativeSessionPaneContent: View {
     /// Measured height of the upper transcript region so the gutter card never pushes or
     /// overflows a short pane.
     @State private var transcriptHeight: CGFloat = 0
+    /// Measured height of the composer card so its completion menu caps to the room above it.
+    @State private var composerCardHeight: CGFloat = 0
     /// The reading column follows the font, and the plan card sits beside that column.
     @ObservedObject private var typography = PCodeTypography.shared
 
@@ -84,11 +86,23 @@ struct PCodeNativeSessionPaneContent: View {
     }
     static let horizontalPadding: CGFloat = 16
     static let cornerRadius: CGFloat = 15
+    static let trayBottomPadding: CGFloat = 12
+    /// Breathing room kept between the completion menu and the pane's top edge.
+    static let completionTopMargin: CGFloat = 8
     private static let toolbarHeight: CGFloat = 38
     /// Gap between the strip and the card in the tray's `VStack`.
     private static let stripCardSpacing: CGFloat = 6
     /// Room above the strip's pills so they breathe cleanly above the card.
     private static let stripShelfTopPadding: CGFloat = 2
+
+    /// Vertical room above `composerCard` inside a pane `paneHeight` tall, leaving the
+    /// popup gap above the card and a small margin below the pane's top edge.
+    static func completionMaxHeight(paneHeight: CGFloat, composerCardHeight: CGFloat) -> CGFloat {
+        max(
+            0,
+            floor(paneHeight - trayBottomPadding - composerCardHeight
+                - PCodeCompletionLayer.margin - completionTopMargin))
+    }
 
     private var baseBackgroundNSColor: NSColor {
         surfaceBackground ?? NSColor(ghostty.config.backgroundColor)
@@ -260,7 +274,17 @@ struct PCodeNativeSessionPaneContent: View {
     var body: some View {
         GeometryReader { geometry in
             let maxEditor = max(40, geometry.size.height * 0.36)
+            let editorHeight = min(maxEditor, contentHeight)
             let cardWidth = min(max(0, geometry.size.width - 2 * Self.horizontalPadding), Self.cardWidth(for: typography.snapshot))
+            let fallbackCardHeight = editorHeight
+                + Self.toolbarHeight + (controlScale - 1) * 24
+                + (destination.showsTag ? 24 : 0)
+            let measuredCardHeight = composerCardHeight > 0 ? composerCardHeight : fallbackCardHeight
+            let completionMaxHeight: CGFloat? = geometry.size.height > 0
+                ? Self.completionMaxHeight(
+                    paneHeight: geometry.size.height,
+                    composerCardHeight: measuredCardHeight)
+                : nil
             let planCardWidth = PCodePlanCardLayout.cardWidth(
                 paneWidth: geometry.size.width, typography: typography.snapshot)
             let showsPlanCard = interactive && PCodePlanPlacement.showsFloatingCard(
@@ -361,12 +385,14 @@ struct PCodeNativeSessionPaneContent: View {
                         // The thinking toggle is always there when interactive.
                         .accessibilityHidden(!showsActivityStrip && !interactive)
                         .zIndex(1)
-                    composerCard(editorHeight: min(maxEditor, contentHeight), width: cardWidth)
+                    composerCard(editorHeight: editorHeight, width: cardWidth)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerCardHeight = $0 }
                         .overlay(alignment: .topLeading) {
                             if interactive {
                                 PCodeComposerCompletionLayer(
                                     completion: session.completion,
                                     maxWidth: cardWidth,
+                                    maxHeight: completionMaxHeight,
                                     anchorX: { session.menuAnchorX() },
                                     onAccept: { session.takeRow($0) })
                             }
@@ -387,7 +413,7 @@ struct PCodeNativeSessionPaneContent: View {
                     .alignmentGuide(.top) { $0[.bottom] + 8 }
                 }
                 .padding(.top, 6)
-                .padding(.bottom, 12)
+                .padding(.bottom, Self.trayBottomPadding)
                 .frame(maxWidth: .infinity)
                 .background(baseBackgroundColor)
                 .zIndex(1)
@@ -1352,9 +1378,22 @@ private struct PCodeTurnFailureNotice: View {
 /// completed word starts, in the same rows as the terminal editor's (`PCodeCompletionList`).
 /// Shared by the main composer and the `/btw` side chat's mini-composer.
 struct PCodeComposerCompletionLayer: View {
+    /// Sizing and row presentation worked out for the completion menu at the current
+    /// card width, available vertical room, and typography.
+    struct Layout: Equatable {
+        let rowStyle: PCodeCompletionList.RowStyle
+        let rowHeight: CGFloat
+        let visibleRows: Int
+        let size: CGSize
+        let scrollable: Bool
+
+        var isStacked: Bool { rowStyle == .stacked }
+    }
+
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var completion: PCodeComposerCompletion
     let maxWidth: CGFloat
+    var maxHeight: CGFloat? = nil
     let anchorX: () -> CGFloat?
     let onAccept: (Int) -> Void
     @ObservedObject private var typography = PCodeTypography.shared
@@ -1368,31 +1407,33 @@ struct PCodeComposerCompletionLayer: View {
                     // Read so a typography change redraws; fonts and colors are cached.
                     let _ = typography.snapshot
                     let style = PCodeCardStyle.current(ghostty.config)
-                    let rowHeight = Self.rowHeight(style.fonts)
-                    let size = Self.size(completion.rows, fonts: style.fonts, rowHeight: rowHeight)
-                    let width = maxWidth > 0 ? min(size.width, maxWidth) : size.width
-                    let boxSize = CGSize(width: width, height: size.height)
+                    let layout = Self.layout(
+                        completion.rows,
+                        fonts: style.fonts,
+                        maxWidth: maxWidth,
+                        maxHeight: maxHeight)
                     // The card's text starts at its own inset; the list's text lines up with the word.
                     let rawX = (anchorX() ?? 0)
                         - PCodeCompletionLayer.textInset - PCodeCompletionLayer.listPadding
-                    let x = min(max(0, rawX), max(0, maxWidth - width))
+                    let x = min(max(0, rawX), max(0, maxWidth - layout.size.width))
                     PCodeCompletionList(
                         rows: completion.rows.map { ($0.display, $0.meta) },
                         selected: completion.selected,
                         revision: completion.revision,
-                        rowHeight: rowHeight,
-                        textWidth: PCodeCompletionLayer.textWidth(completion.rows.map(\.display), fonts: style.fonts),
+                        rowHeight: layout.rowHeight,
+                        rowStyle: layout.rowStyle,
+                        showsScrollIndicators: layout.scrollable,
                         onAccept: onAccept)
-                        .frame(width: boxSize.width, height: boxSize.height)
+                        .frame(width: layout.size.width, height: layout.size.height)
                         .pcodeCardSurface(style)
                         // Not alignment guides: SwiftUI drops them on content inside
                         // an `if`, which hung the list down from the card's top-left.
-                        .offset(x: x, y: -boxSize.height - PCodeCompletionLayer.margin)
-                        .animation(PCodeCompletionLayer.resizeAnimation(reduceMotion: reduceMotion), value: boxSize)
+                        .offset(x: x, y: -layout.size.height - PCodeCompletionLayer.margin)
+                        .animation(PCodeCompletionLayer.resizeAnimation(reduceMotion: reduceMotion), value: layout.size)
                         .animation(PCodeCompletionLayer.resizeAnimation(reduceMotion: reduceMotion), value: x)
                         .transition(PCodeCompletionPopupTransition(
                             anchor: PCodeCompletionLayer.anchor(
-                                CGPoint(x: x, y: -PCodeCompletionLayer.margin), in: boxSize),
+                                CGPoint(x: x, y: -PCodeCompletionLayer.margin), in: layout.size),
                             upward: true,
                             reduceMotion: reduceMotion))
                 }
@@ -1402,16 +1443,93 @@ struct PCodeComposerCompletionLayer: View {
                 value: completion.isOpen)
     }
 
-    /// One dense row: a line of the card's body font and a little air.
+    /// One dense inline row: a line of the card's body font and a little air.
     static func rowHeight(_ fonts: PCodeCardFonts) -> CGFloat {
         fonts.bodyLineHeight + 2 * PCodeCompletionLayer.rowPadding
     }
 
-    /// As `PCodeCompletionLayer.frame`'s width and height, for rows of plain text.
-    static func size(_ rows: [PCodeComposerCompletion.Row], fonts: PCodeCardFonts, rowHeight: CGFloat) -> CGSize {
-        let width = PCodeCompletionLayer.width(texts: rows.map(\.display), metas: rows.map(\.meta), fonts: fonts)
-        let height = CGFloat(min(rows.count, PCodeCompletionLayer.maxRows)) * rowHeight + 2 * PCodeCompletionLayer.listPadding
-        return CGSize(width: width, height: height)
+    /// One stacked row: name over description, with clear vertical separation between items.
+    static func stackedRowHeight(_ fonts: PCodeCardFonts) -> CGFloat {
+        fonts.bodyLineHeight + PCodeCompletionLayer.stackedLineSpacing + fonts.detailLineHeight
+            + 2 * PCodeCompletionLayer.stackedRowPadding
+    }
+
+    /// Adaptive layout for the native composer's completion card: inline two-column rows
+    /// when descriptions have room to stay readable, switching to stacked name-over-
+    /// description rows when a narrow card or large font would squeeze descriptions short.
+    static func layout(
+        _ rows: [PCodeComposerCompletion.Row],
+        fonts: PCodeCardFonts,
+        maxWidth: CGFloat,
+        maxHeight: CGFloat? = nil
+    ) -> Layout {
+        guard !rows.isEmpty else {
+            return Layout(
+                rowStyle: .inline(textWidth: 0),
+                rowHeight: rowHeight(fonts),
+                visibleRows: 0,
+                size: .zero,
+                scrollable: false)
+        }
+
+        let texts = rows.map(\.display)
+        let metas = rows.map(\.meta)
+        let hasMeta = metas.contains { !$0.isEmpty }
+        let naturalTextWidth = PCodeCompletionLayer.textWidth(texts, fonts: fonts)
+        let naturalInlineWidth = PCodeCompletionLayer.width(texts: texts, metas: metas, fonts: fonts)
+        let inlineCardWidth = maxWidth > 0 ? min(naturalInlineWidth, maxWidth) : naturalInlineWidth
+
+        let stacked: Bool
+        if hasMeta, maxWidth > 0 {
+            let horizontalInset = 2 * (PCodeCompletionLayer.textInset + PCodeCompletionLayer.listPadding)
+            let innerWidth = max(0, inlineCardWidth - horizontalInset)
+            let availableMetaWidth = innerWidth - naturalTextWidth - PCodeCompletionLayer.columnGap
+            let metaColumns = PCodeCompletionLayer.columns(metas, max: PCodeCompletionLayer.maxMetaColumns)
+            let naturalMetaWidth = ceil(metaColumns * fonts.detailAdvance)
+            let minUsefulMetaWidth = ceil(CGFloat(PCodeCompletionLayer.minInlineMetaColumns) * fonts.detailAdvance)
+            let requiredMetaWidth = min(naturalMetaWidth, minUsefulMetaWidth)
+            stacked = availableMetaWidth < requiredMetaWidth
+        } else {
+            stacked = false
+        }
+
+        let rowStyle: PCodeCompletionList.RowStyle
+        let cardWidth: CGFloat
+        let heightPerRow: CGFloat
+        let rowCap: Int
+
+        if stacked {
+            rowStyle = .stacked
+            let naturalStackedWidth = PCodeCompletionLayer.stackedWidth(texts: texts, metas: metas, fonts: fonts)
+            cardWidth = maxWidth > 0 ? min(naturalStackedWidth, maxWidth) : naturalStackedWidth
+            heightPerRow = stackedRowHeight(fonts)
+            rowCap = PCodeCompletionLayer.maxStackedRows
+        } else {
+            rowStyle = .inline(textWidth: naturalTextWidth)
+            cardWidth = inlineCardWidth
+            heightPerRow = rowHeight(fonts)
+            rowCap = PCodeCompletionLayer.maxRows
+        }
+
+        let verticalChrome = 2 * PCodeCompletionLayer.listPadding
+        let maxFittingRows: Int
+        if let maxHeight {
+            let usable = max(0, maxHeight - verticalChrome)
+            maxFittingRows = max(1, Int(floor(usable / max(1, heightPerRow))))
+        } else {
+            maxFittingRows = rowCap
+        }
+        let visibleRows = min(rows.count, rowCap, maxFittingRows)
+        let wantedHeight = CGFloat(visibleRows) * heightPerRow + verticalChrome
+        let cardHeight = maxHeight.map { max(0, min(wantedHeight, $0)) } ?? wantedHeight
+        let scrollable = rows.count > visibleRows || (maxHeight.map { wantedHeight > $0 } ?? false)
+
+        return Layout(
+            rowStyle: rowStyle,
+            rowHeight: heightPerRow,
+            visibleRows: visibleRows,
+            size: CGSize(width: cardWidth, height: cardHeight),
+            scrollable: scrollable)
     }
 }
 

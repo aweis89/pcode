@@ -158,15 +158,27 @@ typealias PCodeCompletionPopupTransition = PCodeAnchoredPopoverTransition
 /// the floating card's compact variant, with no header and dense rows whose
 /// descriptions sit quieter than the names so the names scan.
 struct PCodeCompletionList: View {
+    enum RowStyle: Equatable {
+        /// Name and description side by side, with names aligned to `textWidth` when any row has a description.
+        case inline(textWidth: CGFloat)
+        /// Name over description, each using the full row width when inline would squeeze descriptions short.
+        case stacked
+    }
+
     let rows: [(text: String, meta: String)]
     let selected: Int?
     /// Changes whenever the list does, to scroll the selection back into view.
     let revision: Int
     let rowHeight: CGFloat
-    /// The name column's width, worked out with the card's frame (not here, per redraw).
-    let textWidth: CGFloat
+    let rowStyle: RowStyle
+    /// Show native scroll indicators when the list has more rows than fit in view.
+    var showsScrollIndicators = false
     let onAccept: (Int) -> Void
 
+    @State private var hovered: Int?
+    /// Where the pointer was when the menu opened or last hovered a row, so rows
+    /// appearing or scrolling under a stationary pointer don't flash a hover highlight.
+    @State private var pointer: CGPoint?
     @Namespace private var selectionNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -176,15 +188,27 @@ struct PCodeCompletionList: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
-                        row(item, chosen: index == selected, alignColumns: hasMeta)
+                        row(item, chosen: index == selected, hovered: hovered == index, alignColumns: hasMeta)
                             .frame(height: rowHeight)
                             .id(index)
                             .onTapGesture { onAccept(index) }
+                            .onContinuousHover { phase in
+                                switch phase {
+                                case .active:
+                                    let location = NSEvent.mouseLocation
+                                    guard location != pointer else { return }
+                                    pointer = location
+                                    if hovered != index { hovered = index }
+                                case .ended:
+                                    if hovered == index { hovered = nil }
+                                }
+                            }
                             // The whole description, where the column cuts it short.
                             .help(item.meta)
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel(PCodeCardAccessibility.label(item.text, item.meta))
                             .accessibilityAddTraits(index == selected ? [.isButton, .isSelected] : .isButton)
+                            .accessibilityAction { onAccept(index) }
                     }
                 }
                 .padding(PCodeCompletionLayer.listPadding)
@@ -192,10 +216,18 @@ struct PCodeCompletionList: View {
                     PCodeMotion.selectionGlide(reduceMotion: reduceMotion),
                     value: selected)
             }
-            .scrollIndicators(.never)
-            .onAppear { proxy.scrollTo(selected ?? 0) }
+            .scrollIndicators(showsScrollIndicators ? .automatic : .never)
+            .onAppear {
+                pointer = NSEvent.mouseLocation
+                proxy.scrollTo(selected ?? 0)
+            }
             // Keep the selected row in view; with none (a fresh or refiltered list), show the top.
-            .onChange(of: revision) { proxy.scrollTo(selected ?? 0) }
+            .onChange(of: revision) {
+                hovered = nil
+                pointer = NSEvent.mouseLocation
+                proxy.scrollTo(selected ?? 0)
+            }
+            .onChange(of: rowStyle) { proxy.scrollTo(selected ?? 0) }
             .onChange(of: selected) {
                 proxy.scrollTo(selected ?? 0)
                 if let selected, rows.indices.contains(selected) {
@@ -206,20 +238,49 @@ struct PCodeCompletionList: View {
         }
     }
 
-    private func row(_ item: (text: String, meta: String), chosen: Bool, alignColumns: Bool) -> some View {
+    private func row(
+        _ item: (text: String, meta: String),
+        chosen: Bool,
+        hovered: Bool,
+        alignColumns: Bool
+    ) -> some View {
         PCodeCardRow(
             highlighted: chosen,
             horizontalPadding: PCodeCompletionLayer.textInset,
             verticalPadding: 0,
             namespace: selectionNamespace
         ) {
-            HStack(spacing: PCodeCompletionLayer.columnGap) {
-                if alignColumns {
+            switch rowStyle {
+            case .inline(let textWidth):
+                HStack(spacing: PCodeCompletionLayer.columnGap) {
+                    if alignColumns {
+                        Text(item.text)
+                            .cardFont(.body, weight: .medium)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(width: textWidth, alignment: .leading)
+                        if !item.meta.isEmpty {
+                            Text(item.meta)
+                                .cardFont(.detail)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    } else {
+                        Text(item.text)
+                            .cardFont(.body, weight: .medium)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxHeight: .infinity)
+            case .stacked:
+                VStack(alignment: .leading, spacing: PCodeCompletionLayer.stackedLineSpacing) {
                     Text(item.text)
                         .cardFont(.body, weight: .medium)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .frame(width: textWidth, alignment: .leading)
                     if !item.meta.isEmpty {
                         Text(item.meta)
                             .cardFont(.detail)
@@ -227,15 +288,15 @@ struct PCodeCompletionList: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
-                } else {
-                    Text(item.text)
-                        .cardFont(.body, weight: .medium)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
                 }
-                Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: .infinity)
+        }
+        .background {
+            if hovered && !chosen {
+                RoundedRectangle(cornerRadius: PCodeFloatingCard.rowRadius, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+            }
         }
     }
 }
@@ -249,16 +310,23 @@ struct PCodeCompletionLayer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let maxRows = 10
+    /// Stacked rows carry two lines each, so cap visible rows lower to keep the card compact.
+    static let maxStackedRows = 6
     /// From the editor box, and from the pane's edges.
     static let margin: CGFloat = PCodeFloatingCard.gap
     static let rowPadding: CGFloat = 3
+    static let stackedRowPadding: CGFloat = PCodeFloatingCard.rowVerticalPadding
+    static let stackedLineSpacing: CGFloat = 2
     static let listPadding: CGFloat = PCodeFloatingCard.listPadding
     static let textInset: CGFloat = PCodeFloatingCard.rowHorizontalPadding
     static let columnGap: CGFloat = 14
     static let cornerRadius: CGFloat = PCodeFloatingCard.cornerRadius
+    static let minCardWidth: CGFloat = 160
     /// Columns a row's text and meta may take before they are cut.
     static let maxTextColumns = 48
     static let maxMetaColumns = 56
+    /// Minimum description columns that must fit beside the name column before switching to stacked rows.
+    static let minInlineMetaColumns = 24
 
     static func visibilityAnimation(isOpen: Bool, reduceMotion: Bool) -> Animation {
         PCodeMotion.popover(isOpen: isOpen, reduceMotion: reduceMotion)
@@ -323,7 +391,7 @@ struct PCodeCompletionLayer: View {
             selected: menu.selected,
             revision: menu.seq,
             rowHeight: rowHeight,
-            textWidth: textWidth,
+            rowStyle: .inline(textWidth: textWidth),
             onAccept: { completion.accept($0) })
     }
 
@@ -343,7 +411,14 @@ struct PCodeCompletionLayer: View {
         let metaColumns = columns(metas, max: maxMetaColumns)
         let metaAdvance = fonts?.detailAdvance ?? (cursor?.width ?? 8) * PCodePickFonts.smallScale
         let meta = metaColumns > 0 ? columnGap + ceil(metaColumns * metaAdvance) : 0
-        return max(text + meta + 2 * (textInset + listPadding) + 4, 160)
+        return max(text + meta + 2 * (textInset + listPadding) + 4, minCardWidth)
+    }
+
+    /// The card's width for stacked rows: whichever of the name or description line is wider, plus insets.
+    static func stackedWidth(texts: [String], metas: [String], fonts: PCodeCardFonts) -> CGFloat {
+        let text = textWidth(texts, fonts: fonts)
+        let meta = ceil(columns(metas, max: maxMetaColumns) * fonts.detailAdvance)
+        return max(max(text, meta) + 2 * (textInset + listPadding) + 4, minCardWidth)
     }
 
     /// `point`, in the coordinates the list is offset in, as a unit point of the
