@@ -75,6 +75,11 @@ fi
 
 git tag -a "$tag" -m "pcode $next" "$commit"
 git push --quiet origin "refs/tags/$tag"
+if ! command -v gh >/dev/null 2>&1; then
+	# FORCE=1 permits tagging without the GitHub CLI.
+	echo "Pushed $tag. No gh available; check publish on GitHub and run make brew-update manually for stable releases." >&2
+	exit 0
+fi
 echo "Pushed $tag. Waiting for publish (gh run list -w publish -c $commit)..."
 # The run may not exist yet, and multiple tags can point at one commit.
 # Poll run metadata rather than requiring checks:read for gh run watch.
