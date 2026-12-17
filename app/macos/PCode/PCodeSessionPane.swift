@@ -401,7 +401,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     }
 
     @MainActor
-    func showAgentOverview(callID: String? = nil) {
+    func showAgentOverview(in workspace: PCodeWorkspace? = nil, callID: String? = nil) {
+        workspace?.prepareForAgentOverview(self)
         flushDeferredInspectorEvents()
         if composer?.btwDrawer.isOpen == true { composer?.closeBtw() }
         if inspectorState.isExpanded || inspectorState.activeTab == .activity || agentsStore.overview.inspectorOverlays {
@@ -887,6 +888,19 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// The surface keys should go to: pcode's editor terminal (none in a native pane).
     var keyboardSurface: Ghostty.SurfaceView? {
         surface
+    }
+
+    /// Alongside and Peek show the same editor without its overview. Read the mode live
+    /// so restoring the conversation can focus it before SwiftUI delivers the change.
+    @MainActor
+    func setAgentOverviewMounted(_ mounted: Bool) {
+        let overview = agentsStore.overview
+        composer?.mountedOverview = mounted ? overview : nil
+        guard mounted, overview.mode == .expanded else { return }
+        composer?.clearPendingFocus()
+        guard let window = composer?.textView?.window ?? shownTranscript?.window,
+              ownsFocus(window.firstResponder) else { return }
+        window.makeFirstResponder(nil)
     }
 
     /// Give the keyboard to whatever takes this pane's typing: the editor terminal or the

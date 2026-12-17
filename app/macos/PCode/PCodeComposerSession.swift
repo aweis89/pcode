@@ -321,6 +321,7 @@ final class PCodeComposerSession: ObservableObject {
         editorMade = true
         editor.textView.onAction = { [weak self] action in self?.perform(action) ?? false }
         editor.textView.onWindowChange = { [weak self] in self?.focusIfWanted() }
+        editor.textView.isInputCovered = { [weak self] in self?.isInputCovered ?? false }
         wireInput(editor.textView)
         return editor
     }()
@@ -2061,8 +2062,17 @@ final class PCodeComposerSession: ObservableObject {
     /// until the next `focus()` or window change. Conductor uses it while its card is parked.
     var canTakeFocus: (() -> Bool)?
 
+    weak var mountedOverview: PCodeAgentOverviewState?
+    private var isInputCovered: Bool {
+        guard let mountedOverview else { return false }
+        return MainActor.assumeIsolated { mountedOverview.mode == .expanded }
+    }
+
     private func focusIfWanted() {
-        guard wantsFocus, editorMade, let window = editor.textView.window,
+        guard wantsFocus else { return }
+        // Unlike a parked Conductor, a covered parent must discard the request.
+        guard !isInputCovered else { return clearPendingFocus() }
+        guard editorMade, let window = editor.textView.window,
               canTakeFocus?() ?? true
         else { return }
         wantsFocus = false

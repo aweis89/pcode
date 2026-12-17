@@ -140,9 +140,13 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                 state.canDock = size.fits
                 state.inspectorOverlays = inspectorOverlays
             }
-            .onChange(of: expanded) { _, expanded in
-                guard expanded, let window = pane.shownTranscript?.window, pane.ownsFocus(window.firstResponder) else { return }
-                window.makeFirstResponder(nil)
+            .background {
+                // Key only the focus lifecycle: switching between two expanded panes must
+                // release the old input gate and install the new one without remounting chat.
+                Color.clear
+                    .onChange(of: expanded, initial: true) { _, _ in pane.setAgentOverviewMounted(true) }
+                    .onDisappear { pane.setAgentOverviewMounted(false) }
+                    .id(pane.id)
             }
             .animation(previousPane == pane.id ? PCodeMotion.panel(reduceMotion: reduceMotion) : nil,
                        value: state.mode)

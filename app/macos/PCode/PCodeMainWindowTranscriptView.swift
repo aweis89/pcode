@@ -278,12 +278,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onInspectAgent = { callID in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
-                if let workspace = PCodeWorkspaceController.existing?.workspace,
-                   workspace.selectedPane === pane
-                {
-                    workspace.dismissDockedConductorIfNeeded()
-                }
-                pane.showAgentOverview(callID: callID)
+                pane.showAgentOverview(in: PCodeWorkspaceController.existing?.workspace, callID: callID)
             }
         }
         scrollView.transcriptDocumentView.onInspectCommand = { callID, command in
