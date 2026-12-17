@@ -10,6 +10,9 @@ struct PCodeShortcutsSettingsPane: View {
     @ObservedObject private var globals = PCodeGlobalHotkeys.shared
     /// The recorder that is listening, if any.
     @State private var recording: Recorder?
+    @State private var filter = Filter.all
+
+    enum Filter: Hashable { case all, conflicts }
 
     private enum Recorder: Hashable {
         case action(PCodeShortcutAction)
@@ -22,11 +25,22 @@ struct PCodeShortcutsSettingsPane: View {
                 PCodeSettingLabel(
                     "Click a shortcut, then press the new keys. It needs ⌘ or ⌃. "
                         + "Esc cancels; Delete leaves the action with no shortcut.")
+                Picker("Show", selection: $filter) {
+                    Text("All").tag(Filter.all)
+                    Text(conflictsFilterTitle).tag(Filter.conflicts)
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
+                .help("Show only shortcuts whose keys clash with another shortcut or menu item")
             }
+            if filter == .conflicts, warnings.count == 0 {
+                Section { noConflicts }
+            }
+            let spaces = visibleSpaces
             // They open workspace spaces, which only exist in workspace mode.
-            if PCodeWorkspaceMode.enabled {
+            if PCodeWorkspaceMode.enabled, !spaces.isEmpty {
                 Section {
-                    ForEach(PCodeSpace.allCases, id: \.self) { space in
+                    ForEach(spaces, id: \.self) { space in
                         globalRow(space)
                     }
                 } header: {
@@ -38,9 +52,10 @@ struct PCodeShortcutsSettingsPane: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            ForEach(PCodeShortcutAction.Group.allCases) { group in
+            let actions = visibleActions
+            ForEach(PCodeShortcutAction.Group.allCases.filter { group in actions.contains { $0.group == group } }) { group in
                 Section {
-                    ForEach(PCodeShortcutAction.allCases.filter { $0.group == group }) { action in
+                    ForEach(actions.filter { $0.group == group }) { action in
                         row(action)
                     }
                 } header: {
@@ -69,6 +84,46 @@ struct PCodeShortcutsSettingsPane: View {
             recording = nil
             globals.suspended = false
         }
+    }
+
+    private var warnings: PCodeShortcutWarnings {
+        PCodeShortcutWarnings(store: store, globals: globals)
+    }
+
+    private var conflictsFilterTitle: String {
+        let count = warnings.count
+        return count == 0 ? "Conflicts" : "Conflicts (\(count))"
+    }
+
+    private var visibleSpaces: [PCodeSpace] {
+        filter == .conflicts ? warnings.flaggedSpaces : PCodeSpace.allCases
+    }
+
+    private var visibleActions: [PCodeShortcutAction] {
+        filter == .conflicts ? warnings.flaggedActions : PCodeShortcutAction.allCases
+    }
+
+    /// Shown in place of the rows when the Conflicts filter has nothing to list.
+    private var noConflicts: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "checkmark.circle")
+                .font(.title2)
+                .foregroundStyle(.green)
+                .accessibilityHidden(true)
+            Text("No conflicts")
+                .font(.headline)
+            Text("No two shortcuts share keys, and none clashes with a global shortcut or a menu item.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Show All Shortcuts") { filter = .all }
+                .controlSize(.small)
+                .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .accessibilityElement(children: .contain)
     }
 
     private func binding(_ recorder: Recorder) -> Binding<Bool> {
@@ -107,25 +162,7 @@ struct PCodeShortcutsSettingsPane: View {
     }
 
     private func globalWarning(for space: PCodeSpace) -> String? {
-        guard let hotkey = globals.hotkey(for: space) else { return nil }
-        let clashes = globals.conflicts(for: space)
-        if !clashes.isEmpty {
-            return "Also used by Show " + clashes.map { $0.rawValue.capitalized }.joined(separator: ", ")
-        }
-        if globals.failed.contains(space) {
-            return "macOS refused it; another app may already use it"
-        }
-        // The matching Show action does the same thing, so sharing its keys is fine.
-        let actions = PCodeShortcutAction.allCases.filter {
-            $0 != space.showAction && store.shortcut(for: $0) == hotkey.shortcut
-        }
-        if !actions.isEmpty {
-            return "Replaces " + actions.map(\.title).joined(separator: ", ") + " in Pcode"
-        }
-        if let title = store.foreignMenuItemTitle(for: hotkey.shortcut) {
-            return "Replaces the menu shortcut for \(title)"
-        }
-        return nil
+        warnings.warning(for: space)
     }
 
     private func row(_ action: PCodeShortcutAction) -> some View {
@@ -151,6 +188,56 @@ struct PCodeShortcutsSettingsPane: View {
     }
 
     private func warning(for action: PCodeShortcutAction) -> String? {
+        warnings.warning(for: action)
+    }
+}
+
+/// Why a shortcut row needs attention. The rows show these under their titles, and
+/// the Conflicts filter lists the rows that have one.
+@MainActor
+struct PCodeShortcutWarnings {
+    let store: PCodeShortcutStore
+    let globals: PCodeGlobalHotkeys
+    /// Global hotkeys exist only in workspace mode; elsewhere their rows aren't shown.
+    var includesGlobals: Bool
+    /// The title of a menu item outside the store that already uses a chord.
+    var menuTitle: (PCodeShortcut) -> String?
+
+    init(
+        store: PCodeShortcutStore,
+        globals: PCodeGlobalHotkeys,
+        includesGlobals: Bool = PCodeWorkspaceMode.enabled,
+        menuTitle: ((PCodeShortcut) -> String?)? = nil
+    ) {
+        self.store = store
+        self.globals = globals
+        self.includesGlobals = includesGlobals
+        self.menuTitle = menuTitle ?? { store.foreignMenuItemTitle(for: $0) }
+    }
+
+    func warning(for space: PCodeSpace) -> String? {
+        guard let hotkey = globals.hotkey(for: space) else { return nil }
+        let clashes = globals.conflicts(for: space)
+        if !clashes.isEmpty {
+            return "Also used by Show " + clashes.map { $0.rawValue.capitalized }.joined(separator: ", ")
+        }
+        if globals.failed.contains(space) {
+            return "macOS refused it; another app may already use it"
+        }
+        // The matching Show action does the same thing, so sharing its keys is fine.
+        let actions = PCodeShortcutAction.allCases.filter {
+            $0 != space.showAction && store.shortcut(for: $0) == hotkey.shortcut
+        }
+        if !actions.isEmpty {
+            return "Replaces " + actions.map(\.title).joined(separator: ", ") + " in Pcode"
+        }
+        if let title = menuTitle(hotkey.shortcut) {
+            return "Replaces the menu shortcut for \(title)"
+        }
+        return nil
+    }
+
+    func warning(for action: PCodeShortcutAction) -> String? {
         let clashes = store.conflicts(for: action)
         if !clashes.isEmpty {
             return "Also used by " + clashes.map(\.title).joined(separator: ", ")
@@ -161,11 +248,21 @@ struct PCodeShortcutsSettingsPane: View {
         }) {
             return "Taken by the global Show \(space.rawValue.capitalized) shortcut"
         }
-        if let title = store.foreignMenuItemTitle(for: shortcut) {
+        if let title = menuTitle(shortcut) {
             return "Also the menu shortcut for \(title)"
         }
         return nil
     }
+
+    var flaggedSpaces: [PCodeSpace] {
+        includesGlobals ? PCodeSpace.allCases.filter { warning(for: $0) != nil } : []
+    }
+
+    var flaggedActions: [PCodeShortcutAction] {
+        PCodeShortcutAction.allCases.filter { warning(for: $0) != nil }
+    }
+
+    var count: Int { flaggedSpaces.count + flaggedActions.count }
 }
 
 /// A keycap button that, once clicked, records the next chord typed.
@@ -187,6 +284,7 @@ private struct PCodeShortcutRecorder: View {
                 .frame(minWidth: 96)
         }
         .accessibilityLabel(isRecording ? "Recording shortcut" : "Shortcut \(shortcut?.label ?? "none")")
+        .accessibilityHint(isRecording ? "Press the new keys, Escape to cancel, or Delete to clear" : "Records a new shortcut")
         .onChange(of: isRecording) { _, now in now ? start() : stop() }
         .onDisappear(perform: stop)
     }

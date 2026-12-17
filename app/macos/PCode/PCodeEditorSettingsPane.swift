@@ -45,8 +45,12 @@ struct PCodeEditorSettingsPane: View {
                 }
                 .pickerStyle(.segmented)
                 .fixedSize()
+
+                PCodeEditorPreview(settings: requested ?? saved)
             } header: {
                 Text("Editing")
+            } footer: {
+                PCodeSettingsScopeNote(.userWithProjectOverride)
             }
 
             Section {
