@@ -82,7 +82,11 @@ struct PCodeComposerToolbarLayoutTests {
         let tiers = [340, 400, 500].map { pane in
             Layout.make(width: Self.toolbarWidth(paneWidth: pane), content: Self.content(model: Self.single)).tier
         }
-        #expect(tiers == [.narrow, .narrow, .compact])
+        // With two workers the status pill takes the last of the room at 340pt.
+        #expect(tiers == [.minimal, .narrow, .compact])
+        var idle = Self.content(model: Self.single)
+        idle.activeAgentCount = 0
+        #expect(Layout.make(width: Self.toolbarWidth(paneWidth: 340), content: idle).tier == .narrow)
         let wide = Layout.make(width: Self.toolbarWidth(paneWidth: 900), content: Self.content(model: Self.single))
         #expect(wide.tier == .wide)
         #expect(wide.showsProvider && wide.effort == .full && wide.access == .full)
