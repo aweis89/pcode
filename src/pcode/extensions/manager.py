@@ -132,7 +132,7 @@ def _session_directory(hub: worker_channel.WorkerHub | None) -> Path | None:
 
 def _policy_snapshot(session_directory: Path | None, session_model=None) -> _PolicySnapshot:
     """`explicit_model` is set when /agents (session, pairing, global) picks the worker."""
-    from pcode.agent_policy import configured_worker, load_policy, resolve_model_spec
+    from pcode.agent_policy import SAME_SOURCES, configured_worker, load_policy, resolve_model_spec
 
     policy = load_policy(session_directory)
     choice = configured_worker(policy, session_model) if policy.invalid_model is None else None
@@ -140,7 +140,7 @@ def _policy_snapshot(session_directory: Path | None, session_model=None) -> _Pol
         None
         if choice is None
         else resolve_model_spec(choice.model) or "the session model"
-        if choice.source == "policy_same"
+        if choice.source in SAME_SOURCES
         else str(choice.model)
     )
     return _PolicySnapshot(

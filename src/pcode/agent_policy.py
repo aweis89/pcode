@@ -29,10 +29,11 @@ A default worker (no explicit `model` on `delegate_task`) resolves in this order
 
 1. session `model`: a spec, or `same` for the session's model;
 2. the pairing `workers[<lead spec>]` (exact spec, else same model name under
-   another provider);
-3. global `model` when it is a spec;
+   another provider); a pairing back to the lead itself acts like `same`;
+3. global `model` when it is a spec, or an explicit `same` (the session's model);
 4. quota spill from `implementation-routing.json` (`mode: auto`), else the
-   legacy team worker, `manager_worker_model`, then the session's model.
+   legacy team worker, `manager_worker_model`, then the session's model. Only
+   an unset (or `auto`) global `model` reaches this step.
 
 Other defaults:
 - `max_concurrent`: `10` (`0` is unlimited; preserves legacy `worker_concurrency`
@@ -59,7 +60,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 from pcode.preferences import config_dir, load_preferences
 
@@ -511,28 +512,25 @@ def load_policy(directory: Path | None = None) -> AgentPolicy:
     )
 
 
-def _stored_values(raw: Mapping[str, Any] | None) -> dict[str, Any]:
-    """The keys of a raw `agents.json` that a rewrite keeps."""
-    if raw is None:
-        return {}
-    return {
-        key: raw[key] for key in (*POLICY_KEYS, *EXTRA_KEYS) if key in raw and raw[key] is not None
-    }
-
-
 def _read_for_update(path: Path) -> dict[str, Any]:
-    """Current stored values of `path`, refusing to clobber a file we can't read."""
+    """The whole raw object in `path` (unknown keys included), refusing to clobber a
+    file we can't read. Callers edit only the keys they own and write it all back."""
     loaded = _read_raw_layer(path)
     if loaded is None and path.exists():
         raise ValueError(f"{path} is malformed or unsupported; fix or remove it first.")
-    return _stored_values(loaded[0] if loaded is not None else None)
+    return dict(loaded[0]) if loaded is not None else {}
 
 
 def _write_policy_json(path: Path, values: dict[str, Any]) -> None:
+    """Write `values` back, keeping unknown keys verbatim; a pcode key that is None or
+    an empty `workers` map is dropped, and a file left with no keys is removed."""
     payload: dict[str, Any] = {"version": SUPPORTED_VERSION}
-    for key in (*POLICY_KEYS, *EXTRA_KEYS):
-        if key in values and values[key] is not None and values[key] != {}:
-            payload[key] = values[key]
+    for key, value in values.items():
+        if key == "version":
+            continue
+        if key in (*POLICY_KEYS, *EXTRA_KEYS) and (value is None or value == {}):
+            continue
+        payload[key] = value
     if len(payload) == 1:
         path.unlink(missing_ok=True)
         return
@@ -561,8 +559,7 @@ def _update_layer(path: Path, key: str, value: Any | None) -> None:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(path) + ".lock", timeout=5):
-        loaded = _read_raw_layer(path)
-        current = _stored_values(loaded[0] if loaded is not None else None)
+        current = _read_for_update(path)
         if normalized is None:
             current.pop(key, None)
         else:
@@ -628,11 +625,15 @@ def pairing_for(lead: Any, *, policy: AgentPolicy | None = None) -> str | None:
 def set_pairing(lead: str, worker: str | None) -> AgentPolicy:
     """Pair `lead` with `worker` in global `agents.json`, or remove its pairing (`None`).
 
-    Removing drops every key that would still match `lead`, so afterwards no
-    pairing applies to it.
+    Removing (or pairing a lead with itself) drops only the exact `lead` key; when
+    another provider's entry for the same model would still match, it writes an
+    explicit `lead -> lead` instead, so "same as lead" wins for this lead without
+    touching the other provider's pairing (the app's `setPairing` does the same).
     """
     lead_spec = _validate_model_spec(lead)
     worker_spec = None if worker is None else _validate_model_spec(worker)
+    if worker_spec == lead_spec:
+        worker_spec = None
     path = global_policy_path()
     if worker_spec is None and not path.exists():
         return load_policy(None)
@@ -641,11 +642,13 @@ def set_pairing(lead: str, worker: str | None) -> AgentPolicy:
         current = _read_for_update(path)
         raw_workers = current.get("workers")
         workers = dict(raw_workers) if isinstance(raw_workers, dict) else {}
-        if worker_spec is None:
-            while (key := _match_pairing(workers, lead_spec)) is not None:
-                workers.pop(key)
-        else:
+        workers.pop(lead_spec, None)
+        if worker_spec is not None:
             workers[lead_spec] = worker_spec
+        else:
+            valid = _parse_workers(workers, path, -1)
+            if (key := _match_pairing(valid, lead_spec)) is not None and valid[key] != lead_spec:
+                workers[lead_spec] = lead_spec
         current["workers"] = workers
         _write_policy_json(path, current)
     return load_policy(None)
@@ -654,8 +657,10 @@ def set_pairing(lead: str, worker: str | None) -> AgentPolicy:
 def _migrate_teams() -> bool:
     """Pair each saved team's lead with its worker once; whether `agents.json` changed.
 
-    Leads that already have a pairing keep it. Records `teams_migrated` so it
-    runs once. Never raises: an unreadable or unwritable config is skipped.
+    Leads that already have a pairing keep it, and a global `model` spec means the
+    user already picked one worker for every lead, so no pairings are added then.
+    Records `teams_migrated` (even with no teams) so it runs once. Never raises: an
+    unreadable or unwritable config is skipped.
     """
     try:
         from pcode.teams import load_teams, teams_path
@@ -670,23 +675,34 @@ def _migrate_teams() -> bool:
             return False
         _migration_checked.add(key)
         teams = load_teams(tpath)
-        if not teams:
-            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(str(path) + ".lock", timeout=5):
             current = _read_for_update(path)
             if current.get("teams_migrated") is True:
                 return False
             raw_workers = current.get("workers")
             workers = dict(raw_workers) if isinstance(raw_workers, dict) else {}
-            for name in sorted(teams):
-                team = teams[name]
-                if _match_pairing(workers, team.lead) is None:
-                    workers[team.lead] = team.worker
+            model = current.get("model")
+            has_global_spec = (
+                isinstance(model, str)
+                and bool(model.strip())
+                and model.strip().lower() not in MODEL_MODES
+            )
+            if not has_global_spec:
+                # `load_teams` keeps teams.json order, so when several teams share a
+                # lead the first one defined there wins (later ones already match).
+                for team in teams.values():
+                    if _match_pairing(workers, team.lead) is None:
+                        workers[team.lead] = team.worker
             current["workers"] = workers
             current["teams_migrated"] = True
             _write_policy_json(path, current)
         logger.info("Migrated model teams to worker pairings in %s", path)
         return True
+    except (OSError, ValueError, Timeout) as error:
+        # Unwritable config dir, malformed agents.json, or a busy lock: try next time.
+        logger.debug("Skipped migrating model teams to worker pairings: %s", error)
+        return False
     except Exception as error:  # noqa: BLE001 - a one-shot migration must never break a turn.
         logger.warning("Could not migrate model teams to worker pairings: %s", error)
         return False
@@ -850,6 +866,11 @@ def check_model_allowed(
 # --- Default worker resolution (shared by status and runtime) ---
 
 
+# `WorkerChoice.source` values whose model is the live session model object, so the
+# runtime clears the delegation's `model` argument rather than passing a spec.
+SAME_SOURCES = frozenset({"policy_same", "pairing_same"})
+
+
 @dataclass(frozen=True)
 class WorkerChoice:
     """The model a default worker runs on (`model` may be the session's model object)."""
@@ -870,8 +891,15 @@ def configured_worker(policy: AgentPolicy, session_model: Any) -> WorkerChoice |
         return WorkerChoice(session_model, "policy_same", "Session model (policy: same)")
     if layer == "session" and policy.model not in MODEL_MODES:
         return WorkerChoice(policy.model, "policy", "Sub-agent policy (session)")
-    if (key := _match_pairing(policy.workers, resolve_model_spec(session_model))) is not None:
-        return WorkerChoice(policy.workers[key], "pairing", f"Pairing for {key}")
+    lead_spec = resolve_model_spec(session_model)
+    if (key := _match_pairing(policy.workers, lead_spec)) is not None:
+        worker = policy.workers[key]
+        if worker == lead_spec:
+            # Paired with itself: run on the live session model, exactly like `same`.
+            return WorkerChoice(session_model, "pairing_same", f"Pairing for {key} (same as lead)")
+        return WorkerChoice(worker, "pairing", f"Pairing for {key}")
+    if layer == "global" and policy.model == "same":
+        return WorkerChoice(session_model, "policy_same", "Session model (global policy: same)")
     if layer == "global" and policy.model not in MODEL_MODES:
         return WorkerChoice(policy.model, "policy", "Sub-agent policy (global)")
     return None
@@ -1055,6 +1083,11 @@ def _policy_notes(
         notes.append(f"- Default worker model: {effective_worker}.")
     elif model_source == "policy_same":
         notes.append("- Default worker model: the session's own model (`same`).")
+    elif model_source == "pairing_same":
+        notes.append(
+            "- Default worker model: the session's own model (the user's saved pairing for "
+            "this lead model)."
+        )
     elif model_source == "routing_auto" and effective_worker:
         notes.append(
             f"- Quota spill sends default workers to {effective_worker}; "

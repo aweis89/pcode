@@ -52,16 +52,16 @@ Open **Settings → Agents** (`⌘,`) to configure global defaults for [sub-agen
   - **Prefer:** lean toward delegating implementation, exploration, and separable work to workers while the main session plans and reviews.
   - **Off:** disable sub-agent delegation.
 - **Worker Models:** which model sub-agents run on, depending on the lead.
-  - **Default:** workers for any lead without a pairing. **Same as lead** (the default) keeps workers on the session's own model. Pcode never moves workers to another provider unless you choose to.
-  - **Pairings:** one row per lead, such as `Fable 5.2 → Opus 5.5`. Add, change, or remove rows here, or set them on the fly from the **Workers** row in the `⌘L` model picker (see [the composer](composer.md#pairing-a-worker-model-with-each-lead)). A pairing matches the exact model first, then the same model from any provider.
+  - **Default:** workers for any lead without a pairing. **Automatic** (the default) keeps workers on the session's own model, or lets quota spill move them when you've turned it on. **Same as lead** always keeps them on the session's model, even when spill is on. Or pick a model. Pcode never moves workers to another provider unless you choose to.
+  - **Pairings:** one row per lead, such as `Fable 5.2 → Opus 5.5`; a lead pinned to itself shows **Same as lead**. Add, change, or remove rows here, or set them on the fly from the **Workers** row in the `⌘L` model picker (see [the composer](composer.md#pairing-a-worker-model-with-each-lead)). A pairing matches the exact model first, then the same model from any provider.
 - **Limits:** `max_concurrent` (default `10`, `0` for unlimited) and an optional worker `token_budget` (`0` for unlimited).
 - **Advanced:** click to reveal quota spill, **Allowed Worker Models** (an optional list of exact `provider:model` specs that delegated workers are limited to), and legacy **Model Teams**.
 
-Workers pick their model in this order, and the first match wins: the session's `/agents model` override, then the pairing for the lead, then the Default, then quota spill, then the lead itself. The composer's model pill shows the result whenever it differs from the lead.
+Workers pick their model in this order, and the first match wins: the session's `/agents model` override, then the pairing for the lead, then the Default when it's a model or **Same as lead**, then quota spill, then the lead itself. The composer's model pill shows the result whenever it differs from the lead.
 
 ### Quota spill
 
-Under **Advanced**, turn on **When a plan runs hot, send workers to:** and list the models workers may spill to. It's off by default, and it only kicks in when nothing above already chose the worker (no session override, pairing, or Default). It never switches the lead model. The old **Manual** routing mode is gone; to pin workers to one model, set the Default or a pairing instead.
+Under **Advanced**, turn on **When a plan runs hot, send workers to:** and list the models workers may spill to. It's off by default, and it only kicks in when nothing above already chose the worker (no session override, pairing, or Default other than **Automatic**). It never switches the lead model. The old **Manual** routing mode is gone; to pin workers to one model, set the Default or a pairing instead.
 
 When quota spill is on, pcode conserves a lead subscription when usage is ahead of pace or remaining quota reaches your **Reserve**. It picks the opted-in worker in your configured list (`implementation-routing.json`) with the most quota to spare, as long as it has more headroom than the lead and is outside its own reserve, even if that worker is a little ahead of pace too. List order breaks ties and ranks models without usage data. Once a route starts, it stays until the lead is comfortably back under the line so it does not flip back and forth.
 

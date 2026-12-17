@@ -11,11 +11,11 @@ enum PCodeWorkerModelSource: Equatable, Sendable {
     case sessionOverride
     /// Global `agents.json` `"workers"`, keyed by the lead spec it matched.
     case pairing(lead: String)
-    /// Global `agents.json` `"model"` when it is a spec.
+    /// Global `agents.json` `"model"` when it is a spec, or an explicit `same` (the lead).
     case globalDefault
     /// Quota spill (`implementation-routing.json` mode `auto`) moved workers off a hot plan.
     case quotaSpill
-    /// Nothing chose: workers run on the lead's model.
+    /// Nothing chose, or the lead's pairing names the lead itself: workers run on the lead.
     case lead
 }
 
@@ -33,6 +33,9 @@ struct PCodeSessionAgentPolicySnapshot: Equatable, Sendable {
     let sessionModelOverride: PCodeAgentWorkerModel?
     /// Global lead → worker pairings.
     var workers: [String: String] = [:]
+    /// Whether the global file sets `"model"` itself; only an explicit `same` stops the
+    /// fall-through to quota spill (unset and `auto` mean "no choice").
+    var hasExplicitGlobalModel = false
     let allowedModels: [String]
     let maxConcurrent: Int
     let tokenBudget: Int
@@ -55,9 +58,10 @@ struct PCodeSessionAgentPolicySnapshot: Equatable, Sendable {
         sessionUsageOverride != nil || sessionModelOverride != nil
     }
 
-    /// The default worker for `lead`: session override → pairing → global spec →
-    /// quota spill (`spillRoute`, only ever non-nil in routing mode `auto`) → the lead.
-    /// `auto` at any layer means "no explicit choice here".
+    /// The default worker for `lead`: session override → pairing → global spec (or an
+    /// explicit global `same`) → quota spill (`spillRoute`, only ever non-nil in routing
+    /// mode `auto`) → the lead. `auto` at any layer means "no explicit choice here", and a
+    /// pairing back to the lead itself means `same`.
     func effectiveWorker(lead rawLead: String, spillRoute: String? = nil) -> PCodeEffectiveWorker {
         let lead = rawLead.trimmingCharacters(in: .whitespacesAndNewlines)
         switch sessionModelOverride {
@@ -66,10 +70,13 @@ struct PCodeSessionAgentPolicySnapshot: Equatable, Sendable {
         case .auto?, nil: break
         }
         if let key = PCodeAgentSettings.pairingKey(for: lead, in: workers), let worker = workers[key] {
+            if worker == lead { return PCodeEffectiveWorker(spec: lead, source: .lead) }
             return PCodeEffectiveWorker(spec: worker, source: .pairing(lead: key))
         }
-        if case .fixed(let spec) = globalModel {
-            return PCodeEffectiveWorker(spec: spec, source: .globalDefault)
+        switch globalModel {
+        case .fixed(let spec): return PCodeEffectiveWorker(spec: spec, source: .globalDefault)
+        case .same where hasExplicitGlobalModel: return PCodeEffectiveWorker(spec: lead, source: .globalDefault)
+        case .same, .auto: break
         }
         if let spill = spillRoute?.trimmingCharacters(in: .whitespacesAndNewlines), !spill.isEmpty {
             return PCodeEffectiveWorker(spec: spill, source: .quotaSpill)
@@ -87,6 +94,7 @@ struct PCodeSessionAgentPolicySnapshot: Equatable, Sendable {
             sessionModelOverride: session.hasExplicitModel ? session.model : nil,
             // Only the global file holds pairings.
             workers: global.workers,
+            hasExplicitGlobalModel: global.hasExplicitModel,
             allowedModels: session.hasExplicitAllowedModels ? session.allowedModels : global.allowedModels,
             maxConcurrent: session.hasExplicitMaxConcurrent ? session.maxConcurrent : global.maxConcurrent,
             tokenBudget: session.hasExplicitTokenBudget ? session.tokenBudget : global.tokenBudget
@@ -297,7 +305,7 @@ enum PCodeModelPickerWorkers {
     static func lead(highlighted: String?, current: String?) -> String? {
         for candidate in [highlighted, current] {
             guard let spec = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !spec.isEmpty else { continue }
-            return PCodeAgentSettings.isStoredWorkerModelSpec(spec) ? spec : nil
+            return PCodeAgentSettings.isPairingSpec(spec) ? spec : nil
         }
         return nil
     }
@@ -312,7 +320,7 @@ enum PCodeModelPickerWorkers {
     /// each in catalog order; never the lead itself (that is "Same as lead") or a team.
     static func choices(lead: String, catalog: [String]) -> [String] {
         var seen: Set<String> = [lead]
-        let valid = catalog.filter { PCodeAgentSettings.isStoredWorkerModelSpec($0) && seen.insert($0).inserted }
+        let valid = catalog.filter { PCodeAgentSettings.isPairingSpec($0) && seen.insert($0).inserted }
         let leadProvider = provider(lead)
         return valid.filter { provider($0) == leadProvider } + valid.filter { provider($0) != leadProvider }
     }

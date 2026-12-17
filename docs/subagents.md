@@ -27,7 +27,7 @@ Saved pairing: when the lead is claude:claude-fable-5-2, workers use claude:clau
 From then on, every session led by Fable sends its workers to Opus, while sessions on other models keep their own pairing (or the session's own model). Pairings are global, so they follow you into new sessions, the CLI, and Pcode.app alike.
 
 - **Pcode.app:** open the model picker (`⌘L`) and set the **Workers** row for the current lead. The model pill in the composer then shows `Lead → Worker`.
-- **CLI and composer:** `/agents model SPEC --save` pairs `SPEC` with the current lead; `/agents model same --save` removes the pairing. A bare model name (`claude-opus-5-5`) takes the session's provider when that provider lists it.
+- **CLI and composer:** `/agents model SPEC --save` pairs `SPEC` with the current lead; `/agents model same --save` removes the pairing (and pins the lead to itself if another provider's pairing for the same model would still apply). `--save` also clears this session's `/agents model` override so the pairing takes effect. A bare model name (`claude-opus-5-5`) takes the session's provider when that provider lists it.
 - A pairing matches the lead's exact `provider:model`. If none matches exactly, a pairing for the same model name under another provider or account still applies, so a pairing saved on `claude:` also covers `anthropic:`.
 
 ### How the worker model is chosen
@@ -35,9 +35,9 @@ From then on, every session led by Fable sends its workers to Opus, while sessio
 When the lead delegates without naming a model, pcode picks the first of these that applies:
 
 1. **This session's override** (`/agents model SPEC` or `same`).
-2. **The pairing for the current lead.**
-3. **A global worker model** (a `provider:model` set as `model` in global `agents.json`).
-4. Otherwise: **quota spill** if you turned it on and it applies right now, then a legacy [model team](model-teams.md#model-teams)'s worker, then [`manager_worker_model`](manager.md), and finally the session's own model.
+2. **The pairing for the current lead.** A pairing back to the lead itself means "same as lead".
+3. **A global worker model** (a `provider:model` set as `model` in global `agents.json`), or an explicit global `same`, which keeps workers on the session's model.
+4. Otherwise (global `model` unset or `auto`): **quota spill** if you turned it on and it applies right now, then a legacy [model team](model-teams.md#model-teams)'s worker, then [`manager_worker_model`](manager.md), and finally the session's own model.
 
 A model the lead names on a delegation always wins, subject to `allowed_models`. `/agents status` shows which step decided and why.
 
@@ -90,7 +90,6 @@ All keys are optional. Missing keys in a session file inherit from global `agent
 ```json
 {
   "usage": "auto",
-  "model": "same",
   "workers": {
     "claude:claude-fable-5-2": "claude:claude-opus-5-5"
   },
@@ -101,7 +100,7 @@ All keys are optional. Missing keys in a session file inherit from global `agent
 ```
 
 - `usage`: `"off"`, `"auto"`, or `"prefer"`.
-- `model`: `"same"` (default) or a `provider:model` spec. In a session file, `same` means "workers use this session's model" and beats any pairing; globally, `same` leaves the choice to quota spill and the legacy defaults. `"auto"` is still accepted from older files and means "no choice here".
+- `model`: unset (the default), `"same"`, or a `provider:model` spec. `same` means "workers use this session's model": in a session file it beats any pairing, and globally it applies to leads without a pairing and skips quota spill and the legacy defaults. Leave it unset globally to let quota spill and the legacy defaults decide. `"auto"` is still accepted from older files and means the same as unset; `/agents model auto` clears the session override like `inherit`.
 - `workers`: pairings from lead model to worker model, each an exact `provider:model` (or `chain:NAME`). Global file only; a `workers` key in a session file is ignored, and a malformed entry is skipped rather than blocking delegation.
 - `max_concurrent`: maximum concurrent workers per session (default `10`; `0` means unlimited).
 - `token_budget`: optional worker token cap per session (default `0`, unlimited). When reached, the agent stops launching new workers and finishes with what it has.
