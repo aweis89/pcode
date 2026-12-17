@@ -149,6 +149,25 @@ struct PCodeCoordinationItem: Identifiable, Equatable, Sendable {
         return nil
     }
 
+    /// Actual run duration (excluding wait and post-release verification).
+    /// Returns `nil` when a request was cancelled before its linked job started.
+    func runDuration(now: Date? = nil) -> TimeInterval? {
+        switch kind {
+        case .resource:
+            guard let started, let end = finished ?? (active ? now : nil) else { return nil }
+            return max(0, end.timeIntervalSince(started))
+        case .request:
+            let runStart: Date? = if !linkedJobStatus.isEmpty {
+                linkedJobStarted ?? (linkedJobStatus == "running" ? started : nil)
+            } else {
+                started
+            }
+            let runEnd: Date? = linkedJobFinished ?? released ?? finished ?? (active ? now : nil)
+            guard let runStart, let runEnd else { return nil }
+            return max(0, runEnd.timeIntervalSince(runStart))
+        }
+    }
+
     func timing(now: Date) -> String {
         switch kind {
         case .resource:
@@ -157,8 +176,8 @@ struct PCodeCoordinationItem: Identifiable, Equatable, Sendable {
             if let created, let until = started ?? end {
                 parts.append("Wait \(PCodePeekToolCall.formatDuration(max(0, until.timeIntervalSince(created))))")
             }
-            if let started, let end {
-                parts.append("Run \(PCodePeekToolCall.formatDuration(max(0, end.timeIntervalSince(started))))")
+            if let elapsed = runDuration(now: now) {
+                parts.append("Run \(PCodePeekToolCall.formatDuration(elapsed))")
             }
             return parts.joined(separator: " · ")
 
@@ -174,8 +193,8 @@ struct PCodeCoordinationItem: Identifiable, Equatable, Sendable {
             if let created, let waitEnd {
                 parts.append("Wait \(PCodePeekToolCall.formatDuration(max(0, waitEnd.timeIntervalSince(created))))")
             }
-            if let runStart, let runEnd {
-                parts.append("Run \(PCodePeekToolCall.formatDuration(max(0, runEnd.timeIntervalSince(runStart))))")
+            if let elapsed = runDuration(now: now) {
+                parts.append("Run \(PCodePeekToolCall.formatDuration(elapsed))")
             }
             if let released, let verifyEnd = finished ?? (active ? now : nil) {
                 let elapsed = max(0, verifyEnd.timeIntervalSince(released))
@@ -193,13 +212,25 @@ struct PCodeCoordinationItem: Identifiable, Equatable, Sendable {
         extraRequests: [PCodeCoordinationItem] = [],
         extraResources: [PCodeCoordinationItem] = []
     ) -> [PCodeCoordinationItem] {
-        let allRequests = items.filter { $0.kind == .request } + extraRequests.filter { $0.kind == .request }
-        let allResources = items.filter { $0.kind == .resource } + extraResources.filter { $0.kind == .resource }
+        var requestsByExecutor: [String: [PCodeCoordinationItem]] = [:]
+        for item in items where item.kind == .request && !item.executor.isEmpty {
+            requestsByExecutor[item.executor, default: []].append(item)
+        }
+        for item in extraRequests where item.kind == .request && !item.executor.isEmpty {
+            requestsByExecutor[item.executor, default: []].append(item)
+        }
+        var resourcesBySession: [String: [PCodeCoordinationItem]] = [:]
+        for item in items where item.kind == .resource && !item.session.isEmpty {
+            resourcesBySession[item.session, default: []].append(item)
+        }
+        for item in extraResources where item.kind == .resource && !item.session.isEmpty {
+            resourcesBySession[item.session, default: []].append(item)
+        }
         return items.map { item in
             var copy = item
             switch item.kind {
             case .resource:
-                let matching = allRequests.filter { matches(request: $0, resource: item) }
+                let matching = (requestsByExecutor[item.session] ?? []).filter { matches(request: $0, resource: item) }
                 if !matching.isEmpty {
                     copy.isDelegatedWorker = true
                     if copy.workerBatch.isEmpty {
@@ -213,7 +244,7 @@ struct PCodeCoordinationItem: Identifiable, Equatable, Sendable {
                     copy.isDelegatedWorker = true
                 }
             case .request:
-                if let job = allResources.first(where: { matches(request: item, resource: $0) }) {
+                if let job = (resourcesBySession[item.executor] ?? []).first(where: { matches(request: item, resource: $0) }) {
                     copy.linkedJobStatus = job.status
                     copy.linkedJobResource = job.target
                     copy.linkedJobStarted = job.started
@@ -352,12 +383,13 @@ struct PCodeCoordinationLedger: Sendable {
 
     /// Closed rows that finished since `since`, newest first. Grouping, supersession
     /// and caps happen in `PCodeProjectActivity`; `limit` only bounds a runaway ledger.
-    func recent(project: String, since: Date, limit: Int = 500) -> [Item] {
+    func recent(project: String, since: Date, limit: Int = 500, link: Bool = true) -> [Item] {
         let rows = read(.resource, recentFor: project, since: since, limit: limit)
             + read(.request, recentFor: project, since: since, limit: limit)
-        return Item.link(rows.sorted {
+        let sorted = rows.sorted {
             ($0.finished ?? $0.created ?? .distantPast) > ($1.finished ?? $1.created ?? .distantPast)
-        })
+        }
+        return link ? Item.link(sorted) : sorted
     }
 
     func requests(project: String, matchingExecutors executors: [String]) -> [Item] {
@@ -389,7 +421,8 @@ struct PCodeCoordinationLedger: Sendable {
         if let project {
             // Both writers store UTC `isoformat()`, so a second-precision UTC prefix
             // compares correctly as text whatever the fraction or offset suffix.
-            let cutoff = ISO8601DateFormatter().string(from: max(since, Date(timeIntervalSince1970: 0)))
+            let cutoff = max(since, Date(timeIntervalSince1970: 0))
+                .formatted(Date.ISO8601FormatStyle(timeZone: .gmt))
             parameters += [project, String(cutoff.prefix(19)), String(max(1, limit))]
             sql += "workspace = ? AND status IN ('succeeded','failed','cancelled')"
             sql += " AND COALESCE(NULLIF(finished_at,''),created_at) >= ?"
@@ -486,25 +519,34 @@ actor PCodeCoordinationReader {
         let since = detail
             ? PCodeProjectActivity.readSince(now: now, history: history)
             : now.addingTimeInterval(-15 * 60)
-        let recent = ledger.recent(project: project, since: since, limit: detail ? 500 : 20)
+        let recent = ledger.recent(project: project, since: since, limit: detail ? 500 : 20, link: false)
         // A runner can finish between the cached snapshot and this read.
         let closed = Set(recent.map(\.id))
         let combined = active.filter { !closed.contains($0.id) } + recent
         guard detail else { return Item.link(combined) }
-        let requestsInCombined = combined.filter { $0.kind == .request }
-        let resourcesInCombined = combined.filter { $0.kind == .resource }
-        let unmatchedResourceSessions = resourcesInCombined.compactMap { job -> String? in
-            guard !job.session.isEmpty,
-                  !requestsInCombined.contains(where: { Item.matches(request: $0, resource: job) })
+        var requestsByExecutor: [String: [Item]] = [:]
+        var resourcesBySession: [String: [Item]] = [:]
+        for item in combined {
+            if item.kind == .request, !item.executor.isEmpty {
+                requestsByExecutor[item.executor, default: []].append(item)
+            } else if item.kind == .resource, !item.session.isEmpty {
+                resourcesBySession[item.session, default: []].append(item)
+            }
+        }
+        // Only non-UUID worker session IDs can match a Conductor request's executor_id.
+        let unmatchedResourceSessions = Array(Set(combined.compactMap { job -> String? in
+            guard job.kind == .resource, !job.session.isEmpty,
+                  Item.isExecutorSessionID(job.session) || UUID(uuidString: job.session) == nil,
+                  !(requestsByExecutor[job.session] ?? []).contains(where: { Item.matches(request: $0, resource: job) })
             else { return nil }
             return job.session
-        }
-        let unmatchedRequestExecutors = requestsInCombined.compactMap { req -> String? in
-            guard !req.executor.isEmpty,
-                  !resourcesInCombined.contains(where: { Item.matches(request: req, resource: $0) })
+        }))
+        let unmatchedRequestExecutors = Array(Set(combined.compactMap { req -> String? in
+            guard req.kind == .request, !req.executor.isEmpty,
+                  !(resourcesBySession[req.executor] ?? []).contains(where: { Item.matches(request: req, resource: $0) })
             else { return nil }
             return req.executor
-        }
+        }))
         let extraRequests = ledger.requests(project: project, matchingExecutors: unmatchedResourceSessions)
         let extraResources = ledger.resources(project: project, matchingSessions: unmatchedRequestExecutors)
         return Item.link(combined, extraRequests: extraRequests, extraResources: extraResources)
@@ -512,6 +554,13 @@ actor PCodeCoordinationReader {
 }
 
 struct PCodeCoordinationView: View {
+    private struct TaskKey: Equatable {
+        let profileID: UUID
+        let path: String
+        let detail: Bool
+        let history: Bool
+    }
+
     @ObservedObject var workspace: PCodeWorkspace
     let path: String
     let profileID: UUID
@@ -519,7 +568,10 @@ struct PCodeCoordinationView: View {
     @State private var items: [PCodeCoordinationItem] = []
     @State private var dismissals = PCodeActivityDismissals()
     @State private var project = ""
+    @State private var loadedProfileID: UUID?
     @State private var history = false
+    @State private var loadedHistory = false
+    @State private var timelineAnchor = Date()
     @State private var openGroups: Set<String> = []
     @State private var openRuns: Set<String> = []
 
@@ -527,15 +579,17 @@ struct PCodeCoordinationView: View {
         let active = items.filter(\.active)
         VStack(alignment: .leading, spacing: 0) {
             if detail {
-                // Ages out results and refreshes "12m ago" without polling the ledger faster.
-                TimelineView(.periodic(from: .now, by: 30)) { tick in
-                    // The header always describes the default view, even while showing history.
-                    let recent = PCodeProjectActivity.build(items, now: tick.date, dismissals: dismissals)
-                    let activity = history
-                        ? PCodeProjectActivity.build(items, now: tick.date, dismissals: dismissals, history: true)
-                        : recent
-                    if !recent.isEmpty || recent.hiddenRuns > 0 || history {
-                        disclosure(activity, header: recent, now: tick.date)
+                if !items.isEmpty || history || loadedHistory {
+                    // Ages out results and refreshes "12m ago" without polling the ledger faster.
+                    TimelineView(.periodic(from: timelineAnchor, by: 30)) { tick in
+                        // The header always describes the default view, even while showing history.
+                        let recent = PCodeProjectActivity.build(items, now: tick.date, dismissals: dismissals)
+                        let activity = loadedHistory
+                            ? PCodeProjectActivity.build(items, now: tick.date, dismissals: dismissals, history: true)
+                            : recent
+                        if !recent.isEmpty || recent.hiddenRuns > 0 || loadedHistory {
+                            disclosure(activity, header: recent, now: tick.date)
+                        }
                     }
                 }
             } else if !active.isEmpty {
@@ -557,10 +611,14 @@ struct PCodeCoordinationView: View {
         }
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
-        .task(id: history) {
-            if detail && project.isEmpty {
-                project = PCodeFolderTrust.shared.resolveScope(for: path).path
-                dismissals = .load(profileID: profileID, project: project)
+        .task(id: TaskKey(profileID: profileID, path: path, detail: detail, history: history)) {
+            if detail {
+                let resolved = PCodeFolderTrust.shared.resolveScope(for: path).path
+                if project != resolved || loadedProfileID != profileID {
+                    project = resolved
+                    loadedProfileID = profileID
+                    dismissals = .load(profileID: profileID, project: resolved)
+                }
             }
             while !Task.isCancelled {
                 let selected = workspace.selectedPane?.sessionID
@@ -577,6 +635,7 @@ struct PCodeCoordinationView: View {
                 }
                 let visible = detail ? next : next.filter(\.active)
                 if items != visible { items = visible }
+                if loadedHistory != history { loadedHistory = history }
                 try? await Task.sleep(for: .seconds(3))
             }
         }
@@ -595,6 +654,7 @@ struct PCodeCoordinationView: View {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     .font(.system(size: 9, weight: .semibold)).frame(width: 10)
                 Text("Project activity").fontWeight(.medium).foregroundStyle(.primary)
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 8)
                 if !header.active.isEmpty {
                     Circle().fill(Color.accentColor).frame(width: 6, height: 6)
@@ -653,13 +713,14 @@ struct PCodeCoordinationView: View {
                 if activity.showingHistory {
                     Button("Show recent") { setHistory(false) }
                 } else {
-                    Button(activity.hiddenRuns > 0 ? "Show older (\(activity.hiddenRuns))" : "Show older") {
-                        setHistory(true)
-                    }
-                    .help("Show the last 7 days, including aged-out and cleared runs")
+                    Button("Show older") { setHistory(true) }
+                        .help("Show the last 7 days, including aged-out and cleared runs")
                     if !activity.groups.isEmpty {
-                        Button("Clear") { mutateDismissals { $0.clearAll(at: Date()) } }
-                            .help("Hide these results. Active work and new runs still show.")
+                        Button("Clear") {
+                            let cutoff = max(Date(), activity.groups.map(\.date).max() ?? .distantPast)
+                            mutateDismissals { $0.clearAll(at: cutoff) }
+                        }
+                        .help("Hide these results. Active work and new runs still show.")
                     }
                 }
             }
@@ -697,13 +758,16 @@ struct PCodeCoordinationView: View {
             }
             .fontWeight(.medium)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
+                let hasOwner = item.ownerSessionLink != nil
+                    || (item.kind == .resource && !item.linkedRequesterSessions.isEmpty)
+                    || !item.session.isEmpty
                 if !item.purpose.isEmpty {
                     Text(item.purpose).foregroundStyle(.primary).lineLimit(open ? nil : 1).truncationMode(.tail)
                         .layoutPriority(1)
                         .help(item.purpose)
-                    Text("·").foregroundStyle(.tertiary)
+                    if hasOwner { Text("·").foregroundStyle(.tertiary) }
                 }
-                ownerLink(for: item).layoutPriority(-1)
+                if hasOwner { ownerLink(for: item).layoutPriority(-1) }
                 Spacer(minLength: 6)
                 detailsToggle(item.id)
             }
@@ -731,12 +795,14 @@ struct PCodeCoordinationView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(open ? "Hide runs" : "Show runs")
                 .help(open ? "Hide runs" : "Show runs")
                 stateGlyph(failing != nil ? .failed : group.latest.state)
                 groupTitle(group)
                 Spacer(minLength: 6)
                 Text(PCodeProjectActivity.age(group.date, now: now)).monospacedDigit().foregroundStyle(.tertiary)
-                if !history {
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                if !loadedHistory {
                     Button {
                         mutateDismissals { $0.dismiss(group: group.id, at: group.date) }
                     } label: {
@@ -745,6 +811,7 @@ struct PCodeCoordinationView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.tertiary)
+                    .accessibilityLabel("Dismiss session results")
                     .help("Dismiss this session's results. Its next run shows again.")
                 }
             }
@@ -789,21 +856,27 @@ struct PCodeCoordinationView: View {
         let open = openRuns.contains(run.id)
         let muted = run.state.isFoldedFailure || run.state == .cancelled
         return VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                stateGlyph(run.state)
-                Image(systemName: run.kind.systemImage).frame(width: 12).foregroundStyle(.tertiary)
-                Text(runTitle(run)).lineLimit(open ? nil : 1).truncationMode(.tail)
-                    .foregroundStyle(run.state.isFailure ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
-                if run.state.isFoldedFailure {
-                    Text(run.state == .fixedLater ? "fixed later" : "retried").foregroundStyle(.tertiary)
+            Button {
+                toggle(&openRuns, run.id)
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    stateGlyph(run.state)
+                    Image(systemName: run.kind.systemImage).frame(width: 12).foregroundStyle(.tertiary)
+                    Text(runTitle(run)).lineLimit(open ? nil : 1).truncationMode(.tail)
+                        .foregroundStyle(run.state.isFailure ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
+                    if run.state.isFoldedFailure {
+                        Text(run.state == .fixedLater ? "fixed later" : "retried").foregroundStyle(.tertiary)
+                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    }
+                    Spacer(minLength: 6)
+                    Text([duration(run.item), PCodeProjectActivity.age(run.date, now: now)]
+                        .filter { !$0.isEmpty }.joined(separator: " · "))
+                        .monospacedDigit().foregroundStyle(.tertiary)
+                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 }
-                Spacer(minLength: 6)
-                Text([duration(run.item), PCodeProjectActivity.age(run.date, now: now)]
-                    .filter { !$0.isEmpty }.joined(separator: " · "))
-                    .monospacedDigit().foregroundStyle(.tertiary).lineLimit(1)
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
-            .onTapGesture { toggle(&openRuns, run.id) }
+            .buttonStyle(.plain)
             .help("\(run.kind.label) \(run.state.label). Click for details.")
             if open { recordDetails(run.item, now: now).padding(.leading, 34).padding(.bottom, 4) }
         }
@@ -923,17 +996,19 @@ struct PCodeCoordinationView: View {
     }
 
     private func duration(_ item: PCodeCoordinationItem) -> String {
-        let start = item.kind == .request ? (item.linkedJobStarted ?? item.started) : item.started
-        let end = item.kind == .request ? (item.linkedJobFinished ?? item.released ?? item.finished) : item.finished
-        guard let start, let end else { return "" }
-        return PCodePeekToolCall.formatDuration(max(0, end.timeIntervalSince(start)))
+        guard let elapsed = item.runDuration() else { return "" }
+        return PCodePeekToolCall.formatDuration(elapsed)
     }
 
     private func sessionTitle(_ id: String) -> String {
-        if let pane = workspace.panes.first(where: { $0.sessionID == id }), !pane.title.isEmpty, pane.title != "👻" {
+        let profiles = PCodeProfileStore.shared
+        if let pane = workspace.panes.first(where: {
+            $0.sessionID == id && profiles.profile(forProject: workspace.projectPath(for: $0)).id == profileID
+        }), !pane.title.isEmpty, pane.title != "👻" {
             return pane.title
         }
-        if let info = workspace.savedSessionInfo(id) {
+        if let info = workspace.savedSessionInfo(id),
+           profiles.profile(forProject: info.normalizedProjectPath).id == profileID {
             let label = info.label
             if !label.isEmpty { return label }
         }

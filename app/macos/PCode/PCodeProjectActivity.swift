@@ -7,11 +7,25 @@ enum PCodeActivityKind: String, Equatable, Sendable {
 
     static func of(_ item: PCodeCoordinationItem) -> Self {
         if item.kind == .request { return .request }
-        let purpose = item.purpose.lowercased()
-        func has(_ words: [String]) -> Bool { words.contains { purpose.contains($0) } }
-        if has(["install"]) { return .install }
-        if has(["test", "verify", "check", "regression", "suite", "repro", "rerun", "repeat", "diagnos", "confirm", "exercise", "validate", "probe"]) { return .test }
-        if has(["build", "compile", "render", "launch"]) { return .build }
+        let words = item.purpose.lowercased()
+            .split { !$0.isLetter && !$0.isNumber }
+            .map(String.init)
+        let wordSet = Set(words)
+        let firstWord = words.first ?? ""
+        let testLead: Set<String> = ["test", "tests", "testing", "verify", "verifying", "check", "checks", "recheck"]
+        let installWords: Set<String> = ["install", "installing", "reinstall", "reinstalling"]
+        let testWords: Set<String> = [
+            "test", "tests", "testing", "verify", "verifying", "check", "checks", "recheck",
+            "regression", "regressions", "suite", "suites", "repro", "reproduce", "rerun",
+            "repeat", "diagnose", "diagnosing", "confirm", "exercise", "validate", "probe",
+            "pytest", "xctest", "isolate",
+        ]
+        let buildWords: Set<String> = [
+            "build", "builds", "building", "compile", "compiling", "render", "rendering", "launch",
+        ]
+        if !installWords.isDisjoint(with: wordSet), !testLead.contains(firstWord) { return .install }
+        if !testWords.isDisjoint(with: wordSet) { return .test }
+        if !buildWords.isDisjoint(with: wordSet) { return .build }
         return .job
     }
 
@@ -64,16 +78,18 @@ struct PCodeActivityDismissals: Codable, Equatable, Sendable {
     }
 
     mutating func clearAll(at date: Date) {
-        clearedBefore = date
-        groups = [:]
+        let cutoff = max(clearedBefore ?? .distantPast, date)
+        clearedBefore = cutoff
+        groups = groups.filter { $0.value > cutoff }
     }
 
     mutating func dismiss(group: String, at date: Date) {
-        groups[group] = date
+        groups[group] = max(groups[group] ?? .distantPast, date)
     }
 
     /// Cutoffs older than the longest window can no longer hide anything.
     mutating func prune(before date: Date) {
+        if let clearedBefore, clearedBefore <= date { self.clearedBefore = nil }
         groups = groups.filter { $0.value > date }
     }
 
@@ -149,8 +165,14 @@ struct PCodeProjectActivity: Equatable, Sendable {
     struct Group: Identifiable, Equatable, Sendable {
         /// The owning session ID, or `conductorGroupID` for ownerless workers.
         let id: String
-        /// Newest first.
+        /// Newest first; always non-empty.
         let runs: [Run]
+
+        fileprivate init(id: String, runs: [Run]) {
+            precondition(!runs.isEmpty, "PCodeProjectActivity.Group requires at least one run")
+            self.id = id
+            self.runs = runs
+        }
 
         var session: String? { id == PCodeProjectActivity.conductorGroupID ? nil : id }
         var latest: Run { runs[0] }
@@ -207,7 +229,9 @@ struct PCodeProjectActivity: Equatable, Sendable {
         if !activeSummary.isEmpty || unresolvedFailures > 0 { return activeSummary }
         if groups.isEmpty { return hiddenRuns > 0 ? "Nothing recent" : "" }
         let sessions = groups.count == 1 ? "1 session" : "\(groups.count) sessions"
-        return "\(sessions) · all passed"
+        if groups.allSatisfy({ $0.latest.state == .passed }) { return "\(sessions) · all passed" }
+        if groups.allSatisfy({ $0.latest.state == .cancelled }) { return "\(sessions) · cancelled" }
+        return "\(sessions) recent"
     }
 
     /// How far back the reader should load closed rows.
@@ -226,7 +250,10 @@ struct PCodeProjectActivity: Equatable, Sendable {
         let activeRequests = requests.filter(\.active)
         let active = items.filter(\.active).filter { item in
             !(item.kind == .resource && activeRequests.contains { Item.matches(request: $0, resource: item) })
-        }.sorted { ($0.created ?? .distantPast) < ($1.created ?? .distantPast) }
+        }.sorted {
+            let a = $0.created ?? .distantPast, b = $1.created ?? .distantPast
+            return a == b ? $0.id < $1.id : a < b
+        }
 
         // A closed worker job is the request's execution; the request already says it.
         let closed = items.filter { item in
@@ -244,7 +271,10 @@ struct PCodeProjectActivity: Equatable, Sendable {
         var hidden = 0
         let readStart = readSince(now: now, history: history, policy: policy)
         for (id, members) in byGroup {
-            let sorted = members.sorted { date(of: $0) > date(of: $1) }
+            let sorted = members.sorted {
+                let a = date(of: $0), b = date(of: $1)
+                return a == b ? $0.id > $1.id : a > b
+            }
             // Supersession sees every row read, including dismissed and aged-out ones,
             // so a failure stays fixed even after the run that fixed it is cleared.
             var latestInLane: [String: RunState] = [:]
@@ -288,7 +318,7 @@ struct PCodeProjectActivity: Equatable, Sendable {
         groups.sort { a, b in
             let af = !a.unresolved.isEmpty, bf = !b.unresolved.isEmpty
             if af != bf { return af }
-            return a.date > b.date
+            return a.date == b.date ? a.id < b.id : a.date > b.date
         }
         let cap = history ? policy.maxHistoryGroups : policy.maxGroups
         if groups.count > cap {

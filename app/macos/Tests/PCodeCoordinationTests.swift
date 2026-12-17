@@ -229,6 +229,7 @@ struct PCodeCoordinationTests {
         let cancelled = try #require(detail.first { $0.key == "cancelled-waiting" })
         // Cancelled while waiting on the resource lease: never ran, no verification duration.
         #expect(cancelled.timing(now: .distantFuture) == "Wait 20s")
+        #expect(cancelled.runDuration() == nil)
     }
 
     @Test func absentAndLegacyDatabasesAreNotCreatedOrMigrated() throws {
@@ -277,7 +278,7 @@ extension PCodeCoordinationTests {
     private var other: String { "bbbbbbbb-0000-4000-8000-000000000002" }
     private var third: String { "cccccccc-0000-4000-8000-000000000003" }
 
-    @Test func failuresFollowedByAPassAreFoldedNotFlagged() {
+    @Test func failuresFollowedByAPassAreFoldedNotFlagged() throws {
         let items = [
             job("1", session: busy, status: "failed", minutesAgo: 50),
             job("2", session: busy, status: "failed", minutesAgo: 40),
@@ -287,7 +288,7 @@ extension PCodeCoordinationTests {
         ]
         let activity = PCodeProjectActivity.build(items, now: Self.now)
         #expect(activity.groups.count == 1)
-        let group = try! #require(activity.groups.first)
+        let group = try #require(activity.groups.first)
         #expect(group.runs.map(\.item.key) == ["5", "4", "3", "2", "1"])
         #expect(group.runs.map(\.state) == [.passed, .fixedLater, .passed, .fixedLater, .fixedLater])
         #expect(group.unresolved.isEmpty)
@@ -296,7 +297,7 @@ extension PCodeCoordinationTests {
         #expect(activity.headline == "1 session · all passed")
     }
 
-    @Test func latestFailureInALaneStaysUnresolved() {
+    @Test func latestFailureInALaneStaysUnresolved() throws {
         let items = [
             job("1", session: busy, status: "succeeded", minutesAgo: 50),
             job("2", session: busy, status: "failed", minutesAgo: 30),
@@ -306,10 +307,10 @@ extension PCodeCoordinationTests {
             job("5", session: other, status: "succeeded", purpose: "Run focused tests", minutesAgo: 5),
         ]
         let activity = PCodeProjectActivity.build(items, now: Self.now)
-        let busyGroup = try! #require(activity.groups.first { $0.id == busy })
+        let busyGroup = try #require(activity.groups.first { $0.id == busy })
         #expect(busyGroup.runs.map(\.state) == [.failed, .retried, .passed])
         #expect(busyGroup.unresolved.map(\.item.key) == ["3"])
-        let otherGroup = try! #require(activity.groups.first { $0.id == other })
+        let otherGroup = try #require(activity.groups.first { $0.id == other })
         #expect(otherGroup.unresolved.map(\.item.key) == ["4"])
         #expect(otherGroup.runs.first { $0.item.key == "4" }?.kind == .install)
         #expect(activity.unresolvedFailures == 2)
@@ -381,6 +382,18 @@ extension PCodeCoordinationTests {
         #expect(PCodeActivityDismissals.load(profileID: profile, project: "/p", defaults: defaults) == one)
         #expect(PCodeActivityDismissals.load(profileID: UUID(), project: "/p", defaults: defaults) == PCodeActivityDismissals())
         #expect(PCodeActivityDismissals.load(profileID: profile, project: "/q", defaults: defaults) == PCodeActivityDismissals())
+
+        // Monotonic cutoffs and pruning clear expired clearedBefore and group entries.
+        var monotonic = PCodeActivityDismissals()
+        let future = Self.now.addingTimeInterval(60)
+        monotonic.dismiss(group: other, at: future)
+        monotonic.clearAll(at: Self.now)
+        #expect(monotonic.clearedBefore == Self.now)
+        #expect(monotonic.groups[other] == future)
+        monotonic.prune(before: future.addingTimeInterval(1))
+        #expect(monotonic == PCodeActivityDismissals())
+        monotonic.save(profileID: profile, project: "/p", defaults: defaults)
+        #expect(defaults.object(forKey: PCodeActivityDismissals.key(profileID: profile, project: "/p")) == nil)
     }
 
     @Test func oneBusySessionTakesOneRowAndDoesNotCrowdOutOthers() {
@@ -402,8 +415,9 @@ extension PCodeCoordinationTests {
         #expect(capped.hiddenRuns == 1)
     }
 
-    @Test func workerJobsFoldIntoTheirRequest() {
+    @Test func workerJobsFoldIntoTheirRequest() throws {
         let executor = "0123456789abcdef0123456789abcdef"
+        let activeExec = "1123456789abcdef0123456789abcdef"
         let finished = Self.now.addingTimeInterval(-300)
         let request = PCodeCoordinationItem(
             kind: .request, key: "req", project: "/p", session: busy, status: "succeeded", target: "app-build",
@@ -417,13 +431,63 @@ extension PCodeCoordinationTests {
             observedRevision: "", inclusion: "", created: finished.addingTimeInterval(-100), claimed: nil,
             started: finished.addingTimeInterval(-90), released: nil, finished: finished
         )
+        // Active request hides both an active worker and an already-closed worker while verifying.
+        let activeReq = PCodeCoordinationItem(
+            kind: .request, key: "live-req", project: "/p", session: other, status: "active", target: "app-build",
+            purpose: "Verify rollout", job: "j2", executor: activeExec, batch: "b2", origin: "", evidence: "",
+            observedRevision: "", inclusion: "", created: Self.now.addingTimeInterval(-60), claimed: nil,
+            started: Self.now.addingTimeInterval(-50), released: nil, finished: nil
+        )
+        let activeWorker = PCodeCoordinationItem(
+            kind: .resource, key: "live-w", project: "/p", session: activeExec, status: "running", target: "app-build",
+            purpose: "Verify rollout", job: "j2", executor: "", batch: "", origin: "", evidence: "",
+            observedRevision: "", inclusion: "", created: Self.now.addingTimeInterval(-50), claimed: nil,
+            started: Self.now.addingTimeInterval(-40), released: nil, finished: nil
+        )
         let orphan = job("orphan", session: "fedcba9876543210fedcba9876543210", status: "failed", minutesAgo: 3)
-        let activity = PCodeProjectActivity.build(PCodeCoordinationItem.link([request, worker, orphan]), now: Self.now)
-        let requester = try! #require(activity.groups.first { $0.id == busy })
+        let activity = PCodeProjectActivity.build(
+            PCodeCoordinationItem.link([request, worker, activeReq, activeWorker, orphan]), now: Self.now
+        )
+        #expect(activity.active.map(\.key) == ["live-req"])
+        let requester = try #require(activity.groups.first { $0.id == busy })
         #expect(requester.runs.map(\.item.key) == ["req"])
         #expect(requester.latest.kind == .request)
-        let conductor = try! #require(activity.groups.first { $0.id == PCodeProjectActivity.conductorGroupID })
+        let conductor = try #require(activity.groups.first { $0.id == PCodeProjectActivity.conductorGroupID })
         #expect(conductor.session == nil && conductor.runs.map(\.item.key) == ["orphan"])
+    }
+
+    @Test func cancelledRunsAreNotReportedAsPassedAndDoNotClearFailures() throws {
+        let onlyCancelled = PCodeProjectActivity.build(
+            [job("c1", session: busy, status: "cancelled", minutesAgo: 5)], now: Self.now
+        )
+        #expect(onlyCancelled.headline == "1 session · cancelled")
+
+        let mixedQuiet = PCodeProjectActivity.build([
+            job("c1", session: busy, status: "cancelled", minutesAgo: 5),
+            job("p1", session: other, status: "succeeded", minutesAgo: 4),
+        ], now: Self.now)
+        #expect(mixedQuiet.headline == "2 sessions recent")
+
+        let afterFailure = PCodeProjectActivity.build([
+            job("f1", session: busy, status: "failed", minutesAgo: 10),
+            job("c2", session: busy, status: "cancelled", minutesAgo: 5),
+        ], now: Self.now)
+        let group = try #require(afterFailure.groups.first)
+        #expect(group.runs.map(\.state) == [.cancelled, .failed])
+        #expect(group.unresolved.map(\.item.key) == ["f1"])
+        #expect(afterFailure.headline == "1 failing")
+    }
+
+    @Test func equalTimestampsSortDeterministically() {
+        let items = [
+            job("r2", session: third, status: "succeeded", minutesAgo: 5),
+            job("r1", session: busy, status: "succeeded", minutesAgo: 5),
+            job("r3", session: other, status: "succeeded", minutesAgo: 5),
+        ]
+        let first = PCodeProjectActivity.build(items, now: Self.now).groups.map(\.id)
+        let second = PCodeProjectActivity.build(items.reversed(), now: Self.now).groups.map(\.id)
+        #expect(first == [busy, other, third])
+        #expect(first == second)
     }
 
     @Test func kindsAreReadFromThePurpose() {
@@ -431,5 +495,10 @@ extension PCodeCoordinationTests {
         #expect(PCodeActivityKind.of(job("b", session: busy, status: "succeeded", purpose: "Verify wheel forwarding", minutesAgo: 1)) == .test)
         #expect(PCodeActivityKind.of(job("c", session: busy, status: "succeeded", purpose: "Build isolated Pcode for visual review", minutesAgo: 1)) == .build)
         #expect(PCodeActivityKind.of(job("d", session: busy, status: "succeeded", purpose: "", minutesAgo: 1)) == .job)
+        // Word boundaries prevent cross-lane misclassification.
+        #expect(PCodeActivityKind.of(job("e", session: busy, status: "succeeded", purpose: "Verify installed app", minutesAgo: 1)) == .test)
+        #expect(PCodeActivityKind.of(job("f", session: busy, status: "succeeded", purpose: "Test install script", minutesAgo: 1)) == .test)
+        #expect(PCodeActivityKind.of(job("g", session: busy, status: "succeeded", purpose: "Build latest release", minutesAgo: 1)) == .build)
+        #expect(PCodeActivityKind.of(job("h", session: busy, status: "succeeded", purpose: "Checkout main branch", minutesAgo: 1)) == .job)
     }
 }
