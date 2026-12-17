@@ -124,6 +124,17 @@ struct PCodeInspectorFilesTabView: View {
         return name.isEmpty || name == "/" ? nil : name
     }
 
+    /// What the diff needs beside the list to show its code instead of clipping it; 0
+    /// when the viewer isn't a diff.
+    private var minDiffViewerWidth: CGFloat {
+        guard viewerMode == .diff, !showsSessionStart else { return 0 }
+        let advance = max(6, ("M" as NSString).size(withAttributes: [.font: codeFont]).width)
+        return PCodeInspectorFiles.minDiffViewerWidth(
+            codeColumns: PCodeInspectorFiles.widestCodeColumns(in: viewerDiffs),
+            charAdvance: advance,
+            wrapsLines: state.wrapDiffLines)
+    }
+
     private var singleEditLabel: String? {
         guard state.fileListFilter == .changed, case .singleEdit(let callID) = state.diffScope else { return nil }
         return changesStore.singleEdit(for: callID)?.basename ?? state.diffScope.displayTitle
@@ -134,14 +145,16 @@ struct PCodeInspectorFilesTabView: View {
     var body: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
-            let collapses = PCodeInspectorFiles.collapsesList(tabWidth: width)
+            let minViewerWidth = minDiffViewerWidth
+            let collapses = PCodeInspectorFiles.collapsesList(tabWidth: width, minViewerWidth: minViewerWidth)
             let hasOpenFile = filesStore.activeBuffer != nil
             let showsColumn = PCodeInspectorFiles.showsListColumn(
                 tabWidth: width,
                 showFileList: state.showFileList,
                 viewerMode: viewerMode,
                 hasOpenFile: hasOpenFile,
-                showFileListInSource: state.showFileListInSource
+                showFileListInSource: state.showFileListInSource,
+                minViewerWidth: minViewerWidth
             )
             let listWidth = PCodeInspectorFiles.listWidth(tabWidth: width)
             let viewerWidth = showsColumn ? width - listWidth - 1 : width
@@ -384,6 +397,15 @@ struct PCodeInspectorFilesTabView: View {
 
             if viewerMode == .diff && !showsSessionStart {
                 PCodeInspectorIconButton(
+                    systemImage: "arrow.turn.down.left",
+                    label: "Wrap long lines",
+                    isOn: state.wrapDiffLines,
+                    help: PCodeInspectorFiles.wrapHelp(isOn: state.wrapDiffLines)
+                ) {
+                    state.wrapDiffLines.toggle()
+                }
+
+                PCodeInspectorIconButton(
                     systemImage: state.followAgent ? "pin.fill" : "pin",
                     label: "Follow incoming edits",
                     isOn: state.followAgent,
@@ -602,7 +624,7 @@ struct PCodeInspectorFilesTabView: View {
                     }
                 }
                 Section {
-                    Toggle("Wrap Lines", isOn: $state.wrapDiffLines)
+                    Toggle("Wrap Lines (\(PCodeDiffDocumentView.wrapShortcutLabel))", isOn: $state.wrapDiffLines)
                     Toggle("Side by Side", isOn: Binding(
                         get: { state.diffLayout == .sideBySide },
                         set: { state.diffLayout = $0 ? .sideBySide : .unified }
@@ -652,6 +674,11 @@ struct PCodeInspectorFilesTabView: View {
                 }
             }
             Section {
+                Button(PCodeInspectorFiles.expandMenuTitle(
+                    isExpanded: state.isExpanded, shortcut: PCodeShortcutAction.expandInspector.hint)
+                ) {
+                    state.toggleExpanded()
+                }
                 Button("Refresh") { refresh() }
             }
         } label: {

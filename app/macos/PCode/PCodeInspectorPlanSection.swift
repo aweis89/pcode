@@ -15,6 +15,8 @@ struct PCodeInspectorPlanSection: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var headerHovered = false
+    /// Lit briefly when the plan shortcut points here instead of floating a second copy.
+    @State private var highlighted = false
 
     private var isDark: Bool { colorScheme == .dark }
 
@@ -41,8 +43,14 @@ struct PCodeInspectorPlanSection: View {
                 Divider().opacity(0.6)
             }
             .background(Color.primary.opacity(isDark ? 0.03 : 0.025))
+            .overlay(PCodePlanRevealHighlight(isOn: highlighted))
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Plan")
+            .onAppear { state.setPlanSurface(.activity, mounted: true) }
+            .onDisappear { state.setPlanSurface(.activity, mounted: false) }
+            .onChange(of: state.planRevealToken) { _, _ in
+                PCodePlanRevealHighlight.flash($highlighted, reduceMotion: reduceMotion)
+            }
         }
     }
 

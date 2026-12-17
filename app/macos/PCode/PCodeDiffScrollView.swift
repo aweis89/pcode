@@ -85,6 +85,7 @@ final class PCodeDiffDocumentView: NSView, PCodeVirtualizedDocumentView {
     var onReferenceSelection: (() -> Bool)?
     var onOpenFocusedInEditor: (() -> Bool)?
     var onUserScrolledAwayFromBottom: (() -> Void)?
+    var onToggleWrap: (() -> Void)?
 
     init(theme: PCodeDiffTheme, syntaxStore: PCodeDiffSyntaxStore) {
         self.theme = theme
@@ -182,6 +183,11 @@ final class PCodeDiffDocumentView: NSView, PCodeVirtualizedDocumentView {
         // above it changes height (a parallel edit's preview growing, or a preview swapped
         // for its finished diff) instead of measuring from the bottom and pushing it down.
         let viewportAnchor = followBottom ? snapshot.contentAnchor(atY: previousClipY) : nil
+        // Wrapping (or a new wrap width) keeps every row and changes only heights: keep the
+        // row at the top of the viewport there, so line references stay where the reader is.
+        let rowAnchor = (wrapChanged || wrapWidthChanged) && !layoutChanged
+            ? snapshot.rowAnchor(atY: previousClipY) : nil
+        var keptBottom = false
 
         snapshot = newSnapshot
         measuredUnifiedCodeWidth = 0
@@ -210,6 +216,7 @@ final class PCodeDiffDocumentView: NSView, PCodeVirtualizedDocumentView {
             let glideDelta = anchoredRemaining.map { $0 - smoothGlide.remainingOffset } ?? growth
             if effectiveAllowSmoothGlide && window != nil && wasNearBottom && (glideDelta > 0.5 || smoothGlide.isActive) {
                 isFollowPinnedToBottom = true
+                keptBottom = true
                 if glideDelta > 0.5 {
                     smoothGlide.addOffset(glideDelta)
                 } else if glideDelta < -0.5 {
@@ -225,12 +232,20 @@ final class PCodeDiffDocumentView: NSView, PCodeVirtualizedDocumentView {
                 smoothGlide.reset()
                 stopDisplayLink()
                 isFollowPinnedToBottom = true
+                keptBottom = true
                 setClipOriginY(maxOriginY, in: scrollView)
             }
         } else if !followBottom {
             isFollowPinnedToBottom = false
             resetToStreamingGlide()
             stopDisplayLink()
+        }
+
+        if !keptBottom, let rowAnchor, let scrollView = enclosingScrollView,
+           let anchoredY = newSnapshot.y(of: rowAnchor)
+        {
+            let maxOriginY = max(0, targetDocHeight - scrollView.contentView.bounds.height)
+            setClipOriginY(max(0, min(maxOriginY, anchoredY)), in: scrollView)
         }
 
         // Reconcile mounted views in-place instead of wholesale unmount/remount,
@@ -669,10 +684,23 @@ final class PCodeDiffDocumentView: NSView, PCodeVirtualizedDocumentView {
         )
     }
 
-    // MARK: - Keyboard Shortcuts ([ / ] / ⌘L / ⌘O / Esc)
+    // MARK: - Keyboard Shortcuts ([ / ] / ⌥Z / ⌘L / ⌘O / Esc)
+
+    /// ⌥Z, as in most editors: wrap long lines. Only while the diff has focus, so it never
+    /// takes `Ω` from the composer.
+    nonisolated static let wrapShortcutLabel = "⌥Z"
+
+    nonisolated static func isWrapToggle(characters: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
+        modifiers.intersection([.command, .option, .control, .shift]) == .option
+            && characters?.lowercased() == "z"
+    }
 
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if Self.isWrapToggle(characters: event.charactersIgnoringModifiers, modifiers: flags), let onToggleWrap {
+            onToggleWrap()
+            return
+        }
         if flags.isEmpty {
             if event.keyCode == 53 { // Escape
                 if onEscape?() == true { return }
@@ -900,6 +928,7 @@ struct PCodeNativeDiffScrollView: NSViewRepresentable {
     let onReferenceSelection: () -> Bool
     let onOpenFocusedInEditor: () -> Bool
     let onUserScrolledAwayFromBottom: () -> Void
+    var onToggleWrap: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -934,6 +963,7 @@ struct PCodeNativeDiffScrollView: NSViewRepresentable {
         doc.onReferenceSelection = onReferenceSelection
         doc.onOpenFocusedInEditor = onOpenFocusedInEditor
         doc.onUserScrolledAwayFromBottom = onUserScrolledAwayFromBottom
+        doc.onToggleWrap = onToggleWrap
 
         let bottomPadding: CGFloat = selection != nil ? 56 : 16
         let effectiveViewportWidth = viewportWidth > 1 ? viewportWidth : scrollView.contentSize.width

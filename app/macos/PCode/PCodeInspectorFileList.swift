@@ -70,8 +70,59 @@ enum PCodeInspectorFiles {
     static let minListWidth: CGFloat = 168
     static let maxListWidth: CGFloat = 264
 
-    static func collapsesList(tabWidth: CGFloat) -> Bool {
-        tabWidth < listCollapseWidth
+    /// Code columns the diff tries to keep visible beside the list: a long line past this
+    /// scrolls sideways anyway, so it shouldn't push the list away.
+    static let diffReadableColumns = 100
+    /// With lines wrapped nothing is clipped, but a column narrower than this wraps most lines.
+    static let diffWrappedColumns = 60
+    /// The diff's line-number gutter and +/- marker, plus the wrap margin, at a typical size.
+    static let diffGutterAllowance: CGFloat = 56
+
+    /// Narrower than `listCollapseWidth`, or too narrow to leave the viewer `minViewerWidth`
+    /// beside the list: the list folds into the toolbar's dropdown.
+    static func collapsesList(tabWidth: CGFloat, minViewerWidth: CGFloat = 0) -> Bool {
+        tabWidth < listCollapseWidth || tabWidth - listWidth(tabWidth: tabWidth) - 1 < minViewerWidth
+    }
+
+    /// The widest diff line in columns (tabs as 4), stopping at `cap`.
+    static func widestCodeColumns(in diffs: [PCodeFileDiff], cap: Int = diffReadableColumns) -> Int {
+        var widest = 0
+        for diff in diffs {
+            for hunk in diff.hunks {
+                for line in hunk.lines where line.kind != .meta {
+                    var columns = 0
+                    for byte in line.text.utf8 where byte & 0xC0 != 0x80 {  // one per character start
+                        columns += byte == 9 ? 4 : 1
+                    }
+                    widest = max(widest, columns)
+                    if widest >= cap { return cap }
+                }
+            }
+        }
+        return widest
+    }
+
+    /// How wide the diff viewer wants to be to show its code: the widest line up to
+    /// `diffReadableColumns`, or up to `diffWrappedColumns` once lines wrap.
+    static func minDiffViewerWidth(codeColumns: Int, charAdvance: CGFloat, wrapsLines: Bool) -> CGFloat {
+        guard codeColumns > 0 else { return 0 }
+        let columns = min(codeColumns, wrapsLines ? diffWrappedColumns : diffReadableColumns)
+        return diffGutterAllowance + CGFloat(columns) * charAdvance
+    }
+
+    /// The diff toolbar's wrap toggle tooltip, naming its key so it can be found and used
+    /// without the mouse.
+    static func wrapHelp(isOn: Bool) -> String {
+        let key = PCodeDiffDocumentView.wrapShortcutLabel
+        return isOn
+            ? "Wrapping long lines (\(key) in the diff). Click to scroll sideways instead"
+            : "Wrap long lines instead of scrolling sideways (\(key) in the diff)"
+    }
+
+    /// The options menu's entry for the inspector's full-width toggle, with its key.
+    static func expandMenuTitle(isExpanded: Bool, shortcut: String?) -> String {
+        let title = isExpanded ? "Restore Split" : "Expand to Full Width"
+        return shortcut.map { "\(title) (\($0))" } ?? title
     }
 
     /// The list column's width beside the viewer: about a third, within readable bounds.
@@ -80,8 +131,8 @@ enum PCodeInspectorFiles {
     }
 
     /// Whether the list is drawn as a column: wide enough, and not hidden by the user.
-    static func showsListColumn(tabWidth: CGFloat, showFileList: Bool) -> Bool {
-        showFileList && !collapsesList(tabWidth: tabWidth)
+    static func showsListColumn(tabWidth: CGFloat, showFileList: Bool, minViewerWidth: CGFloat = 0) -> Bool {
+        showFileList && !collapsesList(tabWidth: tabWidth, minViewerWidth: minViewerWidth)
     }
 
     /// Whether the list is drawn as a column beside the viewer, auto-collapsing in Source
@@ -91,9 +142,10 @@ enum PCodeInspectorFiles {
         showFileList: Bool,
         viewerMode: PCodeFileViewerMode,
         hasOpenFile: Bool,
-        showFileListInSource: Bool
+        showFileListInSource: Bool,
+        minViewerWidth: CGFloat = 0
     ) -> Bool {
-        guard !collapsesList(tabWidth: tabWidth) else { return false }
+        guard !collapsesList(tabWidth: tabWidth, minViewerWidth: minViewerWidth) else { return false }
         if viewerMode == .source && hasOpenFile {
             return showFileListInSource
         }
@@ -718,7 +770,8 @@ struct PCodeInspectorFileListView: View {
         switch state.diffScope {
         case .session:
             listEmptyState(
-                title: "No edits yet", detail: "This session hasn't changed any files.",
+                title: "No edits by this session",
+                detail: "Changes already in the working tree are under Branch.",
                 action: ("Show branch changes", { selectSegment(.branch) }))
         case .branch where branchState.gitError != nil:
             listEmptyState(
