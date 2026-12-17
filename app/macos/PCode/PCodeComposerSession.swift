@@ -222,7 +222,13 @@ final class PCodeComposerSession: ObservableObject {
             }
         }
     }
+    /// What observers see of the host's state. Its raw `status` can lag `currentState`'s
+    /// while the difference is invisible (`setState`); read `status` from `currentState`.
     @Published private(set) var state = PCodeHostClientState()
+    /// The host's latest state, when it differs from `state` only in a held-back `status`.
+    private var heldState: PCodeHostClientState?
+    /// The host's latest state, including a `status` not yet published.
+    var currentState: PCodeHostClientState { heldState ?? state }
     @Published private(set) var outbox: [Outgoing] = []
     /// `set_browser_pane` in flight (what it asked for) and the last refusal, for `browserShareStatus`.
     @Published private(set) var browserSharePending: Bool?
@@ -516,7 +522,7 @@ final class PCodeComposerSession: ObservableObject {
         transcript.onWorkerActivity = { [weak self] workers in self?.workerActivity = workers }
         transcript.onPlanPreloaded = { [weak self] items in
             guard let self, self.connection != .attached, self.state.plan.isEmpty, !items.isEmpty else { return }
-            var next = self.state
+            var next = self.currentState
             next.plan = items
             self.setState(next)
         }
@@ -959,7 +965,7 @@ final class PCodeComposerSession: ObservableObject {
             // Still booting (or refused us), or not back yet: keep trying until the deadline.
             return retryConnect()
         }
-        var next = state
+        var next = currentState
         next.busy = false
         next.promptState = ""
         next.mcp?.clearTransientBusy()
@@ -988,7 +994,7 @@ final class PCodeComposerSession: ObservableObject {
         let welcomeFallback = (welcomeSession?["rate_limit_fallback_from"] as? String) ?? ""
         let welcomeTeam = PCodeModelTeamInfo.decode(welcomeSession?["team"])
         if let welcomeSession { applySessionState(welcomeSession) }
-        var next = state
+        var next = currentState
         next.failedAuthProvider = ""
         if let activity = welcome["activity"] as? [String: Any] { next.applyActivity(activity) }
         let welcomePlan = PCodePlanItem.decode(welcome["plan"])
@@ -1111,7 +1117,9 @@ final class PCodeComposerSession: ObservableObject {
             if !(sandboxState.locked && !enabled) {
                 var optimistic = sandboxState
                 optimistic.enabled = enabled
-                state.sandbox = optimistic
+                var next = currentState
+                next.sandbox = optimistic
+                setState(next)
                 client.notify("set_sandbox", [enabled])
             }
         }
@@ -1119,7 +1127,9 @@ final class PCodeComposerSession: ObservableObject {
             pendingSandboxDefault = nil
             var optimistic = sandboxState
             optimistic.defaultEnabled = defaultOn
-            state.sandbox = optimistic
+            var next = currentState
+            next.sandbox = optimistic
+            setState(next)
             client.notify("set_sandbox_default", [defaultOn])
         }
     }
@@ -1157,7 +1167,7 @@ final class PCodeComposerSession: ObservableObject {
     private func markBusyOptimistically() {
         // Already busy (steering mid-turn): the host sends no `busy` to confirm.
         guard !state.busy else { return }
-        var next = state
+        var next = currentState
         next.busy = true
         setState(next)
         let since = Date()
@@ -1165,7 +1175,7 @@ final class PCodeComposerSession: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.busyConfirmWindow) { [weak self] in
             guard let self, self.optimisticBusySince == since else { return }
             self.optimisticBusySince = nil
-            var next = self.state
+            var next = self.currentState
             next.busy = false
             self.setState(next)
             self.dropUnechoedPrompts()
@@ -1189,7 +1199,7 @@ final class PCodeComposerSession: ObservableObject {
         switch method {
         case "state":
             guard let changes = args.first as? [String: Any] else { return }
-            var next = state
+            var next = currentState
             next.applyActivity(changes)
             if changes["busy"] != nil { optimisticBusySince = nil }  // The host's own word.
             setState(next)
@@ -1202,7 +1212,7 @@ final class PCodeComposerSession: ObservableObject {
             guard let session = args.first as? [String: Any] else { return }
             applySessionState(session)
         case "plan_changed":
-            var next = state
+            var next = currentState
             next.plan = PCodePlanItem.decode(args.first)
             setState(next)
         case "aside_changed", "aside_answered":
@@ -1215,7 +1225,7 @@ final class PCodeComposerSession: ObservableObject {
         case "conversation_reset":
             resumeSessionID = nil
             planCardPinned = false
-            var next = state
+            var next = currentState
             next.sessionID = ""
             next.sessionDirectory = ""
             next.turnOutcome = ""
@@ -1252,7 +1262,7 @@ final class PCodeComposerSession: ObservableObject {
         let previousEffort = state.effort
         let previousContext = state.context
         let previousMCP = state.mcp
-        var next = state
+        var next = currentState
         next.applySession(session)
         if isConductor { next.team = nil }
         // Preserve disk-seeded metadata while the host is still running startup_pending
@@ -1339,7 +1349,7 @@ final class PCodeComposerSession: ObservableObject {
 
     /// The strip's /btw counts, after `asides` changed.
     func refreshAsideCounts() {
-        var next = state
+        var next = currentState
         next.applyAsides(asides)
         setState(next)
         let count = Self.threads(asideList).count
@@ -1374,10 +1384,36 @@ final class PCodeComposerSession: ObservableObject {
         for (_, _, completion) in asked { completion(nil, message) }
     }
 
+    /// Mark the host connection attached without a socket, for tests that feed `receive`.
+    func attachForTesting() { connection = .attached }
+
     private func setState(_ next: PCodeHostClientState) {
-        guard next != state else { return }
-        state = next
+        guard next != currentState else { return }
+        let visibleBefore = composerStatus
+        heldState = next
         updatePhaseClock()
+        if next == state {
+            heldState = nil
+            return
+        }
+        // A new tool target while the strip shows its debounced phase, say: nothing an
+        // observer reads changed, so don't redraw every view of this session for it.
+        if Self.onlyHiddenStatusDiffers(state, next), composerStatus == visibleBefore { return }
+        heldState = nil
+        state = next
+    }
+
+    /// Whether `next` differs from `published` only in the host's raw `status` text, in a
+    /// way none of the values derived from it (`isOnlyEnablingMCPDefaults`,
+    /// `isOnlyMCPWork`) notice. The phase it feeds is checked by the caller through
+    /// `composerStatus`, which is how every view reads it.
+    static func onlyHiddenStatusDiffers(_ published: PCodeHostClientState, _ next: PCodeHostClientState) -> Bool {
+        guard next.status != published.status else { return false }
+        var sameStatus = next
+        sameStatus.status = published.status
+        return sameStatus == published
+            && next.isOnlyEnablingMCPDefaults == published.isOnlyEnablingMCPDefaults
+            && next.isOnlyMCPWork == published.isOnlyMCPWork
     }
 
     // MARK: What the user does
@@ -1681,7 +1717,7 @@ final class PCodeComposerSession: ObservableObject {
         let resolved = resolveModelChoice(choice)
         let teamDefinitionChanged = resolved.team != state.team || resolved.model != state.model
         guard choice != currentChoice || teamDefinitionChanged || !state.startupError.isEmpty || !state.rateLimitFallbackFrom.isEmpty else { return }
-        var next = state
+        var next = currentState
         next.model = resolved.model
         next.team = isConductor ? nil : resolved.team
         next.rateLimitFallbackFrom = ""
@@ -1774,7 +1810,7 @@ final class PCodeComposerSession: ObservableObject {
         } else {
             guard PCodeSessionMetadataDisplay.normalizedEffort(state.effort) != nil else { return }
             selectedEffort = normalized
-            var next = state
+            var next = currentState
             next.effort = normalized
             setState(next)
             if let client, connection == .attached {
@@ -1863,7 +1899,9 @@ final class PCodeComposerSession: ObservableObject {
         selectedSandbox = enabled
         var optimistic = current
         optimistic.enabled = enabled
-        state.sandbox = optimistic
+        var next = currentState
+        next.sandbox = optimistic
+        setState(next)
         if let client, connection == .attached {
             pendingSandboxEnabled = nil
             client.notify("set_sandbox", [enabled])
@@ -1876,7 +1914,9 @@ final class PCodeComposerSession: ObservableObject {
     func setSandboxDefault(_ enabled: Bool) {
         var optimistic = sandboxState
         optimistic.defaultEnabled = enabled
-        state.sandbox = optimistic
+        var next = currentState
+        next.sandbox = optimistic
+        setState(next)
         if let client, connection == .attached {
             pendingSandboxDefault = nil
             client.notify("set_sandbox_default", [enabled])
@@ -1956,7 +1996,7 @@ final class PCodeComposerSession: ObservableObject {
     // MARK: Status strip
 
     private var rawComposerStatus: PCodeComposerStatus {
-        let base = state.composerStatus(
+        let base = currentState.composerStatus(
             sendMode: nextSendMode, sendModeOnce: sendModeOnce != nil,
             activeAgents: activeAgentCount, needsApproval: pendingApproval != nil)
         guard connection != .attached else { return base }

@@ -1,3 +1,4 @@
+import Combine
 import CoreGraphics
 import Foundation
 import Testing
@@ -320,5 +321,37 @@ struct PCodeUnreadTests {
         #expect(seenTurns["s4"] == 2)
         #expect(stoppedAbsorbed["s4"] == 800.0)
         #expect(dismissedMap["s4"] == nil)
+    }
+}
+
+/// The history reload prunes sessions deleted outside the app; finding none must not publish.
+extension PCodeUnreadTests {
+    private final class PruneModel: ObservableObject {
+        @Published var unseen: Set<String> = ["a", "b"]
+        @Published var acknowledged: [String: String] = ["a": "1:failed"]
+    }
+
+    @Test func pruningGoneSessionsReturnsNilWhenNothingIsGone() {
+        #expect(PCodeWorkspace.pruning(Set(["a", "b"]), gone: ["c"]) == nil)
+        #expect(PCodeWorkspace.pruning(Set(["a", "b"]), gone: ["b", "c"]) == ["a"])
+        #expect(PCodeWorkspace.pruning(["a": 1], gone: ["c"]) == nil)
+        #expect(PCodeWorkspace.pruning(["a": 1, "b": 2], gone: ["b"]) == ["a": 1])
+    }
+
+    @Test func noOpPruneDoesNotPublish() {
+        let model = PruneModel()
+        var changes = 0
+        let watch = model.objectWillChange.sink { changes += 1 }
+        defer { watch.cancel() }
+        let gone: Set<String> = ["deleted-elsewhere"]
+        if let kept = PCodeWorkspace.pruning(model.unseen, gone: gone) { model.unseen = kept }
+        if let kept = PCodeWorkspace.pruning(model.acknowledged, gone: gone) { model.acknowledged = kept }
+        #expect(changes == 0)
+        // What the reload did before: an in-place subtract publishes even when it removes nothing.
+        model.unseen.subtract(gone)
+        #expect(changes == 1)
+        if let kept = PCodeWorkspace.pruning(model.unseen, gone: ["a"]) { model.unseen = kept }
+        #expect(changes == 2)
+        #expect(model.unseen == ["b"])
     }
 }

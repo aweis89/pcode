@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import Ghostty
@@ -1456,5 +1457,111 @@ struct PCodeHostStateTests {
             PCodePlanItem(id: "2", content: "Add cases", status: "in_progress", activeForm: "Adding cases", size: nil),
         ]))
         #expect(PCodeHostEventDecoder.decodeRuntimeEvent(kind: "ChildPlan", fields: ["items": []]) == nil)
+    }
+}
+
+/// `PCodeComposerSession` publishes `state` only when something observers read changed.
+extension PCodeHostStateTests {
+    @MainActor private func makeSession(_ id: String) -> PCodeComposerSession {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil, launchHostID: id, existingHostID: id)
+        session.attachForTesting()
+        return session
+    }
+
+    @MainActor @Test func toolTargetDeltasDuringATurnPublishNothingAndFoldIntoTheNextPublish() {
+        let session = makeSession("cafe1001")
+        defer { session.stop() }
+        let deltas: [[String: Any]] = [
+            ["busy": true, "prompt_state": "running", "status": "Reading file · a.swift…"],
+            ["status": "Reading file · b.swift…"],
+            ["status": "Reading file · c.swift…"],
+            ["status": "Running shell · make lint…"],
+            ["status": "Reading file · d.swift…"],
+        ]
+        var expected = session.state
+        session.receive("state", [deltas[0]], [:])
+        expected.applyActivity(deltas[0])
+        #expect(session.state == expected)
+        let visible = session.composerStatus
+
+        var statePublishes = 0
+        let watch = session.$state.dropFirst().sink { _ in statePublishes += 1 }
+        defer { watch.cancel() }
+        for delta in deltas.dropFirst() {
+            session.receive("state", [delta], [:])
+            expected.applyActivity(delta)
+        }
+        #expect(statePublishes == 0)
+        #expect(session.currentState == expected)
+        // The strip shows its debounced phase until that commits on its own clock.
+        #expect(session.composerStatus == visible)
+
+        let end: [String: Any] = ["busy": false, "prompt_state": "", "turn_outcome": "done", "status": ""]
+        session.receive("state", [end], [:])
+        expected.applyActivity(end)
+        #expect(statePublishes == 1)
+        #expect(session.state == expected)
+        #expect(session.currentState == expected)
+    }
+
+    @MainActor @Test func heldStatusIsPublishedWithTheNextOtherChange() {
+        let session = makeSession("cafe1002")
+        defer { session.stop() }
+        session.receive("state", [["busy": true, "prompt_state": "running", "status": "Thinking…"]], [:])
+        session.receive("state", [["status": "Reading file · a.swift…"]], [:])
+        #expect(session.state.status == "Thinking…")
+        session.receive("state", [["job_count": 2]], [:])
+        #expect(session.state.status == "Reading file · a.swift…")
+        #expect(session.state.jobCount == 2)
+        #expect(session.currentState == session.state)
+    }
+
+    @MainActor @Test func statusThatChangesADerivedFlagIsPublished() {
+        let session = makeSession("cafe1003")
+        defer { session.stop() }
+        session.receive("state", [["busy": true]], [:])
+        #expect(!session.state.isOnlyEnablingMCPDefaults)
+        session.receive("state", [["status": "Enabling default MCP servers…"]], [:])
+        #expect(session.state.isOnlyEnablingMCPDefaults)
+        #expect(session.state.status == "Enabling default MCP servers…")
+    }
+
+    @MainActor @Test func otherFieldsStillPublishEachChange() {
+        let session = makeSession("cafe1004")
+        defer { session.stop() }
+        var statePublishes = 0
+        let watch = session.$state.dropFirst().sink { _ in statePublishes += 1 }
+        defer { watch.cancel() }
+        session.receive("state", [["busy": true, "prompt_state": "running"]], [:])
+        session.receive("state", [["queued_prompts": ["next"], "queued_modes": ["queue"]]], [:])
+        session.receive("state", [["job_count": 1]], [:])
+        #expect(statePublishes == 3)
+        #expect(session.state.queuedPrompts == ["next"])
+    }
+
+    @MainActor @Test func sandboxToggleSurvivesPendingHeldStatus() {
+        let session = makeSession("cafe1005")
+        defer { session.stop() }
+        session.receive("state", [["busy": true, "prompt_state": "running", "status": "Thinking…"]], [:])
+        // Hold a hidden status delta in `heldState` without publishing it.
+        session.receive("state", [["status": "Reading file · a.swift…"]], [:])
+        #expect(session.state.status == "Thinking…")
+        #expect(session.currentState.status == "Reading file · a.swift…")
+
+        // Optimistic sandbox toggles must fold into `setState(currentState)` so the next
+        // unrelated delta cannot revert them from a stale `heldState`.
+        session.setSandboxEnabled(true)
+        #expect(session.state.sandbox?.enabled == true)
+        #expect(session.currentState.sandbox?.enabled == true)
+        session.receive("state", [["status": "Reading file · b.swift…"]], [:])
+        session.setSandboxDefault(true)
+        #expect(session.state.sandbox?.defaultEnabled == true)
+        session.receive("state", [["job_count": 1]], [:])
+        #expect(session.state.sandbox?.enabled == true)
+        #expect(session.state.sandbox?.defaultEnabled == true)
+        #expect(session.state.jobCount == 1)
+        #expect(session.currentState == session.state)
     }
 }

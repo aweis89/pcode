@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import Testing
@@ -307,6 +308,105 @@ struct PCodeActivitySpinnerTests {
             .frame(width: 4, height: 4)
             #expect(ImageRenderer(content: zeroView).cgImage != nil)
             #expect(drawnZero.count > 0)
+        }
+    }
+
+    /// The host view keeps one `ImageRenderer` for its lifetime, draws each tick exactly once,
+    /// disables implicit layer actions so ticks don't force their own `CATransaction.commit()`,
+    /// and puts a new bitmap on its layer every frame (including after a resize).
+    @MainActor @Test func canvasHostReusesOneRendererAndDrawsOncePerTick() throws {
+        let drawn = DrawCount()
+        let draw: PCodeSpinDraw = { gc, f, _ in
+            drawn.count += 1
+            f.disc(&gc, f.pt(0, 0), 0.5 * f.s, .white)
+        }
+        let view = PCodeCanvasSpinnerHostView(draw: draw)
+        let contentLayer = try #require(view.layer?.sublayers?.first)
+        #expect(contentLayer.actions?["contents"] is NSNull)
+        #expect(contentLayer.actions?["contentsScale"] is NSNull)
+        #expect(contentLayer.action(forKey: "contents") == nil)
+        #expect(contentLayer.action(forKey: "contentsScale") == nil)
+
+        view.frame = NSRect(x: 0, y: 0, width: 28, height: 22)
+        view.renderFrameForTesting(at: 10)
+        let renderer = try #require(view.rendererForTesting)
+        var previous = try #require(view.contentsForTesting) as AnyObject
+        let initialWidth = (previous as! CGImage).width
+        for tick in 1...5 {
+            view.renderFrameForTesting(at: 10 + Double(tick) / 30)
+            #expect(view.rendererForTesting === renderer)
+            let contents = try #require(view.contentsForTesting) as AnyObject
+            #expect(contents !== previous, "tick \(tick) left the previous bitmap on the layer")
+            previous = contents
+        }
+        #expect(drawn.count == 6)
+
+        // Identical timestamp still bumps the frame counter and redraws once.
+        view.renderFrameForTesting(at: 10 + 5.0 / 30)
+        #expect(view.rendererForTesting === renderer)
+        #expect(drawn.count == 7)
+
+        // Resizing reuses the same renderer and produces a bitmap at the new size.
+        view.frame = NSRect(x: 0, y: 0, width: 40, height: 30)
+        view.renderFrameForTesting(at: 10 + 6.0 / 30)
+        #expect(view.rendererForTesting === renderer)
+        let resized = try #require(view.contentsForTesting) as! CGImage
+        #expect(resized.width > initialWidth)
+        #expect(drawn.count == 8)
+
+        view.teardown()
+        #expect(view.rendererForTesting == nil)
+    }
+
+    /// A reused renderer's frames match what a fresh `ImageRenderer` per frame produces.
+    @MainActor @Test func reusedSpinnerRendererMatchesFreshRendererPixels() throws {
+        func pixels(_ image: CGImage) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            bytes.withUnsafeMutableBytes { buf in
+                let ctx = CGContext(
+                    data: buf.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                    bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            }
+            return bytes
+        }
+        let c1 = PCodeGyroSpinner.RGB(r: 0.36, g: 0.80, b: 0.98)
+        let c2 = PCodeGyroSpinner.RGB(r: 0.76, g: 0.56, b: 0.98)
+        let size = CGSize(width: 28, height: 22)
+        for style in PCodeActivitySpinnerStyle.allCases {
+            guard let draw = style.canvasDraw else { continue }
+            var reused: ImageRenderer<PCodeSpinCanvas>?
+            var previousPixels: [UInt8]?
+            for i in 0..<4 {
+                var w = [0.0, 0.0, 0.0, 0.0]
+                w[i] = 1
+                let frame = PCodeSpinFrame(
+                    size: size, t: 3.7 + Double(i) / 30, dt: 1.0 / 30.0, w: w, c1: c1, c2: c2,
+                    isLight: i % 2 == 0, bleed: 4)
+                func canvas() -> PCodeSpinCanvas {
+                    let scratch = PCodeSpinScratch()
+                    scratch.v = [Double(i) * 0.4, Double(i) * 1.1]
+                    return PCodeSpinCanvas(
+                        frameNumber: UInt64(i), frame: frame, slotSize: size, bleed: 4, draw: draw, scratch: scratch)
+                }
+                if let reused { reused.content = canvas() } else { reused = ImageRenderer(content: canvas()) }
+                reused?.scale = 2
+                let fresh = ImageRenderer(content: canvas())
+                fresh.scale = 2
+                let a = try #require(reused?.cgImage)
+                let b = try #require(fresh.cgImage)
+                #expect(a.width == b.width && a.height == b.height)
+                let pa = pixels(a)
+                let pb = pixels(b)
+                // Canvas blur filters on Metal can vary by 1-2 LSBs even between two fresh renders.
+                let maxDiff = zip(pa, pb).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }
+                #expect(maxDiff <= 2, "\(style.label) frame \(i) max channel diff \(maxDiff)")
+                if let prev = previousPixels {
+                    #expect(pa != prev, "\(style.label) frame \(i) did not redraw")
+                }
+                previousPixels = pa
+            }
         }
     }
 

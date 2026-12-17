@@ -16,6 +16,7 @@ final class PCodeWorkspace: ObservableObject {
                 }
                 browserRegistry.sync(workspace: self)
             }
+            projectGroupsCache.observe(panes: panes)
             syncDetachedHostStatuses()
             publishHistory()
         }
@@ -205,6 +206,8 @@ final class PCodeWorkspace: ObservableObject {
     private(set) var allHistory: [PCodeSessionInfo] = [] {
         didSet {
             historyByID = Dictionary(allHistory.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            projectGroupsCache.invalidate()
+            activeDiskGeneration &+= 1
         }
     }
     /// Archived sessions (`archived_at` in `session.json`), newest first: the
@@ -220,8 +223,14 @@ final class PCodeWorkspace: ObservableObject {
             if Set(detachedHostStatuses.keys) != Set(oldValue.keys) { publishHistory() }
         }
     }
-    private var allHostStatuses: [String: PCodeHostStatus] = [:]
-    private var historyByID: [String: PCodeSessionInfo] = [:]
+    private var allHostStatuses: [String: PCodeHostStatus] = [:] {
+        didSet { projectGroupsCache.invalidate() }
+    }
+    private var historyByID: [String: PCodeSessionInfo] = [:] {
+        didSet { projectGroupsCache.invalidate() }
+    }
+    /// `projectGroups`' last build (see `PCodeProjectGroupsCache` for what clears it).
+    let projectGroupsCache = PCodeProjectGroupsCache()
 
     /// The saved session with this exact ID, if the history list has it.
     func savedSessionInfo(_ id: String) -> PCodeSessionInfo? { historyByID[id] }
@@ -350,7 +359,12 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Sessions whose `session.json` says `"running"` without a live host, where `.lock`
     /// is still held (e.g. a plain CLI `pcode` session mid-turn). Probed off-main in `reloadHistory`.
-    @Published private(set) var lockedRunningIDs: Set<String> = []
+    @Published private(set) var lockedRunningIDs: Set<String> = [] {
+        didSet { activeDiskGeneration &+= 1 }
+    }
+    /// Bumped whenever an input of `activeDiskSessionIDs` changes.
+    private var activeDiskGeneration = 0
+    private var activeDiskMemo: (generation: Int, ids: Set<String>)?
 
     /// Failures explicitly cleared by the user (or seeded on first migration), keyed by
     /// session ID -> `PCodeSidebarStatus.failureToken(turns:status:)`.
@@ -358,6 +372,7 @@ final class PCodeWorkspace: ObservableObject {
         (UserDefaults.standard.dictionary(forKey: PCodeWorkspace.acknowledgedFailuresKey) as? [String: String]) ?? [:] {
         didSet {
             if acknowledgedFailures != oldValue {
+                activeDiskGeneration &+= 1
                 UserDefaults.standard.set(acknowledgedFailures, forKey: Self.acknowledgedFailuresKey)
                 publishHistory()
             }
@@ -483,6 +498,7 @@ final class PCodeWorkspace: ObservableObject {
     init(ghostty: Ghostty.App) {
         self.ghostty = ghostty
         self.peekTargetMirror = PCodePeekTargetMirror(peek: peek)
+        projectGroupsCache.observe(objectWillChange)
         PCodeStartupTrace.mark("workspace init")
         sidebar.host = self
         PCodeWorkspaceMode.warmLoginShellCache()
@@ -2574,14 +2590,15 @@ final class PCodeWorkspace: ObservableObject {
                 self.hostedAtLastLoad = hosted
                 if lockedRunning != self.lockedRunningIDs { self.lockedRunningIDs = lockedRunning }
                 if !gone.isEmpty {
-                    self.unseenIDs.subtract(gone)
-                    self.unreadOpenedAt = self.unreadOpenedAt.filter { !gone.contains($0.key) }
-                    self.lastSeenPositions = self.lastSeenPositions.filter { !gone.contains($0.key) }
-                    self.lastSeenTurns = self.lastSeenTurns.filter { !gone.contains($0.key) }
-                    self.stoppedUnseenAbsorbed = self.stoppedUnseenAbsorbed.filter { !gone.contains($0.key) }
-                    self.hostUnseenDismissed = self.hostUnseenDismissed.filter { !gone.contains($0.key) }
-                    self.acknowledgedFailures = self.acknowledgedFailures.filter { !gone.contains($0.key) }
-                    self.starredSessionIDs.subtract(gone)
+                    // Only assign what loses an entry: a no-op write to a published property still publishes.
+                    if let kept = Self.pruning(self.unseenIDs, gone: gone) { self.unseenIDs = kept }
+                    if let kept = Self.pruning(self.unreadOpenedAt, gone: gone) { self.unreadOpenedAt = kept }
+                    if let kept = Self.pruning(self.lastSeenPositions, gone: gone) { self.lastSeenPositions = kept }
+                    if let kept = Self.pruning(self.lastSeenTurns, gone: gone) { self.lastSeenTurns = kept }
+                    if let kept = Self.pruning(self.stoppedUnseenAbsorbed, gone: gone) { self.stoppedUnseenAbsorbed = kept }
+                    if let kept = Self.pruning(self.hostUnseenDismissed, gone: gone) { self.hostUnseenDismissed = kept }
+                    if let kept = Self.pruning(self.acknowledgedFailures, gone: gone) { self.acknowledgedFailures = kept }
+                    if let kept = Self.pruning(self.starredSessionIDs, gone: gone) { self.starredSessionIDs = kept }
                     if self.dormant.contains(where: { gone.contains($0.id) }) {
                         self.dormant.removeAll { gone.contains($0.id) }
                         self.saveOpen()
@@ -2642,6 +2659,16 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
+    /// `ids` without the `gone` ones, or nil when none of them is gone.
+    static func pruning(_ ids: Set<String>, gone: Set<String>) -> Set<String>? {
+        ids.isDisjoint(with: gone) ? nil : ids.subtracting(gone)
+    }
+
+    /// `entries` without the `gone` keys, or nil when none of them is gone.
+    static func pruning<Value>(_ entries: [String: Value], gone: Set<String>) -> [String: Value]? {
+        entries.keys.contains(where: gone.contains) ? entries.filter { !gone.contains($0.key) } : nil
+    }
+
     /// Reload history shortly, folding in every request until then: at launch
     /// each restored pane reports its session and host, one reload apiece.
     func scheduleHistoryReload() {
@@ -2673,18 +2700,12 @@ final class PCodeWorkspace: ObservableObject {
     private func publishHistory() {
         // A hosted session with no turn is listed only because it is hosted;
         // others are open, detached (`detachedHostStatuses`), or plain recents.
+        let open = openSessionIDs
         let hostedOnly = allHistory.lazy.filter { $0.turns == 0 && self.hostedAtLastLoad.contains($0.id) }.map(\.id)
-        let activeDisk = allHistory.lazy.filter { info in
-            let res = PCodeSidebarStatus.resolve(
-                host: self.allHostStatuses[info.id],
-                info: info,
-                isLockHeld: self.lockedRunningIDs.contains(info.id),
-                acknowledgedToken: self.acknowledgedFailures[info.id])
-            return res.activity == .failed || res.activity == .running || res.activity == .waiting
-        }.map(\.id)
+        let activeDisk = activeDiskSessionIDs(open: open)
         let keep = starredSessionIDs
             .union(unseenIDs)
-            .union(openSessionIDs)
+            .union(open)
             .union(detachedHostStatuses.keys)
             .union(hostedOnly)
             .union(activeDisk)
@@ -2697,6 +2718,49 @@ final class PCodeWorkspace: ObservableObject {
         if slice.remaining != remainingRecentCounts { remainingRecentCounts = slice.remaining }
         syncActivityTracker()
         syncFolderOrders()
+    }
+
+    /// Saved sessions whose `session.json` (with held locks and acknowledgments) reads as
+    /// failed, running or waiting, which `publishHistory` keeps listed. Hosts are left out:
+    /// every hosted session is kept anyway, open or detached, so the result depends only on
+    /// what bumps `activeDiskGeneration`, and is reused until that changes.
+    private func activeDiskSessionIDs(open: Set<String>) -> Set<String> {
+        let base: Set<String>
+        if let memo = activeDiskMemo, memo.generation == activeDiskGeneration {
+            base = memo.ids
+        } else {
+            var ids = Set<String>()
+            for info in allHistory {
+                let res = PCodeSidebarStatus.resolve(
+                    host: nil,
+                    info: info,
+                    isLockHeld: lockedRunningIDs.contains(info.id),
+                    acknowledgedToken: acknowledgedFailures[info.id])
+                if res.activity == .failed || res.activity == .running || res.activity == .waiting {
+                    ids.insert(info.id)
+                }
+            }
+            activeDiskMemo = (activeDiskGeneration, ids)
+            base = ids
+        }
+        var result = base
+        // Hosted sessions neither open nor yet in `detachedHostStatuses` (a pane that just
+        // switched sessions, before the detached set is synced): host status overrides disk
+        // status in both directions (active inserts, settled removes).
+        for (id, host) in allHostStatuses where !open.contains(id) && detachedHostStatuses[id] == nil {
+            guard let info = historyByID[id] else { continue }
+            let res = PCodeSidebarStatus.resolve(
+                host: host,
+                info: info,
+                isLockHeld: lockedRunningIDs.contains(id),
+                acknowledgedToken: acknowledgedFailures[id])
+            if res.activity == .failed || res.activity == .running || res.activity == .waiting {
+                result.insert(id)
+            } else {
+                result.remove(id)
+            }
+        }
+        return result
     }
 
     /// Reconcile per-row running/waiting entry timestamps so the conveyor-belt sections
@@ -3288,7 +3352,13 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     /// Sidebar groups: active (live) folders above inactive (non-live) folders, each in its stable order.
+    /// Built once and reused until an input changes (`PCodeProjectGroupsCache`).
     var projectGroups: [PCodeProjectGroup] {
+        guard Thread.isMainThread else { return buildProjectGroupsNow() }
+        return projectGroupsCache.groups(buildProjectGroupsNow)
+    }
+
+    private func buildProjectGroupsNow() -> [PCodeProjectGroup] {
         Self.buildProjectGroups(
             panes: panes,
             projectPathForPane: { projectPath(for: $0) },
