@@ -1117,7 +1117,9 @@ final class PCodeComposerSession: ObservableObject {
             if !(sandboxState.locked && !enabled) {
                 var optimistic = sandboxState
                 optimistic.enabled = enabled
-                state.sandbox = optimistic
+                var next = currentState
+                next.sandbox = optimistic
+                setState(next)
                 client.notify("set_sandbox", [enabled])
             }
         }
@@ -1125,7 +1127,9 @@ final class PCodeComposerSession: ObservableObject {
             pendingSandboxDefault = nil
             var optimistic = sandboxState
             optimistic.defaultEnabled = defaultOn
-            state.sandbox = optimistic
+            var next = currentState
+            next.sandbox = optimistic
+            setState(next)
             client.notify("set_sandbox_default", [defaultOn])
         }
     }
@@ -1895,7 +1899,9 @@ final class PCodeComposerSession: ObservableObject {
         selectedSandbox = enabled
         var optimistic = current
         optimistic.enabled = enabled
-        state.sandbox = optimistic
+        var next = currentState
+        next.sandbox = optimistic
+        setState(next)
         if let client, connection == .attached {
             pendingSandboxEnabled = nil
             client.notify("set_sandbox", [enabled])
@@ -1908,7 +1914,9 @@ final class PCodeComposerSession: ObservableObject {
     func setSandboxDefault(_ enabled: Bool) {
         var optimistic = sandboxState
         optimistic.defaultEnabled = enabled
-        state.sandbox = optimistic
+        var next = currentState
+        next.sandbox = optimistic
+        setState(next)
         if let client, connection == .attached {
             pendingSandboxDefault = nil
             client.notify("set_sandbox_default", [enabled])

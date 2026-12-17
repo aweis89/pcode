@@ -1540,4 +1540,28 @@ extension PCodeHostStateTests {
         #expect(statePublishes == 3)
         #expect(session.state.queuedPrompts == ["next"])
     }
+
+    @MainActor @Test func sandboxToggleSurvivesPendingHeldStatus() {
+        let session = makeSession("cafe1005")
+        defer { session.stop() }
+        session.receive("state", [["busy": true, "prompt_state": "running", "status": "Thinking…"]], [:])
+        // Hold a hidden status delta in `heldState` without publishing it.
+        session.receive("state", [["status": "Reading file · a.swift…"]], [:])
+        #expect(session.state.status == "Thinking…")
+        #expect(session.currentState.status == "Reading file · a.swift…")
+
+        // Optimistic sandbox toggles must fold into `setState(currentState)` so the next
+        // unrelated delta cannot revert them from a stale `heldState`.
+        session.setSandboxEnabled(true)
+        #expect(session.state.sandbox?.enabled == true)
+        #expect(session.currentState.sandbox?.enabled == true)
+        session.receive("state", [["status": "Reading file · b.swift…"]], [:])
+        session.setSandboxDefault(true)
+        #expect(session.state.sandbox?.defaultEnabled == true)
+        session.receive("state", [["job_count": 1]], [:])
+        #expect(session.state.sandbox?.enabled == true)
+        #expect(session.state.sandbox?.defaultEnabled == true)
+        #expect(session.state.jobCount == 1)
+        #expect(session.currentState == session.state)
+    }
 }

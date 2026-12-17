@@ -322,8 +322,10 @@ struct PCodeActivitySpinnerTests {
         }
         let view = PCodeCanvasSpinnerHostView(draw: draw)
         let contentLayer = try #require(view.layer?.sublayers?.first)
-        #expect(contentLayer.action(forKey: "contents") is NSNull)
-        #expect(contentLayer.action(forKey: "contentsScale") is NSNull)
+        #expect(contentLayer.actions?["contents"] is NSNull)
+        #expect(contentLayer.actions?["contentsScale"] is NSNull)
+        #expect(contentLayer.action(forKey: "contents") == nil)
+        #expect(contentLayer.action(forKey: "contentsScale") == nil)
 
         view.frame = NSRect(x: 0, y: 0, width: 28, height: 22)
         view.renderFrameForTesting(at: 10)
@@ -339,13 +341,18 @@ struct PCodeActivitySpinnerTests {
         }
         #expect(drawn.count == 6)
 
+        // Identical timestamp still bumps the frame counter and redraws once.
+        view.renderFrameForTesting(at: 10 + 5.0 / 30)
+        #expect(view.rendererForTesting === renderer)
+        #expect(drawn.count == 7)
+
         // Resizing reuses the same renderer and produces a bitmap at the new size.
         view.frame = NSRect(x: 0, y: 0, width: 40, height: 30)
         view.renderFrameForTesting(at: 10 + 6.0 / 30)
         #expect(view.rendererForTesting === renderer)
         let resized = try #require(view.contentsForTesting) as! CGImage
         #expect(resized.width > initialWidth)
-        #expect(drawn.count == 7)
+        #expect(drawn.count == 8)
 
         view.teardown()
         #expect(view.rendererForTesting == nil)
@@ -355,11 +362,13 @@ struct PCodeActivitySpinnerTests {
     @MainActor @Test func reusedSpinnerRendererMatchesFreshRendererPixels() throws {
         func pixels(_ image: CGImage) -> [UInt8] {
             var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
-            let ctx = CGContext(
-                data: &bytes, width: image.width, height: image.height, bitsPerComponent: 8,
-                bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-            ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            bytes.withUnsafeMutableBytes { buf in
+                let ctx = CGContext(
+                    data: buf.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                    bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            }
             return bytes
         }
         let c1 = PCodeGyroSpinner.RGB(r: 0.36, g: 0.80, b: 0.98)

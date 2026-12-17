@@ -2720,15 +2720,10 @@ final class PCodeWorkspace: ObservableObject {
             activeDiskMemo = (activeDiskGeneration, ids)
             base = ids
         }
-        let uncovered = uncoveredActiveHostSessionIDs(open: open)
-        return uncovered.isEmpty ? base : base.union(uncovered)
-    }
-
-    /// Hosted sessions neither open nor yet in `detachedHostStatuses` (a pane that just
-    /// switched sessions, before the detached set is synced) whose host reads as active.
-    /// Almost always empty; resolved fresh because it depends on live host state.
-    private func uncoveredActiveHostSessionIDs(open: Set<String>) -> Set<String> {
-        var ids = Set<String>()
+        var result = base
+        // Hosted sessions neither open nor yet in `detachedHostStatuses` (a pane that just
+        // switched sessions, before the detached set is synced): host status overrides disk
+        // status in both directions (active inserts, settled removes).
         for (id, host) in allHostStatuses where !open.contains(id) && detachedHostStatuses[id] == nil {
             guard let info = historyByID[id] else { continue }
             let res = PCodeSidebarStatus.resolve(
@@ -2737,10 +2732,12 @@ final class PCodeWorkspace: ObservableObject {
                 isLockHeld: lockedRunningIDs.contains(id),
                 acknowledgedToken: acknowledgedFailures[id])
             if res.activity == .failed || res.activity == .running || res.activity == .waiting {
-                ids.insert(id)
+                result.insert(id)
+            } else {
+                result.remove(id)
             }
         }
-        return ids
+        return result
     }
 
     /// Reconcile per-row running/waiting entry timestamps so the conveyor-belt sections

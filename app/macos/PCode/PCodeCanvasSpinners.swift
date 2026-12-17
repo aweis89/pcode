@@ -445,7 +445,9 @@ struct PCodeSpinCanvas: View {
         let drawFn = draw
         let scratchRef = scratch
         let frame = frame
+        let frameNumber = frameNumber
         Canvas { gc, _ in
+            _ = frameNumber
             gc.translateBy(x: bleed, y: bleed)
             drawFn(&gc, frame, scratchRef)
         }
