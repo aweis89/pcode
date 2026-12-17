@@ -11,6 +11,34 @@ struct PCodeBrowserRegistryTests {
         }
     }
 
+    @Test func rapidSelectionSwitchesImmediatelyButDefersRecencyUntilTheNextTurn() async {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
+        defer { global.teardown(); session.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [(UUID(), { "Research" }, session)])
+        let first = global.newTab()
+        let second = global.newTab()
+        let other = session.newTab()
+        await settle()
+        let before = registry.entries.map(\.id)
+
+        registry.selectTab(first.id, in: global)
+        #expect(global.activeTabID == first.id)
+        registry.selectTab(second.id, in: global)
+        #expect(global.activeTabID == second.id)
+        #expect(registry.entries.map(\.id) == before)
+        await settle()
+        #expect(registry.entries.first?.id == second.id)
+
+        // Already active in its own store, but newly focused in the split.
+        registry.selectTab(other.id, in: session)
+        #expect(registry.entries.first?.id == second.id)
+        await settle()
+        #expect(registry.entries.first?.id == other.id)
+    }
+
     @Test func contextualGlobalTabKeepsActualProfileButNotSessionProjectOrPin() throws {
         guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
         let settings = PCodeBrowserProfileTrustTests.makeSettings()

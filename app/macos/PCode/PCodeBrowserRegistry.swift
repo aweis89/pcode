@@ -315,6 +315,18 @@ final class PCodeBrowserRegistry: ObservableObject {
         refresh()
     }
 
+    /// Switch the page now, but coalesce recency updates with the store's other notifications.
+    func selectTab(_ id: UUID, in store: PCodeInspectorBrowserStore) {
+        // The activeTabID subscription handles ordinary switches. It won't fire when
+        // focusing an already active page, or after a draining store lost its subscriptions.
+        let needsRecency = store.activeTabID == id || draining.contains { $0 === store }
+        store.selectTab(id)
+        if needsRecency, store.activeTabID == id {
+            markRecent(id)
+            scheduleRefresh()
+        }
+    }
+
     func touch(_ id: UUID) {
         if refreshPending { refresh() }
         markRecent(id)

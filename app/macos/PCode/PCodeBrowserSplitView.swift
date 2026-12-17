@@ -189,7 +189,10 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
                     .frame(height: 2)
                     .allowsHitTesting(false)
             }
-            .background(PCodeBrowserSplitFocusTracker { focus(side) })
+            .background(PCodeBrowserSplitFocusTracker {
+                guard split.id(on: side) == located.tab.id else { return }
+                focus(side)
+            })
             .accessibilityElement(children: .contain)
             .accessibilityLabel(side == .leading ? "Left browser pane" : "Right browser pane")
     }
@@ -644,7 +647,11 @@ private struct PCodeBrowserSplitFocusTracker: NSViewRepresentable {
             guard let window, event.window === window, !isHiddenOrHasHiddenAncestor else { return }
             guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
             // Defer so the click lands on the page before SwiftUI state changes re-render it.
-            DispatchQueue.main.async { [weak self] in self?.onClick?() }
+            // Keep the clicked page's callback, not a replacement mounted on the same side.
+            DispatchQueue.main.async { [weak self, onClick] in
+                guard self?.window != nil else { return }
+                onClick?()
+            }
         }
     }
 }
