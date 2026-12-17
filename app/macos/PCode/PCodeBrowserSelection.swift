@@ -60,8 +60,9 @@ enum PCodeBrowserSelection {
     private static let selectionMenuIDs: Set<String> = [
         "WKMenuItemIdentifierCopy", "WKMenuItemIdentifierLookUp", "WKMenuItemIdentifierSearchWeb",
     ]
+    static let openLinkInNewWindowID = "WKMenuItemIdentifierOpenLinkInNewWindow"
     private static let linkMenuIDs: Set<String> = [
-        "WKMenuItemIdentifierOpenLink", "WKMenuItemIdentifierOpenLinkInNewWindow", "WKMenuItemIdentifierCopyLink",
+        "WKMenuItemIdentifierOpenLink", openLinkInNewWindowID, "WKMenuItemIdentifierCopyLink",
     ]
 
     /// Whether WebKit built this context menu for a text selection.
@@ -212,6 +213,9 @@ final class PCodeBrowserWebView: WKWebView, NSTextContent {
             added.append(Self.item("Ask Agent About Selection", #selector(askAgentAboutSelection(_:)), self))
         }
         if PCodeBrowserSelection.menuHasLink(ids) {
+            if tab.openInNewTab != nil, !tab.agentIsActing, !tab.settings.isReviewBrowser {
+                menu.items.first { $0.identifier?.rawValue == PCodeBrowserSelection.openLinkInNewWindowID }?.title = "Open in Tab"
+            }
             let peek = Self.item("Peek Link", #selector(peekLink(_:)), self)
             peek.representedObject = NSValue(point: convert(event.locationInWindow, from: nil))
             added.append(peek)
