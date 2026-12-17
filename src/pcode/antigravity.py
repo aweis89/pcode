@@ -71,6 +71,7 @@ from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 
+from pcode.review_policy import known_instruction
 from pcode.steering import steering_pending
 
 PREFIX = "antigravity:"
@@ -755,6 +756,8 @@ class _Session:
     connection: Connection
     session_id: str
     turns: int = 0
+    # ACP remembers the previous prompt even after session/resume.
+    review_held: bool = False
     # Prompts of the newest turns that ended without a reply pcode kept
     # (cancelled, or failed partway): pcode keeps such a request but not its
     # partial response, so the history is that many stamps behind.
@@ -1288,29 +1291,42 @@ class AntigravityModel(Model):
                     on_title=self._title_update,
                 )
             else:
+                # agy's system prompt is immutable even across session/resume. Send
+                # the current hold separately on each lead prompt, never by scraping
+                # the user message or forwarding unrelated agent instructions.
+                review = None
+                if not (self._side or self._worker):
+                    parts = getattr(model_request_parameters, "instruction_parts", None) or []
+                    review = known_instruction(part.content for part in parts)
                 session, replay, retrying_accepted = await self._prepare(
                     earlier,
                     _asked(interrupted),
                     cwd,
                     prompt_text=_asked_blocks(prompt),
-                    prompt_bytes=_text_bytes(prompt),
+                    prompt_bytes=_text_bytes(prompt) + _utf8_len(review or ""),
                     run_context=run_context,
                     allow_spill=not plain_side,
                 )
                 await self._apply_effort(session, effort)
                 if not (self._side or self._worker):
                     await self._ready(session, compact=session.turns > 0)
-                stream_prompt = (
-                    [{"type": "text", "text": CONTINUE}]
-                    if retrying_accepted
-                    else [*replay, *prompt]
-                )
+                # Exclude policy context from the answered-prompt ledger, just
+                # like replay; a cancelled turn must still match its raw prompt.
+                prefix = [] if retrying_accepted else list(replay)
+                if review or session.review_held:
+                    notice = review or (
+                        "The previous pcode human review hold no longer applies. Follow "
+                        "normal completion instructions and existing user permissions."
+                    )
+                    prefix.append({"type": "text", "text": notice})
+                session.review_held = bool(review)
+                content = [{"type": "text", "text": CONTINUE}] if retrying_accepted else prompt
                 stream = AntigravityStream(
                     model_request_parameters=model_request_parameters,
                     model_id=self._model_name,
                     session=session,
-                    prompt=stream_prompt,
-                    replayed=0 if retrying_accepted else len(replay),
+                    prompt=[*prefix, *content],
+                    replayed=len(prefix),
                     retrying_accepted=retrying_accepted,
                     run_context=run_context,
                     notify=self._show,
@@ -1663,6 +1679,9 @@ class AntigravityModel(Model):
             connection,
             session_id,
             turns,
+            review_held=not replay
+            and last is not None
+            and (last.provider_details or {}).get("pcode_review_held") is True,
             base_responses=earlier_responses,
             tools_signature=current_tools,
         )
@@ -2585,6 +2604,8 @@ class AntigravityStream(StreamedResponse):
         reasons = {"end_turn": "stop", "max_tokens": "length", "refusal": "content_filter"}
         self.finish_reason = reasons.get(stop, "stop")
         details: dict[str, Any] = {}
+        if getattr(self.session, "review_held", False):
+            details["pcode_review_held"] = True
         if stop:
             details["stop_reason"] = stop
         if self.context_used is not None:

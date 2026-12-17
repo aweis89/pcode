@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -167,6 +168,8 @@ class GitHubDelivery:
                 if policy.get("requirePush"):
                     checks.pushed([change.head], None)
                 if policy.get("requireCI"):
+                    if status in ("PENDING", "EXPECTED"):
+                        return replace(work, status="waiting", reason="Waiting for GitHub checks")
                     checks.ci(change.head, repo=f"github.com/{repo}")
                 return replace(
                     work, status="done", reason=f"PR #{number} opened into {change.base}"
@@ -192,11 +195,12 @@ class GitHubDelivery:
                     and _api(checks, f"repos/{repo}/compare/{oid}...{base}")["status"] != "ahead"
                 ):
                     raise _Blocked("Merge not verified on the live GitHub baseline")
+            # The rollup can be pending before the first Actions run is indexed.
+            if status in ("PENDING", "EXPECTED"):
+                return replace(work, status="waiting", reason="Waiting for GitHub checks")
             if policy.get("requireCI"):
                 checks.ci(oid, repo=f"github.com/{repo}")
                 work = replace(work, checks=f"{status} · Actions: SUCCESS")
-            if status in ("PENDING", "EXPECTED"):
-                return replace(work, status="waiting", reason="Waiting for GitHub checks")
             if merged:
                 return replace(work, status="done", reason=f"Merged #{number} into {change.base}")
             if pr["repository"]["viewerPermission"] not in ("WRITE", "MAINTAIN", "ADMIN"):
@@ -205,7 +209,14 @@ class GitHubDelivery:
             # when project policy requires it (a branch may have been deleted).
             if policy.get("requirePush") or policy.get("requirement") == "pushed":
                 checks.pushed([change.head], pr["headRefName"])
-            if pr["mergeable"] != "MERGEABLE" or pr["mergeStateStatus"] != "CLEAN":
+            mergeable, state = pr["mergeable"], pr["mergeStateStatus"]
+            if (
+                mergeable in ("UNKNOWN", "MERGEABLE")
+                and state in ("UNKNOWN", "CLEAN")
+                and "UNKNOWN" in (mergeable, state)
+            ):
+                return replace(work, status="waiting", reason="GitHub is checking mergeability")
+            if mergeable != "MERGEABLE" or state != "CLEAN":
                 raise _Blocked("GitHub does not report a clean, mergeable pull request")
             return replace(work, status="review", reason=f"Review #{number}", can_merge=True)
         except NoPullRequest:
@@ -217,21 +228,28 @@ class GitHubDelivery:
         except KeyError, TypeError, ValueError, AttributeError:
             return work
 
-    def merge(self, checks: _Checks, change: Change, reviewed: Work) -> None:
+    def merge(
+        self,
+        checks: _Checks,
+        change: Change,
+        reviewed: Work,
+        policy: dict[str, object],
+        validate: Callable[[], None],
+    ) -> None:
         # The caller rechecks project policy at click time. Recheck live PR
         # identity and mergeability here, then pin the write itself to the head.
-        current = self.inspect(checks, change, {})
+        current = self.inspect(checks, change, policy)
         repo = _origin(checks)
         if (
             not reviewed.can_merge
             or reviewed.status != "review"
             or reviewed.source != "pullRequest"
             or not current.can_merge
-            or reviewed.number != current.number
-            or reviewed.url != current.url
+            or current != reviewed
             or current.url != f"https://github.com/{repo}/pull/{current.number}"
         ):
             raise _Blocked("Pull request changed; refresh before merging")
+        validate()
         try:
             result = _api(
                 checks,

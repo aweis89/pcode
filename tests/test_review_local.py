@@ -40,7 +40,7 @@ def test_merge_only_exact_reviewed_change_and_keep_source(repo, session, diverge
     review = delivery.inspect(_Checks(repo), change, {})
     assert review.status == "review" and review.can_merge and review.source == "local"
     assert head(repo) == change.base_oid
-    delivery.merge(_Checks(repo), change, review)
+    delivery.merge(_Checks(repo), change, review, {}, lambda: None)
     assert head(session.workspace) == change.head
     assert (repo / "edited").exists()
     if diverged:
@@ -77,7 +77,7 @@ def test_refuse_changed_review(repo, session, mutation):
             TaskWorktrees(tree).create()
     before = head(repo), git(repo, "status", "--porcelain")
     with pytest.raises(_Blocked):
-        delivery.merge(_Checks(repo), change, review)
+        delivery.merge(_Checks(repo), change, review, {}, lambda: None)
     assert (head(repo), git(repo, "status", "--porcelain")) == before
     assert not (repo / "edited").exists()
 
@@ -88,7 +88,7 @@ def test_conflict_never_touches_either_checkout(repo, session):
     delivery = LocalDelivery()
     review = delivery.inspect(_Checks(repo), change, {})
     with pytest.raises(_Blocked, match="conflicts"):
-        delivery.merge(_Checks(repo), change, review)
+        delivery.merge(_Checks(repo), change, review, {}, lambda: None)
     assert head(repo) == change.base_oid and head(session.workspace) == change.head
     for path in (repo, session.workspace):
         assert not git(path, "status", "--porcelain")
@@ -142,7 +142,8 @@ def test_required_push_checks_live_origin_without_pushing(repo, session, tmp_pat
     policy = {"requirePush": True}
     change = resolve(repo, session)
     delivery = LocalDelivery()
-    delivery.merge(_Checks(repo), change, delivery.inspect(_Checks(repo), change, policy))
+    review = delivery.inspect(_Checks(repo), change, policy)
+    delivery.merge(_Checks(repo), change, review, policy, lambda: None)
     landed = resolve(repo, session)
     git(repo, "update-ref", "refs/remotes/origin/main", change.head)
     assert git(remote, "rev-parse", "main") == change.base_oid
@@ -174,7 +175,13 @@ def test_ci_gate_uses_session_then_merged_tip(repo, session, monkeypatch):
     blocked = delivery.inspect(checks, change, policy)
     assert blocked.status == "blocked" and not blocked.can_merge
     run.update(conclusion="success")
-    delivery.merge(checks, change, delivery.inspect(checks, change, policy))
+    reviewed = delivery.inspect(checks, change, policy)
+    run.update(conclusion="failure")
+    with pytest.raises(_Blocked, match="CI not verified"):
+        delivery.merge(checks, change, reviewed, policy, lambda: None)
+    assert head(repo) == change.base_oid
+    run.update(conclusion="success")
+    delivery.merge(checks, change, reviewed, policy, lambda: None)
     landed = resolve(repo, session)
     assert delivery.inspect(checks, landed, policy).status == "blocked"
     run.update(headSha=head(repo))

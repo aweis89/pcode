@@ -1,6 +1,7 @@
 """App-managed human review holds, shared by session turns and automatic exit."""
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 
 from pcode.tasks import TaskStore
@@ -19,6 +20,15 @@ _INSTRUCTIONS = {
     "only as authorized by the user. Stop and report the PR link or any remaining steps, "
     "commit and verification results for a human to review and merge.",
 }
+
+
+def known_instruction(parts: Iterable[str]) -> str | None:
+    """ACP can forward a review instruction, never arbitrary model or repository text."""
+    for part in parts:
+        for instruction in _INSTRUCTIONS.values():
+            if part == instruction:
+                return instruction
+    return None
 
 
 def mode_for(policy: dict[str, object], session_id: str | None) -> str:

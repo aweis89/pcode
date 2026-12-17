@@ -7,10 +7,11 @@ import pytest
 from test_worktree import commit, git
 from test_worktree import repo as repo
 
-from pcode import review, worktree
+from pcode import review, review_local, worktree
 from pcode.board_evidence import Evidence
 from pcode.board_git import _Blocked, _Checks
 from pcode.review_types import Work
+from pcode.tasks import TaskStore
 
 AUTO = {"requirement": "merged", "readOnly": True}
 LOCAL = AUTO | {"review": "local"}
@@ -89,8 +90,9 @@ def test_rebase_checkpoint_fallback_and_stale_turn_policy_guard(repo, sessions):
     assert not (repo / "change").exists()
 
 
-def test_unverified_post_merge_does_not_complete(repo, sessions):
-    policy = LOCAL | {"requirePush": True}
+@pytest.mark.parametrize("gate", [{"requirePush": True}, {"requirement": "pushed"}])
+def test_unverified_post_merge_does_not_complete(repo, sessions, gate):
+    policy = LOCAL | gate
     card = review.perform(repo, policy, "probe", "session")
     result = review.perform(repo, policy, "finish", "session", card["revision"])
     assert result["status"] == "blocked" and "Push" in result["reason"]
@@ -109,7 +111,8 @@ def test_pr_flow_cannot_fall_through_to_a_local_merge(repo, sessions, monkeypatc
                 return Work("done", "Merged #12", "pullRequest", number=12)
             return Work("review", "Ready", "pullRequest", can_merge=True, number=12)
 
-        def merge(self, checks, change, reviewed):
+        def merge(self, checks, change, reviewed, policy, validate):
+            validate()
             calls.append((change.head, reviewed.number))
 
     monkeypatch.setattr(review, "GitHubDelivery", Provider)
@@ -118,6 +121,83 @@ def test_pr_flow_cannot_fall_through_to_a_local_merge(repo, sessions, monkeypatc
     result = review.perform(repo, policy, "finish", "session", card["revision"])
     assert result["status"] == "done" and calls == [(card["head"], 12)]
     assert not (repo / "change").exists()
+
+
+@pytest.fixture
+def policy_file(repo, monkeypatch, tmp_path):
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    directory = TaskStore(repo).directory
+    directory.mkdir(parents=True)
+    path = directory / ".review-policy.json"
+    path.write_text(json.dumps(AUTO | {"overrides": {"session": "local"}}))
+    return path
+
+
+def test_old_client_cannot_finish_after_persisted_policy_change(repo, sessions, policy_file):
+    card = review.perform(repo, LOCAL, "probe", "session")
+    policy_file.write_text(json.dumps(LOCAL | {"requireCI": True}))
+    with pytest.raises(_Blocked, match="policy changed"):
+        review.perform(repo, LOCAL, "finish", "session", card["revision"])
+    assert not (repo / "change").exists()
+
+
+@pytest.mark.parametrize("mutation", ["turn", "unsettled", "override", "removed", "corrupt"])
+def test_revalidate_inside_local_locks(repo, sessions, policy_file, monkeypatch, mutation):
+    card = review.perform(repo, LOCAL, "probe", "session")
+    original = review_local._target
+
+    def race(checks, change):
+        target = original(checks, change)
+        if mutation == "turn":
+            sessions["session"] = replace(sessions["session"], revision="next")
+        elif mutation == "unsettled":
+            sessions.pop("session")
+        elif mutation == "override":
+            policy_file.write_text(json.dumps(LOCAL | {"overrides": {"session": "pullRequest"}}))
+        elif mutation == "removed":
+            policy_file.unlink()
+        else:
+            policy_file.write_text("{")
+        return target
+
+    monkeypatch.setattr(review_local, "_target", race)
+    with pytest.raises(_Blocked, match="Session changed|policy"):
+        review.perform(repo, LOCAL, "finish", "session", card["revision"])
+    assert git(repo, "rev-parse", "HEAD") == card["baseOID"]
+
+
+def test_interleaved_landed_receipts_cannot_offer_empty_review(repo, sessions):
+    commit(repo, "first")
+    first = git(repo, "rev-parse", "HEAD")
+    commit(repo, "unrelated")
+    commit(repo, "last")
+    last = git(repo, "rev-parse", "HEAD")
+    sessions["session"] = Evidence(repo, [first, last], ["first", "last"], False, "turn")
+    assert review.perform(repo, AUTO, "probe", "session")["status"] == "done"
+    card = review.perform(repo, LOCAL, "probe", "session")
+    assert card["status"] == "blocked" and not card["canAccept"]
+    assert "diff" in card["reason"]
+    with pytest.raises(_Blocked):
+        review.perform(repo, LOCAL, "finish", "session", card["revision"])
+
+
+def test_completed_review_receipt_after_baseline_moves(repo, sessions):
+    card = review.perform(repo, LOCAL, "probe", "session")
+    done = review.perform(repo, LOCAL, "finish", "session", card["revision"])
+    commit(repo, "later")
+    detail = review.perform(repo, LOCAL, "receipt", "session", done["head"])
+    assert "a/change" in detail["patch"] and "a/later" not in detail["patch"]
+    with pytest.raises(_Blocked, match="changed"):
+        review.perform(repo, LOCAL, "receipt", "session", git(repo, "rev-parse", "HEAD"))
+
+
+def test_accept_requires_full_patch(repo, sessions, monkeypatch):
+    git(repo, "merge", "--ff-only", "topic")
+    card = review.perform(repo, LOCAL, "probe", "session")
+    assert card["canAccept"]
+    monkeypatch.setattr(review, "_MAX_PATCH", 1)
+    with pytest.raises(_Blocked, match="full change"):
+        review.perform(repo, LOCAL, "finish", "session", card["revision"])
 
 
 def test_inflight_ci_not_an_inbox_request(repo, sessions, monkeypatch):

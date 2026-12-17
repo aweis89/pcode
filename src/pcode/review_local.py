@@ -2,6 +2,7 @@
 
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from pcode import task_worktrees as tasks
@@ -138,7 +139,7 @@ class LocalDelivery:
         landed = False
         try:
             landed = checks.contains(change.base_oid, [change.head])
-            if landed and policy.get("requirePush"):
+            if landed and (policy.get("requirePush") or policy.get("requirement") == "pushed"):
                 try:
                     checks.pushed([change.head], change.base)
                 except _Blocked as exc:
@@ -158,7 +159,14 @@ class LocalDelivery:
             return Work("blocked", reason, "local")
         return Work("review", f"Ready to merge into {change.base}", "local", can_merge=True)
 
-    def merge(self, checks: _Checks, change: Change, reviewed: Work) -> None:
+    def merge(
+        self,
+        checks: _Checks,
+        change: Change,
+        reviewed: Work,
+        policy: dict[str, object],
+        validate: Callable[[], None],
+    ) -> None:
         if reviewed.status != "review" or reviewed.source != "local" or not reviewed.can_merge:
             raise _Blocked("Review the local change before merging")
         try:
@@ -172,6 +180,8 @@ class LocalDelivery:
                 )
                 if current != change or checks.contains(change.base_oid, [change.head]):
                     raise _Blocked("Review target changed; refresh before merging")
+                if policy.get("requireCI"):
+                    checks.ci(change.head)
                 _ready(checks, tree, change)
                 target = _target(checks, change)
                 if (
@@ -181,6 +191,7 @@ class LocalDelivery:
                     or _base_oid(checks, change.base) != change.base_oid
                 ):
                     raise _Blocked("Branch changed; refresh the review before merging")
+                validate()
                 try:
                     checks.git(
                         "merge",

@@ -146,6 +146,66 @@ def test_follow_up_continues_the_session_and_a_new_model_resumes_it(fake_agy, tm
     assert third.all_messages()[-1].provider_response_id == "s-1#3"
 
 
+def test_lead_review_tracks_policy_on_live_and_resumed_prompts(fake_agy, tmp_path, monkeypatch):
+    from pydantic_ai.capabilities import LocalWorkspace
+
+    from pcode.live import AgentRuntime
+    from pcode.review_policy import review_instruction
+    from pcode.tasks import TaskStore
+
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    policy = TaskStore(tmp_path).directory / ".review-policy.json"
+    policy.parent.mkdir(parents=True)
+    policy.write_text(json.dumps({"review": "local"}))
+    local = review_instruction(tmp_path, "lead")
+    policy.unlink()
+
+    async def go():
+        def runtime():
+            return AgentRuntime(
+                Agent(
+                    AntigravityModel("fake-neon"),
+                    instructions="Do not forward this unrelated instruction.",
+                    model_settings={CWD_SETTING: str(tmp_path)},
+                    capabilities=[LocalWorkspace(tmp_path)],
+                )
+            )
+
+        lead = runtime()
+        try:
+            for mode, prompt in [
+                (None, local),
+                ("local", "two"),
+                ("pullRequest", "three"),
+                ("automatic", "four"),
+                ("automatic", "five"),
+            ]:
+                if prompt in ("two", "four"):
+                    history = lead.history
+                    lead.close()
+                    await antigravity.shutdown()
+                    lead = runtime()
+                    lead.history = history
+                if mode:
+                    policy.write_text(json.dumps({"review": mode, "baseline": "inject"}))
+                _ = [event async for event in lead.stream(prompt)]
+        finally:
+            lead.close()
+
+    run(go())
+    assert len(fake_agy("session/new")) == 1
+    assert len(fake_agy("session/resume")) == 2
+    first, held, changed, released, normal = prompts(fake_agy)
+    assert first == [{"type": "text", "text": local}]
+    assert held == [*first, {"type": "text", "text": "two"}]
+    assert "GitHub pull request" in changed[0]["text"]
+    assert "inject" not in str(changed) and "unrelated" not in str(changed)
+    assert changed[1:] == [{"type": "text", "text": "three"}]
+    assert "no longer applies" in released[0]["text"]
+    assert released[1:] == [{"type": "text", "text": "four"}]
+    assert normal == [{"type": "text", "text": "five"}]
+
+
 async def stopped(connection, timeout: float = 5.0) -> bool:
     for _ in range(int(timeout / 0.05)):
         if not connection.alive:

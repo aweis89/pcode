@@ -148,6 +148,29 @@ def test_ambiguous_or_changed_head_blocks_even_in_automatic_mode():
     assert DELIVERY.inspect(fake, CHANGE, {}).status == "blocked"
 
 
+@pytest.mark.parametrize(
+    "mergeable,state", [("UNKNOWN", "UNKNOWN"), ("MERGEABLE", "UNKNOWN"), ("UNKNOWN", "CLEAN")]
+)
+def test_github_computing_mergeability_needs_no_human(mergeable, state):
+    fake = Fake()
+    fake.pr.update(mergeable=mergeable, mergeStateStatus=state)
+    work = DELIVERY.inspect(fake, CHANGE, {})
+    assert work.status == "waiting" and not work.can_merge
+    fake.pr.update(mergeable="CONFLICTING", mergeStateStatus="UNKNOWN")
+    assert DELIVERY.inspect(fake, CHANGE, {}).status == "blocked"
+
+
+@pytest.mark.parametrize("state", ["PENDING", "EXPECTED"])
+def test_rollup_pending_before_actions_are_indexed(state):
+    fake = Fake()
+    fake.runs.clear()
+    fake.commit["statusCheckRollup"] = {"state": state}
+    policy: dict[str, object] = {"requireCI": True}
+    assert DELIVERY.inspect(fake, CHANGE, policy).status == "waiting"
+    policy.update(review="automatic", requirement="pr")
+    assert DELIVERY.inspect(fake, CHANGE, policy).status == "waiting"
+
+
 def test_gates():
     fake = Fake()
     fake.commit["statusCheckRollup"] = {"state": "PENDING"}
@@ -180,22 +203,47 @@ def test_squash_with_deleted_checkout_requires_live_baseline_and_ci():
 
 def test_merge_rechecks_identity_and_pins_write_without_claiming_delivery():
     fake = Fake()
-    reviewed = DELIVERY.inspect(fake, CHANGE, {"requirePush": True})
+    policy: dict[str, object] = {"requirePush": True}
+    reviewed = DELIVERY.inspect(fake, CHANGE, policy)
     assert reviewed.status == "review" and reviewed.can_merge
     assert reviewed.url == "https://github.com/example/repo/pull/42"
     assert reviewed.title == "Test" and reviewed.checks == "SUCCESS"
     with pytest.raises(_Blocked):
-        DELIVERY.merge(fake, CHANGE, replace(reviewed, url="https://example.org"))
+        DELIVERY.merge(
+            fake, CHANGE, replace(reviewed, url="https://example.org"), policy, lambda: None
+        )
     fake.repo["ref"]["target"]["oid"] = SQUASH
     with pytest.raises(_Blocked):
-        DELIVERY.merge(fake, CHANGE, reviewed)
+        DELIVERY.merge(fake, CHANGE, reviewed, policy, lambda: None)
     assert not fake.writes
     fake.repo["ref"]["target"]["oid"] = BASE
-    DELIVERY.merge(fake, CHANGE, reviewed)
+    DELIVERY.merge(fake, CHANGE, reviewed, policy, lambda: None)
     assert fake.writes == [
         ("--method", "PUT", "repos/example/repo/pulls/42/merge", "-f", f"sha={HEAD}")
     ]
     assert DELIVERY.inspect(fake, CHANGE, {}).status == "review"
     fake.merged = False
     with pytest.raises(_Blocked):
-        DELIVERY.merge(fake, CHANGE, reviewed)
+        DELIVERY.merge(fake, CHANGE, reviewed, policy, lambda: None)
+
+
+@pytest.mark.parametrize("mutation", ["ci", "push", "session", "title"])
+def test_merge_rechecks_all_gates_before_put(mutation):
+    fake = Fake()
+    policy: dict[str, object] = {"requirePush": True, "requireCI": True}
+    reviewed = DELIVERY.inspect(fake, CHANGE, policy)
+    assert reviewed.can_merge
+    if mutation == "ci":
+        fake.runs.clear()
+    elif mutation == "push":
+        fake.pushed_head = BASE
+    elif mutation == "title":
+        fake.pr["title"] = "Changed"
+
+    def validate():
+        if mutation == "session":
+            raise _Blocked("New turn")
+
+    with pytest.raises(_Blocked):
+        DELIVERY.merge(fake, CHANGE, reviewed, policy, validate)
+    assert not fake.writes

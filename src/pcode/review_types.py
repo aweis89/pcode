@@ -1,5 +1,6 @@
 """Session work shared by the native Inbox and delivery integrations."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -38,4 +39,11 @@ class Work:
 class Delivery(Protocol):
     def inspect(self, checks: _Checks, change: Change, policy: dict[str, object]) -> Work: ...
 
-    def merge(self, checks: _Checks, change: Change, reviewed: Work) -> None: ...
+    def merge(
+        self,
+        checks: _Checks,
+        change: Change,
+        reviewed: Work,
+        policy: dict[str, object],
+        validate: Callable[[], None],
+    ) -> None: ...

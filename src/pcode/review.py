@@ -18,6 +18,7 @@ from pcode.review_github import GitHubDelivery, NoPullRequest, github_project
 from pcode.review_local import LocalDelivery, resolve_change
 from pcode.review_policy import mode_for
 from pcode.review_types import Change, Delivery, Work
+from pcode.tasks import TaskStore
 
 _MAX_PATCH = 512 * 1024
 
@@ -141,6 +142,15 @@ def _gate(change: Change, work: Work, mode: object, accepted: bool) -> Projectio
     if mode != "automatic" and not accepted and work.status == "done":
         # Someone may have shipped externally. Never merge it a second time or
         # represent an external delivery as the human's review.
+        if change.diff_base == change.head:
+            return Projection(
+                replace(
+                    work,
+                    status="blocked",
+                    reason="Cannot isolate the session diff; review manually",
+                ),
+                change,
+            )
         return Projection(replace(work, status="review", can_merge=False), change, can_accept=True)
     return Projection(work, change)
 
@@ -157,6 +167,21 @@ def _policy(raw: dict[str, object], sid: str) -> dict[str, object]:
     ):
         raise _Blocked("Invalid completion policy")
     return policy
+
+
+def _check_policy(path: Path, sid: str, policy: dict[str, object], *, required: bool) -> bool:
+    """The client snapshot alone cannot authorize a stale action after a policy edit."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if not required:  # Legacy projects may never have written a policy.
+            return False
+        raise _Blocked("Review policy disappeared; refresh before completing") from None
+    except OSError, ValueError, RecursionError:
+        raise _Blocked("Could not verify the saved review policy") from None
+    if not isinstance(raw, dict) or _policy(raw, sid) != policy:
+        raise _Blocked("Review policy changed; refresh before completing")
+    return True
 
 
 def inspect(
@@ -208,6 +233,17 @@ def perform(
 ) -> dict[str, object]:
     policy = _policy(raw, sid)
     checks = _Checks(project)
+    if action == "receipt":
+        # A completed review is a historical receipt. The baseline may have
+        # advanced, and a fresh probe would ask for human review all over again.
+        # Reconstruct only the recorded session head, never a client-supplied ref.
+        session = evidence(project, sid)
+        if session is None:
+            raise _Blocked("This session is no longer available for inspection.")
+        change = resolve_change(checks, sid, session, policy)
+        if change.head != expected:
+            raise _Blocked("The session has changed since this delivery.")
+        return _detail(checks, change, since)
     current = inspect(checks, sid, policy)
     row = current.snapshot(sid, policy)
     if action == "probe":
@@ -221,15 +257,26 @@ def perform(
         return _detail(checks, change, since)
     if action != "finish" or change is None or work.status != "review":
         raise _Blocked("This work is not ready to complete")
+    policy_path = TaskStore(project).directory / ".review-policy.json"
+    persisted = _check_policy(policy_path, sid, policy, required=False)
+
+    def validate() -> None:
+        # Run after the provider's potentially slow checks, under the local
+        # operation locks where applicable, immediately before the write.
+        if evidence(project, sid) != change.evidence:
+            raise _Blocked("Session changed; refresh before completing")
+        _check_policy(policy_path, sid, policy, required=persisted)
+
+    detail = _detail(checks, change, "")
+    if not detail["patch"] or detail["truncated"]:
+        raise _Blocked("The full change is unavailable. Review outside Pcode.")
     if current.can_accept:
+        validate()
         return Projection(replace(work, status="done"), change).snapshot(sid, policy)
     if not work.can_merge or work.source not in ("local", "pullRequest"):
         raise _Blocked("This work is not ready to merge")
-    detail = _detail(checks, change, "")
-    if not detail["patch"] or detail["truncated"]:
-        raise _Blocked("The full change is unavailable. Review and merge outside Pcode.")
     provider: Delivery = GitHubDelivery() if work.source == "pullRequest" else LocalDelivery()
-    provider.merge(checks, change, work)
+    provider.merge(checks, change, work, policy, validate)
     # A zero exit code isn't a receipt. Re-read the session, refs and checks.
     updated = inspect(_Checks(project), sid, policy, accepted=True)
     if updated.change and (
