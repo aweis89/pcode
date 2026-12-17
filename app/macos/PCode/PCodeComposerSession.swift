@@ -255,7 +255,6 @@ final class PCodeComposerSession: ObservableObject {
     enum PendingPopover: Equatable {
         case model
         case effort
-        case agents
         case sandbox
         case mcp
     }

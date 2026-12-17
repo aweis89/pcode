@@ -79,7 +79,7 @@ What the sandbox does not cover:
 
 ## Sub-agents
 
-The built-in `worker` sub-agent is a full tool-using agent (file tools, shell, web tools, enabled MCP servers, and extensions) that starts with fresh context and its own plan. See [Sub-agents](subagents.md) for usage/model policy (`Settings → Agents`, composer **Agents**, `/agents`), automatic review gates, token budgets, and `allowed_models`, and [Parallel agents](guide/parallel.md) for patterns across workers and sessions.
+The built-in `worker` sub-agent is a full tool-using agent (file tools, shell, web tools, enabled MCP servers, and extensions) that starts with fresh context and its own plan. See [Sub-agents](subagents.md) for usage/model policy (`Settings → Agents`, the ⌘L **Workers** row, `/agents`), automatic review gates, token budgets, and `allowed_models`, and [Parallel agents](guide/parallel.md) for patterns across workers and sessions.
 
 Workers are launched via `delegate_task`, can nest up to three levels deep (`w1.1`), and have no request cap or timeout. Steering the parent while it waits on a sub-agent moves that sub-agent to the background so your message reaches the parent immediately; Ctrl+C cancels active sub-agents with the turn. Concurrency defaults to `max_concurrent: 10` in `agents.json` (`0` for unlimited; legacy `worker_concurrency` still applies when unset).
 
@@ -97,7 +97,7 @@ Plan steps linked to workers automatically enforce review gates before being che
 
 ### Sub-agents on other models
 
-Workers default to `same` (the session's current model, with no cross-provider routing without opt-in). Configure a default worker model or quota-aware `auto` routing globally in **Settings → Agents** (`agents.json`), or override it for the current session with `/agents model same|auto|inherit|SPEC` (and optionally restrict worker models with `allowed_models`). See [Sub-agents](subagents.md#usage-and-model-policies).
+Workers default to the session's current model. To send them elsewhere, pair a worker model with your lead ("Fable → Opus") from the `⌘L` model picker's **Workers** row in Pcode.app or with `/agents model SPEC --save`, override it for the current session with `/agents model same|inherit|SPEC`, or turn on the optional quota spill in **Settings → Agents → Advanced** (and optionally restrict worker models with `allowed_models`). See [how the worker model is chosen](subagents.md#how-the-worker-model-is-chosen).
 
 Any delegation can also specify a `provider:model` on demand (unless restricted by `allowed_models`):
 

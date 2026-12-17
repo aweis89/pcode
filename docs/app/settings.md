@@ -45,27 +45,27 @@ Each profile also owns a separate WebKit cookie store, site storage, and browsin
 
 ## Agents
 
-Open **Settings → Agents** (`⌘,`) to configure global defaults for [sub-agents](../subagents.md) across every session. Settings are stored in `~/.config/pcode/agents.json` (shared with the `pcode` CLI), and any session can override usage or worker model from the composer's **Agents** control or `/agents` without changing global defaults.
-
-**Usage** and **Model** are configured independently:
+Open **Settings → Agents** (`⌘,`) to configure global defaults for [sub-agents](../subagents.md) across every session. Settings are stored in `~/.config/pcode/agents.json` (shared with the `pcode` CLI). Any session can override them with `/agents` without changing the global defaults.
 
 - **Usage:**
   - **Auto (default):** practical delegation. The main agent handles small, tightly coupled work directly and delegates separable, parallel, or context-heavy pieces when it helps.
   - **Prefer:** lean toward delegating implementation, exploration, and separable work to workers while the main session plans and reviews.
   - **Off:** disable sub-agent delegation.
-- **Model:**
-  - **Same:** workers run on the session's current model. Pcode does not route workers across providers without opt-in.
-  - **Auto:** quota-aware selection using your opted-in worker list in `implementation-routing.json`, falling back to **Same** when no alternative applies.
-  - **Specific model:** default workers to a chosen `provider:model` spec.
-- **Limits and allowed models:** set `max_concurrent` (default `10`, `0` for unlimited), an optional worker `token_budget` (`0` for unlimited), and an optional `allowed_models` list of exact `provider:model` specs that restricts which models delegated workers may run on.
+- **Worker Models:** which model sub-agents run on, depending on the lead.
+  - **Default:** workers for any lead without a pairing. **Same as lead** (the default) keeps workers on the session's own model. Pcode never moves workers to another provider unless you choose to.
+  - **Pairings:** one row per lead, such as `Fable 5.2 → Opus 5.5`. Add, change, or remove rows here, or set them on the fly from the **Workers** row in the `⌘L` model picker (see [the composer](composer.md#pairing-a-worker-model-with-each-lead)). A pairing matches the exact model first, then the same model from any provider.
+- **Limits:** `max_concurrent` (default `10`, `0` for unlimited) and an optional worker `token_budget` (`0` for unlimited).
+- **Advanced:** click to reveal quota spill, **Allowed Worker Models** (an optional list of exact `provider:model` specs that delegated workers are limited to), and legacy **Model Teams**.
 
-### Quota-aware worker routing (`Model: Auto`)
+Workers pick their model in this order, and the first match wins: the session's `/agents model` override, then the pairing for the lead, then the Default, then quota spill, then the lead itself. The composer's model pill shows the result whenever it differs from the lead.
 
-**Settings → Agents → Subscription Routing** controls routing across sessions. **Off** (the default) keeps Automatic workers on the session model. **Manual** selects the first listed worker until you turn it off or its timer expires. **Auto** balances subscription usage. The composer’s **Agents** control changes only the current session’s delegation and worker model. Selecting **Auto** there does not enable global routing.
+### Quota spill
 
-With automatic subscription routing and an Automatic worker model, pcode conserves a lead subscription when usage is ahead of pace or remaining quota reaches your reserve. It picks the opted-in worker in your configured list (`implementation-routing.json`) with the most quota to spare, as long as it has more headroom than the lead and is outside its own reserve, even if that worker is a little ahead of pace too. List order breaks ties and ranks models without usage data. Once a route starts, it stays until the lead is comfortably back under the line so it does not flip back and forth.
+Under **Advanced**, turn on **When a plan runs hot, send workers to:** and list the models workers may spill to. It's off by default, and it only kicks in when nothing above already chose the worker (no session override, pairing, or Default). It never switches the lead model. The old **Manual** routing mode is gone; to pin workers to one model, set the Default or a pairing instead.
 
-Each profile uses its own quota data, and the app keeps syncing it while the window is hidden for up to an hour after you last used that profile. Without recent usage for the lead, or when no worker has headroom (or you are logged out of it), delegations fall back to **Same** (or legacy team/manager defaults if `agents.json` leaves `model` unset). Quota-aware routing never switches the lead or changes workers already running, and it does not change how much the lead delegates. Only add providers to your worker list that you want workers to use.
+When quota spill is on, pcode conserves a lead subscription when usage is ahead of pace or remaining quota reaches your **Reserve**. It picks the opted-in worker in your configured list (`implementation-routing.json`) with the most quota to spare, as long as it has more headroom than the lead and is outside its own reserve, even if that worker is a little ahead of pace too. List order breaks ties and ranks models without usage data. Once a route starts, it stays until the lead is comfortably back under the line so it does not flip back and forth.
+
+Each profile uses its own quota data, and the app keeps syncing it while the window is hidden for up to an hour after you last used that profile. Without recent usage for the lead, or when no worker has headroom (or you are logged out of it), workers stay on the lead's model. Quota spill never changes workers already running, and it does not change how much the lead delegates. Only add providers to your worker list that you want workers to use.
 
 ## Live Plan Usage meters (`⇧⌘U`)
 

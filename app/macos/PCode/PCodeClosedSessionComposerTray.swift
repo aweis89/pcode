@@ -8,7 +8,6 @@ enum PCodePeekWakeAction: Equatable {
     case focusEditor
     case openModelPicker
     case openEffortPopover
-    case openAgentsPopover
     case openSandboxPopover
     case openMCPPopover
     case cycleSendMode
@@ -58,7 +57,12 @@ struct PCodeClosedSessionComposerTray: View {
     }
 
     var body: some View {
-        let modelDisplay = PCodeNativeSessionPaneContent.modelPillDisplay(model: seed.model, team: seed.team)
+        let worker = PCodeSessionAgents.pillWorker(
+            policy: agentsPolicy, lead: seed.model, team: seed.team,
+            spillRoute: PCodeSessionAgents.spillRoute(
+                lead: seed.model, profileID: nil, routing: routing))
+        let modelDisplay = PCodeNativeSessionPaneContent.modelPillDisplay(
+            model: seed.model, team: seed.team, worker: worker)
         let effortLabel = PCodeSessionMetadataDisplay.normalizedEffort(seed.effort)
         let contextRatio = PCodeSessionMetadataDisplay.contextFillRatio(seed.context)
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
@@ -134,13 +138,16 @@ struct PCodeClosedSessionComposerTray: View {
                             )
                         }
                         .modifier(PCodeComposerControl())
-                        .accessibilityLabel(team.map { "\($0.lead) → \($0.worker)" } ?? seed.model)
+                        .accessibilityLabel(
+                            team.map { "\($0.lead) → \($0.worker)" }
+                                ?? worker.map { "\(seed.model) → \($0.spec)" } ?? seed.model)
                         .help(
                             PCodeNativeSessionPaneContent.modelPillTooltip(
                                 model: seed.model,
                                 team: team,
                                 rateLimitFallbackFrom: seed.rateLimitFallbackFrom,
-                                interactive: true
+                                interactive: true,
+                                worker: worker
                             )
                         )
                     }
@@ -167,23 +174,6 @@ struct PCodeClosedSessionComposerTray: View {
                         .layoutPriority(1)
                         .help("Thinking effort: \(effortLabel)")
                     }
-
-                    let agentsDisplay = PCodeSessionAgentsPillDisplay.make(
-                        policy: agentsPolicy,
-                        activeCount: 0,
-                        interactive: true
-                    )
-                    Button { onWake(.openAgentsPopover) } label: {
-                        PCodeSessionAgentsPillLabel(
-                            display: agentsDisplay,
-                            accent: theme.accent,
-                            isDark: theme.isDark
-                        )
-                    }
-                    .modifier(PCodeComposerControl())
-                    .layoutPriority(1)
-                    .help(agentsDisplay.tooltip)
-                    .accessibilityLabel(agentsDisplay.accessibilityLabel)
 
                     Spacer(minLength: 8)
 
@@ -260,7 +250,6 @@ struct PCodeClosedSessionComposerTray: View {
         .frame(maxWidth: .infinity)
         .background(ghostty.config.backgroundColor)
         .environment(\.colorScheme, colorScheme)
-        .onChange(of: routing.mode) { _, _ in refreshAgentsPolicy() }
         .onAppear { refreshAgentsPolicy() }
         .onChange(of: sessionID) { _, _ in refreshAgentsPolicy() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
@@ -279,7 +268,7 @@ struct PCodeClosedSessionComposerTray: View {
 
     private func refreshAgentsPolicy() {
         let dir = PCodeSavedSessionDirectory.resolve(reportedDirectory: nil, sessionID: sessionID)
-        agentsPolicy = PCodeSessionAgents.loadPolicy(sessionDirectory: dir, routingEnabled: routing.mode != "off")
+        agentsPolicy = PCodeSessionAgents.loadPolicy(sessionDirectory: dir)
     }
 
     private func previewContextMeter(text: String, ratio: Double?) -> some View {

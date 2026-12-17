@@ -637,24 +637,24 @@ struct PCodeImplementationRoutingTests {
         let routing = PCodeImplementationRouting(directory: dir)
         #expect(routing.mode == "off")
         #expect(routing.models == ["antigravity:gemini-4-neon", "claude:claude-opus-5-5"])
-        routing.models = PCodeImplementationRouting.alternateWorkers
+        routing.models = ["antigravity:gemini-4-hydrogen", "claude:claude-sonnet-5"]
         #expect(routing.models == ["antigravity:gemini-4-hydrogen", "claude:claude-sonnet-5"])
         routing.models = []
         routing.mode = "auto"
         #expect(routing.mode == "off")
         routing.models = ["google:b", "claude:a"]
         routing.reserve = 25
+        // Manual routing is gone: setting it reads back as off and never routes.
         routing.mode = "manual"
-        routing.expiry = Date().addingTimeInterval(3600)
-        #expect(routing.workerRoute(for: "claude:a", profileID: PCodeProfile.defaultID) == "google:b")
+        #expect(routing.mode == "off")
+        #expect(routing.workerRoute(for: "claude:a", profileID: PCodeProfile.defaultID) == nil)
+        routing.spillEnabled = true
+        #expect(routing.mode == "auto")
         let copy = PCodeImplementationRouting(directory: dir)
         #expect(copy.models == routing.models)
-        #expect(copy.mode == "manual")
-        #expect(copy.expiry != nil)
+        #expect(copy.mode == "auto")
+        #expect(copy.spillEnabled)
         #expect(copy.reserve == 25)
-        routing.expiry = Date().addingTimeInterval(-1)
-        #expect(routing.mode == "off")
-        routing.mode = "auto"
         let other = UUID()
         let store = PCodeUsageStore(
             routing: { routing }, cacheDefaults: nil,
@@ -686,18 +686,21 @@ struct PCodeImplementationRoutingTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let file = dir.appendingPathComponent("implementation-routing.json")
-        let legacyJSON = #"{"mode":"manual","models":["google:b","claude:a"],"profiles":{},"reserve":15}"#
+        let legacyJSON = #"{"expires_at":1,"mode":"manual","models":["google:b","claude:a"],"profiles":{},"reserve":15}"#
         try Data(legacyJSON.utf8).write(to: file)
 
         let routing = PCodeImplementationRouting(directory: dir)
         #expect(routing.saveError == nil)
-        #expect(routing.mode == "manual")
+        // A stored `manual` reads as off and is rewritten as off; `expires_at` is dropped.
+        #expect(routing.mode == "off")
         #expect(routing.models == ["google:b", "claude:a"])
         #expect(routing.reserve == 15)
 
         routing.reserve = 20
         let root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         #expect(root["version"] as? Int == 1)
+        #expect(root["mode"] as? String == "off")
+        #expect(root["expires_at"] == nil)
     }
 
     @Test @MainActor func autoGradedPressureRoutesAmongOverPaceAlternativesAndSkipsAtLimit() {

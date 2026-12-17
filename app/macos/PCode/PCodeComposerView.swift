@@ -56,7 +56,6 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
     @State private var effortPopoverShown = false
-    @State private var agentsPopoverShown = false
     @State private var mcpPopoverShown = false
     /// The plan's checklist as a popover on the strip's meter, where the pane has no room
     /// for the card (`session.planCardPinned`).
@@ -187,12 +186,22 @@ struct PCodeNativeSessionPaneContent: View {
         return "GPT-\(parts[1]) \(parts[2].capitalized)"
     }
 
+    /// `worker` (from `PCodeSessionAgents.pillWorker`) shows `Lead → Worker` in short names.
     static func modelPillDisplay(
         model: String,
-        team: PCodeModelTeamInfo?
+        team: PCodeModelTeamInfo?,
+        worker: PCodeEffectiveWorker? = nil
     ) -> PCodeComposerModelPillDisplay? {
         let parts = PCodeSessionMetadataDisplay.splitModel(model)
         guard !parts.name.isEmpty else { return nil }
+        if team == nil, let worker {
+            return PCodeComposerModelPillDisplay(
+                provider: nil,
+                model: PCodeSessionAgents.shortModelName(model),
+                isTeam: false,
+                worker: PCodeSessionAgents.shortModelName(worker.spec)
+            )
+        }
         return PCodeComposerModelPillDisplay(
             provider: team == nil ? parts.provider : nil,
             model: modelLabel(parts.name),
@@ -211,8 +220,14 @@ struct PCodeNativeSessionPaneContent: View {
         model: String,
         team: PCodeModelTeamInfo?,
         rateLimitFallbackFrom: String,
-        interactive: Bool
+        interactive: Bool,
+        worker: PCodeEffectiveWorker? = nil
     ) -> String {
+        if team == nil, let worker {
+            let base = modelPillTooltip(
+                model: model, team: nil, rateLimitFallbackFrom: rateLimitFallbackFrom, interactive: interactive)
+            return "\(base)\nWorkers: \(worker.spec) — \(PCodeSessionAgents.sourceDescription(worker))"
+        }
         let isFallback = !rateLimitFallbackFrom.isEmpty
         if let team {
             if isFallback {
@@ -416,13 +431,6 @@ struct PCodeNativeSessionPaneContent: View {
                 syncPopoverCount()
                 if shown { onInteract?() }
             }
-            .onChange(of: agentsPopoverShown) { _, shown in
-                syncPopoverCount()
-                if shown {
-                    pane.flushDeferredInspectorEvents()
-                    onInteract?()
-                }
-            }
             .onChange(of: sandboxPopoverShown) { _, shown in
                 syncPopoverCount()
                 if shown { onInteract?() }
@@ -465,7 +473,6 @@ struct PCodeNativeSessionPaneContent: View {
 
     private func syncPopoverCount() {
         session.uiPopoverOpenCount = (effortPopoverShown ? 1 : 0)
-            + (agentsPopoverShown ? 1 : 0)
             + (sandboxPopoverShown ? 1 : 0)
             + (mcpPopoverShown ? 1 : 0)
             + (planPopoverShown ? 1 : 0)
@@ -528,8 +535,6 @@ struct PCodeNativeSessionPaneContent: View {
             switch pending {
             case .model: session.openModelPicker()
             case .effort: effortPopoverShown = true
-            case .agents:
-                if !session.isConductor { agentsPopoverShown = true }
             case .sandbox: sandboxPopoverShown = true
             case .mcp: mcpPopoverShown = true
             }
@@ -664,7 +669,7 @@ struct PCodeNativeSessionPaneContent: View {
             isRateLimitFallback: !activeRateLimitFallbackFrom.isEmpty,
             showsModelChevron: interactive,
             effort: effortLabel,
-            showsAgents: !session.isConductor,
+            showsAgents: !session.isConductor && (session.activeAgentCount > 0 || pane.agentsStore.activeCount > 0),
             badge: badge,
             context: activeContext.isEmpty ? "" : Self.contextLabel(activeContext),
             access: session.isConductor ? nil : (session.sandboxState.enabled ? "Sandbox" : "Full access"),
@@ -685,52 +690,15 @@ struct PCodeNativeSessionPaneContent: View {
             scale: scale)
 
         return HStack(spacing: PCodeComposerToolbarLayout.spacing) {
-            if let modelDisplay {
-                let fallbackFrom = activeRateLimitFallbackFrom
-                let isRateLimitFallback = !fallbackFrom.isEmpty
-                let modelLabel = PCodeComposerModelPillLabel(
-                    display: layout.modelDisplay(modelDisplay),
-                    isRateLimitFallback: isRateLimitFallback,
-                    showsChevron: interactive,
-                    isDark: theme.isDark
-                )
-
-                let modelHelp = Self.modelPillTooltip(
-                    model: activeModel,
-                    team: team,
-                    rateLimitFallbackFrom: fallbackFrom,
-                    interactive: interactive
-                )
-
-                if interactive {
-                    Button { session.openModelPicker() } label: { modelLabel }
-                        .modifier(PCodeComposerControl())
-                        .accessibilityLabel(team.map { "\($0.lead) → \($0.worker)" } ?? activeModel)
-                        .help(modelHelp)
-                        .onAppear { session.modelPillAnchors += 1 }
-                        .onDisappear {
-                            session.modelPillAnchors -= 1
-                            // The popover went with its pill (another pane selected, the
-                            // model unknown), which SwiftUI doesn't report through the
-                            // binding: cancel, so the host isn't left waiting. Deferred,
-                            // in case a replacement pill appears in the same update.
-                            DispatchQueue.main.async {
-                                if session.modelPillAnchors == 0 { session.dismissModelPopover() }
-                            }
-                        }
-                        .pickerPopover(session.modelPopover, dismiss: { session.dismissModelPopover() }) { picker in
-                            PCodeNativePickerView(
-                                picker: picker, title: "Model", icon: "cpu", shortcut: PCodeShortcutAction.modelPicker.hint,
-                                placeholder: "Search, or provider:model-id", showsNote: false,
-                                rowText: PCodeNativePickerView.modelText)
-                                .frame(width: 300)
-                        }
-                } else {
-                    modelLabel
-                        .help(modelHelp)
-                        .accessibilityLabel(team.map { "\($0.lead) → \($0.worker)" } ?? activeModel)
-                }
-            }
+            PCodeComposerModelPill(
+                pane: pane,
+                session: session,
+                model: activeModel,
+                team: team,
+                rateLimitFallbackFrom: activeRateLimitFallbackFrom,
+                interactive: interactive,
+                isDark: theme.isDark,
+                layout: layout)
 
             if let effortLabel, layout.effort != .menu {
                 effortButton(effortLabel, iconOnly: layout.effort == .icon)
@@ -746,8 +714,7 @@ struct PCodeNativeSessionPaneContent: View {
                     canOpenInspector: canOpenInspector,
                     accent: theme.accent,
                     isDark: theme.isDark,
-                    workspace: workspace,
-                    popoverShown: $agentsPopoverShown
+                    workspace: workspace
                 )
                 .fixedSize(horizontal: true, vertical: false)
                 .layoutPriority(1)
