@@ -108,7 +108,9 @@ struct PCodeTranscriptItem: Identifiable {
     static func projectWorkerPrompts(in items: [Self]) -> [Self] {
         guard items.contains(where: \.hasWorkerPrompt) else { return items }
         var output: [Self] = []
-        var reports: [String: [Self]] = [:]
+        var indexByID: [String: Int] = [:]
+        for (index, item) in items.enumerated() { indexByID[item.id] = index }
+        var arrivals: [Int: [Self]] = [:]
         var pending: [Self] = []
         var pendingReports: [Self] = []
         for (index, item) in items.enumerated() {
@@ -118,16 +120,17 @@ struct PCodeTranscriptItem: Identifiable {
                     id: isReport ? "worker-report-\(item.id)" : item.id,
                     payload: .prompt(label: promptLabel(forSource: prompt.source), text: prompt.text, isSide: false),
                     spacingAfter: 12, revision: item.revision, isMainTurnPrompt: false, promptSource: prompt.source)
-                if isReport {
-                    output.append(item)
-                    reports[prompt.afterItemID ?? item.id, default: []].append(row)
-                } else {
-                    pending.append(row)
-                }
+                if isReport { output.append(item) }
+                let anchor = prompt.afterItemID.flatMap { indexByID[$0] } ?? index
+                arrivals[max(index, anchor), default: []].append(row)
             } else {
                 output.append(item)
             }
-            if let arrived = reports.removeValue(forKey: item.id) { pendingReports.append(contentsOf: arrived) }
+            for row in arrivals.removeValue(forKey: index) ?? [] {
+                if row.promptSource == "worker" { pendingReports.append(row) }
+                else if row.promptSource == "worker_message" { output.append(row) }
+                else { pending.append(row) }
+            }
             if index + 1 == items.count || items[index + 1].depth == 0 {
                 output.append(contentsOf: pending)
                 output.append(contentsOf: pendingReports)
@@ -135,8 +138,6 @@ struct PCodeTranscriptItem: Identifiable {
                 pendingReports.removeAll(keepingCapacity: true)
             }
         }
-        // A temporary streaming anchor may have been removed on settlement.
-        for key in reports.keys.sorted() { output.append(contentsOf: reports[key] ?? []) }
         return output
     }
 

@@ -7892,8 +7892,10 @@ struct PCodeTranscriptTests {
         {"kind":"ToolStarted","name":"delegate_task","call_id":"d","activity":"Working"}
         {"kind":"ToolStarted","name":"ask_parent","call_id":"d:q","parent_call_id":"d","arguments":"{\"question\":\"A or B?\"}"}
         {"kind":"ToolStarted","name":"manage_worker","call_id":"a","arguments":"{\"worker_id\":\"w1\",\"action\":\"answer\",\"text\":\"B\"}"}
-        {"kind":"ToolSummary","name":"ask_parent","call_id":"d:q","parent_call_id":"d","result":"The parent answered: B"}
         {"kind":"ToolSummary","name":"manage_worker","call_id":"a","result":"Answered worker w1."}
+        {"kind":"ToolSummary","name":"ask_parent","call_id":"d:q","parent_call_id":"d","result":"The parent answered: B"}
+        {"kind":"ToolStarted","name":"ask_parent","call_id":"d:q2","parent_call_id":"d","arguments":"{\"question\":\"Sure?\"}"}
+        {"kind":"ToolSummary","name":"ask_parent","call_id":"d:q2","parent_call_id":"d","result":"Timed out"}
         {"kind":"ToolSummary","name":"delegate_task","call_id":"d","execution":"background","result":"---\nworker_id: w1\nworkspace_mode: shared\n---\n\n## Done\n\nWith B"}
         {"kind":"turn_completed","run_id":"r"}
         """#
@@ -7909,7 +7911,7 @@ struct PCodeTranscriptTests {
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         for event in events {
             reducer.apply(event, reveal: false)
-            if case .toolStarted(_, _, "ask_parent", _, _, _, _, _, _, _, _, _, _, _) = event {
+            if case .toolStarted("d:q", _, "ask_parent", _, _, _, _, _, _, _, _, _, _, _) = event {
                 let echo = try #require(PCodeHostEventDecoder.decodeRuntimeEvent(
                     kind: "WorkerStatus", fields: ["call_id": "d", "worker_id": "w1", "question": "A or B?"]))
                 reducer.apply(echo, reveal: false)
@@ -7918,16 +7920,16 @@ struct PCodeTranscriptTests {
             }
         }
         for raw in [history.rawItems, peek, doc.rawItems] {
-            #expect(raw.filter { $0.kind == .tool }.count == 3)
+            #expect(raw.filter { $0.kind == .tool }.count == 4)
             let projected = PCodeTranscriptItem.projectWorkerPrompts(in: raw)
             #expect(projected.filter { $0.kind == .tool }.count == 1)
             let prompts = projected.filter { $0.kind == .prompt && !$0.isMainTurnPrompt }
-            #expect(prompts.map(\.promptSource) == ["worker_question", "worker_message", "worker"])
+            #expect(prompts.map(\.promptSource) == ["worker_question", "worker_message", "worker_question", "worker"])
             let text = prompts.compactMap { item -> String? in
                 guard case .prompt(_, let text, false) = item.payload else { return nil }
                 return text
             }
-            #expect(text == ["w1\nA or B?", "w1\nB", "w1\n## Done\n\nWith B"])
+            #expect(text == ["w1\nA or B?", "w1\nB", "w1\nSure?", "w1\n## Done\n\nWith B"])
             #expect(prompts.allSatisfy { $0.withPayload($0.payload).promptSource == $0.promptSource })
         }
     }

@@ -158,8 +158,8 @@ struct PCodeWorkerActivity: Equatable {
 struct PCodeWorkerPrompt: Equatable {
     let source: String
     let text: String
-    /// A delayed report updates a delegate far above the current reply.
-    /// Display it where it arrived, not before the parent's answer to a question.
+    /// Nested questions and delayed reports update a delegate far above the
+    /// current reply. Anchor each one where it arrived in the conversation.
     var afterItemID: String?
 
     private init?(source: String, workerID: String?, body: String?) {
@@ -856,7 +856,7 @@ final class PCodeTranscriptLoader {
         var currentIndex: Int?
         var nextBlockID = 0
         var workerIDs: [String: String] = [:]
-        var workerPrompts: [String: PCodeWorkerPrompt] = [:]
+        var workerStarts: [String: (turn: Int, block: Int, call: PCodePeekToolCall)] = [:]
         let newline = UInt8(ascii: "\n")
 
         var lineStart = data.startIndex
@@ -932,18 +932,28 @@ final class PCodeTranscriptLoader {
             case "ToolStarted":
                 guard let id = record["call_id"] as? String, let name = record["name"] as? String,
                       let arguments = record["arguments"] as? String else { continue }
-                workerPrompts[id] = PCodeWorkerPrompt.started(
-                    name: name, arguments: arguments, parentWorkerID: workerIDs[record["parent_call_id"] as? String ?? ""])
+                let parentID = record["parent_call_id"] as? String ?? ""
+                guard workerStarts[id] == nil, let prompt = PCodeWorkerPrompt.started(
+                    name: name, arguments: arguments, parentWorkerID: workerIDs[parentID]) else { continue }
+                // ask_parent can finish *after* the answering manage_worker call.
+                // Reserve its place now so the exchange reads in arrival order.
+                let call = PCodePeekToolCall(
+                    id: nextBlockID, name: name, detail: "", failed: false, elapsedSeconds: nil,
+                    command: "", isRunning: true, workerPrompt: prompt)
+                workerStarts[id] = (idx, turns[idx].blocks.count, call)
+                turns[idx].blocks.append(.tool(call))
+                nextBlockID += 1
             case "ToolSummary":
                 let name = (record["name"] as? String) ?? ""
-                let workerPrompt = workerPrompts.removeValue(forKey: record["call_id"] as? String ?? "")
+                let start = workerStarts.removeValue(forKey: record["call_id"] as? String ?? "")
+                let workerPrompt = start?.call.workerPrompt
                     ?? PCodeWorkerPrompt.report(name: name, result: record["result"] as? String ?? "")
                 let detail = (record["detail"] as? String) ?? ""
                 let failed = (record["failed"] as? Bool) == true
                 let elapsed = record["elapsed_seconds"] as? Double
                 let command = (record["command"] as? String) ?? ""
                 let call = PCodePeekToolCall(
-                    id: nextBlockID,
+                    id: start?.call.id ?? nextBlockID,
                     name: name,
                     detail: detail,
                     failed: failed,
@@ -951,8 +961,12 @@ final class PCodeTranscriptLoader {
                     command: command,
                     exitCode: PCodePeekToolCall.exitCode(from: record["exit_code"]),
                     workerPrompt: workerPrompt)
-                turns[idx].blocks.append(.tool(call))
-                nextBlockID += 1
+                if let start {
+                    turns[start.turn].blocks[start.block] = .tool(call)
+                } else {
+                    turns[idx].blocks.append(.tool(call))
+                    nextBlockID += 1
+                }
             case "turn_completed":
                 turns[idx].status = .complete
                 turns[idx].error = nil

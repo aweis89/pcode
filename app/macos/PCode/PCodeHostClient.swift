@@ -1597,6 +1597,13 @@ final class PCodeTranscriptEventReducer {
                 || PCodeInspectorCommandsStore.looksLikeBackgroundJob(name: name, callID: callID)
             let resolvedCommand = !command.isEmpty ? command : (existing?.command.isEmpty == false ? existing!.command : (pendingHandle?.command ?? ""))
             let resolvedPurpose = !purpose.isEmpty ? purpose : (existing?.purpose.isEmpty == false ? existing!.purpose : (pendingHandle?.purpose ?? ""))
+            var workerPrompt = existing?.workerPrompt
+            if workerPrompt == nil, var prompt = PCodeWorkerPrompt.started(
+                name: name, arguments: arguments, parentWorkerID: toolCallsByID[parentCallID]?.workerID)
+            {
+                if !parentCallID.isEmpty { prompt.afterItemID = doc.rawItems.last?.id }
+                workerPrompt = prompt
+            }
             let call = PCodePeekToolCall(
                 id: existing?.id ?? toolCounter,
                 name: name.isEmpty ? (existing?.name ?? "tool") : name,
@@ -1613,9 +1620,7 @@ final class PCodeTranscriptEventReducer {
                 streamsOutput: existing?.streamsOutput ?? false,
                 workerIdentity: existing?.workerIdentity,
                 workerID: existing?.workerID,
-                workerPrompt: PCodeWorkerPrompt.started(
-                    name: name, arguments: arguments, parentWorkerID: toolCallsByID[parentCallID]?.workerID)
-                    ?? existing?.workerPrompt)
+                workerPrompt: workerPrompt)
             toolCallsByID[callID] = call
             if liveClock && call.isDelegate { liveDelegates.insert(callID) }
             let depth = parentCallID.isEmpty ? 0 : 1
