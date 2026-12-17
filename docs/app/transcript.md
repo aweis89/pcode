@@ -17,7 +17,7 @@ Completed Markdown blocks settle before they appear, so streamed replies never f
 
 ## Reading a turn
 
-Prompts keep your literal text, style inline `` `code` `` spans, and link workspace file paths. Change how prompts are framed (**Full-Bleed Band**, **Left Soft Wash**, **Right Soft Pill**, or **Accent Bar**) via `/prompt-style` or the context menu. Hover any prompt to edit it and start a new branch; when sibling branches exist, an inline `‹ 2/3 ›` switcher lets you flip between them right in place.
+Prompts keep your literal text, style inline `` `code` `` spans, and link workspace file paths. Change how prompts are framed (**Full-Bleed Band** by default, **Left Soft Wash**, **Right Soft Pill**, or **Accent Bar**) via `/prompt-style` or the context menu. Hover any prompt to edit it and start a new branch; when sibling branches exist, an inline `‹ 2/3 ›` switcher lets you flip between them right in place.
 
 Short progress notes the agent writes before calling tools are automatically dimmed and clamped to two lines so final answers stand out (click to expand, or disable in **Settings > General > Notes**). Final answers and direct replies to steering messages stay full size, with actions to copy raw Markdown, branch, or fork into a new session.
 
@@ -27,11 +27,13 @@ Model reasoning renders inline as muted text beside a left hairline rail that pu
 
 Running tools stay inline with an accent-colored spinner and a right-aligned clock. Waiting for a running background job updates its original row rather than adding another clock. With tool grouping enabled, a failed delegation followed immediately by a successful retry of the same task is tucked under the replacement agent. Expand it to see the earlier attempt.
 
-Running shell commands stream their newest output line (`⎿ …`) directly underneath so you can follow progress without opening the inspector. Once two or more consecutive tool or edit calls finish, they fold into a single expandable summary row showing the count, then file edits and the other top categories, and any failures (such as `18 tools · 4 edits · 11 shells · 3 reads`). Sub-agents keep their own row with a live step ticker, expanding to reveal their report and nested calls. Toggle grouping with `/group-tools` or in **Settings > General > Tool Groups**.
+Running shell commands stream their newest output line (`⎿ …`) directly underneath so you can follow progress without opening the inspector. Once two or more consecutive tool or edit calls finish, they fold into a single expandable summary row showing the count, then file edits and the other top categories, and any failures (such as `18 tools · 4 edits · 11 shells · 3 reads`). Sub-agents keep their own row with a live step ticker, expanding to reveal their report and nested calls. Toggle grouping with `/group-tools` or in **Settings > Transcript**.
+
+In **Settings > Transcript > Auto-expand tool groups**, choose which calls open their containing groups. **Edits and writes** is on by default so you can see filenames and line counts without opening each diff. Searches and file listings, file reads, and shell commands are opt-in. You can still collapse a group yourself.
 
 Background commands and sub-agents are the rows worth following, so each shows how it ended: a checkmark, or a red mark with its exit code beside the clock. A row's job id and output line count appear when you hover it.
 
-A long stretch of work would otherwise alternate between those rows and the summaries of the tools between them. Once a stretch has three such summaries it is organized instead: finished commands under a **Commands** heading, finished sub-agents under **Sub-agents**, one summary row for every tool and note in the stretch, then whatever is still running, in the order it started. A command or sub-agent joins its section when it finishes. Expanding the summary row shows the stretch in order again, with a dim line marking where each command and sub-agent ran.
+A long stretch of work would otherwise alternate between those rows and the summaries of the tools between them. Once a stretch has three such summaries it is organized instead: finished commands under a **Commands** heading, finished sub-agents under **Sub-agents**, file changes under **Edits**, one summary row for the remaining tools and notes, then whatever is still running, in the order it started. A command or sub-agent joins its section when it finishes. Expanding the summary row shows the stretch in order again, with a dim line marking where each command and sub-agent ran.
 
 ![Expanded tool group revealing individual plan, file edit, and shell command rows](../assets/screenshots/app/transcript-tools-expanded-light.png#only-light)
 ![Expanded tool group revealing individual plan, file edit, and shell command rows](../assets/screenshots/app/transcript-tools-expanded-dark.png#only-dark)

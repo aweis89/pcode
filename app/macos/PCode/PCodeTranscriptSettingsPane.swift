@@ -23,6 +23,22 @@ struct PCodeTranscriptSettingsPane: View {
             }
 
             Section {
+                ForEach(PCodeAutoExpand.allCases, id: \.self) { category in
+                    Toggle(category.title, isOn: Binding(
+                        get: { transcriptPrefs.autoExpand.contains(category) },
+                        set: { enabled in
+                            if enabled { transcriptPrefs.autoExpand.insert(category) }
+                            else { transcriptPrefs.autoExpand.remove(category) }
+                        }))
+                }
+            } header: {
+                Text("Auto-expand tool groups")
+            } footer: {
+                Text("Show rows in groups containing these tools. Individual diffs and output stay folded.")
+            }
+            .disabled(!transcriptPrefs.groupTools)
+
+            Section {
                 Picker(selection: paceBinding) {
                     Text("Rows").tag(PCodeStreamingPaceMode.rows)
                     Text("Typed").tag(PCodeStreamingPaceMode.typed)

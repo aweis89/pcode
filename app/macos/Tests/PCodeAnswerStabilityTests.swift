@@ -17,6 +17,39 @@ extension PCodeTranscriptTests {
         return (scrollView, doc)
     }
 
+    @Test @MainActor func thinkingCaptionKeepsItsHeightWhenSettled() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let typography = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false)
+        let card = PCodeThinkingCardView()
+        let label = "Assessing section delegation"
+        for text in ["**\(label)**\n", "### \(label)"] {
+            var heights: [CGFloat] = []
+            for streaming in [true, false] {
+                let payload = PCodeThinkingPayload(text: text, isStreaming: streaming)
+                let body = PCodeThinkingCardView.attributedText(for: payload, typography: typography, theme: theme)
+                #expect(body.string == label)
+                let font = body.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+                #expect(font == typography.proseNSFont(scale: PCodeThinkingCardView.bodyScale, weight: .regular, italic: true))
+                heights.append(card.configure(thinking: payload, attributedText: body, width: 165,
+                                              typography: typography, theme: theme, selectedRange: nil))
+            }
+            #expect(heights[0] == heights[1])
+        }
+    }
+
+    @Test @MainActor func thinkingCaptionLeavesProseAndRichMarkdownAlone() {
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let typography = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false)
+        for text in ["Short prose.", "**Title**\n\nMore text.", "**One** and **two**", "**Check `file`**",
+                     "**\(String(repeating: "word ", count: 24))done**"] {
+            let body = PCodeThinkingCardView.attributedText(for: PCodeThinkingPayload(text: text), typography: typography, theme: theme)
+            let expected = PCodeTranscriptMarkdown.attributedString(
+                forProse: text, typography: typography, theme: PCodeThinkingCardView.mutedTheme(theme),
+                scale: PCodeThinkingCardView.bodyScale)
+            #expect(body.isEqual(to: expected))
+        }
+    }
+
     @Test @MainActor func replacingHostHistoryNeverPublishesAnEmptyFrame() {
         let (scroll, doc) = Self.stabilityDoc()
         doc.setItems([Self.prose("old", "Already visible")], pinToBottom: true)
@@ -837,6 +870,34 @@ extension PCodeTranscriptTests {
         doc.layoutSubtreeIfNeeded()
         #expect(doc.indexOfItem(id: "call-t1") != nil)
         #expect(try #require(Self.screenY(answerID, doc, scrollView)) >= answerY - 0.5)
+    }
+
+    @Test @MainActor func autoExpandedEditRowsKeepDiffsFoldedAndRespectManualCollapse() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.autoExpand = [.edits]
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Update", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "Updating two files."), reveal: false)
+        for id in ["a", "b"] {
+            reducer.apply(.editCompleted(callID: id, parentCallID: "", path: "\(id).swift", operation: "edit",
+                                         patch: "+line", added: 1, removed: 0, truncated: false), reveal: false)
+        }
+        reducer.apply(.message(markdown: "Updated."), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        let answer = try #require(doc.items.last?.id)
+        let y = try #require(Self.screenY(answer, doc, scroll))
+        let inner = try #require(doc.items.last(where: { $0.kind == .toolGroup })?.id)
+        #expect(doc.items.filter { $0.kind == .diff }.count == 2)
+        #expect(!doc.isItemExpanded(id: "call-a"))
+        doc.autoExpand = [.edits, .search]
+        doc.layoutSubtreeIfNeeded()
+        #expect(try #require(Self.screenY(answer, doc, scroll)) >= y - 0.5)
+        doc.toggleExpansionForAccessibility(id: inner)
+        doc.autoExpand = [.edits]
+        #expect(!doc.isItemExpanded(id: inner))
+        #expect(!doc.items.contains { $0.kind == .diff })
     }
 
     @Test @MainActor func backgroundJobAfterCollapsedWorkGroupSettlesInPlaceWithoutMovingAnswer() throws {

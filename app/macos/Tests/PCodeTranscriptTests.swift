@@ -3282,16 +3282,29 @@ struct PCodeTranscriptTests {
         #expect(reloaded.groupTools == false)
     }
 
-    @Test func promptStyleDefaultsToRightPillAndPersists() {
+    @Test func autoExpandDefaultsToEditsAndPersistsEmptySelection() {
+        let scratch = PCodeScratchDefaults("autoExpand")
+        defer { scratch.remove() }
+        let prefs = PCodeTranscriptPreferences(defaults: scratch.defaults)
+        #expect(prefs.autoExpand == [.edits])
+        prefs.autoExpand = [.search, .reads]
+        #expect(PCodeTranscriptPreferences(defaults: scratch.defaults).autoExpand == [.search, .reads])
+        prefs.autoExpand = []
+        #expect(PCodeTranscriptPreferences(defaults: scratch.defaults).autoExpand.isEmpty)
+    }
+
+    @Test func promptStyleDefaultsToBandAndPersists() {
         let scratch = PCodeScratchDefaults("prefs")
         defer { scratch.remove() }
         let defaults = scratch.defaults
 
+        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .band)
+        PCodeTranscriptPreferences(defaults: defaults).promptStyle = .rightPill
         #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .rightPill)
         PCodeTranscriptPreferences(defaults: defaults).promptStyle = .leftWash
         #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .leftWash)
         defaults.set("bogus", forKey: "PCodeTranscriptPromptStyle")
-        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .rightPill)
+        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .band)
     }
 
     @Test @MainActor func promptStylesFrameTheRowDifferently() {
@@ -3750,6 +3763,7 @@ struct PCodeTranscriptTests {
         doc.groupTools = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
+        doc.autoExpand = []
         reducer.apply(.turnStarted(prompt: "Fix bug", isSide: false, runID: "r1"), reveal: false)
         reducer.apply(.editPreview(callID: "e1", path: "a.swift", text: "+line", kind: "edit"), reveal: false)
         reducer.apply(.editCompleted(callID: "e1", parentCallID: "", path: "a.swift", operation: "edit", patch: "+line", added: 1, removed: 0, truncated: false), reveal: false)
@@ -3894,6 +3908,7 @@ struct PCodeTranscriptTests {
         doc.minimumLiveCardSeconds = 3.0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
+        doc.autoExpand = []
         reducer.apply(.turnStarted(prompt: "Edit and test", isSide: false, runID: "r1"), reveal: false)
         reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
         reducer.apply(.editCompleted(callID: "e1", parentCallID: "", path: "a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+new\n", added: 1, removed: 1, truncated: false), reveal: false)
@@ -3966,6 +3981,7 @@ struct PCodeTranscriptTests {
         doc.minimumLiveCardSeconds = 3.0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
+        doc.autoExpand = []
         reducer.apply(.turnStarted(prompt: "Inspect and edit", isSide: false, runID: "r1"), reveal: false)
         reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
         reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)

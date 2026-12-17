@@ -1355,7 +1355,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme
     ) -> NSAttributedString {
-        if payload.isCommandSection {
+        if payload.sectionTitle != nil {
             return PCodeToolRowHeader.sectionHeadingText(
                 parts: payload.summaryParts(capped: true).map(\.text), typography: typography, theme: theme)
         }
@@ -1406,7 +1406,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     static func glyphStatus(for payload: PCodeToolGroupPayload) -> PCodeRowDisclosureGlyph.Status {
         // A folded section is a heading: its counts say how the commands ended, and its
         // chevron says it opens.
-        if payload.isCommandSection { return .none }
+        if payload.sectionTitle != nil { return .none }
         if payload.runningCount > 0 { return .running }
         if payload.failedCount > 0 {
             return payload.succeededCount == 0 ? .failed : .attention
@@ -1415,8 +1415,8 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     }
 
     static func statusLabel(for payload: PCodeToolGroupPayload) -> String {
-        if payload.isCommandSection {
-            return payload.failedCount > 0 ? "Commands completed with failures" : "Commands completed"
+        if let title = payload.sectionTitle {
+            return title + (payload.failedCount > 0 ? " completed with failures" : " completed")
         }
         switch glyphStatus(for: payload) {
         case .running: return "Tools running"
@@ -1643,10 +1643,10 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         tapButton.frame = layout.hugRect
         tapButton.toolTip = nil
         let expandLabel: String
-        if payload.isCommandSection {
+        if let title = payload.sectionTitle {
             expandLabel = payload.isExpanded
-                ? "Collapse commands"
-                : "Expand \(payload.totalCount) commands: \(payload.fullSummaryText)"
+                ? "Collapse \(title.lowercased())"
+                : "Expand \(payload.totalCount) \(title.lowercased()): \(payload.fullSummaryText)"
         } else if payload.isWorkGroup {
             expandLabel = payload.isExpanded
                 ? "Collapse work summary"

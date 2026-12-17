@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import Markdown
 import QuartzCore
 
 // MARK: - Diff Card Row (`EditPreview` / `EditCompleted`)
@@ -540,6 +541,7 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
     private var pulseController: PCodeRepeatingAnimationController?
     private var lastTheme: PCodeTranscriptTheme?
     private var lastIsStreaming = false
+    private var isCaption = false
 
     var primaryTextView: PCodeTextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
@@ -550,7 +552,6 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
         wantsLayer = true
         addSubview(textView)
         rule.wantsLayer = true
-        rule.layer?.cornerRadius = 0.75
         addSubview(rule)
         if let ruleLayer = rule.layer {
             pulseController = PCodeRepeatingAnimationController(
@@ -614,6 +615,28 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
         return rest == 0 ? "Thought for \(minutes)m" : "Thought for \(minutes)m \(rest)s"
     }
 
+    private static let captionKey = NSAttributedString.Key("PCodeThinkingCaption")
+
+    /// A whole thought that's just a title is a progress caption. Require an explicit
+    /// heading or strong span, not merely a short sentence. Keep richer Markdown intact.
+    private static func caption(_ text: String) -> String? {
+        guard text.hasPrefix("**") || text.hasPrefix("__") || text.hasPrefix("#"),
+              text.utf8.count <= 400, !text.contains(where: \.isNewline) else { return nil }
+        let blocks = Array(Document(parsing: text).children)
+        guard blocks.count == 1, let block = blocks.first else { return nil }
+        let title: any Markup
+        if let heading = block as? Heading {
+            title = heading
+        } else if block is Paragraph, block.childCount == 1, let strong = Array(block.children).first as? Strong {
+            title = strong
+        } else {
+            return nil
+        }
+        guard title.childCount == 1, let label = Array(title.children).first as? Markdown.Text,
+              label.string.count <= 96 else { return nil }
+        return label.string
+    }
+
     /// The selectable body: muted Markdown once settled, plain text while streaming
     /// (re-parsing Markdown on every delta would be quadratic in the block's length).
     static func attributedText(
@@ -624,7 +647,8 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
         let trimmed = thinking.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return NSAttributedString() }
         let muted = mutedTheme(theme)
-        if !thinking.isStreaming {
+        let caption = caption(trimmed)
+        if caption == nil && !thinking.isStreaming {
             return PCodeTranscriptMarkdown.attributedString(
                 forProse: trimmed,
                 typography: typography,
@@ -636,6 +660,14 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
         style.minimumLineHeight = lh
         style.maximumLineHeight = lh
         style.paragraphSpacing = 6
+        if let caption {
+            return NSAttributedString(string: caption, attributes: [
+                captionKey: true,
+                .font: typography.proseNSFont(scale: bodyScale, weight: .regular, italic: true),
+                .foregroundColor: muted.foreground,
+                .paragraphStyle: style,
+            ])
+        }
         return NSAttributedString(
             string: trimmed.replacingOccurrences(of: "\n\n", with: "\n"),
             attributes: [
@@ -685,7 +717,13 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
         textView.selectedRange = selectedRange
         let top = Self.verticalPadding
         textView.frame = CGRect(x: inset + Self.bodyIndent, y: top, width: textWidth, height: textHeight)
-        rule.frame = CGRect(x: inset + 1, y: top + 2, width: 1.5, height: max(0, textHeight - 4))
+        // Keep the pulse and text alignment, but use a small dot instead of a quote rail.
+        isCaption = attributedText.length > 0
+            && attributedText.attribute(Self.captionKey, at: 0, effectiveRange: nil) != nil
+        rule.layer?.cornerRadius = isCaption ? 2 : 0.75
+        rule.frame = isCaption
+            ? CGRect(x: inset, y: top + floor(typography.lineHeight(scale: Self.bodyScale) / 2) - 2, width: 4, height: 4)
+            : CGRect(x: inset + 1, y: top + 2, width: 1.5, height: max(0, textHeight - 4))
 
         applyLayerColors()
         return textHeight + Self.verticalPadding * 2
@@ -710,6 +748,8 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
             let ruleColor: NSColor
             if lastIsStreaming {
                 ruleColor = theme.accent.withAlphaComponent(theme.isDark ? 0.55 : 0.45)
+            } else if isCaption {
+                ruleColor = theme.foreground.withAlphaComponent(0.36)
             } else {
                 ruleColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.14 : 0.12)
             }

@@ -267,6 +267,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     private var pendingPaneActiveRefresh: Bool = false
     private var typographyCancellable: AnyCancellable?
     private var preferencesCancellable: AnyCancellable?
+    private var autoExpandCancellable: AnyCancellable?
     private var demoteNotesCancellable: AnyCancellable?
     private var promptStyleCancellable: AnyCancellable?
     private var revealEffectCancellable: AnyCancellable?
@@ -476,6 +477,12 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         })
 
         subscribeTypography(typography)
+        autoExpandCancellable = PCodeTranscriptPreferences.shared.$autoExpand
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] categories in
+                self?.transcriptDocumentView.autoExpand = categories
+            }
         preferencesCancellable = PCodeTranscriptPreferences.shared.$groupTools
             .dropFirst()
             .receive(on: DispatchQueue.main)

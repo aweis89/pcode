@@ -90,6 +90,8 @@ extension PCodeComposerTests {
         #expect(inherited.usageOverride == .inherit)
         #expect(inherited.effectiveModel == .fixed("claude:claude-sonnet-5"))
         #expect(inherited.modelOverride == .inherit)
+        #expect(inherited.effectiveModelKind == .fixed)
+        #expect(inherited.modelSelection(inherited.globalModel) == .inherit)
         #expect(inherited.allowedModels == ["claude:claude-sonnet-5", "antigravity:gemini-4-neon"])
         #expect(inherited.maxConcurrent == 5)
         #expect(inherited.tokenBudget == 120_000)
@@ -107,6 +109,11 @@ extension PCodeComposerTests {
         #expect(overridden.sessionModelOverride == .same)
         #expect(overridden.effectiveModel == .same)
         #expect(overridden.modelOverride == .same)
+        #expect(overridden.effectiveModelKind == .same)
+        #expect(overridden.modelSelection(.auto) == .inherit)
+        #expect(overridden.modelSelection(.same) == .same)
+        #expect(overridden.usageSelection(.prefer) == .inherit)
+        #expect(overridden.usageSelection(.auto) == .mode(.auto))
         #expect(overridden.hasSessionOverride)
 
         // Unknown usage strings, team specs, and non-integer numbers safely fall back.

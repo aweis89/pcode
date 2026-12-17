@@ -49,10 +49,10 @@ Beside the access pill, the context meter tracks input tokens against the model'
 
 Use the composer's **Agents** control to override [sub-agent](../subagents.md) settings for the active session without changing your global defaults in **Settings → Agents**:
 
-- **Usage:** choose **Off**, **Auto** (practical delegation), **Prefer**, or **Inherit** (use the global setting from `~/.config/pcode/agents.json`).
-- **Model:** choose **Same** (match the session model), **Auto** (quota-aware routing via `implementation-routing.json`, falling back to Same), a specific `provider:model`, or **Inherit**.
+- **Usage:** choose **Off**, **Auto** (practical delegation), or **Prefer**.
+- **Model:** choose **Same** (match the session model), **Auto** (quota-aware routing via `implementation-routing.json`, falling back to Same), or **Fixed** for a specific `provider:model`.
 
-Usage and model are independent. Session overrides save to `<saved session directory>/agents.json`, and any field left unset inherits from global `agents.json`. You can set or inspect the same overrides from the composer with `/agents off|auto|prefer|inherit`, `/agents model same|auto|inherit|SPEC`, and `/agents status`.
+The highlighted choices are the ones in effect. **Global Settings** opens the defaults. Choose **Use global** beside either override to reset just that choice, or select the global value directly. Session overrides save to `<saved session directory>/agents.json`, and any field left unset inherits from global `agents.json`. You can set or inspect the same overrides from the composer with `/agents off|auto|prefer|inherit`, `/agents model same|auto|inherit|SPEC`, and `/agents status`.
 
 ## Side threads
 

@@ -105,6 +105,12 @@ struct PCodeAppearanceSettingsPane: View {
             }
 
             Section {
+                Picker("Appearance", selection: $typography.windowAppearance) {
+                    Text("Default (Dark unless configured)").tag(PCodeTheme.WindowAppearance?.none)
+                    Text("System").tag(PCodeTheme.WindowAppearance?.some(.system))
+                    Text("Light").tag(PCodeTheme.WindowAppearance?.some(.light))
+                    Text("Dark").tag(PCodeTheme.WindowAppearance?.some(.dark))
+                }
                 LabeledContent("Light theme") {
                     PCodeThemePicker(selection: $typography.lightTheme, appearance: .light)
                 }
@@ -165,6 +171,7 @@ struct PCodeAppearanceSettingsPane: View {
             && typography.proseFamily == nil
             && typography.codeFamily == nil
             && typography.proseWidth == PCodeTypography.defaultProseWidth
+            && typography.windowAppearance == nil
             && typography.lightTheme == nil
             && typography.darkTheme == nil
     }

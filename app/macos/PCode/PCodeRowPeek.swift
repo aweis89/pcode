@@ -311,7 +311,7 @@ enum PCodeRowPeekContent {
         let out = NSMutableAttributedString()
         out.append(s.run(payload.fullSummaryText, s.primary, font: s.label))
         // Background commands overlap, so a folded `Commands` section has no total to give.
-        if !payload.isCommandSection, let total = payload.formattedTotalElapsed {
+        if payload.sectionTitle == nil, let total = payload.formattedTotalElapsed {
             out.append(s.run("  \(total)", s.dim, font: s.label))
         }
         for entry in payload.entries.prefix(maxEntries) {

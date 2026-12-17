@@ -447,6 +447,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var rawItemIndexByID: [String: Int] = [:]
     private var itemIndexByID: [String: Int] = [:]
     private var expandedGroupIDs: Set<String> = []
+    private var collapsedGroupIDs: Set<String> = []
+    var autoExpand = PCodeTranscriptPreferences.shared.autoExpand {
+        didSet {
+            guard autoExpand != oldValue, groupTools else { return }
+            clearActiveFoldGhostLayers()
+            syncProjectedItems(
+                revealNewIDs: [], foldSnapshot: nil, animateShift: false,
+                settlePresentationToggle: true, bypassCommandSectionHolds: true)
+        }
+    }
     /// `.narration` row IDs the user expanded back into the message's own rows.
     private var expandedNoteIDs: Set<String> = []
     /// Each row of a demoted message, mapped to the `.narration` row standing in for it.
@@ -1153,7 +1163,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let preprojected = prepared.matchingProjection(
             groupTools: groupTools,
             demoteNotes: demoteNotes,
-            showThinking: showThinking)
+            showThinking: showThinking, autoExpand: autoExpand)
         setItems(prepared.rawItems, precomputedProjection: preprojected, pinToBottom: pinToBottom)
         if pinToBottom {
             scrollToBottomAndPin()
@@ -1171,6 +1181,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         lastTurnAnswer = nil
         failedTurnTail = nil
         expandedGroupIDs.removeAll(keepingCapacity: false)
+        collapsedGroupIDs.removeAll(keepingCapacity: false)
         expandedNoteIDs.removeAll(keepingCapacity: false)
         absorbPulseByGroupID.removeAll(keepingCapacity: false)
         activeSinceByRawID.removeAll(keepingCapacity: false)
@@ -1280,6 +1291,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         staging.streamingMessageCounter = streamingMessageCounter
         staging.showThinking = thinking ?? showThinking
         staging.groupTools = groupTools
+        staging.autoExpand = autoExpand
         staging.demoteNotes = demoteNotes
         replay(staging)
 
@@ -2356,6 +2368,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             heldOpenIDs: tailHeldCommandIDs.isEmpty ? heldOpenIDs : heldOpenIDs.union(tailHeldCommandIDs),
             demoteNotes: demoteNotes,
             expandedNoteIDs: expandedNoteIDs,
+            expansion: .init(automatic: autoExpand, collapsed: collapsedGroupIDs),
             listedSectionIDs: listedSectionIDs)
     }
 
@@ -2745,7 +2758,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             for projectedItem in projection.items {
                 guard case .toolGroup(let payload) = projectedItem.payload,
                       payload.isWorkGroup,
-                      !payload.isExpanded,
+                      !payload.isExpanded, !collapsedGroupIDs.contains(projectedItem.id),
                       itemIndexByID[projectedItem.id] == nil
                 else { continue }
                 let hasExpandedChild = payload.workSteps.contains { step in
@@ -6145,6 +6158,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             collapseSnapshot = nil
             clearActiveFoldGhostLayers()
             unpinFromBottom()
+            collapsedGroupIDs.remove(id)
             expandedGroupIDs.insert(id)
             // Any held-open settled rows that will join this expanded group visibly at
             // `depth > 0` no longer wait to fold; items that would vanish into a collapsed
@@ -6167,6 +6181,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             collapseSnapshot = captureCollapseSnapshot(forGroupID: id, childIDs: childIDs)
             expandedGroupIDs.remove(id)
+            collapsedGroupIDs.insert(id)
         }
         syncProjectedItems(
             revealNewIDs: [],

@@ -15,15 +15,6 @@ enum PCodeAgentUsageOverride: Equatable, Hashable, Sendable {
         case .mode(let mode): return mode.rawValue
         }
     }
-
-    static let allChoices: [Self] = [.inherit, .mode(.off), .mode(.auto), .mode(.prefer)]
-
-    var label: String {
-        switch self {
-        case .inherit: return "Inherit"
-        case .mode(let mode): return mode.label
-        }
-    }
 }
 
 /// Per-session worker model override (`inherit` clears the session override).
@@ -42,15 +33,6 @@ enum PCodeAgentModelOverride: Equatable, Hashable, Sendable {
         }
     }
 
-    var kind: PCodeAgentModelChoiceKind {
-        switch self {
-        case .inherit: return .inherit
-        case .same: return .same
-        case .auto: return .auto
-        case .fixed: return .fixed
-        }
-    }
-
     init(mode: PCodeAgentWorkerModel?) {
         guard let mode else {
             self = .inherit
@@ -66,7 +48,6 @@ enum PCodeAgentModelOverride: Equatable, Hashable, Sendable {
 
 /// Segmented category for selecting session worker model mode.
 enum PCodeAgentModelChoiceKind: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
-    case inherit
     case same
     case auto
     case fixed
@@ -75,7 +56,6 @@ enum PCodeAgentModelChoiceKind: String, CaseIterable, Identifiable, Equatable, H
 
     var label: String {
         switch self {
-        case .inherit: return "Inherit"
         case .same: return "Same"
         case .auto: return "Auto"
         case .fixed: return "Fixed"
@@ -109,6 +89,22 @@ struct PCodeSessionAgentPolicySnapshot: Equatable, Sendable {
 
     var effectiveModel: PCodeAgentWorkerModel {
         sessionModelOverride ?? globalModel
+    }
+
+    var effectiveModelKind: PCodeAgentModelChoiceKind {
+        switch effectiveModel {
+        case .auto: return .auto
+        case .same: return .same
+        case .fixed: return .fixed
+        }
+    }
+
+    func usageSelection(_ usage: PCodeAgentUsageMode) -> PCodeAgentUsageOverride {
+        usage == globalUsage ? .inherit : .mode(usage)
+    }
+
+    func modelSelection(_ model: PCodeAgentWorkerModel) -> PCodeAgentModelOverride {
+        model == globalModel ? .inherit : .init(mode: model)
     }
 
     var usageOverride: PCodeAgentUsageOverride {
@@ -578,7 +574,7 @@ struct PCodeSessionAgentsPopover: View {
 
     private var activeModelChoiceKind: PCodeAgentModelChoiceKind {
         if pickingFixedModel { return .fixed }
-        return policy.modelOverride.kind
+        return policy.effectiveModelKind
     }
 
     private var fixedCandidates: [String] {
@@ -586,7 +582,7 @@ struct PCodeSessionAgentsPopover: View {
             cachedModels: session.cachedModelChoices(),
             routingModels: routing.models,
             allowedModels: policy.allowedModels,
-            currentFixed: policy.sessionModelOverride?.fixedSpec
+            currentFixed: policy.effectiveModel.fixedSpec
         )
     }
 
@@ -604,17 +600,15 @@ struct PCodeSessionAgentsPopover: View {
                 iconColor: headerIconColor,
                 title: "Agents"
             ) {
+                Button("Global Settings…", action: onOpenSettings)
+                    .buttonStyle(.plain)
+                    .cardFont(.detail, weight: .medium)
+                    .foregroundStyle(cardStyle?.palette.accent.color ?? Color.accentColor)
+                    .help("Open global sub-agent settings")
                 if activeCount > 0 {
                     PCodeCardBadge(
                         text: "\(activeCount) active",
                         tint: hasWaitingAgent ? .orange : (cardStyle?.palette.accent.color ?? .accentColor)
-                    )
-                } else {
-                    PCodeCardBadge(
-                        text: policy.effectiveUsage.label,
-                        tint: policy.effectiveUsage == .prefer
-                            ? (cardStyle?.palette.accent.color ?? .accentColor)
-                            : nil
                     )
                 }
             }
@@ -633,13 +627,18 @@ struct PCodeSessionAgentsPopover: View {
             PCodeCardDivider()
             sessionControlsSection
 
-            PCodeCardDivider()
-            footerSection
+            if canOpenInspector && !agentsStore.agents.isEmpty {
+                PCodeCardDivider()
+                Button("Open Activity") { onInspectAgent(nil) }
+                    .buttonStyle(.plain)
+                    .cardFont(.body, weight: .medium)
+                    .foregroundStyle(cardStyle?.palette.accent.color ?? Color.accentColor)
+            }
         }
         .padding(12)
         .frame(width: 344)
         .onAppear {
-            if let fixed = policy.sessionModelOverride?.fixedSpec {
+            if let fixed = policy.effectiveModel.fixedSpec {
                 customModelInput = fixed
             }
             if expandedSteerAgentID == nil,
@@ -648,8 +647,8 @@ struct PCodeSessionAgentsPopover: View {
                 expandedSteerAgentID = waiting.id
             }
         }
-        .onChange(of: policy.sessionModelOverride) { _, newOverride in
-            if let spec = newOverride?.fixedSpec {
+        .onChange(of: policy.effectiveModel) { _, newOverride in
+            if let spec = newOverride.fixedSpec {
                 customModelInput = spec
                 pickingFixedModel = false
             } else if !pickingFixedModel {
@@ -1022,17 +1021,16 @@ struct PCodeSessionAgentsPopover: View {
                         .cardFont(.detail, weight: .semibold)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 4)
-                    Text(policy.sessionUsageOverride != nil ? "Override" : "Global: \(policy.globalUsage.label)")
-                        .cardFont(.caption, weight: .medium)
-                        .foregroundStyle(
-                            policy.sessionUsageOverride != nil
-                                ? AnyShapeStyle(cardStyle?.palette.accent.color ?? Color.accentColor)
-                                : AnyShapeStyle(.tertiary)
-                        )
+                    if policy.sessionUsageOverride != nil && canEditSession {
+                        Button("Use global (\(policy.globalUsage.label))") { applyUsageOverride(.inherit) }
+                            .buttonStyle(.plain)
+                            .cardFont(.caption, weight: .medium)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Picker("", selection: usageBinding) {
-                    ForEach(PCodeAgentUsageOverride.allChoices, id: \.self) { choice in
+                    ForEach(PCodeAgentUsageMode.allCases) { choice in
                         Text(choice.label).tag(choice)
                     }
                 }
@@ -1042,7 +1040,7 @@ struct PCodeSessionAgentsPopover: View {
                 .disabled(!canEditSession)
                 .accessibilityLabel("Session sub-agent usage")
 
-                Text(usageCaption)
+                Text(policy.effectiveUsage.summary)
                     .cardFont(.detail)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1055,13 +1053,12 @@ struct PCodeSessionAgentsPopover: View {
                         .cardFont(.detail, weight: .semibold)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 4)
-                    Text(policy.sessionModelOverride != nil ? "Override" : "Global: \(policy.globalModel.shortLabel)")
-                        .cardFont(.caption, weight: .medium)
-                        .foregroundStyle(
-                            policy.sessionModelOverride != nil
-                                ? AnyShapeStyle(cardStyle?.palette.accent.color ?? Color.accentColor)
-                                : AnyShapeStyle(.tertiary)
-                        )
+                    if policy.sessionModelOverride != nil && canEditSession {
+                        Button("Use global (\(policy.globalModel.shortLabel))") { applyModelOverride(.inherit) }
+                            .buttonStyle(.plain)
+                            .cardFont(.caption, weight: .medium)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Picker("", selection: modelKindBinding) {
@@ -1120,7 +1117,7 @@ struct PCodeSessionAgentsPopover: View {
     }
 
     private var fixedModelSelector: some View {
-        let currentFixed = policy.sessionModelOverride?.fixedSpec
+        let currentFixed = policy.effectiveModel.fixedSpec
         let candidates = fixedCandidates
         let trimmedCustom = customModelInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let canApplyCustom = canEditSession
@@ -1132,7 +1129,7 @@ struct PCodeSessionAgentsPopover: View {
                 Menu {
                     ForEach(candidates, id: \.self) { spec in
                         Button {
-                            applyModelOverride(.fixed(spec))
+                            applyModelOverride(policy.modelSelection(.fixed(spec)))
                         } label: {
                             if spec == currentFixed {
                                 Label(spec, systemImage: "checkmark")
@@ -1174,11 +1171,11 @@ struct PCodeSessionAgentsPopover: View {
                         .disabled(!canEditSession)
                         .onSubmit {
                             if canApplyCustom {
-                                applyModelOverride(.fixed(trimmedCustom))
+                                applyModelOverride(policy.modelSelection(.fixed(trimmedCustom)))
                             }
                         }
                     Button("Set") {
-                        applyModelOverride(.fixed(trimmedCustom))
+                        applyModelOverride(policy.modelSelection(.fixed(trimmedCustom)))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -1201,13 +1198,6 @@ struct PCodeSessionAgentsPopover: View {
                     .foregroundStyle(.secondary)
             }
         }
-    }
-
-    private var usageCaption: String {
-        if policy.sessionUsageOverride == nil {
-            return "Inheriting \(policy.globalUsage.label): \(policy.globalUsage.summary)"
-        }
-        return policy.effectiveUsage.summary
     }
 
     private var modelCaption: String {
@@ -1239,56 +1229,12 @@ struct PCodeSessionAgentsPopover: View {
         }
     }
 
-    // MARK: - Footer
-
-    private var footerSection: some View {
-        HStack(spacing: 10) {
-            if canOpenInspector && !agentsStore.agents.isEmpty {
-                Button("Open Activity") {
-                    onInspectAgent(nil)
-                }
-                .buttonStyle(.plain)
-                .cardFont(.body, weight: .medium)
-                .foregroundStyle(cardStyle?.palette.accent.color ?? Color.accentColor)
-            }
-
-            if canEditSession && policy.hasSessionOverride {
-                Button(canOpenInspector && !agentsStore.agents.isEmpty ? "Reset" : "Reset to Inherit") {
-                    resetOverrides()
-                }
-                .buttonStyle(.plain)
-                .cardFont(.body)
-                .foregroundStyle(.secondary)
-                .help("Clear session usage and worker model overrides")
-            }
-
-            Spacer(minLength: 8)
-
-            Button {
-                onOpenSettings()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 10, weight: .medium))
-                    Text("Agent Settings…")
-                        .cardFont(.body)
-                }
-                .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .help("Open global sub-agent settings")
-        }
-    }
-
     // MARK: - Bindings & Actions
 
-    private var usageBinding: Binding<PCodeAgentUsageOverride> {
+    private var usageBinding: Binding<PCodeAgentUsageMode> {
         Binding(
-            get: { policy.usageOverride },
-            set: { newValue in
-                guard newValue != policy.usageOverride else { return }
-                applyUsageOverride(newValue)
-            }
+            get: { policy.effectiveUsage },
+            set: { applyUsageOverride(policy.usageSelection($0)) }
         )
     }
 
@@ -1298,21 +1244,10 @@ struct PCodeSessionAgentsPopover: View {
             set: { newKind in
                 writeError = nil
                 switch newKind {
-                case .inherit:
+                case .same, .auto:
                     pickingFixedModel = false
-                    if policy.sessionModelOverride != nil {
-                        applyModelOverride(.inherit)
-                    }
-                case .same:
-                    pickingFixedModel = false
-                    if policy.sessionModelOverride != .same {
-                        applyModelOverride(.same)
-                    }
-                case .auto:
-                    pickingFixedModel = false
-                    if policy.sessionModelOverride != .auto {
-                        applyModelOverride(.auto)
-                    }
+                    let mode: PCodeAgentWorkerModel = newKind == .same ? .same : .auto
+                    if mode != policy.effectiveModel { applyModelOverride(policy.modelSelection(mode)) }
                 case .fixed:
                     if policy.sessionModelOverride?.fixedSpec == nil {
                         pickingFixedModel = true
@@ -1346,18 +1281,6 @@ struct PCodeSessionAgentsPopover: View {
                 sessionDirectory: savedSessionDirectory
             )
             pickingFixedModel = false
-            onPolicyDidChange()
-        } catch {
-            writeError = error.localizedDescription
-        }
-    }
-
-    private func resetOverrides() {
-        writeError = nil
-        do {
-            try PCodeSessionAgents.resetSessionOverrides(sessionDirectory: savedSessionDirectory)
-            pickingFixedModel = false
-            customModelInput = ""
             onPolicyDidChange()
         } catch {
             writeError = error.localizedDescription

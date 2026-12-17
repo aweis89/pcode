@@ -76,6 +76,47 @@ extension PCodeTranscriptTests {
         return nil
     }
 
+    @Test func searchIsOptInAndOpensOnlyMatchingBranchesOfTheDigest() {
+        let search = PCodeTranscriptItem(id: "search", payload: .tool(PCodePeekToolCall(
+            id: 123, name: "grep", detail: "pattern", failed: false, elapsedSeconds: 0.1, command: ""),
+            isExpanded: false))
+        let raw = Self.stripedStretch(tail: [search])
+        func visible(_ automatic: Set<PCodeAutoExpand>) -> [String] {
+            PCodeToolGrouper.project(
+                rawItems: raw, groupTools: true, expandedGroupIDs: [], absorbPulses: [:],
+                expansion: .init(automatic: automatic)).items.map(\.id)
+        }
+        #expect(!visible([.edits]).contains("search"))
+        let expanded = visible([.search])
+        #expect(expanded.contains("search"))
+        #expect(!expanded.contains("call-a1"))
+    }
+
+    @Test func editsGetTheirOwnSectionWithoutOpeningTheDigest() {
+        let diff = PCodeDiffPayload(callID: "edit", path: "test.swift", operation: "edit", patch: "+line",
+                                    added: 1, removed: 0, isPreview: false, truncated: false, depth: 0)
+        var raw = Self.stripedStretch()
+        raw.insert(PCodeTranscriptItem(id: "edit", payload: .diff(diff, isExpanded: false)), at: 1)
+        func project(_ collapsed: Set<String>) -> PCodeToolGrouper.Projection {
+            PCodeToolGrouper.project(
+                rawItems: raw, groupTools: true, expandedGroupIDs: [], absorbPulses: [:],
+                expansion: .init(automatic: [.edits], collapsed: collapsed))
+        }
+        let section = "section-edits-call-a1"
+        let open = project([])
+        #expect(open.items.suffix(3).map(\.id) == [section, "edit", Self.sectionDigestID])
+        #expect(open.items.filter { $0.id == "edit" }.count == 1)
+        guard case .toolGroup(let digest) = open.items.last?.payload else {
+            Issue.record("Missing digest")
+            return
+        }
+        #expect(!digest.isExpanded)
+        #expect(!digest.entries.contains { $0.id == "edit" })
+        let closed = project([section])
+        #expect(!closed.items.contains { $0.id == "edit" })
+        #expect(closed.groupIDByRawItemID["edit"] == section)
+    }
+
     @Test func aStripedStretchBecomesSectionsOneRollupAndARunningTail() throws {
         let running = Self.sectionJob("j3", purpose: "Watch CI", running: true)
         let projection = Self.sectioned(Self.stripedStretch(tail: [running]))

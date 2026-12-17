@@ -20,6 +20,22 @@ struct PCodeTypographyTests {
         }
     }
 
+    @Test func windowAppearancePersistsAndResetsIndependentlyOfThemeSelection() {
+        withFreshDefaults { defaults in
+            let typo = PCodeTypography(defaults: defaults, codeFamilyAvailable: true)
+            #expect(typo.windowAppearance == nil)
+            typo.lightTheme = "Xcode Light"
+            for appearance in [PCodeTheme.WindowAppearance.light, .system, .dark] {
+                typo.windowAppearance = appearance
+                let restored = PCodeTypography(defaults: defaults, codeFamilyAvailable: true)
+                #expect(restored.windowAppearance == appearance)
+                #expect(restored.lightTheme == "Xcode Light")
+            }
+            typo.reset()
+            #expect(PCodeTypography(defaults: defaults, codeFamilyAvailable: true).windowAppearance == nil)
+        }
+    }
+
     @Test func proseDefaultsToAvenirWithExplicitSystemOption() {
         func snapshot(_ family: String?) -> PCodeTypographySnapshot {
             PCodeTypographySnapshot(

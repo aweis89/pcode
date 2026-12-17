@@ -385,6 +385,7 @@ final class PCodeTypography: ObservableObject {
         static let proseFamily = "PCodeTypographyProseFamily"
         static let codeFamily = "PCodeTypographyCodeFamily"
         static let proseWidth = "PCodeTypographyProseWidth"
+        static let windowAppearance = "PCodeWindowAppearance"
         static let lightTheme = "PCodeThemeLight"
         static let darkTheme = "PCodeThemeDark"
     }
@@ -465,6 +466,11 @@ final class PCodeTypography: ObservableObject {
         }
     }
 
+    /// Nil preserves explicit Ghostty choices and otherwise defaults to Dark.
+    @Published var windowAppearance: PCodeTheme.WindowAppearance? {
+        didSet { persistTheme(windowAppearance?.rawValue, key: Keys.windowAppearance) }
+    }
+
     /// Pcode-only Ghostty theme for light appearance (`nil` = the user's Ghostty config).
     @Published var lightTheme: String? {
         didSet {
@@ -502,11 +508,12 @@ final class PCodeTypography: ObservableObject {
     /// Emits after any setting the Ghostty override file carries changes, so the caller
     /// can reload Ghostty's config (which re-syncs and re-reads the override).
     var ghosttyOverridePublisher: AnyPublisher<Void, Never> {
-        Publishers.CombineLatest3(
+        Publishers.CombineLatest4(
             $codeFamily.map(PCodeTypographySnapshot.normalizedFamily),
             $lightTheme.map(PCodeTheme.normalized),
-            $darkTheme.map(PCodeTheme.normalized))
-            .map { [$0.0, $0.1, $0.2] }
+            $darkTheme.map(PCodeTheme.normalized),
+            $windowAppearance)
+            .map { [$0.0, $0.1, $0.2, $0.3?.rawValue] }
             .removeDuplicates()
             .dropFirst()
             // @Published emits in willSet; hop so didSet has run before the file is written.
@@ -576,6 +583,8 @@ final class PCodeTypography: ObservableObject {
         let storedProseWidth = defaults.double(forKey: Keys.proseWidth)
         self.proseWidth = storedProseWidth > 0
             ? Self.clampProseWidth(storedProseWidth) : Self.defaultProseWidth
+        self.windowAppearance = defaults.string(forKey: Keys.windowAppearance)
+            .flatMap(PCodeTheme.WindowAppearance.init(rawValue:))
         self.lightTheme = PCodeTheme.normalized(defaults.string(forKey: Keys.lightTheme))
         self.darkTheme = PCodeTheme.normalized(defaults.string(forKey: Keys.darkTheme))
     }
@@ -611,6 +620,7 @@ final class PCodeTypography: ObservableObject {
         proseFamily = nil
         codeFamily = nil
         proseWidth = Self.defaultProseWidth
+        windowAppearance = nil
         lightTheme = nil
         darkTheme = nil
     }
@@ -714,7 +724,8 @@ final class PCodeTypography: ObservableObject {
         codeFamily: String?,
         codeFamilyAvailable: Bool,
         theme: PCodeTheme.Pair = PCodeTheme.Pair(),
-        userTheme: PCodeTheme.Pair = PCodeTheme.Pair(),
+        appearance: PCodeTheme.WindowAppearance? = nil,
+        userConfig: PCodeTheme.UserConfig = .init(),
         noThemePath: String = ""
     ) -> String {
         let resolved = PCodeTypographySnapshot.normalizedFamily(codeFamily)
@@ -738,8 +749,11 @@ final class PCodeTypography: ObservableObject {
             }
         }
         lines.append("font-size = \(Int(defaultSize))")
+        if let window = userConfig.windowOverride(choice: theme, appearance: appearance) {
+            lines.append("window-theme = \(window.rawValue)")
+        }
         if let themeLine = PCodeTheme.overrideLine(
-            choice: theme, fallback: userTheme, noThemePath: noThemePath)
+            choice: theme, fallback: userConfig.theme, noThemePath: noThemePath)
         {
             lines.append(themeLine)
         }
@@ -768,9 +782,8 @@ final class PCodeTypography: ObservableObject {
             codeFamily: codeFamily,
             codeFamilyAvailable: codeFamilyAvailable,
             theme: choice,
-            // Only read the user's config when a picker is set; it's re-read on every
-            // config load, so edits to their `theme` still flow through.
-            userTheme: choice == PCodeTheme.Pair() ? PCodeTheme.Pair() : PCodeTheme.userThemePair(),
+            appearance: windowAppearance,
+            userConfig: PCodeTheme.userConfig(arguments: CommandLine.arguments),
             noThemePath: noThemePath)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

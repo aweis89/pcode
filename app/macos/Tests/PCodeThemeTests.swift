@@ -8,13 +8,40 @@ struct PCodeThemeTests {
     private func overrideText(_ choice: PCodeTheme.Pair, user: PCodeTheme.Pair) -> String {
         PCodeTypography.ghosttyOverrideConfigText(
             codeFamily: nil, codeFamilyAvailable: true,
-            theme: choice, userTheme: user, noThemePath: "/state/ghostty-theme-none")
+            theme: choice, userConfig: .init(theme: user), noThemePath: "/state/ghostty-theme-none")
     }
 
     @Test func overrideOmitsThemeWhenNeitherPickerIsSet() {
         let text = overrideText(PCodeTheme.Pair(), user: user)
-        #expect(!text.contains("theme"))
+        #expect(!text.contains("\ntheme ="))
+        #expect(text.contains("window-theme = dark\n"))
         #expect(text.contains("font-family = \"JetBrains Mono\""))
+    }
+
+    @Test func defaultIsDarkUnlessGhosttySpecifiesAnAppearanceOrFixedPalette() {
+        let empty = PCodeTheme.Pair()
+        #expect(overrideText(empty, user: empty).contains("window-theme = dark\n"))
+        #expect(overrideText(user, user: empty).contains("window-theme = dark\n"))
+        for setting in ["window-theme = system", "window-theme = light", "window-theme = auto",
+                        "theme = Xcode Light", "background = #ffffff"] {
+            let config = PCodeTheme.userConfig(paths: ["/config"]) {
+                $0 == "/config" ? "config-file = extra" : setting
+            }
+            #expect(config.windowOverride(choice: empty, appearance: nil) == nil)
+        }
+        let argument = PCodeTheme.userConfig(paths: [], arguments: ["--window-theme=light"])
+        #expect(argument.windowOverride(choice: user, appearance: nil) == nil)
+    }
+
+    @Test func explicitAppearanceWinsWithoutReplacingThemes() {
+        for appearance in [PCodeTheme.WindowAppearance.system, .light, .dark] {
+            let text = PCodeTypography.ghosttyOverrideConfigText(
+                codeFamily: nil, codeFamilyAvailable: true,
+                theme: .init(dark: "Nord"), appearance: appearance,
+                userConfig: .init(theme: user, windowTheme: "light"))
+            #expect(text.contains("window-theme = \(appearance.rawValue)\n"))
+            #expect(text.contains("theme = light:\"Gruvbox Light\",dark:\"Nord\"\n"))
+        }
     }
 
     @Test func overrideFillsADefaultedSideFromTheUserConfig() {
@@ -57,14 +84,14 @@ struct PCodeThemeTests {
             "/cfg/ghostty/config.ghostty": "# theme = Ignored\n",
             "/cfg/ghostty/extra": "theme = light:Gruvbox Light,dark:Everforest Dark Hard\n",
         ]
-        let pair = PCodeTheme.userThemePair(
+        let pair = PCodeTheme.userConfig(
             paths: ["/cfg/ghostty/config", "/cfg/ghostty/config.ghostty"],
             read: { files[$0] })
-        #expect(pair == user)
+        #expect(pair.theme == user)
 
         let resetFiles = ["/a": "theme = Nord\n", "/b": "theme =\n"]
-        let reset = PCodeTheme.userThemePair(paths: ["/a", "/b"], read: { resetFiles[$0] })
-        #expect(reset == PCodeTheme.Pair())
+        let reset = PCodeTheme.userConfig(paths: ["/a", "/b"], read: { resetFiles[$0] })
+        #expect(reset.theme == PCodeTheme.Pair())
     }
 
     @Test func classifiesThemesByBackgroundLuminance() {

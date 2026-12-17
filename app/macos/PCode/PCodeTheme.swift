@@ -14,6 +14,10 @@ enum PCodeTheme {
         case dark
     }
 
+    enum WindowAppearance: String, Sendable {
+        case system, light, dark
+    }
+
     /// A light/dark theme pair, as Ghostty's `theme` option holds it.
     struct Pair: Equatable, Sendable {
         var light: String?
@@ -140,10 +144,23 @@ enum PCodeTheme {
         return out
     }
 
-    /// The effective `theme` across config texts in load order (later lines win; an empty
-    /// value resets it). Also returns the `config-file` includes each text names.
-    static func scanConfig(_ text: String) -> (theme: Pair??, includes: [String]) {
-        var theme: Pair?? = nil
+    struct UserConfig {
+        var theme = Pair()
+        var windowTheme: String?
+        var background: String?
+
+        /// Ghostty changes auto to system for paired themes. Prefer their dark side
+        /// unless the user chose a window appearance or a fixed palette.
+        func windowOverride(choice: Pair, appearance: WindowAppearance?) -> WindowAppearance? {
+            if let appearance { return appearance }
+            guard windowTheme == nil, background == nil else { return nil }
+            if choice == Pair(), theme.light != nil, theme.light == theme.dark { return nil }
+            return .dark
+        }
+    }
+
+    /// Apply settings in load order; an empty value resets the previous setting.
+    private static func scanConfig(_ text: String, into config: inout UserConfig) -> [String] {
         var includes: [String] = []
         for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -151,13 +168,15 @@ enum PCodeTheme {
             let key = trimmed[..<eq].trimmingCharacters(in: .whitespaces)
             let value = trimmed[trimmed.index(after: eq)...].trimmingCharacters(in: .whitespaces)
             switch key {
-            case "theme": theme = .some(parseThemeValue(value))
+            case "theme": config.theme = parseThemeValue(value) ?? Pair()
+            case "window-theme": config.windowTheme = normalized(unquote(value))
+            case "background": config.background = normalized(unquote(value))
             case "config-file":
                 if !value.isEmpty { includes.append(value) }
             default: break
             }
         }
-        return (theme, includes)
+        return includes
     }
 
     /// Ghostty's default config files, in load order.
@@ -181,21 +200,18 @@ enum PCodeTheme {
         return paths
     }
 
-    /// The user's own `theme` pair from their Ghostty config files, following
+    /// The user's appearance settings from their Ghostty config files, following
     /// `config-file` includes (loaded after the file that names them, as Ghostty does).
-    static func userThemePair(
+    static func userConfig(
         paths: [String] = defaultConfigPaths(),
+        arguments: [String] = [],
         read: (String) -> String? = { try? String(contentsOfFile: $0, encoding: .utf8) }
-    ) -> Pair {
-        var theme: Pair? = nil
+    ) -> UserConfig {
+        var config = UserConfig()
         var queue: [String] = []
         var seen = Set<String>()
-        func load(_ path: String) {
-            guard seen.insert(path).inserted, let text = read(path) else { return }
-            let scanned = scanConfig(text)
-            if let found = scanned.theme { theme = found }
-            let dir = (path as NSString).deletingLastPathComponent
-            for include in scanned.includes {
+        func apply(_ text: String, relativeTo dir: String) {
+            for include in scanConfig(text, into: &config) {
                 var target = include.hasPrefix("?") ? String(include.dropFirst()) : include
                 if target.count >= 2, target.hasPrefix("\""), target.hasSuffix("\"") {
                     target = String(target.dropFirst().dropLast())
@@ -207,11 +223,18 @@ enum PCodeTheme {
                 queue.append(target)
             }
         }
+        func load(_ path: String) {
+            guard seen.insert(path).inserted, let text = read(path) else { return }
+            apply(text, relativeTo: (path as NSString).deletingLastPathComponent)
+        }
         paths.forEach(load)
+        for argument in arguments.prefix(while: { $0 != "-e" && $0 != "--" }) where argument.hasPrefix("--") {
+            apply(String(argument.dropFirst(2)), relativeTo: FileManager.default.currentDirectoryPath)
+        }
         while !queue.isEmpty, seen.count < 64 {
             load(queue.removeFirst())
         }
-        return theme ?? Pair()
+        return config
     }
 
     // MARK: - Catalog

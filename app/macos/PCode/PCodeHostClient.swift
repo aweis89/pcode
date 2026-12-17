@@ -868,6 +868,7 @@ struct PCodePreparedHistory {
     let showThinkingOverride: Bool?
     let reducerState: PCodeTranscriptEventReducer.State
     let precomputedProjection: PCodeToolGrouper.Projection?
+    let projectedAutoExpand: Set<PCodeAutoExpand>
     let projectedGroupTools: Bool
     let projectedDemoteNotes: Bool
     let projectedShowThinking: Bool
@@ -875,9 +876,11 @@ struct PCodePreparedHistory {
     func matchingProjection(
         groupTools: Bool,
         demoteNotes: Bool,
-        showThinking: Bool
+        showThinking: Bool,
+        autoExpand: Set<PCodeAutoExpand> = PCodeAutoExpand.load()
     ) -> PCodeToolGrouper.Projection? {
         guard let precomputedProjection,
+              autoExpand == projectedAutoExpand,
               groupTools == projectedGroupTools,
               demoteNotes == projectedDemoteNotes,
               showThinking == projectedShowThinking
@@ -1341,6 +1344,7 @@ final class PCodeTranscriptEventReducer {
 
         let projectShowThinking = builder.showThinkingOverride ?? showThinking ?? PCodeThinkingVisibility.loadDefaultFromPreferences()
         let projection: PCodeToolGrouper.Projection?
+        let autoExpand = PCodeAutoExpand.load()
         if preproject {
             let rawProjection = PCodeToolGrouper.project(
                 rawItems: builder.rawItems,
@@ -1350,7 +1354,7 @@ final class PCodeTranscriptEventReducer {
                 absorbPulses: [:],
                 heldOpenIDs: [],
                 demoteNotes: true,
-                expandedNoteIDs: [])
+                expandedNoteIDs: [], expansion: .init(automatic: autoExpand))
             var items = rawProjection.items
             PCodeTranscriptDocumentView.normalizeStackedToolSpacings(&items)
             projection = PCodeToolGrouper.Projection(
@@ -1368,6 +1372,7 @@ final class PCodeTranscriptEventReducer {
             showThinkingOverride: builder.showThinkingOverride,
             reducerState: reducer.snapshotState(),
             precomputedProjection: projection,
+            projectedAutoExpand: autoExpand,
             projectedGroupTools: true,
             projectedDemoteNotes: true,
             projectedShowThinking: projectShowThinking)

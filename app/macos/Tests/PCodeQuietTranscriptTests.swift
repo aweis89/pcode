@@ -1073,6 +1073,7 @@ extension PCodeTranscriptTests {
         doc.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
+        doc.autoExpand = [] // Exercise both disclosure levels manually.
         reducer.apply(.turnStarted(prompt: "Clean up sidebar", isSide: false, runID: "r1"), reveal: false)
         // Step 1: 4 reads + 2 searches
         for i in 1...4 {
