@@ -1,0 +1,144 @@
+import Combine
+import Foundation
+import Testing
+@testable import Ghostty
+
+/// `PCodeProjectGroupsCache`: `projectGroups` is built once and every input change
+/// reaches the next read. The fixture stands in for `PCodeWorkspace` (which needs a
+/// running Ghostty app) and wires the cache the same way: its own `objectWillChange`,
+/// its panes, and `buildProjectGroups` over its published inputs.
+@MainActor
+@Suite
+struct PCodeProjectGroupsCacheTests {
+    final class Fixture: ObservableObject {
+        @Published var panes: [PCodeSessionPane] = [] {
+            didSet { cache.observe(panes: panes) }
+        }
+        @Published var history: [PCodeSessionInfo] = []
+        @Published var pinnedFolders: [String] = []
+        @Published var hiddenFolders: Set<String> = []
+        @Published var activeFolderOrder: [String] = []
+        @Published var inactiveFolderOrder: [String] = []
+        let cache = PCodeProjectGroupsCache()
+
+        init() { cache.observe(objectWillChange) }
+
+        var groups: [PCodeProjectGroup] {
+            cache.groups {
+                PCodeWorkspace.buildProjectGroups(
+                    panes: panes,
+                    projectPathForPane: { $0.projectPath },
+                    history: history,
+                    detachedHostStatuses: [:],
+                    pinnedFolders: pinnedFolders,
+                    hiddenFolders: hiddenFolders,
+                    // Stands in for `activity(for:)`, which reads pane state the workspace never publishes.
+                    activityForRow: { row in
+                        if case .pane(let pane) = row, pane.paneErrorDismissed { return .waiting }
+                        return .idle
+                    },
+                    activeFolderOrder: activeFolderOrder,
+                    inactiveFolderOrder: inactiveFolderOrder)
+            }
+        }
+    }
+
+    private func info(_ id: String, project: String) throws -> PCodeSessionInfo {
+        let json = """
+        {"id":"\(id)","workspace":"\(project)","updated":"2026-03-01T00:00:00+00:00","title":"\(id)","turns":1}
+        """
+        return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
+    }
+
+    private let projectA = PCodeWorkspace.normalizePath("/tmp/groups-cache-a")
+    private let projectB = PCodeWorkspace.normalizePath("/tmp/groups-cache-b")
+
+    @Test func repeatedReadsWithoutChangesBuildOnce() throws {
+        let fixture = Fixture()
+        fixture.history = [try info("one", project: projectA)]
+        let first = fixture.groups
+        for _ in 0..<5 { _ = fixture.groups }
+        #expect(fixture.cache.buildCount == 1)
+        #expect(fixture.groups.map(\.path) == first.map(\.path))
+    }
+
+    @Test func historyChangeReachesNextRead() throws {
+        let fixture = Fixture()
+        fixture.history = [try info("one", project: projectA)]
+        #expect(fixture.groups.map(\.path) == [projectA])
+        fixture.history.append(try info("two", project: projectB))
+        #expect(Set(fixture.groups.map(\.path)) == [projectA, projectB])
+        #expect(fixture.cache.buildCount == 2)
+    }
+
+    @Test func pinAndHideChangesReachNextRead() throws {
+        let fixture = Fixture()
+        fixture.history = [try info("one", project: projectA)]
+        #expect(fixture.groups.map(\.path) == [projectA])
+        fixture.pinnedFolders = [projectB]
+        #expect(Set(fixture.groups.map(\.path)) == [projectA, projectB])
+        fixture.hiddenFolders = [projectA]
+        #expect(fixture.groups.map(\.path) == [projectB])
+    }
+
+    @Test func folderOrderChangeReachesNextRead() throws {
+        let fixture = Fixture()
+        fixture.history = [try info("one", project: projectA), try info("two", project: projectB)]
+        fixture.inactiveFolderOrder = [projectA, projectB]
+        #expect(fixture.groups.map(\.path) == [projectA, projectB])
+        fixture.inactiveFolderOrder = [projectB, projectA]
+        #expect(fixture.groups.map(\.path) == [projectB, projectA])
+    }
+
+    @Test func paneStateChangeReachesNextReadWithoutWorkspacePublish() throws {
+        let fixture = Fixture()
+        let dir = projectA
+        let session = PCodeComposerSession(
+            directory: dir, resumeSessionID: nil, launchHostID: "cafe0001", existingHostID: "cafe0001")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, projectPath: dir, sessionID: nil)
+        fixture.panes = [pane]
+        let row = PCodeSidebarRow.pane(pane)
+        #expect(fixture.groups.first?.rowActivities[row.key] == .idle)
+        let builds = fixture.cache.buildCount
+        // Only the pane announces this; the fixture (workspace) publishes nothing.
+        pane.paneErrorDismissed = true
+        #expect(fixture.groups.first?.rowActivities[row.key] == .waiting)
+        #expect(fixture.cache.buildCount == builds + 1)
+    }
+
+    @Test func droppedPanesStopInvalidating() throws {
+        let fixture = Fixture()
+        let dir = projectA
+        let session = PCodeComposerSession(
+            directory: dir, resumeSessionID: nil, launchHostID: "cafe0002", existingHostID: "cafe0002")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, projectPath: dir, sessionID: nil)
+        fixture.panes = [pane]
+        fixture.panes = []
+        _ = fixture.groups
+        let builds = fixture.cache.buildCount
+        pane.paneErrorDismissed = true
+        _ = fixture.groups
+        #expect(fixture.cache.buildCount == builds)
+    }
+
+    @Test func buildExpiresWhenTheMainQueueNextDrains() async throws {
+        let fixture = Fixture()
+        fixture.history = [try info("one", project: projectA)]
+        _ = fixture.groups
+        _ = fixture.groups
+        #expect(fixture.cache.buildCount == 1)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        _ = fixture.groups
+        #expect(fixture.cache.buildCount == 2)
+    }
+
+    @Test func explicitInvalidateForcesRebuild() throws {
+        let fixture = Fixture()
+        _ = fixture.groups
+        fixture.cache.invalidate()
+        _ = fixture.groups
+        #expect(fixture.cache.buildCount == 2)
+    }
+}

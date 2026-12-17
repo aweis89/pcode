@@ -16,6 +16,7 @@ final class PCodeWorkspace: ObservableObject {
                 }
                 browserRegistry.sync(workspace: self)
             }
+            projectGroupsCache.observe(panes: panes)
             syncDetachedHostStatuses()
             publishHistory()
         }
@@ -187,6 +188,7 @@ final class PCodeWorkspace: ObservableObject {
     private(set) var allHistory: [PCodeSessionInfo] = [] {
         didSet {
             historyByID = Dictionary(allHistory.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            projectGroupsCache.invalidate()
         }
     }
     /// Archived sessions (`archived_at` in `session.json`), newest first: the
@@ -202,8 +204,14 @@ final class PCodeWorkspace: ObservableObject {
             if Set(detachedHostStatuses.keys) != Set(oldValue.keys) { publishHistory() }
         }
     }
-    private var allHostStatuses: [String: PCodeHostStatus] = [:]
-    private var historyByID: [String: PCodeSessionInfo] = [:]
+    private var allHostStatuses: [String: PCodeHostStatus] = [:] {
+        didSet { projectGroupsCache.invalidate() }
+    }
+    private var historyByID: [String: PCodeSessionInfo] = [:] {
+        didSet { projectGroupsCache.invalidate() }
+    }
+    /// `projectGroups`' last build (see `PCodeProjectGroupsCache` for what clears it).
+    let projectGroupsCache = PCodeProjectGroupsCache()
     private var hostWatcherSubscription: AnyCancellable?
     let taskWatcher = PCodeTaskWatcher()
     private var taskWatcherSubscription: AnyCancellable?
@@ -462,6 +470,7 @@ final class PCodeWorkspace: ObservableObject {
     init(ghostty: Ghostty.App) {
         self.ghostty = ghostty
         self.peekTargetMirror = PCodePeekTargetMirror(peek: peek)
+        projectGroupsCache.observe(objectWillChange)
         PCodeStartupTrace.mark("workspace init")
         sidebar.host = self
         PCodeWorkspaceMode.warmLoginShellCache()
@@ -3265,7 +3274,13 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     /// Sidebar groups: active (live) folders above inactive (non-live) folders, each in its stable order.
+    /// Built once and reused until an input changes (`PCodeProjectGroupsCache`).
     var projectGroups: [PCodeProjectGroup] {
+        guard Thread.isMainThread else { return buildProjectGroupsNow() }
+        return projectGroupsCache.groups(buildProjectGroupsNow)
+    }
+
+    private func buildProjectGroupsNow() -> [PCodeProjectGroup] {
         Self.buildProjectGroups(
             panes: panes,
             projectPathForPane: { projectPath(for: $0) },
