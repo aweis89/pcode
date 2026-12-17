@@ -50,7 +50,10 @@ struct PCodeSettingsSearchTests {
             here.appendingPathComponent("../PCode"),  // app/macos/Tests -> app/macos/PCode
             here.appendingPathComponent("../../../Sources/Features/PCode"),  // the synced Xcode tree
         ].map(\.standardizedFileURL)
-        let sources = try #require(candidates.first { FileManager.default.fileExists(atPath: $0.path) })
+        // In the synced tree, ../PCode is the test directory itself. Look for a source file.
+        let sources = try #require(candidates.first {
+            FileManager.default.fileExists(atPath: $0.appendingPathComponent("PCodeSettingsSearch.swift").path)
+        })
         let files = try FileManager.default.contentsOfDirectory(at: sources, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "swift" }
         let pattern = try NSRegularExpression(pattern: #"\.settingsAnchor\("([^"\\]+)"\)"#)
@@ -107,6 +110,14 @@ struct PCodeSettingsSearchTests {
         for (query, expected) in cases {
             #expect(ids(query).first == expected, "\(query) → \(ids(query).prefix(3))")
         }
+    }
+
+    @Test func shortcutTiesPreferInAppActionsUnlessSearchingForGlobal() {
+        guard PCodeWorkspaceMode.enabled else { return }
+        let terminals = ids("keyboard terminal")
+        #expect(terminals.first == "shortcuts.showTerminal")
+        #expect(terminals.contains("shortcuts.global.terminal"))
+        #expect(ids("global terminal").first == "shortcuts.global.terminal")
     }
 
     @Test func naturalPhrasingMatches() {

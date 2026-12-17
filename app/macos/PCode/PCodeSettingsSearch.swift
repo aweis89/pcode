@@ -49,8 +49,8 @@ enum PCodeSettingsSearch {
         }
     }
 
-    /// The whole index: every pane, then every row, each in sidebar order, so on equal scores a
-    /// pane outranks a row and rows keep the panes' order. Built on demand: a few rows come from
+    /// The whole index: every pane, then every row, in search tie-break order. A pane outranks
+    /// a row, and panes follow the sidebar. Built on demand: a few rows come from
     /// live lists (shortcut actions, language servers).
     @MainActor
     static var entries: [Entry] {
@@ -198,17 +198,18 @@ enum PCodeSettingsSearch {
             ]
         case .shortcuts:
             let shortcutWords = ["shortcut", "keyboard", "hotkey", "key binding", "rebind", "chord"]
-            var rows: [Entry] = []
+            // “Show Terminal” and the other spaces have identical local and global titles.
+            // Prefer in-app actions on a tie; “global” or “any app” still finds the hotkey.
+            var rows = PCodeShortcutAction.allCases.map { action in
+                Entry(.shortcuts, Anchor.shortcut(action), action.title, in: action.group.rawValue,
+                      shortcutWords + [action.defaultShortcut.label])
+            }
             // Global hotkeys open workspace spaces, so the pane lists them only in workspace mode.
             if PCodeWorkspaceMode.enabled {
                 rows += PCodeSpace.allCases.map { space in
                     Entry(.shortcuts, Anchor.globalShortcut(space), "Show \(space.rawValue.capitalized)", in: "Global",
                           shortcutWords + ["global", "system-wide", "any app"])
                 }
-            }
-            rows += PCodeShortcutAction.allCases.map { action in
-                Entry(.shortcuts, Anchor.shortcut(action), action.title, in: action.group.rawValue,
-                      shortcutWords + [action.defaultShortcut.label])
             }
             return rows
         case .profiles:
