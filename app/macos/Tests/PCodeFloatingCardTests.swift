@@ -131,6 +131,34 @@ struct PCodeFloatingCardTests {
         }
     }
 
+    /// Menus highlight in the Mac's accent colour, as other macOS menus do, whatever the
+    /// terminal palette's cyan is; pcode's own `selected` style still wins.
+    @Test func theFocusedRowAndCheckmarkUseTheSystemAccent() {
+        let blue = PCodeRGB(red: 0.0, green: 0.48, blue: 1.0)
+        let graphite = PCodeRGB(red: 0.55, green: 0.55, blue: 0.57)
+        for base in [Self.dark, Self.light] {
+            for accent in [blue, graphite] {
+                let palette = PCodeCardPalette(base: base, border: nil, systemAccent: accent)
+                let mix = palette.isLight ? 0.16 : 0.24
+                #expect(palette.selection == palette.surface.mixed(with: accent, mix))
+                #expect(palette.selection.contrast(with: palette.surface) > 1.05)
+                #expect(palette.selectionText.contrast(with: palette.selection) >= PCodeCardPalette.minimumTextContrast)
+                #expect(palette.accent.contrast(with: palette.surface) >= PCodeCardPalette.minimumSecondaryContrast)
+            }
+            let styled = PCodeCardPalette(
+                base: base, border: nil, style: PCodePickStyle(selected: graphite), systemAccent: blue)
+            #expect(styled.selection == styled.surface.mixed(with: graphite, styled.isLight ? 0.16 : 0.24))
+        }
+        // The resolved accent is a real colour in both appearances.
+        #expect(PCodeCardPalette.systemAccent(isLight: true) != nil)
+        #expect(PCodeCardPalette.systemAccent(isLight: false) != nil)
+    }
+
+    @Test func cardRowsReadTheirDescriptionToVoiceOver() {
+        #expect(PCodeCardAccessibility.label("/help", "List available commands") == "/help, List available commands")
+        #expect(PCodeCardAccessibility.label("Makefile", "") == "Makefile")
+    }
+
     @Test func fontsAreMadeOncePerTypographySetting() {
         let first = PCodeCardFonts.current
         let second = PCodeCardFonts.current

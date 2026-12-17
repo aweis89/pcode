@@ -89,7 +89,13 @@ struct PCodeCardPalette: Equatable {
     static let minimumTextContrast = 4.5
     static let minimumSecondaryContrast = 3.0
 
-    init(base: PCodePickTheme.Base, border: PCodeRGB?, style: PCodePickStyle? = nil) {
+    /// `systemAccent` is the Mac's accent colour (System Settings > Appearance), which
+    /// marks the focused row and the current value as macOS menus do; pcode's own
+    /// `selected` and `accent` styles still win where they are set.
+    init(
+        base: PCodePickTheme.Base, border: PCodeRGB?, style: PCodePickStyle? = nil,
+        systemAccent: PCodeRGB? = nil
+    ) {
         let background = base.background
         let isLight = background.luminance > 0.4
         self.isLight = isLight
@@ -113,10 +119,12 @@ struct PCodeCardPalette: Equatable {
                                          minimum: Self.minimumSecondaryContrast, isLight: isLight)
         tertiary = foreground.mixed(with: surface, 0.55)
 
-        // pcode's own `selected` (completion menus), else the palette's cyan or blue,
-        // as the terminal list shows its selection; else the foreground.
-        let candidates = [style?.selected, base.palette[6], base.palette[4], base.palette[14], base.palette[12]]
-            .compactMap { $0 }
+        // pcode's own `selected` (completion menus), else the system accent, as every
+        // other Mac menu shows its selection; without one (tests), the palette's cyan or
+        // blue, as the terminal list does; else the foreground.
+        let candidates = [
+            style?.selected, systemAccent, base.palette[6], base.palette[4], base.palette[14], base.palette[12],
+        ].compactMap { $0 }
         let accentSource = candidates.first { $0.contrast(with: surface) >= 1.6 } ?? foreground
         accent = Self.readable(style?.accent ?? accentSource, on: surface, minimum: Self.minimumSecondaryContrast,
                                isLight: isLight)
@@ -157,14 +165,30 @@ struct PCodeCardPalette: Equatable {
     static func of(_ config: Ghostty.Config) -> PCodeCardPalette {
         cacheLock.lock()
         defer { cacheLock.unlock() }
-        if let cached = cache, cached.config === config { return cached.palette }
-        let palette = PCodeCardPalette(base: PCodePickTheme.Base(config), border: PCodeRGB(config.splitDividerColor))
-        cache = (config, palette)
+        let base = PCodePickTheme.Base(config)
+        // Keyed by the accent too: changing it in System Settings recolours the next popup.
+        let accent = systemAccent(isLight: base.background.luminance > 0.4)
+        if let cached = cache, cached.config === config, cached.accent == accent { return cached.palette }
+        let palette = PCodeCardPalette(
+            base: base, border: PCodeRGB(config.splitDividerColor), systemAccent: accent)
+        cache = (config, accent, palette)
         return palette
     }
 
+    /// The Mac's accent colour as it draws in a light or dark card, if it resolves to sRGB.
+    static func systemAccent(isLight: Bool) -> PCodeRGB? {
+        var resolved: PCodeRGB?
+        NSAppearance(named: isLight ? .aqua : .darkAqua)?.performAsCurrentDrawingAppearance {
+            if let rgb = NSColor.controlAccentColor.usingColorSpace(.sRGB) {
+                resolved = PCodeRGB(
+                    red: Double(rgb.redComponent), green: Double(rgb.greenComponent), blue: Double(rgb.blueComponent))
+            }
+        }
+        return resolved
+    }
+
     private static let cacheLock = NSLock()
-    private static var cache: (config: Ghostty.Config, palette: PCodeCardPalette)?
+    private static var cache: (config: Ghostty.Config, accent: PCodeRGB?, palette: PCodeCardPalette)?
 }
 
 // MARK: - Type
@@ -444,10 +468,34 @@ struct PCodeCardRow<Content: View>: View {
         }
     }
 
-    private var highlightColor: Color { style?.palette.selection.color ?? Color.primary.opacity(0.08) }
+    /// Outside a card (a sheet), the system accent's own tint, as a card's selection is.
+    private var highlightColor: Color { style?.palette.selection.color ?? Color.accentColor.opacity(0.2) }
     private var textColor: AnyShapeStyle {
         if highlighted, let style { return AnyShapeStyle(style.palette.selectionText.color) }
         return AnyShapeStyle(.primary)
+    }
+}
+
+/// VoiceOver for card lists whose keyboard stays in a text field (the `/` and `@`
+/// menus, a picker's search line): moving the highlight doesn't move VoiceOver's
+/// cursor, so the newly highlighted row is announced instead, as a combo box does.
+enum PCodeCardAccessibility {
+    /// A row as VoiceOver reads it: its name, then its description if it has one.
+    static func label(_ title: String, _ detail: String) -> String {
+        detail.isEmpty ? title : "\(title), \(detail)"
+    }
+
+    @MainActor
+    static func announceHighlight(_ label: String) {
+        guard !label.isEmpty, NSWorkspace.shared.isVoiceOverEnabled, let app = NSApp else { return }
+        let element: Any = app.keyWindow ?? app
+        NSAccessibility.post(
+            element: element,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: label,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ])
     }
 }
 

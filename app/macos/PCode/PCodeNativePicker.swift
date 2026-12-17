@@ -152,7 +152,17 @@ struct PCodeNativePickerView: View {
                 .frame(maxHeight: fills ? .infinity : nil)
                 .onAppear { proxy.scrollTo(picker.selected, anchor: .center) }
                 .onChange(of: picker.selected) { _, index in
-                    if index == hovered { hovered = nil } else { proxy.scrollTo(index) }
+                    if index == hovered {
+                        hovered = nil
+                    } else {
+                        proxy.scrollTo(index)
+                        // The search field keeps the keyboard; say which row the arrows reached.
+                        if let index, picker.rows.indices.contains(index) {
+                            let text = rowText(picker.rows[index])
+                            PCodeCardAccessibility.announceHighlight(
+                                PCodeCardAccessibility.label(text.title, text.subtitle))
+                        }
+                    }
                 }
             }
         }
@@ -202,7 +212,7 @@ struct PCodeNativePickerView: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(text.subtitle.isEmpty ? text.title : "\(text.title), \(text.subtitle)")
+        .accessibilityLabel(PCodeCardAccessibility.label(text.title, text.subtitle))
         .accessibilityAddTraits(current ? .isSelected : [])
         .onContinuousHover { phase in
             guard case .active = phase else { return }

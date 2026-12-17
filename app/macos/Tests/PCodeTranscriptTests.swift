@@ -7412,10 +7412,40 @@ struct PCodeTranscriptTests {
         #expect(lightColor != .systemOrange)
         #expect(lightColor == NSColor(calibratedRed: 0.70, green: 0.34, blue: 0.0, alpha: 1.0))
 
-        // Idle copy icon is 0.35 alpha.
+        // The idle copy icon is quiet but findable, and the row keeps its height.
         let actionsRow = PCodeAnswerActionsRowView()
-        _ = actionsRow.configure(copyMarkdown: "Answer", width: 400, theme: darkTheme)
-        #expect(abs(actionsRow.copyButton.alphaValue - 0.35) < 0.01)
+        let actionsHeight = actionsRow.configure(copyMarkdown: "Answer", width: 400, theme: darkTheme)
+        #expect(abs(actionsRow.copyButton.alphaValue - PCodeAnswerActionsRowView.idleButtonAlpha) < 0.01)
+        #expect(PCodeAnswerActionsRowView.idleButtonAlpha >= 0.5 && PCodeAnswerActionsRowView.idleButtonAlpha < 0.78)
+        #expect(actionsHeight == PCodeAnswerActionsRowView.rowHeight)
+        actionsRow.setHovered(true)
+        #expect(actionsRow.copyButton.alphaValue > PCodeAnswerActionsRowView.idleButtonAlpha)
+    }
+
+    /// The code card's header: the language at the code's left inset and Copy at the right,
+    /// both on the header's midline, in one face; a long language name stops before Copy.
+    @Test @MainActor func codeHeaderAlignsLanguageAndCopy() {
+        #expect(PCodeCodeBlockView.headerHeight == 28)
+        #expect(PCodeCodeBlockView.languageTitle("python") == "python")
+        #expect(PCodeCodeBlockView.languageTitle(" ") == "code")
+        #expect(PCodeCodeBlockView.languageTitle(nil) == "code")
+
+        let label = NSTextField(labelWithString: "python")
+        label.font = PCodeBlockActionButton.titleFont
+        label.sizeToFit()
+        let button = PCodeBlockActionButton(title: "Copy", symbol: "doc.on.doc")
+        let frames = PCodeCodeBlockView.headerFrames(
+            width: 600, labelSize: label.frame.size, buttonWidth: button.frame.width)
+        #expect(frames.label.minX == PCodeCodeBlockView.textInsetX)
+        #expect(frames.button.maxX == 600 - PCodeCodeBlockView.copyButtonTrailing)
+        #expect(abs(frames.label.midY - frames.button.midY) <= 1)
+        #expect(abs(frames.button.midY - PCodeCodeBlockView.headerHeight / 2) <= 1)
+        #expect(frames.label.width >= ceil(label.frame.width))
+
+        let long = PCodeCodeBlockView.headerFrames(
+            width: 160, labelSize: CGSize(width: 400, height: label.frame.height), buttonWidth: button.frame.width)
+        #expect(long.label.maxX <= long.button.minX)
+        #expect(long.button.maxY <= PCodeCodeBlockView.headerHeight)
     }
 
     @Test func promptStyleSlashCommandRoutesAndListsInCatalog() {

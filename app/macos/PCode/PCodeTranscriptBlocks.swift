@@ -396,6 +396,9 @@ final class PCodeBlockActionButton: NSButton {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// The title's face; a code card's language label uses it too, to sit on the same baseline.
+    static let titleFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+
     var isFlashingCopied: Bool { isShowingCopied }
 
     func applyTheme(foreground: NSColor, background: NSColor) {
@@ -447,7 +450,7 @@ final class PCodeBlockActionButton: NSButton {
         attributedTitle = NSAttributedString(
             string: text.isEmpty ? "" : " " + text,
             attributes: [
-                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                .font: Self.titleFont,
                 .foregroundColor: color,
             ])
         if !text.isEmpty || !idleTitle.isEmpty {

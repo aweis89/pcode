@@ -97,7 +97,19 @@ struct PCodeCommandCatalogTests {
         #expect(texts(catalog.completions(before: "/as")) == ["/btw"])
         let first = try #require(catalog.completions(before: "/di").first)
         #expect(first == .init(text: "/diffs", replaceLength: 3, display: "/diffs",
-                               meta: "Open the Inspector's Files tab on changed files, as diffs"))
+                               meta: "Show changed files as diffs in the Inspector"))
+    }
+
+    /// The `/` menu's description column holds `maxMetaColumns` characters before it cuts
+    /// a line short, so the app's own commands say what they do within that.
+    @Test func appCommandDescriptionsFitTheMenuColumn() {
+        let commands = PCodeCommandCatalog.builtInCommands
+            + PCodeCommandCatalog.btwThreadCommands + PCodeCommandCatalog.btwBaseCommands
+        for command in commands {
+            #expect(command.description.count <= PCodeCompletionLayer.maxMetaColumns,
+                    "\(command.name)'s description is cut short in the / menu")
+            #expect(!command.description.isEmpty, "\(command.name) has no description")
+        }
     }
 
     @Test func bareSlashListsEverything() throws {
