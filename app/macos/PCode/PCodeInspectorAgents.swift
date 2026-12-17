@@ -11,6 +11,7 @@ import SwiftUI
 @MainActor
 final class PCodeInspectorAgentsStore: ObservableObject {
     @Published private(set) var agents: [PCodeInspectorAgentItem] = []
+    let overview = PCodeAgentOverviewState()
 
     /// Number of active (`.running` or `.waiting`) sub-agents, used for the Inspector tab badge.
     var activeCount: Int {
@@ -144,6 +145,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
 
     func reset() {
         resetInternal()
+        overview.dismiss()
         agents = []
         streamSubject.send(("", .reload))
     }
@@ -372,6 +374,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 if !runID.isEmpty { currentTurnID = runID }
                 return
             }
+            if !replayingHistory, activeCount == 0 { overview.dismiss() }
             currentTurnIndex += 1
             currentTurnID = runID.isEmpty ? nil : runID
             currentTurnTitle = Self.firstLineSnippet(prompt)
@@ -639,6 +642,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
 
         case .conversationReset:
             resetInternal()
+            overview.dismiss()
             agents = []
             streamSubject.send(("", .reload))
 
@@ -1197,6 +1201,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             return lhs.sequence < rhs.sequence
         }
         agents = sorted.map { $0.makeItem() }
+        overview.workersChanged(agents)
     }
 
     static func isDelegateTool(_ name: String) -> Bool {

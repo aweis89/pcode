@@ -48,7 +48,7 @@ struct PCodeNativeCommandsTests {
             ("/tools failed", .action(.inspector("commands"))),
             ("/tools edits", .action(.inspector("changes"))),
             ("/tree", .action(.tree)),
-            ("/agents", .action(.inspector("agents"))),
+            ("/agents", .action(.agentOverview)),
             ("/switch", .action(.switchSession(nil))),
             ("/resume", .action(.switchSession(nil))),
             ("/attach", .action(.switchSession(nil))),

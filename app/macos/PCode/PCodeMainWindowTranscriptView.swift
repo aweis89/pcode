@@ -283,8 +283,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 {
                     workspace.dismissDockedConductorIfNeeded()
                 }
-                pane.flushDeferredInspectorEvents()
-                pane.inspectorState.openAgent(callID: callID)
+                pane.showAgentOverview(callID: callID)
             }
         }
         scrollView.transcriptDocumentView.onInspectCommand = { callID, command in

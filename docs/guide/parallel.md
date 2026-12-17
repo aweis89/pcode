@@ -91,8 +91,10 @@ specific model) independently in **Settings → Agents**, the composer's
 
 ### See and steer every worker live: `/agents`
 
-Sub-agents in most tools are a black box until they return. In pcode, bare
-`/agents` opens a live dashboard of every worker's plan, streamed output, tool
+In Pcode.app, the [Sub-agent Overview](../app/agents.md#sub-agent-overview)
+opens below the conversation when work is delegated. Use `/agents` to reopen it.
+
+In the terminal, `/agents` opens a live dashboard of every worker's plan, streamed output, tool
 calls, and reasoning (`Ctrl+T`), even mid-turn:
 
 ![The /agents live dashboard showing running workers, their plans, and tool calls](../assets/screenshots/agents.svg)

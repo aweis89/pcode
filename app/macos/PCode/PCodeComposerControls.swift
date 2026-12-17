@@ -635,11 +635,7 @@ struct PCodeComposerAgentsButton: View {
                         onInspectAgent: { callID in
                             popoverShown = false
                             workspace?.dismissDockedConductorIfNeeded()
-                            pane.flushDeferredInspectorEvents()
-                            if callID == nil {
-                                pane.inspectorState.activityFilter = .agents
-                            }
-                            pane.inspectorState.openAgent(callID: callID)
+                            pane.showAgentOverview(callID: callID)
                         },
                         onPrefillComposer: { text in
                             popoverShown = false

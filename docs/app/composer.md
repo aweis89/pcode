@@ -47,7 +47,9 @@ Beside the access pill, the context meter tracks input tokens against the model'
 
 ## Session Agents override
 
-Use the composer's **Agents** control to override [sub-agent](../subagents.md) settings for the active session without changing your global defaults in **Settings → Agents**:
+Click **Agents** and choose **Show Sub-agent Overview** to see the [most recent team](agents.md#sub-agent-overview), or select a worker to focus its card.
+
+Use the same popover to override [sub-agent](../subagents.md) settings for the active session without changing your global defaults in **Settings → Agents**:
 
 - **Usage:** choose **Off**, **Auto** (practical delegation), or **Prefer**.
 - **Model:** choose **Same** (match the session model), **Auto** (quota-aware routing via `implementation-routing.json`, falling back to Same), or **Fixed** for a specific `provider:model`.
@@ -67,7 +69,7 @@ Press `Ctrl+Q`, click **`Side`** in the status strip, or send `/side QUESTION` (
 
 Start a line with `!` (such as `!uv run pytest tests/test_discounts.py`) to run a command directly in your shell instead of sending it to the model; the border tints orange with a **Shell** badge (see [`!command`](../commands.md#running-a-command-yourself-command)). Start a line with `/` for built-in app commands, session commands, and installed skills (absolute paths like `/tmp/trace.log` stay normal prompts).
 
-Many slash commands open native UI directly: `/diffs` jumps to [Files](files.md), bare `/agents` and `/tools` jump to [Activity](activity.md) (while `/agents off|auto|prefer|model|status` adjusts session sub-agent policy), `/tree` opens the conversation tree, `/switch` opens session search, `/usage` opens Plan Usage, and `/config` opens Settings. See [slash commands](../commands.md#slash-commands) for the full list.
+Many slash commands open native UI directly: `/diffs` jumps to [Files](files.md), bare `/agents` opens the [Sub-agent Overview](agents.md#sub-agent-overview), `/tools` opens **Tools** in [Activity](activity.md), `/tree` opens the conversation tree, `/switch` opens session search, `/usage` opens Plan Usage, and `/config` opens Settings. See [slash commands](../commands.md#slash-commands) for the full list.
 
 ![Composer slash-command completion popup anchored above the caret](../assets/screenshots/app/slash-menu-light.png#only-light){ .shot-medium }
 ![Composer slash-command completion popup anchored above the caret](../assets/screenshots/app/slash-menu-dark.png#only-dark){ .shot-medium }

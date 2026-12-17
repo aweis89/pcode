@@ -261,7 +261,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         changesStore.setDefersHunkParsing(!inspectorState.isOpen)
         changesStore.apply(event)
         noteSessionEditsIfAny()
-        if inspectorState.isOpen {
+        if inspectorState.isOpen || agentsStore.overview.mode != .hidden {
             flushDeferredInspectorEvents()
             filesStore.apply(event)
             agentsStore.apply(event)
@@ -337,7 +337,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             if case .turnStarted(_, let isSide, _, _, _) = event, !isSide {
                 commandsStore.clearPostTurnFailedJobs()
             }
-            if Self.requiresImmediateCommandsStoreUpdate(event) {
+            if Self.requiresImmediateInspectorUpdate(event) {
                 flushDeferredInspectorEvents()
                 filesStore.apply(event)
                 agentsStore.apply(event, now: now)
@@ -356,12 +356,14 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         }
     }
 
-    /// Background job events drive the composer footer's running/failed job pills even while
-    /// the Inspector is closed, so flush before applying them.
-    private static func requiresImmediateCommandsStoreUpdate(_ event: PCodeHostEvent) -> Bool {
+    /// The overview and the composer's job pills need live data even with the inspector shut.
+    private static func requiresImmediateInspectorUpdate(_ event: PCodeHostEvent) -> Bool {
         switch event {
+        case .workerStatus:
+            return true
         case .toolStarted(let callID, _, let name, _, _, _, _, _, _, _, let isBackgroundJob, _, _, _):
-            return isBackgroundJob || PCodeInspectorCommandsStore.looksLikeBackgroundJob(name: name, callID: callID)
+            return isBackgroundJob || PCodeToolGrouper.isDelegateTool(name)
+                || PCodeInspectorCommandsStore.looksLikeBackgroundJob(name: name, callID: callID)
         case .toolSummary(
             callID: let callID, parentCallID: let parentCallID, name: let name,
             detail: _, command: _, failed: let failed, elapsedSeconds: _, error: _,
@@ -396,6 +398,16 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         default:
             return true
         }
+    }
+
+    @MainActor
+    func showAgentOverview(callID: String? = nil) {
+        flushDeferredInspectorEvents()
+        if composer?.btwDrawer.isOpen == true { composer?.closeBtw() }
+        if inspectorState.isExpanded || inspectorState.activeTab == .activity || agentsStore.overview.inspectorOverlays {
+            inspectorState.close()
+        }
+        agentsStore.overview.open(callID: callID)
     }
 
     @MainActor

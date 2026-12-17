@@ -629,7 +629,7 @@ struct PCodeSessionAgentsPopover: View {
 
             if canOpenInspector && !agentsStore.agents.isEmpty {
                 PCodeCardDivider()
-                Button("Open Activity") { onInspectAgent(nil) }
+                Button("Show Sub-agent Overview") { onInspectAgent(nil) }
                     .buttonStyle(.plain)
                     .cardFont(.body, weight: .medium)
                     .foregroundStyle(cardStyle?.palette.accent.color ?? Color.accentColor)
@@ -862,7 +862,7 @@ struct PCodeSessionAgentsPopover: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Inspect \(PCodeInspectorActivityView.targetLabel(for: agent))")
-                    .help("Inspect worker in Activity tab")
+                    .help("Focus worker in Sub-agent Overview")
                 }
             }
 
@@ -984,7 +984,7 @@ struct PCodeSessionAgentsPopover: View {
                     if canOpenInspector {
                         Button { onInspectAgent(agent.id) } label: { row }
                             .buttonStyle(.plain)
-                            .help("Inspect worker in Activity tab")
+                            .help("Focus worker in Sub-agent Overview")
                     } else {
                         row
                     }
