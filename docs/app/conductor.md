@@ -31,7 +31,16 @@ For example, ask a project session:
 
 If a deployment is already running, Conductor leaves it alone. Three more sessions can submit requests for the same service and environment. Conductor can reserve one follow-up batch if a single approved revision covers all three changes. Requests with different constraints must stay separate. Independent worktree tests get their own runs even when they share a build directory.
 
-While work is active, click the project’s coordination row in the sidebar to open **Project activity** in Conductor. Expand the disclosure to see jobs, workers, requester links, wait and run times, and recent results. A worker and the requests it covers count once in the sidebar. Use `/coordination` to see outstanding requests across the current profile, or `/coordination all` to include closed requests.
+While work is active, click the project’s coordination row in the sidebar to open **Project activity** in Conductor. A worker and the requests it covers count once in the sidebar. Use `/coordination` to see outstanding requests across the current profile, or `/coordination all` to include closed requests.
+
+The Project activity header tells you what's inside, for example "Running · app-build · 1 failing". Expand it to see:
+
+- **Active**: running and waiting jobs and requests, with their wait and run times. Click **Details** for IDs, batch, worker, revision and evidence.
+- **Recent results**: one row per session, not one per run. Click the session's title to open it, or use the chevron to list its runs. Kind badges separate installs, test runs, builds and Conductor requests.
+
+Only the latest run counts. If a session's tests fail a few times and then pass, the row says "passed after 3 failed attempts" and the earlier failures are greyed out. A failure only shows in red when it's the newest run on that resource in that session. Installs and Conductor requests track separately from routine test and build jobs, so a failed install stays red until a later install succeeds.
+
+Results age out on their own. Successes disappear after an hour. A failure nobody has fixed stays for a day. When nothing recent is left, the header drops to "Nothing recent" while older runs remain from the last day, and hides once the last day is empty. **Clear** hides everything currently listed, and the **×** on a row hides that session's results. A session's next run shows up again, and active work is never hidden. Dismissals stay in Pcode.app and never change the coordination records. **Show older** lists the last seven days, including runs you've cleared.
 
 For a straightforward operation, Conductor uses `delegate_operation` without another model turn for an executor. If the result needs diagnosis, it can instead use `delegate_task` with the `operation` sub-agent. Conductor specifies the batch, command and checkout once. The worker’s Pcode tool takes no arguments and can run that command only once. Conductor still verifies the outcome. Provider-native tools outside Pcode’s bridge aren't restricted by this grant; use the direct operation path for a bounded command without a second agent.
 
