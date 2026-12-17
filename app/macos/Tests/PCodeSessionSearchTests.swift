@@ -61,6 +61,35 @@ struct PCodeSessionSearchTests {
         #expect(rows.content[1].updatedDate != nil)
     }
 
+    @Test @MainActor func clearingSearchMovesContentHitsIntoRecentWithoutStaleSelections() throws {
+        let sessions = [
+            try Self.info("one", name: "Discounts"), try Self.info("two", name: "Fix tests"),
+            try Self.info("three", name: "Order totals"),
+        ]
+        let turn = PCodeHistorySearchHit.Turn(turnID: "t", time: "", snippet: "discount")
+        let hit = PCodeHistorySearchHit(
+            sessionID: "three", title: "", workspace: "/repo", updated: "", turns: [turn])
+        let matches = Model.merge(titles: [sessions[0]], hits: [hit], known: sessions)
+        let filtered = Model.Rows(titles: matches.titles, tabs: [], content: matches.content)
+        #expect(filtered.targets.map(\.id) == ["one", "three"])
+        #expect(filtered.heading(at: 0, recent: false) == "Sessions")
+        #expect(filtered.heading(at: 1, recent: false) == "In conversations")
+
+        let search = Model()
+        search.query = "discount"
+        search.moveSelection(by: 1, count: filtered.targets.count)
+        #expect(filtered.targets[search.selection].id == "three")
+        search.query = ""
+        let recent = search.rows(sessions: sessions, tabs: [])
+        #expect(recent.targets.map(\.id) == ["one", "two", "three"])
+        #expect(recent.heading(at: 0, recent: true) == "Recent")
+        #expect(recent.heading(at: 2, recent: true) == nil)
+        #expect(recent.titles.allSatisfy { $0.turns.isEmpty })
+        #expect(recent.targets[search.selection].id == "one")
+        search.moveSelection(by: 1, count: recent.targets.count)
+        #expect(recent.targets[search.selection].id == "two")
+    }
+
     @Test func highlightingMarksEveryMatchCaseInsensitively() {
         let text = Model.highlighted("Sidebar and SIDEBAR search", words: ["sidebar", "zzz"])
         let marked = text.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }

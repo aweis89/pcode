@@ -398,20 +398,27 @@ final class PCodeSessionSearchModel: ObservableObject {
         let tabs: [PCodeBrowserEntry]
         let content: [PCodeSessionSearchRow]
 
-        enum Target {
+        enum Target: Identifiable {
             case session(PCodeSessionSearchRow)
-            case tab(UUID)
+            case tab(PCodeBrowserEntry)
 
             var id: String {
                 switch self {
                 case .session(let row): return row.id
-                case .tab(let id): return "tab:\(id)"
+                case .tab(let tab): return "tab:\(tab.id)"
                 }
             }
         }
 
         var targets: [Target] {
-            titles.map(Target.session) + tabs.map { Target.tab($0.id) } + content.map(Target.session)
+            titles.map(Target.session) + tabs.map(Target.tab) + content.map(Target.session)
+        }
+
+        func heading(at index: Int, recent: Bool) -> String? {
+            if index == 0, !titles.isEmpty { return recent ? "Recent" : "Sessions" }
+            if index == titles.count, !tabs.isEmpty { return "Browser tabs" }
+            if index == titles.count + tabs.count, !content.isEmpty { return "In conversations" }
+            return nil
         }
     }
 
@@ -516,6 +523,7 @@ struct PCodeSessionSearchPanel: View {
     var body: some View {
         let rows = search.rows(sessions: workspace.allHistory, tabs: registry.entries)
         let all = rows.targets
+        let selected = search.selection
         let words = search.trimmedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
         VStack(alignment: .leading, spacing: 0) {
             field
@@ -532,24 +540,16 @@ struct PCodeSessionSearchPanel: View {
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        if !rows.titles.isEmpty {
-                            header(search.trimmedQuery.isEmpty ? "Recent" : "Sessions")
-                            ForEach(Array(rows.titles.enumerated()), id: \.element.id) { index, row in
-                                resultRow(row, words: words, selected: index == search.selection)
-                            }
-                        }
-                        if !rows.tabs.isEmpty {
-                            header("Browser tabs")
-                            ForEach(Array(rows.tabs.enumerated()), id: \.element.id) { index, tab in
-                                tabRow(tab, selected: rows.titles.count + index == search.selection)
-                            }
-                        }
-                        if !rows.content.isEmpty {
-                            header("In conversations")
-                            ForEach(Array(rows.content.enumerated()), id: \.element.id) { index, row in
-                                resultRow(
-                                    row, words: words,
-                                    selected: rows.titles.count + rows.tabs.count + index == search.selection)
+                        // A session can move from conversation matches to Recent as the query
+                        // clears. Separate lazy collections sharing a scroll ID can reuse the
+                        // old snippet and selection. Give each target one row in keyboard order.
+                        ForEach(Array(all.enumerated()), id: \.element.id) { index, target in
+                            VStack(alignment: .leading, spacing: 2) {
+                                if let title = rows.heading(at: index, recent: words.isEmpty) { header(title) }
+                                switch target {
+                                case .session(let row): resultRow(row, words: words, selected: index == selected)
+                                case .tab(let tab): tabRow(tab, selected: index == selected)
+                                }
                             }
                         }
                     }
@@ -587,8 +587,15 @@ struct PCodeSessionSearchPanel: View {
             keys.handler = nil
             search.fieldFocused = false
         }
+        // A new search has no preview yet, even while the previous hits are still listed.
+        .onChange(of: search.query) { dismissSearchPreview() }
+        .onChange(of: search.scope) { dismissSearchPreview() }
         .onChange(of: search.focusRequest) { _ in fieldFocused = true }
         .onChange(of: fieldFocused) { search.fieldFocused = $0 }
+    }
+
+    private func dismissSearchPreview() {
+        if workspace.sessionSearchActive && workspace.peek.isShowing { workspace.peek.dismiss(restoreFocus: false) }
     }
 
     private var field: some View {
@@ -656,11 +663,10 @@ struct PCodeSessionSearchPanel: View {
                 updatedDate: row.updatedDate),
             isSelected: selected,
             onOpen: { turnID in workspace.openSearchResult(sessionID: row.id, turnID: turnID) })
-        .id(row.id)
     }
 
     private func tabRow(_ tab: PCodeBrowserEntry, selected: Bool) -> some View {
-        Button { Self.openTab(tab.id, workspace: workspace) } label: {
+        Button { Self.openTab(tab, workspace: workspace) } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(tab.title)
                 Text([tab.profileName, tab.sessionName, tab.url].compactMap { $0 }.joined(separator: " · "))
@@ -677,12 +683,11 @@ struct PCodeSessionSearchPanel: View {
         .buttonStyle(.plain)
         .focusable(false)
         .help(tab.url)
-        .id(PCodeSessionSearchModel.Rows.Target.tab(tab.id).id)
     }
 
-    private static func openTab(_ id: UUID, workspace: PCodeWorkspace) {
-        workspace.endSessionSearch(openedID: PCodeSessionSearchModel.Rows.Target.tab(id).id)
-        workspace.showBrowserTab(id)
+    private static func openTab(_ tab: PCodeBrowserEntry, workspace: PCodeWorkspace) {
+        workspace.endSessionSearch(openedID: PCodeSessionSearchModel.Rows.Target.tab(tab).id)
+        workspace.showBrowserTab(tab.id)
     }
 
     /// ↑/↓ (or ⌃P/⌃N) move the selection, Return opens it, Esc clears then closes.
@@ -722,7 +727,7 @@ struct PCodeSessionSearchPanel: View {
         case .open:
             switch selected {
             case .session(let row)?: workspace.openSearchResult(sessionID: row.id, turnID: row.turns.first?.turnID)
-            case .tab(let id)?: openTab(id, workspace: workspace)
+            case .tab(let tab)?: openTab(tab, workspace: workspace)
             case nil: break
             }
         case .peek:
