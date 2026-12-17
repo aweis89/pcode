@@ -49,7 +49,8 @@ struct PCodeCoordinationTests {
                     '2026-01-01T08:00:00Z','','2026-01-01T08:00:10Z','','2026-01-01T08:00:30Z','All passed');
             """)
         let reader = PCodeCoordinationReader(environment: env)
-        let sidebar = await reader.snapshot(path: alias.path, profileID: profile, detail: false, watching: [])
+        let now = try Date.ISO8601FormatStyle().parse("2026-01-01T10:01:00Z")
+        let sidebar = await reader.snapshot(path: alias.path, profileID: profile, detail: false, watching: [], now: now)
         #expect(sidebar.map(\.key) == ["r", "lease"])
         #expect(PCodeCoordinationItem.activeUnits(sidebar).count == 1)
         #expect(PCodeCoordinationItem.summary(sidebar) == "Running · build")
@@ -64,12 +65,20 @@ struct PCodeCoordinationTests {
         #expect(lease.workerBatch == "b")
         let start = try #require(lease.started)
         #expect(lease.timing(now: start.addingTimeInterval(20)) == "Wait 10s · Run 20s")
-        let detail = await reader.snapshot(path: alias.path, profileID: profile, detail: true, watching: [])
+        let detail = await reader.snapshot(path: alias.path, profileID: profile, detail: true, watching: [], now: now)
         #expect(detail.map(\.key) == ["r", "lease", "done", "past"])
+        // Closed rows older than the read window are not loaded; active rows always are.
+        let later = now.addingTimeInterval(2 * 86400)
+        let aged = await reader.snapshot(path: alias.path, profileID: profile, detail: true, watching: [], now: later)
+        #expect(aged.map(\.key) == ["r", "lease"])
+        let older = await reader.snapshot(
+            path: alias.path, profileID: profile, detail: true, watching: [], history: true, now: later
+        )
+        #expect(older.map(\.key) == ["r", "lease", "done", "past"])
         let done = try #require(detail.first { $0.key == "done" })
         #expect(done.evidence == "All passed")
         #expect(done.timing(now: .distantFuture) == "Wait 10s · Run 20s")
-        let other = await reader.snapshot(path: alias.path, profileID: UUID(), detail: true, watching: [])
+        let other = await reader.snapshot(path: alias.path, profileID: UUID(), detail: true, watching: [], now: now)
         #expect(other.isEmpty)
     }
 
@@ -113,7 +122,8 @@ struct PCodeCoordinationTests {
             """)
 
         let reader = PCodeCoordinationReader(environment: env)
-        let detail = await reader.snapshot(path: path, profileID: profile, detail: true, watching: [])
+        let readAt = try Date.ISO8601FormatStyle().parse("2026-01-01T10:01:00Z")
+        let detail = await reader.snapshot(path: path, profileID: profile, detail: true, watching: [], now: readAt)
 
         let workerJob = try #require(detail.first { $0.key == "worker-job" })
         let standaloneJob = try #require(detail.first { $0.key == "standalone" })
@@ -199,7 +209,8 @@ struct PCodeCoordinationTests {
             """)
 
         let reader = PCodeCoordinationReader(environment: env)
-        let detail = await reader.snapshot(path: path, profileID: profile, detail: true, watching: [])
+        let now = try Date.ISO8601FormatStyle().parse("2026-01-01T10:01:00Z")
+        let detail = await reader.snapshot(path: path, profileID: profile, detail: true, watching: [], now: now)
 
         let verifying = try #require(detail.first { $0.key == "verifying" })
         #expect(verifying.isVerifying)
@@ -235,10 +246,190 @@ struct PCodeCoordinationTests {
         let pending = try #require(ledger.active().first)
         #expect(pending.waiting && pending.executor.isEmpty && pending.started == nil && pending.released == nil)
         #expect(pending.displayStatus == "pending")
-        #expect(ledger.recent(project: "/project").isEmpty)
+        #expect(ledger.recent(project: "/project", since: .distantPast).isEmpty)
         #expect(ledger.requests(project: "/project", matchingExecutors: ["exec"]).isEmpty)
         let after = try Data(contentsOf: URL(fileURLWithPath: ledger.requestsPath))
         #expect(original == after)
         #expect(!fm.fileExists(atPath: ledger.resourcesPath))
+    }
+}
+
+// MARK: - Project activity grouping, supersession, age-out and dismissal
+
+extension PCodeCoordinationTests {
+    private static let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func job(
+        _ key: String, session: String, status: String, purpose: String = "Run focused tests",
+        target: String = "app-build", minutesAgo: Double
+    ) -> PCodeCoordinationItem {
+        let finished = Self.now.addingTimeInterval(-minutesAgo * 60)
+        let active = status == "running" || status == "waiting"
+        return PCodeCoordinationItem(
+            kind: .resource, key: key, project: "/p", session: session, status: status, target: target,
+            purpose: purpose, job: "j\(key)", executor: "", batch: "", origin: "", evidence: "",
+            observedRevision: "", inclusion: "", created: finished.addingTimeInterval(-60), claimed: nil,
+            started: finished.addingTimeInterval(-50), released: nil, finished: active ? nil : finished
+        )
+    }
+
+    private var busy: String { "aaaaaaaa-0000-4000-8000-000000000001" }
+    private var other: String { "bbbbbbbb-0000-4000-8000-000000000002" }
+    private var third: String { "cccccccc-0000-4000-8000-000000000003" }
+
+    @Test func failuresFollowedByAPassAreFoldedNotFlagged() {
+        let items = [
+            job("1", session: busy, status: "failed", minutesAgo: 50),
+            job("2", session: busy, status: "failed", minutesAgo: 40),
+            job("3", session: busy, status: "succeeded", minutesAgo: 30),
+            job("4", session: busy, status: "failed", minutesAgo: 20),
+            job("5", session: busy, status: "succeeded", minutesAgo: 10),
+        ]
+        let activity = PCodeProjectActivity.build(items, now: Self.now)
+        #expect(activity.groups.count == 1)
+        let group = try! #require(activity.groups.first)
+        #expect(group.runs.map(\.item.key) == ["5", "4", "3", "2", "1"])
+        #expect(group.runs.map(\.state) == [.passed, .fixedLater, .passed, .fixedLater, .fixedLater])
+        #expect(group.unresolved.isEmpty)
+        #expect(activity.unresolvedFailures == 0)
+        #expect(group.summary == "5 runs · passed after 3 failed attempts")
+        #expect(activity.headline == "1 session · all passed")
+    }
+
+    @Test func latestFailureInALaneStaysUnresolved() {
+        let items = [
+            job("1", session: busy, status: "succeeded", minutesAgo: 50),
+            job("2", session: busy, status: "failed", minutesAgo: 30),
+            job("3", session: busy, status: "failed", minutesAgo: 20),
+            // A passing test run doesn't settle a failed install.
+            job("4", session: other, status: "failed", purpose: "Install the app from master", minutesAgo: 15),
+            job("5", session: other, status: "succeeded", purpose: "Run focused tests", minutesAgo: 5),
+        ]
+        let activity = PCodeProjectActivity.build(items, now: Self.now)
+        let busyGroup = try! #require(activity.groups.first { $0.id == busy })
+        #expect(busyGroup.runs.map(\.state) == [.failed, .retried, .passed])
+        #expect(busyGroup.unresolved.map(\.item.key) == ["3"])
+        let otherGroup = try! #require(activity.groups.first { $0.id == other })
+        #expect(otherGroup.unresolved.map(\.item.key) == ["4"])
+        #expect(otherGroup.runs.first { $0.item.key == "4" }?.kind == .install)
+        #expect(activity.unresolvedFailures == 2)
+        #expect(activity.headline == "2 failing")
+        #expect(activity.neutralHeadline.isEmpty && activity.failingHeadline == "2 failing")
+        // Groups with something failing sort above quieter ones regardless of age.
+        let mixed = PCodeProjectActivity.build(
+            items + [job("6", session: third, status: "succeeded", minutesAgo: 1)], now: Self.now
+        )
+        #expect(mixed.groups.last?.id == third)
+    }
+
+    @Test func resultsAgeOutButUnresolvedFailuresLinger() {
+        let items = [
+            job("ok", session: busy, status: "succeeded", minutesAgo: 90),
+            job("bad", session: other, status: "failed", minutesAgo: 5 * 60),
+            // An aged-out success in the same session does not hitch a ride on a recent run or lingering failure.
+            job("old-pass", session: other, status: "succeeded", minutesAgo: 6 * 60),
+            // A failure superseded by a later pass ages out with routine results, not after a day.
+            job("fixed-old", session: busy, status: "failed", minutesAgo: 120),
+            job("stale", session: third, status: "failed", minutesAgo: 25 * 60),
+        ]
+        let activity = PCodeProjectActivity.build(items, now: Self.now)
+        #expect(activity.groups.map(\.id) == [other])
+        #expect(activity.groups[0].runs.map(\.item.key) == ["bad"])
+        #expect(activity.hiddenRuns == 4)
+        #expect(activity.headline == "1 failing")
+
+        let quiet = PCodeProjectActivity.build([items[0]], now: Self.now)
+        #expect(quiet.groups.isEmpty && quiet.active.isEmpty)
+        #expect(quiet.hiddenRuns == 1)
+        #expect(quiet.headline == "Nothing recent")
+        #expect(PCodeProjectActivity.build([], now: Self.now).headline.isEmpty)
+
+        let history = PCodeProjectActivity.build(items, now: Self.now, history: true)
+        #expect(Set(history.groups.map(\.id)) == [busy, other, third])
+        #expect(history.showingHistory)
+    }
+
+    @Test func dismissalHidesClosedRunsButNeverActiveWork() {
+        let running = job("live", session: busy, status: "running", minutesAgo: 0)
+        let items = [
+            running,
+            job("1", session: busy, status: "failed", minutesAgo: 10),
+            job("2", session: other, status: "succeeded", minutesAgo: 5),
+        ]
+        var cleared = PCodeActivityDismissals()
+        cleared.clearAll(at: Self.now)
+        let afterClear = PCodeProjectActivity.build(items, now: Self.now, dismissals: cleared)
+        #expect(afterClear.groups.isEmpty)
+        #expect(afterClear.active.map(\.key) == ["live"])
+        #expect(afterClear.headline == "Running · app-build")
+        // "Show older" still reaches cleared runs.
+        #expect(PCodeProjectActivity.build(items, now: Self.now, dismissals: cleared, history: true).groups.count == 2)
+
+        var one = PCodeActivityDismissals()
+        one.dismiss(group: other, at: Self.now.addingTimeInterval(-5 * 60))
+        let afterDismiss = PCodeProjectActivity.build(items, now: Self.now, dismissals: one)
+        #expect(afterDismiss.groups.map(\.id) == [busy])
+        // The dismissed session's next run comes back on its own.
+        let next = items + [job("3", session: other, status: "succeeded", minutesAgo: 1)]
+        let returned = PCodeProjectActivity.build(next, now: Self.now, dismissals: one)
+        #expect(returned.groups.first { $0.id == other }?.runs.map(\.item.key) == ["3"])
+
+        // Dismissals round-trip per profile and project without touching the ledger.
+        let defaults = UserDefaults(suiteName: "pcode.tests.\(UUID().uuidString)")!
+        let profile = UUID()
+        one.save(profileID: profile, project: "/p", defaults: defaults)
+        #expect(PCodeActivityDismissals.load(profileID: profile, project: "/p", defaults: defaults) == one)
+        #expect(PCodeActivityDismissals.load(profileID: UUID(), project: "/p", defaults: defaults) == PCodeActivityDismissals())
+        #expect(PCodeActivityDismissals.load(profileID: profile, project: "/q", defaults: defaults) == PCodeActivityDismissals())
+    }
+
+    @Test func oneBusySessionTakesOneRowAndDoesNotCrowdOutOthers() {
+        var items = (0..<17).map { i in
+            job("b\(i)", session: busy, status: i % 4 == 1 ? "failed" : "succeeded", minutesAgo: Double(i * 2))
+        }
+        items.append(job("install", session: other, status: "succeeded", purpose: "Build and install from master", minutesAgo: 40))
+        items.append(job("install2", session: third, status: "succeeded", purpose: "Install reviewed build", minutesAgo: 55))
+        let activity = PCodeProjectActivity.build(items, now: Self.now)
+        #expect(activity.groups.map(\.id) == [busy, other, third])
+        #expect(activity.groups[0].runs.count == 17)
+        #expect(activity.groups[0].unresolved.isEmpty)
+        #expect(activity.groups[1].latest.kind == .install)
+
+        var policy = PCodeProjectActivity.Policy.standard
+        policy.maxGroups = 2
+        let capped = PCodeProjectActivity.build(items, now: Self.now, policy: policy)
+        #expect(capped.groups.map(\.id) == [busy, other])
+        #expect(capped.hiddenRuns == 1)
+    }
+
+    @Test func workerJobsFoldIntoTheirRequest() {
+        let executor = "0123456789abcdef0123456789abcdef"
+        let finished = Self.now.addingTimeInterval(-300)
+        let request = PCodeCoordinationItem(
+            kind: .request, key: "req", project: "/p", session: busy, status: "succeeded", target: "app-build",
+            purpose: "Install from master", job: "j1", executor: executor, batch: "b", origin: "", evidence: "ok",
+            observedRevision: "", inclusion: "", created: finished.addingTimeInterval(-120), claimed: nil,
+            started: finished.addingTimeInterval(-100), released: finished, finished: finished
+        )
+        let worker = PCodeCoordinationItem(
+            kind: .resource, key: "w", project: "/p", session: executor, status: "succeeded", target: "app-build",
+            purpose: "Install from master", job: "j1", executor: "", batch: "", origin: "", evidence: "",
+            observedRevision: "", inclusion: "", created: finished.addingTimeInterval(-100), claimed: nil,
+            started: finished.addingTimeInterval(-90), released: nil, finished: finished
+        )
+        let orphan = job("orphan", session: "fedcba9876543210fedcba9876543210", status: "failed", minutesAgo: 3)
+        let activity = PCodeProjectActivity.build(PCodeCoordinationItem.link([request, worker, orphan]), now: Self.now)
+        let requester = try! #require(activity.groups.first { $0.id == busy })
+        #expect(requester.runs.map(\.item.key) == ["req"])
+        #expect(requester.latest.kind == .request)
+        let conductor = try! #require(activity.groups.first { $0.id == PCodeProjectActivity.conductorGroupID })
+        #expect(conductor.session == nil && conductor.runs.map(\.item.key) == ["orphan"])
+    }
+
+    @Test func kindsAreReadFromThePurpose() {
+        #expect(PCodeActivityKind.of(job("a", session: busy, status: "succeeded", purpose: "Build and install from master", minutesAgo: 1)) == .install)
+        #expect(PCodeActivityKind.of(job("b", session: busy, status: "succeeded", purpose: "Verify wheel forwarding", minutesAgo: 1)) == .test)
+        #expect(PCodeActivityKind.of(job("c", session: busy, status: "succeeded", purpose: "Build isolated Pcode for visual review", minutesAgo: 1)) == .build)
+        #expect(PCodeActivityKind.of(job("d", session: busy, status: "succeeded", purpose: "", minutesAgo: 1)) == .job)
     }
 }

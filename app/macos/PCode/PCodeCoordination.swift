@@ -350,12 +350,14 @@ struct PCodeCoordinationLedger: Sendable {
         return Item.link(rows)
     }
 
-    func recent(project: String) -> [Item] {
-        let rows = read(.resource, recentFor: project) + read(.request, recentFor: project)
-        let top = Array(rows.sorted {
+    /// Closed rows that finished since `since`, newest first. Grouping, supersession
+    /// and caps happen in `PCodeProjectActivity`; `limit` only bounds a runaway ledger.
+    func recent(project: String, since: Date, limit: Int = 500) -> [Item] {
+        let rows = read(.resource, recentFor: project, since: since, limit: limit)
+            + read(.request, recentFor: project, since: since, limit: limit)
+        return Item.link(rows.sorted {
             ($0.finished ?? $0.created ?? .distantPast) > ($1.finished ?? $1.created ?? .distantPast)
-        }.prefix(10))
-        return Item.link(top)
+        })
     }
 
     func requests(project: String, matchingExecutors executors: [String]) -> [Item] {
@@ -377,15 +379,21 @@ struct PCodeCoordinationLedger: Sendable {
         return query(.resource, sql: sql, parameters: [profileID.uuidString, project] + unique)
     }
 
-    private func read(_ kind: Item.Kind, recentFor project: String? = nil) -> [Item] {
+    private func read(
+        _ kind: Item.Kind, recentFor project: String? = nil, since: Date = .distantPast, limit: Int = 0
+    ) -> [Item] {
         let resource = kind == .resource
         var sql = resource ? "SELECT * FROM resource_jobs WHERE profile_id = ? COLLATE NOCASE AND "
                            : "SELECT * FROM requests WHERE "
         var parameters = resource ? [profileID.uuidString] : []
         if let project {
-            parameters.append(project)
+            // Both writers store UTC `isoformat()`, so a second-precision UTC prefix
+            // compares correctly as text whatever the fraction or offset suffix.
+            let cutoff = ISO8601DateFormatter().string(from: max(since, Date(timeIntervalSince1970: 0)))
+            parameters += [project, String(cutoff.prefix(19)), String(max(1, limit))]
             sql += "workspace = ? AND status IN ('succeeded','failed','cancelled')"
-            sql += " ORDER BY COALESCE(NULLIF(finished_at,''),created_at) DESC LIMIT 10"
+            sql += " AND COALESCE(NULLIF(finished_at,''),created_at) >= ?"
+            sql += " ORDER BY COALESCE(NULLIF(finished_at,''),created_at) DESC LIMIT CAST(? AS INTEGER)"
         } else {
             sql += resource ? "status IN ('waiting','running')" : "status IN ('pending','active','cancelling')"
         }
@@ -456,7 +464,13 @@ actor PCodeCoordinationReader {
         self.environment = environment
     }
 
-    func snapshot(path: String, profileID: UUID, detail: Bool, watching: Set<String>) -> [Item] {
+    /// `detail` reads closed rows back to `PCodeProjectActivity.readSince` (a day, or
+    /// a week with `history`). The sidebar reads them only for watched requests that
+    /// just closed, and only the last few minutes.
+    func snapshot(
+        path: String, profileID: UUID, detail: Bool, watching: Set<String>,
+        history: Bool = false, now: Date = Date()
+    ) -> [Item] {
         let ledger = PCodeCoordinationLedger(profileID: profileID, environment: environment)
         let all: [Item]
         if let entry = cache[profileID], entry.until > Date() {
@@ -469,7 +483,10 @@ actor PCodeCoordinationReader {
         let project = PCodeFolderTrust.shared.resolveScope(for: path).path
         let active = all.filter { $0.project == project }
         guard detail || !watching.isSubset(of: active.map(\.id)) else { return active }
-        let recent = ledger.recent(project: project)
+        let since = detail
+            ? PCodeProjectActivity.readSince(now: now, history: history)
+            : now.addingTimeInterval(-15 * 60)
+        let recent = ledger.recent(project: project, since: since, limit: detail ? 500 : 20)
         // A runner can finish between the cached snapshot and this read.
         let closed = Set(recent.map(\.id))
         let combined = active.filter { !closed.contains($0.id) } + recent
@@ -500,13 +517,28 @@ struct PCodeCoordinationView: View {
     let profileID: UUID
     let detail: Bool
     @State private var items: [PCodeCoordinationItem] = []
+    @State private var dismissals = PCodeActivityDismissals()
+    @State private var project = ""
+    @State private var history = false
+    @State private var openGroups: Set<String> = []
+    @State private var openRuns: Set<String> = []
 
     var body: some View {
         let active = items.filter(\.active)
         VStack(alignment: .leading, spacing: 0) {
-            if detail && !items.isEmpty {
-                disclosure(active: active)
-            } else if !detail && !active.isEmpty {
+            if detail {
+                // Ages out results and refreshes "12m ago" without polling the ledger faster.
+                TimelineView(.periodic(from: .now, by: 30)) { tick in
+                    // The header always describes the default view, even while showing history.
+                    let recent = PCodeProjectActivity.build(items, now: tick.date, dismissals: dismissals)
+                    let activity = history
+                        ? PCodeProjectActivity.build(items, now: tick.date, dismissals: dismissals, history: true)
+                        : recent
+                    if !recent.isEmpty || recent.hiddenRuns > 0 || history {
+                        disclosure(activity, header: recent, now: tick.date)
+                    }
+                }
+            } else if !active.isEmpty {
                 Button {
                     workspace.openConductor(forProject: path)
                     workspace.expandedCoordinationPath = path
@@ -525,14 +557,18 @@ struct PCodeCoordinationView: View {
         }
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
-        .task {
+        .task(id: history) {
+            if detail && project.isEmpty {
+                project = PCodeFolderTrust.shared.resolveScope(for: path).path
+                dismissals = .load(profileID: profileID, project: project)
+            }
             while !Task.isCancelled {
                 let selected = workspace.selectedPane?.sessionID
                 let watching = Set(items.filter {
                     !detail && $0.kind == .request && $0.active && $0.session == selected
                 }.map(\.id))
                 let next = await PCodeCoordinationReader.shared.snapshot(
-                    path: path, profileID: profileID, detail: detail, watching: watching
+                    path: path, profileID: profileID, detail: detail, watching: watching, history: history
                 )
                 guard !Task.isCancelled else { return }
                 if let result = next.first(where: { !$0.active && watching.contains($0.id) }),
@@ -546,33 +582,378 @@ struct PCodeCoordinationView: View {
         }
     }
 
+    // MARK: Disclosure
+
     @ViewBuilder
-    private func disclosure(active: [PCodeCoordinationItem]) -> some View {
+    private func disclosure(_ activity: PCodeProjectActivity, header: PCodeProjectActivity, now: Date) -> some View {
         let expanded = workspace.expandedCoordinationPath == path
+        let failing = header.unresolvedFailures > 0
         Button {
             workspace.expandedCoordinationPath = expanded ? nil : path
         } label: {
-            HStack {
+            HStack(spacing: 6) {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                Text("Project activity").fontWeight(.medium)
-                Spacer()
-                Text(active.isEmpty ? "Recent results" : PCodeCoordinationItem.summary(active))
+                    .font(.system(size: 9, weight: .semibold)).frame(width: 10)
+                Text("Project activity").fontWeight(.medium).foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                if !header.active.isEmpty {
+                    Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                }
+                if failing {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                }
+                let neutral = header.neutralHeadline
+                let separator = neutral.isEmpty || !failing ? "" : " · "
+                (Text(neutral + separator) + Text(header.failingHeadline).foregroundColor(.red))
+                    .lineLimit(1)
             }
             .padding(.horizontal, 12).frame(height: 26).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }
+        .buttonStyle(.plain)
+        .help(expanded ? "Hide project activity" : "Show project activity")
         if expanded {
-            TimelineView(.animation(minimumInterval: 1, paused: active.isEmpty)) { tick in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 7) {
-                        ForEach(items) { item in
-                            Divider()
-                            record(item, now: tick.date)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if !activity.active.isEmpty {
+                        sectionLabel("Active")
+                        TimelineView(.animation(minimumInterval: 1)) { tick in
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(activity.active) { item in activeRow(item, now: tick.date) }
+                            }
                         }
-                    }.padding(.horizontal, 12).padding(.bottom, 8)
+                    }
+                    resultsHeader(activity)
+                    if activity.groups.isEmpty {
+                        emptyState(activity)
+                    } else {
+                        ForEach(activity.groups) { group in groupRow(group, now: now) }
+                    }
                 }
-            }.frame(maxHeight: 220)
+                .padding(.horizontal, 12).padding(.bottom, 8)
+            }
+            .frame(maxHeight: 360)
+            .fixedSize(horizontal: false, vertical: true)
         }
         Divider()
+    }
+
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text.uppercased())
+            .font(.system(size: 9.5, weight: .semibold))
+            .tracking(0.4)
+            .foregroundStyle(.tertiary)
+            .padding(.top, 8).padding(.bottom, 3)
+    }
+
+    private func resultsHeader(_ activity: PCodeProjectActivity) -> some View {
+        HStack(spacing: 10) {
+            sectionLabel(activity.showingHistory ? "Last 7 days" : "Recent results")
+            Spacer()
+            Group {
+                if activity.showingHistory {
+                    Button("Show recent") { setHistory(false) }
+                } else {
+                    Button(activity.hiddenRuns > 0 ? "Show older (\(activity.hiddenRuns))" : "Show older") {
+                        setHistory(true)
+                    }
+                    .help("Show the last 7 days, including aged-out and cleared runs")
+                    if !activity.groups.isEmpty {
+                        Button("Clear") { mutateDismissals { $0.clearAll(at: Date()) } }
+                            .help("Hide these results. Active work and new runs still show.")
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
+            .padding(.top, 5)
+        }
+    }
+
+    @ViewBuilder
+    private func emptyState(_ activity: PCodeProjectActivity) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "checkmark.circle").foregroundStyle(.tertiary)
+            Text(activity.showingHistory ? "No runs in the last 7 days." : "No new results.")
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 6)
+    }
+
+    // MARK: Active
+
+    private func activeRow(_ item: PCodeCoordinationItem, now: Date) -> some View {
+        let kind = PCodeActivityKind.of(item)
+        let open = openRuns.contains(item.id)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Image(systemName: item.waiting ? "hourglass" : "circle.dotted.circle")
+                    .symbolEffect(.pulse, isActive: !item.waiting)
+                    .foregroundStyle(item.waiting ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.accentColor))
+                    .frame(width: 14)
+                kindBadge(kind, item: item)
+                Text(item.displayStatus).foregroundStyle(Color.accentColor)
+                Spacer(minLength: 6)
+                Text(item.timing(now: now)).monospacedDigit().lineLimit(1)
+            }
+            .fontWeight(.medium)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if !item.purpose.isEmpty {
+                    Text(item.purpose).foregroundStyle(.primary).lineLimit(open ? nil : 1).truncationMode(.tail)
+                        .layoutPriority(1)
+                        .help(item.purpose)
+                    Text("·").foregroundStyle(.tertiary)
+                }
+                ownerLink(for: item).layoutPriority(-1)
+                Spacer(minLength: 6)
+                detailsToggle(item.id)
+            }
+            .padding(.leading, 20)
+            if open { recordDetails(item, now: now).padding(.leading, 20) }
+        }
+        .padding(.vertical, 6).padding(.horizontal, 8)
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+        .padding(.bottom, 4)
+    }
+
+    // MARK: Results
+
+    private func groupRow(_ group: PCodeProjectActivity.Group, now: Date) -> some View {
+        let open = openGroups.contains(group.id)
+        let failing = group.unresolved.first
+        let headline = failing ?? group.latest
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Button {
+                    toggle(&openGroups, group.id)
+                } label: {
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold)).frame(width: 10, height: 14)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(open ? "Hide runs" : "Show runs")
+                stateGlyph(failing != nil ? .failed : group.latest.state)
+                groupTitle(group)
+                Spacer(minLength: 6)
+                Text(PCodeProjectActivity.age(group.date, now: now)).monospacedDigit().foregroundStyle(.tertiary)
+                if !history {
+                    Button {
+                        mutateDismissals { $0.dismiss(group: group.id, at: group.date) }
+                    } label: {
+                        Image(systemName: "xmark").font(.system(size: 8.5, weight: .semibold)).frame(width: 14, height: 14)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.tertiary)
+                    .help("Dismiss this session's results. Its next run shows again.")
+                }
+            }
+            HStack(spacing: 6) {
+                kindPill(headline.kind, failed: failing != nil)
+                Text(failing != nil ? "Failed: \(runTitle(headline))" : runTitle(headline))
+                    .lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(failing != nil ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
+            }
+            .padding(.leading, 36)
+            .help(runTitle(headline))
+            if group.runs.count > 1 {
+                Text(group.summary)
+                    .foregroundStyle(group.unresolved.isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.red.opacity(0.8)))
+                    .padding(.leading, 36)
+            }
+            if open {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(group.runs) { run in runRow(run, now: now) }
+                }
+                .padding(.leading, 30).padding(.top, 3)
+            }
+        }
+        .padding(.vertical, 6)
+        .overlay(alignment: .top) { Divider().opacity(0.6) }
+    }
+
+    @ViewBuilder
+    private func groupTitle(_ group: PCodeProjectActivity.Group) -> some View {
+        if let session = group.session {
+            Button { openOwner(session) } label: {
+                Text(sessionTitle(session)).fontWeight(.medium).foregroundStyle(.primary).lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .help("Open session \(session)")
+        } else {
+            Text("Conductor workers").fontWeight(.medium).foregroundStyle(.primary)
+        }
+    }
+
+    private func runRow(_ run: PCodeProjectActivity.Run, now: Date) -> some View {
+        let open = openRuns.contains(run.id)
+        let muted = run.state.isFoldedFailure || run.state == .cancelled
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                stateGlyph(run.state)
+                Image(systemName: run.kind.systemImage).frame(width: 12).foregroundStyle(.tertiary)
+                Text(runTitle(run)).lineLimit(open ? nil : 1).truncationMode(.tail)
+                    .foregroundStyle(run.state.isFailure ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
+                if run.state.isFoldedFailure {
+                    Text(run.state == .fixedLater ? "fixed later" : "retried").foregroundStyle(.tertiary)
+                }
+                Spacer(minLength: 6)
+                Text([duration(run.item), PCodeProjectActivity.age(run.date, now: now)]
+                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                    .monospacedDigit().foregroundStyle(.tertiary).lineLimit(1)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { toggle(&openRuns, run.id) }
+            .help("\(run.kind.label) \(run.state.label). Click for details.")
+            if open { recordDetails(run.item, now: now).padding(.leading, 34).padding(.bottom, 4) }
+        }
+        .opacity(muted ? 0.6 : 1)
+        .padding(.vertical, 2)
+    }
+
+    // MARK: Pieces
+
+    private func kindBadge(_ kind: PCodeActivityKind, item: PCodeCoordinationItem) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: kind.systemImage)
+            Text(item.target.isEmpty ? kind.label : "\(kind.label) · \(item.target)")
+                .lineLimit(1)
+        }
+        .foregroundStyle(.primary)
+        .help(item.target)
+    }
+
+    private func kindPill(_ kind: PCodeActivityKind, failed: Bool = false) -> some View {
+        let tint: Color? = if failed {
+            .red
+        } else {
+            switch kind {
+            case .install: .green
+            case .request: .accentColor
+            case .test, .build, .job: nil
+            }
+        }
+        return HStack(spacing: 3) {
+            Image(systemName: kind.systemImage).font(.system(size: 8.5, weight: .medium))
+            Text(kind.shortLabel).font(.system(size: 9.5, weight: .medium))
+        }
+        .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+        .padding(.horizontal, 5).padding(.vertical, 1)
+        .background(
+            (tint?.opacity(0.13) ?? Color.primary.opacity(0.06)),
+            in: Capsule()
+        )
+        .fixedSize()
+    }
+
+    private func stateGlyph(_ state: PCodeProjectActivity.RunState) -> some View {
+        let (name, color): (String, Color) = switch state {
+        case .passed: ("checkmark.circle.fill", .green)
+        case .failed: ("xmark.octagon.fill", .red)
+        case .fixedLater, .retried: ("arrow.uturn.forward.circle", .secondary)
+        case .cancelled: ("minus.circle", .secondary)
+        }
+        return Image(systemName: name).foregroundStyle(color.opacity(state == .passed ? 0.85 : 1)).frame(width: 14)
+    }
+
+    private func ownerLink(for item: PCodeCoordinationItem) -> some View {
+        HStack(spacing: 6) {
+            if let owner = item.ownerSessionLink {
+                sessionLink(owner)
+            } else if item.kind == .resource, !item.linkedRequesterSessions.isEmpty {
+                Text("Worker for")
+                ForEach(item.linkedRequesterSessions, id: \.self) { sid in sessionLink(sid) }
+            } else if !item.session.isEmpty {
+                Text("Worker \(item.session.prefix(8))").help(item.session)
+            }
+        }
+    }
+
+    /// A one-line, truncating session title that opens the session.
+    private func sessionLink(_ id: String) -> some View {
+        Button { openOwner(id) } label: {
+            Text(sessionTitle(id)).lineLimit(1).truncationMode(.tail).foregroundStyle(Color.accentColor)
+        }
+        .buttonStyle(.plain)
+        .help("Open session \(id)")
+    }
+
+    private func detailsToggle(_ id: String) -> some View {
+        Button(openRuns.contains(id) ? "Less" : "Details") { toggle(&openRuns, id) }
+            .buttonStyle(.plain).foregroundStyle(.tertiary)
+    }
+
+    /// The full ledger record, for when the summary isn't enough.
+    private func recordDetails(_ item: PCodeCoordinationItem, now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if item.kind == .request, let owner = item.ownerSessionLink {
+                HStack(spacing: 4) {
+                    Text("Requester")
+                    Button(sessionTitle(owner)) { openOwner(owner) }.buttonStyle(.link).help(owner)
+                }
+            }
+            if item.kind == .resource, !item.linkedRequesterSessions.isEmpty {
+                HStack(spacing: 6) {
+                    Text(item.linkedRequesterSessions.count == 1 ? "Requester" : "Requesters")
+                    ForEach(item.linkedRequesterSessions, id: \.self) { sid in
+                        Button(String(sid.prefix(8))) { openOwner(sid) }.buttonStyle(.link).help(sid)
+                    }
+                }
+            }
+            let timing = item.timing(now: now)
+            if !timing.isEmpty { Text(timing).monospacedDigit() }
+            Text(links(item)).textSelection(.enabled)
+            if !item.origin.isEmpty && item.origin != item.project {
+                Text(item.origin).lineLimit(1).truncationMode(.middle).help(item.origin)
+            }
+            if let milestone = item.latestMilestone {
+                Text("\(milestone.label) \(milestone.date.formatted())")
+            }
+            if !item.observedRevision.isEmpty { Text("Observed \(item.observedRevision)").textSelection(.enabled) }
+            if !item.inclusion.isEmpty { Text(item.inclusion).textSelection(.enabled) }
+            if !item.evidence.isEmpty { Text(item.evidence).textSelection(.enabled).foregroundStyle(.primary) }
+        }
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func runTitle(_ run: PCodeProjectActivity.Run) -> String {
+        if !run.item.purpose.isEmpty { return run.item.purpose }
+        return run.item.target.isEmpty ? run.kind.label : "\(run.kind.label) · \(run.item.target)"
+    }
+
+    private func duration(_ item: PCodeCoordinationItem) -> String {
+        let start = item.kind == .request ? (item.linkedJobStarted ?? item.started) : item.started
+        let end = item.kind == .request ? (item.linkedJobFinished ?? item.released ?? item.finished) : item.finished
+        guard let start, let end else { return "" }
+        return PCodePeekToolCall.formatDuration(max(0, end.timeIntervalSince(start)))
+    }
+
+    private func sessionTitle(_ id: String) -> String {
+        if let pane = workspace.panes.first(where: { $0.sessionID == id }), !pane.title.isEmpty, pane.title != "👻" {
+            return pane.title
+        }
+        if let info = workspace.savedSessionInfo(id) {
+            let label = info.label
+            if !label.isEmpty { return label }
+        }
+        return "Session \(id.prefix(8))"
+    }
+
+    private func toggle(_ set: inout Set<String>, _ id: String) {
+        if set.contains(id) { set.remove(id) } else { set.insert(id) }
+    }
+
+    private func setHistory(_ on: Bool) {
+        history = on
+    }
+
+    private func mutateDismissals(_ change: (inout PCodeActivityDismissals) -> Void) {
+        var next = dismissals
+        change(&next)
+        next.prune(before: Date().addingTimeInterval(-PCodeProjectActivity.Policy.standard.historyWindow))
+        dismissals = next
+        if !project.isEmpty { next.save(profileID: profileID, project: project) }
     }
 
     private func openOwner(_ id: String) {
@@ -589,50 +970,6 @@ struct PCodeCoordinationView: View {
         } else {
             workspace.conductorPane?.composer?.showToast("Session unavailable in this profile.")
         }
-    }
-
-    private func record(_ item: PCodeCoordinationItem, now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(item.roleLabel)
-                if !item.target.isEmpty { Text(item.target).lineLimit(1).help(item.target) }
-                Spacer()
-                Text(item.displayStatus)
-                    .foregroundStyle(item.status == "failed" ? Color.red : Color.primary)
-            }.fontWeight(.medium)
-            if !item.purpose.isEmpty { Text(item.purpose).foregroundStyle(.primary) }
-            HStack {
-                if let owner = item.ownerSessionLink {
-                    Button("\(item.kind == .request ? "Requester" : "Session") \(owner.prefix(8))") {
-                        openOwner(owner)
-                    }.buttonStyle(.link).help(owner)
-                } else if item.kind == .resource, !item.session.isEmpty {
-                    Text("Worker \(item.session.prefix(8))").help(item.session)
-                }
-                Spacer()
-                Text(item.timing(now: now)).monospacedDigit()
-            }
-            if item.kind == .resource, !item.linkedRequesterSessions.isEmpty {
-                HStack(spacing: 6) {
-                    Text(item.linkedRequesterSessions.count == 1 ? "Requester" : "Requesters")
-                    ForEach(item.linkedRequesterSessions, id: \.self) { sid in
-                        Button(String(sid.prefix(8))) {
-                            openOwner(sid)
-                        }.buttonStyle(.link).help(sid)
-                    }
-                }
-            }
-            Text(links(item)).textSelection(.enabled)
-            if !item.origin.isEmpty && item.origin != item.project {
-                Text(item.origin).lineLimit(1).truncationMode(.middle).help(item.origin)
-            }
-            if let milestone = item.latestMilestone {
-                Text("\(milestone.label) \(milestone.date.formatted())")
-            }
-            if !item.observedRevision.isEmpty { Text("Observed \(item.observedRevision)").textSelection(.enabled) }
-            if !item.inclusion.isEmpty { Text(item.inclusion).textSelection(.enabled) }
-            if !item.evidence.isEmpty { Text(item.evidence).textSelection(.enabled).foregroundStyle(.primary) }
-        }.fixedSize(horizontal: false, vertical: true)
     }
 
     private func links(_ item: PCodeCoordinationItem) -> String {

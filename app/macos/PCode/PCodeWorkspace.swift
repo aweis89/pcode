@@ -204,6 +204,9 @@ final class PCodeWorkspace: ObservableObject {
     }
     private var allHostStatuses: [String: PCodeHostStatus] = [:]
     private var historyByID: [String: PCodeSessionInfo] = [:]
+
+    /// The saved session with this exact ID, if the history list has it.
+    func savedSessionInfo(_ id: String) -> PCodeSessionInfo? { historyByID[id] }
     private var hostWatcherSubscription: AnyCancellable?
     let taskWatcher = PCodeTaskWatcher()
     private var taskWatcherSubscription: AnyCancellable?
