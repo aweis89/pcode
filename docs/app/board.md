@@ -7,13 +7,15 @@ The Task Board (`⌥⌘B`) is a Kanban board for each project that also acts as 
 
 *The Task Board (⌥⌘B) for acme-api: Backlog with an agent-filed card tagged with its source session, Running, Inbox cards ready for review, and Done.*
 
+In a narrow split, the Board folds empty lanes or shows one lane at a time. Use the lane names and counts to switch lanes, or click the **needs you** count to jump to Inbox. The **+** button adds a task without leaving the split.
+
 ## Agents file side discoveries straight to Backlog
 
 Halfway through fixing discount rounding, an agent notices that the refund endpoint has no test. Rather than derailing the current diff or forgetting about it, the agent files a task.
 
 Every session and its sub-agents can file unrelated bugs, follow-up cleanups, or non-blocking review findings into the project's backlog with a title, Markdown notes (file paths, repro steps, rationale), and optional blockers. Agent-filed tasks always land in **Backlog** and never start on their own.
 
-Each card carries a clickable **from a1b2c3** chip linking straight back to the session where the agent noticed the issue, so you can read the original context before deciding whether to work on it.
+Click the **from** label to read the session where the agent noticed the issue. It shows the session title when available. Open the task to copy its IDs, copy the original Markdown, or choose **Start Session**.
 
 ## Import Jira Cloud tickets
 

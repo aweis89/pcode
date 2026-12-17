@@ -7,6 +7,8 @@ The native composer sits at the bottom of every session pane. You can type immed
 
 *The native composer: session title, Plan 4/4 meter, Side and Thinking toggles above; model, effort, context meter, Full access, and steering controls below.*
 
+In narrow panes, **Send** and **Stop** stay on the right. Open **…** for controls that no longer fit, such as send mode or thinking effort. Hover a shortened model label to see the full pairing. In Peek and Conductor, the label above the draft shows where your message will go.
+
 ## Per-turn `$model` / `+effort` overrides and model switching
 
 Anywhere in a prompt (or in `/side`), type `$` to complete a `$provider:model` ID and `+` to complete an effort level (`low`, `medium`, `high`, `xhigh`, `default`). That overrides the model or thinking effort for that single turn without changing the session's default.

@@ -2,6 +2,10 @@
 
 **Pcode Settings** (`⌘,` or `/config`) lets you isolate work and personal credentials by folder tree, configure global sub-agent defaults under **Agents**, set automatic cross-provider rate-limit backups, and customize typography, sandboxing, and language servers. Right in the title bar, live **Plan Usage** meters (`⇧⌘U`) track your Claude, Codex, and Antigravity subscription limits side by side.
 
+Use the search field in Settings or press `⌘K` from a session to find a control. For example, searching for `sandbox` shows **Sandbox new sessions** under General and **Let agents use the GUI Sandbox** under Agents. The first restricts what a session can change; the second lets agents launch and drive apps on a private display. Pick a result to open its pane and highlight the control.
+
+Appearance, Transcript, and Editor include previews. In **Keyboard Shortcuts**, choose **Conflicts** to see only bindings that clash.
+
 ## Profiles: isolated logins, secrets, MCP, and browser per folder
 
 Profiles keep work, client, and personal setups completely separate inside one Pcode.app window. Each profile isolates its own AI provider logins, rate-limit backups, default model and provider order, MCP server sign-ins and defaults, environment variables and secrets, browser cookies and history, and [Conductor](conductor.md) conversations.
