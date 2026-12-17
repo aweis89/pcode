@@ -667,7 +667,8 @@ struct PCodeInspectorModelsTests {
             .init(id: "nested", parentCallID: "worker", command: "child", sequence: 3, jobID: "j1"),
             .init(id: "job:j12", command: "watched"),
         ]
-        #expect(PCodeTranscriptEventTarget.command("j1", in: commands) == "call")
+        #expect(PCodeTranscriptEventTarget.command("j1", in: commands) == nil)
+        #expect(PCodeTranscriptEventTarget.command("j1", in: Array(commands.dropFirst())) == "call")
         #expect(PCodeTranscriptEventTarget.command("j12", in: commands) == "job:j12")
         #expect(PCodeTranscriptEventTarget.command("", in: commands) == nil)
 
@@ -675,7 +676,8 @@ struct PCodeInspectorModelsTests {
             .init(id: "delegate", workerID: "w1", role: "worker", status: .waiting, sequence: 2),
             .init(id: "prior", workerID: "w1", role: "worker", status: .completed, sequence: 1),
         ]
-        #expect(PCodeTranscriptEventTarget.worker("w1", in: agents)?.id == "delegate")
+        #expect(PCodeTranscriptEventTarget.worker("w1", in: agents) == nil)
+        #expect(PCodeTranscriptEventTarget.worker("w1", in: [agents[0]])?.id == "delegate")
         #expect(PCodeTranscriptEventTarget.worker("w2", in: agents) == nil)
     }
 

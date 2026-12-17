@@ -85,19 +85,25 @@ extension PCodeTranscriptItem {
 extension PCodeToolGrouper.Projection {
     /// Only adjacent routine events can roll up. Keep their original IDs and actions on expansion.
     func groupingEvents(open: Set<String>) -> Self {
+        // Main-turn prompts carry the branch and navigation anchors. A multi-job
+        // wake already has its own compact summary; never merge separate turns.
+        func canFold(_ item: PCodeTranscriptItem) -> Bool {
+            !item.isMainTurnPrompt && item.eventCard?.quiet == true
+        }
+        guard items.indices.dropFirst().contains(where: { canFold(items[$0]) && canFold(items[$0 - 1]) }) else { return self }
         var rows: [PCodeTranscriptItem] = []
         var owners = groupIDByRawItemID
         var i = 0
         while i < items.count {
             let item = items[i]
             i += 1
-            guard item.eventCard?.quiet == true, i < items.count,
-                  items[i].depth == item.depth, items[i].eventCard?.quiet == true else {
+            guard canFold(item), i < items.count,
+                  items[i].depth == item.depth, canFold(items[i]) else {
                 rows.append(item)
                 continue
             }
             let start = i - 1
-            while i < items.count, items[i].depth == item.depth, items[i].eventCard?.quiet == true { i += 1 }
+            while i < items.count, items[i].depth == item.depth, canFold(items[i]) { i += 1 }
             let run = items[start..<i]
             let jobs = run.filter { $0.promptSource == "job" }.count
             let reports = run.count - jobs

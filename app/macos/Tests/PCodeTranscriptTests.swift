@@ -7919,13 +7919,14 @@ struct PCodeTranscriptTests {
                 #expect(pending.filter { $0.promptSource == "worker_question" }.count == 1)
             }
         }
-        #expect(doc.items.filter { $0.hasWorkerPrompt }.map(\.promptSource).filter { !$0.isEmpty } == ["worker_question", "worker_message", "worker"])
+        let expected = ["worker_question", "worker_message", "worker_question", "worker"]
+        #expect(doc.items.filter { $0.kind == .prompt && $0.hasWorkerPrompt }.map(\.promptSource) == expected)
         for raw in [history.rawItems, peek, doc.rawItems] {
             #expect(raw.filter { $0.kind == .tool }.count == 4)
             let projected = PCodeTranscriptItem.projectWorkerPrompts(in: raw)
             #expect(projected.filter { $0.kind == .tool }.count == 1)
             let prompts = projected.filter { $0.kind == .prompt && !$0.isMainTurnPrompt }
-            #expect(prompts.map(\.promptSource) == ["worker_question", "worker_message", "worker_question", "worker"])
+            #expect(prompts.map(\.promptSource) == expected)
             let text = prompts.compactMap { item -> String? in
                 guard case .prompt(_, let text, false) = item.payload else { return nil }
                 return text

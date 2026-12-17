@@ -21,13 +21,13 @@ extension PCodeTranscriptTests {
         let (scroll, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scroll) {} }
         let text = "[j7] Run tests → exit 0 after 2s. Read its output with job_output(\"j7\")."
-        func prompt(_ id: String, source: String) -> PCodeTranscriptItem {
-            PCodeTranscriptItem(id: id, payload: .prompt(label: "", text: text, isSide: false), promptSource: source)
+        func prompt(_ id: String, source: String, main: Bool = false) -> PCodeTranscriptItem {
+            PCodeTranscriptItem(id: id, payload: .prompt(label: "", text: text, isSide: false), isMainTurnPrompt: main, promptSource: source)
         }
         var opened = ""
         doc.onOpenEvent = { opened = $0 + ":" + $1 }
         let job = prompt("job", source: "job")
-        let human = prompt("human", source: "")
+        let human = prompt("human", source: "", main: true)
         doc.setItems([job, human, Self.prose("answer", "Done")], pinToBottom: true)
         let row = try #require(doc.mountedRow(forItemID: "job") as? PCodePromptRowView)
         #expect(!row.eventDisclosure.isHidden && row.textView.isHidden)
@@ -46,6 +46,9 @@ extension PCodeTranscriptTests {
         #expect(doc.items.map(\.id) == ["events-job", "human"])
         doc.toggleEvent(id: "events-job")
         #expect(doc.items.map(\.id) == ["events-job", "job", "other", "human"])
+        doc.setItems([prompt("wake", source: "job", main: true), job, human], pinToBottom: true)
+        doc.reconcilePromptTurnIDs(["first", "second"])
+        #expect(doc.items.compactMap(\.turnID) == ["first", "second"])
     }
 
     @Test func mixedJobWakeHighlightsFailureInsteadOfFolding() {

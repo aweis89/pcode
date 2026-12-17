@@ -2181,7 +2181,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 payload: item.payload,
                 spacingAfter: item.spacingAfter,
                 revision: bumpedRev,
-                depth: item.depth)
+                depth: item.depth, turnID: item.turnID,
+                isMainTurnPrompt: item.isMainTurnPrompt, promptSource: item.promptSource)
             finalRawIdx = rawIdx
         } else {
             let targetIdx = insertAt.map { min(max(0, $0), rawItems.count) } ?? rawItems.count
@@ -2652,7 +2653,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     payload: item.payload,
                     spacingAfter: spacingAfter,
                     revision: max(item.revision, existing.revision &+ 1),
-                    depth: item.depth)
+                    depth: item.depth, turnID: item.turnID,
+                    isMainTurnPrompt: item.isMainTurnPrompt, promptSource: item.promptSource)
                 layoutEngine.updateSpacingAfter(at: existingIdx, spacingAfter: spacingAfter)
                 if mountedViews[item.id] == nil { layoutEngine.markUnmeasured(at: existingIdx) }
             } else {
@@ -3051,7 +3053,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                         spacingAfter: newItem.spacingAfter,
                         revision: nextRevision,
                         depth: newItem.depth,
-                        turnID: newItem.turnID)
+                        turnID: newItem.turnID,
+                        isMainTurnPrompt: newItem.isMainTurnPrompt, promptSource: newItem.promptSource)
                     layoutEngine.updateSpacingAfter(at: idx, spacingAfter: newItem.spacingAfter)
                     if mountedViews[newItem.id] == nil { layoutEngine.markUnmeasured(at: idx) }
                 } else {
@@ -3090,7 +3093,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                         spacingAfter: it.spacingAfter,
                         revision: max(it.revision, old.revision &+ 1),
                         depth: it.depth,
-                        turnID: it.turnID)
+                        turnID: it.turnID,
+                        isMainTurnPrompt: it.isMainTurnPrompt, promptSource: it.promptSource)
                     items[idx] = it
                 }
                 if let saved = oldLayoutByID[it.id], saved.kind == it.kind {
@@ -7828,7 +7832,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let cached = cachedAttributedString(for: id) {
             return cached
         }
-        let label = PCodeTranscriptEventCard(source: promptSource, text: "") == nil ? label : ""
+        // The event header already owns the source label and worker ID.
+        let event = promptSource.isEmpty ? nil : PCodeTranscriptEventCard(source: promptSource, text: text)
+        let label = event == nil ? label : ""
         let usesMarkdown = PCodeTranscriptItem.usesMarkdown(forSource: promptSource)
         let labelStyle = NSMutableParagraphStyle()
         let labelLineHeight = typography.lineHeight(scale: 0.82)
@@ -7837,6 +7843,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         labelStyle.paragraphSpacing = usesMarkdown ? 4 : 2
 
         var trimmedText = text
+        if promptSource.hasPrefix("worker"), let split = text.firstIndex(of: "\n") {
+            trimmedText = String(text[text.index(after: split)...])
+        }
         while trimmedText.last?.isNewline == true {
             trimmedText.removeLast()
         }

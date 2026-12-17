@@ -29,19 +29,19 @@ extension EnvironmentValues {
 }
 
 enum PCodeTranscriptEventTarget {
-    // Registry IDs can restart when a host restarts. Use the most recent top-level
-    // call, never a child command from a separate worker's registry.
+    // Registry IDs can restart with the host. Prefer the list to an unrelated call.
     static func command(_ id: String, in commands: [PCodeInspectorCommandItem]) -> String? {
         guard !id.isEmpty else { return nil }
-        return commands.lazy.filter {
+        let matches = commands.filter {
             $0.parentCallID.isEmpty && ($0.jobID == id || $0.id == "job:\(id)" || $0.id == id)
-        }.max { $0.createdSequence < $1.createdSequence }?.id
+        }
+        return matches.count == 1 ? matches.first?.id : nil
     }
 
     static func worker(_ id: String, in agents: [PCodeInspectorAgentItem]) -> PCodeInspectorAgentItem? {
         guard !id.isEmpty else { return nil }
-        return agents.lazy.filter { $0.workerID == id || $0.id == id }
-            .max { $0.createdSequence < $1.createdSequence }
+        let matches = agents.filter { $0.workerID == id || $0.id == id }
+        return matches.count == 1 ? matches.first : nil
     }
 
     // Scheduled sends carry the prompt, not the schedule ID. Never open another
