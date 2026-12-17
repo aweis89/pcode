@@ -57,8 +57,7 @@ extension PCodeWorkspace {
     func showBrowserTab(_ id: UUID, beside pane: PCodeSessionPane? = nil) {
         guard let entry = browserRegistry.entries.first(where: { $0.id == id }),
               entry.store.tabs.contains(where: { $0.id == id }) else { return }
-        entry.store.selectTab(id)
-        browserRegistry.touch(id)
+        browserRegistry.selectTab(id, in: entry.store)
         if let pane {
             if isPoppedOutBrowserDisplaying(store: entry.store) || isPoppedOutBrowserDisplaying(tabID: id) {
                 dockGlobalBrowser()
@@ -66,7 +65,7 @@ extension PCodeWorkspace {
             openBrowser(for: pane)
             pane.browserPreviewID = entry.store === pane.browserStore ? nil : id
         } else {
-            browserFocusStore = entry.store
+            if browserFocusStore !== entry.store { browserFocusStore = entry.store }
             openGlobalBrowser()
         }
     }

@@ -1304,7 +1304,7 @@ final class PCodeWorkspace: ObservableObject {
                 }
             }
         }
-        if activateSpace { spaceLayout.activate(.browser) }
+        if activateSpace, spaceLayout.focused != .browser { spaceLayout.activate(.browser) }
         window?.makeKeyAndOrderFront(nil)
     }
 

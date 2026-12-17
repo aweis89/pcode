@@ -674,6 +674,15 @@ private struct PCodeBrowserListRow: View {
             Button(action: open) {
                 HStack(spacing: 7) {
                     PCodeBrowserSiteIcon(url: entry.url, foreignProfile: foreignProfile)
+                        .overlay {
+                            if selected {
+                                PCodeObserved(entry.tab) { tab in
+                                    if tab.isLoading {
+                                        ProgressView().controlSize(.mini).background(.background, in: Circle())
+                                    }
+                                }
+                            }
+                        }
                     VStack(alignment: .leading, spacing: 2) {
                         title
                         if !subtitle.isEmpty {
