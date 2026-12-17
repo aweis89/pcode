@@ -74,7 +74,8 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
             syncSplitToWorkspace()
         }
         .onReceive(NotificationCenter.default.publisher(for: PCodeBrowserSplitRequest.notification)) { note in
-            guard toolbarInTitleBar, note.object as AnyObject? === workspace else { return }
+            guard !workspace.isGlobalBrowserPoppedOut, !split.isActive,
+                  note.object as AnyObject? === workspace else { return }
             beginSplit(with: note.userInfo?[PCodeBrowserSplitRequest.tabIDKey] as? UUID)
         }
         .onReceive(registry.$entries) { _ in reconcileSoon() }
@@ -166,8 +167,16 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
                     pane(side == .leading ? leading : trailing, side: side)
                 }
             }
+        } else if !workspace.isGlobalBrowserPoppedOut {
+            // In a split workspace the title bar is shared. Move the controls above the page
+            // without remounting the page as the layout changes.
+            VStack(spacing: 0) {
+                if !toolbarInTitleBar { inlineChrome(store: store) }
+                PCodeInspectorBrowserView(store: store, scopeMode: scope, toolbarInTitleBar: true) { EmptyView() }
+                    .id(store.storeID)
+            }
         } else {
-            PCodeInspectorBrowserView(store: store, scopeMode: scope, toolbarInTitleBar: toolbarInTitleBar) {
+            PCodeInspectorBrowserView(store: store, scopeMode: scope) {
                 HStack(spacing: 4) {
                     PCodeBrowserDownloadsButton()
                     PCodeBrowserSplitMenu(registry: registry, excluding: store.activeTabID, begin: beginSplit)
@@ -179,22 +188,39 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
         }
     }
 
+    @ViewBuilder
+    private func inlineChrome(
+        store: PCodeInspectorBrowserStore, pane: PCodeBrowserTitleBarChrome.Pane? = nil
+    ) -> some View {
+        PCodeBrowserToolbarWidthBox {
+            PCodeBrowserTitleBarChrome(
+                workspace: workspace, store: store, leadingClearance: 8, trailingClearance: 8, pane: pane)
+                .frame(height: PCodeChromeStyle.titleBarControlHeight + 12)
+        }
+        Divider()
+    }
+
     private func pane(_ located: PCodeBrowserSplitTab, side: PCodeBrowserSplit.Side) -> some View {
-        PCodeInspectorBrowserView(store: located.store, tab: located.tab, scopeMode: scope)
-            .id(located.tab.id)
-            .overlay(alignment: .top) {
-                // A thin accent line says which side the navigator and keyboard act on.
-                Rectangle()
-                    .fill(Color.accentColor.opacity(split.focused == side ? 0.85 : 0))
-                    .frame(height: 2)
-                    .allowsHitTesting(false)
-            }
-            .background(PCodeBrowserSplitFocusTracker {
-                guard split.id(on: side) == located.tab.id else { return }
-                focus(side)
-            })
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(side == .leading ? "Left browser pane" : "Right browser pane")
+        VStack(spacing: 0) {
+            inlineChrome(store: located.store, pane: .init(tab: located.tab) { show(nil, on: side) })
+            PCodeInspectorBrowserView(
+                store: located.store, tab: located.tab, scopeMode: scope, toolbarInTitleBar: true
+            ) { EmptyView() }
+        }
+        .id(located.tab.id)
+        .overlay(alignment: .top) {
+            // A thin accent line says which side the navigator and keyboard act on.
+            Rectangle()
+                .fill(Color.accentColor.opacity(split.focused == side ? 0.85 : 0))
+                .frame(height: 2)
+                .allowsHitTesting(false)
+        }
+        .background(PCodeBrowserSplitFocusTracker {
+            guard split.id(on: side) == located.tab.id else { return }
+            focus(side)
+        })
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(side == .leading ? "Left browser pane" : "Right browser pane")
     }
 
     private var assistantToggle: some View {
@@ -455,9 +481,7 @@ private struct PCodeBrowserSplitBar<WindowControls: View>: View {
                 sideMenu(trailing, side: .trailing)
                 Spacer(minLength: isCompact ? 4 : 8)
                 compareButton
-                PCodeBrowserDownloadsButton()
                 iconButton("rectangle", help: "Exit split view (keeps the focused tab)", action: end)
-                PCodeBrowserAssistantToggle(workspace: workspace, compact: (barWidth ?? 0) < 620)
                 windowControls()
             }
             .padding(.horizontal, 8)
