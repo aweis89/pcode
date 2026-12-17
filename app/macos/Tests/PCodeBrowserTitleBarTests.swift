@@ -182,6 +182,12 @@ struct PCodeBrowserTitleBarTests {
     }
 
     @Test
+    func splitPanesKeepOverflowWhenTheAssistantLeavesLittleRoom() {
+        #expect(Layout.needsCompactBar(width: 120))
+        #expect(!Layout.needsCompactBar(width: 320 - 16))
+    }
+
+    @Test
     func wideBarsShowEveryAvailableControlInline() {
         let all = Layout.inlineItems(width: 1400, widths: allWidths, addressFocused: false)
         #expect(all == Set(Layout.Item.allCases))

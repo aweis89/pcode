@@ -27,6 +27,11 @@ enum PCodeBrowserTitleBarLayout {
     static let fixedWidth: CGFloat = 140
     static let restingAddressWidth: CGFloat = 216
     static let controlReserve = PCodeChromeStyle.titleBarIconWidth + spacing
+    static let minimumAddressWidth: CGFloat = 100
+
+    static func needsCompactBar(width: CGFloat) -> Bool {
+        width < fixedWidth + minimumAddressWidth + downloadsExtraWidth
+    }
 
     /// Use the resting budget even while editing so focus never moves the field.
     static func fitsAddress(width: CGFloat) -> Bool {
@@ -165,6 +170,11 @@ private struct PCodeBrowserTitleBarTabChrome: View {
         pane == nil && workspace.usesBrowserSidebarAddress(settings, sidebarVisible: sidebarVisible)
     }
 
+    private var compactBar: Bool {
+        !addressInSidebar && !store.settings.isBitwardenIsolated
+            && PCodeBrowserTitleBarLayout.needsCompactBar(width: width)
+    }
+
     private var ownerPane: PCodeSessionPane? {
         workspace.panes.first { $0.browserStore === store }
     }
@@ -192,12 +202,14 @@ private struct PCodeBrowserTitleBarTabChrome: View {
     var body: some View {
         let (inline, extensionSlots) = layout
         HStack(spacing: PCodeBrowserTitleBarLayout.spacing) {
-            HStack(spacing: 2) {
-                navButton("chevron.left", help: "Back", action: tab.goBack)
-                    .disabled(!tab.canGoBack)
-                if inline.contains(.forward) {
-                    navButton("chevron.right", help: "Forward", action: tab.goForward)
-                        .disabled(!tab.canGoForward)
+            if !compactBar {
+                HStack(spacing: 2) {
+                    navButton("chevron.left", help: "Back", action: tab.goBack)
+                        .disabled(!tab.canGoBack)
+                    if inline.contains(.forward) {
+                        navButton("chevron.right", help: "Forward", action: tab.goForward)
+                            .disabled(!tab.canGoForward)
+                    }
                 }
             }
 
@@ -210,6 +222,8 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             if #available(macOS 15.4, *), store.settings.isBitwardenIsolated {
                 PCodeBitwardenToolbar(tab: tab, titleBarSized: true)
                 PCodeBitwardenSessionControls(store: store)
+            } else if compactBar {
+                overflowMenu([])
             } else {
                 if #available(macOS 15.4, *), extensionSlots > 0 {
                     PCodeBrowserExtensionToolbar(tab: tab, slots: extensionSlots, titleBarSized: true)
@@ -217,6 +231,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                 ordinaryControls(inline)
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { next in
             guard next.isFinite, abs(next - width) >= 1 else { return }
             width = next
@@ -269,7 +284,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                     return sourceID == nil || workspace.displayedBrowserStore.activeTabID == sourceID
                 }
             )
-            if !addressFocused {
+            if !addressFocused && !compactBar {
                 PCodeBrowserPictureInPictureButton(tab: tab)
                 if store.activeTab === tab && PCodeBrowserFill.showsInline(store) {
                     PCodeBrowserFillButton(store: store, embedded: true)
@@ -288,7 +303,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
         .padding(.leading, 9)
         .padding(.trailing, addressFocused ? 9 : 4)
         // Padding stays inside the frame so the pill never exceeds its layout budget.
-        .frame(minWidth: 100, maxWidth: .infinity)
+        .frame(minWidth: compactBar ? 0 : PCodeBrowserTitleBarLayout.minimumAddressWidth, maxWidth: .infinity)
         .frame(height: PCodeChromeStyle.titleBarControlHeight)
         .layoutPriority(1)
         .background(
@@ -434,6 +449,13 @@ private struct PCodeBrowserTitleBarTabChrome: View {
 
     private func overflowMenu(_ inline: Set<PCodeBrowserTitleBarLayout.Item>) -> some View {
         Menu {
+            if compactBar {
+                Button(action: tab.goBack) { Label("Back", systemImage: "chevron.left") }
+                    .disabled(!tab.canGoBack)
+                Button { workspace.browserAssistant.isPresented.toggle() } label: {
+                    Label("Toggle Browser Assistant", systemImage: "sparkles")
+                }
+            }
             if !inline.contains(.forward) {
                 PCodeBrowserNavigationMenuItems(tab: tab)
                 Divider()
