@@ -154,6 +154,51 @@ struct PCodeWorkerActivity: Equatable {
     }
 }
 
+/// Parsed once on receipt, not every time tool groups are reprojected.
+struct PCodeWorkerPrompt: Equatable {
+    let source: String
+    let text: String
+    /// A delayed report updates a delegate far above the current reply.
+    /// Display it where it arrived, not before the parent's answer to a question.
+    var afterItemID: String?
+
+    private init?(source: String, workerID: String?, body: String?) {
+        guard let workerID, !workerID.isEmpty, !workerID.contains(where: \.isWhitespace),
+              let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        self.source = source
+        text = workerID + "\n" + body
+    }
+
+    static func takesArguments(_ name: String) -> Bool {
+        name == "ask_parent" || name == "manage_worker"
+    }
+
+    // WorkerStatus.question is transient and echoes ask_parent. Use the same
+    // executed tool calls for both the live transcript and journal replay.
+    static func started(name: String, arguments: String, parentWorkerID: String?) -> Self? {
+        guard takesArguments(name),
+              let args = try? JSONSerialization.jsonObject(with: Data(arguments.utf8)) as? [String: Any]
+        else { return nil }
+        if name == "ask_parent" {
+            return Self(source: "worker_question", workerID: parentWorkerID, body: args["question"] as? String)
+        }
+        guard let action = args["action"] as? String, action == "answer" || action == "message" else { return nil }
+        return Self(source: "worker_message", workerID: args["worker_id"] as? String, body: args["text"] as? String)
+    }
+
+    // worker_channel.labelled writes worker_id first, then other metadata,
+    // then a blank line before the report. Detach notices have no such header.
+    static func report(name: String, result: String) -> Self? {
+        let prefix = "---\nworker_id: "
+        guard PCodeToolGrouper.isDelegateTool(name), result.hasPrefix(prefix),
+              let end = result.range(of: "\n---\n\n"),
+              let workerID = result[..<end.lowerBound].dropFirst(prefix.count).split(
+                separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
+        else { return nil }
+        return Self(source: "worker", workerID: String(workerID), body: String(result[end.upperBound...]))
+    }
+}
+
 /// One tool call (running or settled) summarized in a session transcript.
 struct PCodePeekToolCall: Identifiable, Equatable {
     let id: Int
@@ -179,6 +224,8 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     /// Projected summary of a sub-agent's nested calls (populated by `PCodeToolGrouper`).
     private(set) var nestedSummary: PCodeDelegateNestedSummary?
     var workerIdentity: PCodeWorkerIdentity?
+    var workerID: String?
+    var workerPrompt: PCodeWorkerPrompt?
     /// A background job's row whose `output` is a folded-in `wait_for_job`'s live stream
     /// rather than the launch call's own result, so its newest line is worth showing under
     /// the header while the model waits on it.
@@ -209,9 +256,13 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         streamsOutput: Bool = false,
         jobID: String? = nil,
         outputLineCount: Int? = nil,
-        workerIdentity: PCodeWorkerIdentity? = nil
+        workerIdentity: PCodeWorkerIdentity? = nil,
+        workerID: String? = nil,
+        workerPrompt: PCodeWorkerPrompt? = nil
     ) {
         self.workerIdentity = workerIdentity
+        self.workerID = workerID
+        self.workerPrompt = workerPrompt
         self.id = id
         self.name = name
         self.detail = detail
@@ -709,6 +760,9 @@ final class PCodeTranscriptLoader {
         Data("\"steering\"".utf8),
         Data("\"Message\"".utf8),
         Data("\"ToolSummary\"".utf8),
+        Data("\"WorkerStatus\"".utf8),
+        Data("\"ask_parent\"".utf8),
+        Data("\"manage_worker\"".utf8),
         Data("\"turn_completed\"".utf8),
         Data("\"turn_cancelled\"".utf8),
         Data("\"turn_failed\"".utf8),
@@ -801,6 +855,8 @@ final class PCodeTranscriptLoader {
         var byRun: [String: Int] = [:]
         var currentIndex: Int?
         var nextBlockID = 0
+        var workerIDs: [String: String] = [:]
+        var workerPrompts: [String: PCodeWorkerPrompt] = [:]
         let newline = UInt8(ascii: "\n")
 
         var lineStart = data.startIndex
@@ -869,8 +925,19 @@ final class PCodeTranscriptLoader {
                     turns[idx].blocks.append(.markdown(id: nextBlockID, text: markdown))
                     nextBlockID += 1
                 }
+            case "WorkerStatus":
+                if let id = record["call_id"] as? String, let workerID = record["worker_id"] as? String {
+                    workerIDs[id] = workerID
+                }
+            case "ToolStarted":
+                guard let id = record["call_id"] as? String, let name = record["name"] as? String,
+                      let arguments = record["arguments"] as? String else { continue }
+                workerPrompts[id] = PCodeWorkerPrompt.started(
+                    name: name, arguments: arguments, parentWorkerID: workerIDs[record["parent_call_id"] as? String ?? ""])
             case "ToolSummary":
                 let name = (record["name"] as? String) ?? ""
+                let workerPrompt = workerPrompts.removeValue(forKey: record["call_id"] as? String ?? "")
+                    ?? PCodeWorkerPrompt.report(name: name, result: record["result"] as? String ?? "")
                 let detail = (record["detail"] as? String) ?? ""
                 let failed = (record["failed"] as? Bool) == true
                 let elapsed = record["elapsed_seconds"] as? Double
@@ -882,7 +949,8 @@ final class PCodeTranscriptLoader {
                     failed: failed,
                     elapsedSeconds: elapsed,
                     command: command,
-                    exitCode: PCodePeekToolCall.exitCode(from: record["exit_code"]))
+                    exitCode: PCodePeekToolCall.exitCode(from: record["exit_code"]),
+                    workerPrompt: workerPrompt)
                 turns[idx].blocks.append(.tool(call))
                 nextBlockID += 1
             case "turn_completed":
