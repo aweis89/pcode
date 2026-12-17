@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import Ghostty
 
@@ -193,6 +194,43 @@ struct PCodeSettingsSearchTests {
         navigator.open(.forPane(.browser), defaults: defaults)
         #expect(defaults.string(forKey: PCodeSettingsPane.storageKey) == "browser")
         #expect(navigator.request == nil && navigator.highlighted == nil)
+    }
+
+    /// An animated scroll can finish without moving a covered window's grouped form.
+    /// Check its actual viewport, not just the navigator's consumed request.
+    @Test func deepLinkScrollsTheShortcutsFormToItsLastAction() async throws {
+        let name = "PCodeSettingsSearchTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let navigator = PCodeSettingsNavigator.shared
+        navigator.open(try entry("shortcuts.toggleUnread"), defaults: defaults)
+        defer { navigator.open(.forPane(.shortcuts), defaults: defaults) }
+        let view = NSHostingView(rootView: PCodeSettingsView().defaultAppStorage(defaults))
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 780, height: 440),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = view
+        window.orderBack(nil)
+        defer { window.close() }
+        view.layoutSubtreeIfNeeded()
+        for _ in 0..<100 where navigator.request != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(navigator.request == nil)
+        view.layoutSubtreeIfNeeded()
+        func detailScroll(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, scroll.bounds.width > 400 { return scroll }
+            for child in view.subviews {
+                if let scroll = detailScroll(in: child) { return scroll }
+            }
+            return nil
+        }
+        let scroll = try #require(detailScroll(in: view))
+        let document = try #require(scroll.documentView)
+        #expect(document.bounds.height > scroll.bounds.height * 2)
+        #expect(scroll.documentVisibleRect.maxY >= document.bounds.maxY - 2)
     }
 
     @Test func disclosureKeysClaimTheirPrefixOnly() {

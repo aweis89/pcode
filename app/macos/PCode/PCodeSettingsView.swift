@@ -197,7 +197,6 @@ struct PCodeSettingsView: View {
     @AppStorage(PCodeSettingsPane.storageKey) private var selectedTag = PCodeSettingsPane.general.rawValue
     var onPaneChange: (PCodeSettingsPane) -> Void = { _ in }
     @ObservedObject private var navigator = PCodeSettingsNavigator.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var searchQuery = ""
     /// The highlighted search result's entry id.
@@ -243,8 +242,10 @@ struct PCodeSettingsView: View {
     private func reveal(_ request: PCodeSettingsNavigator.Request?, proxy: ScrollViewProxy) async {
         guard let request else { return }
         try? await Task.sleep(for: .milliseconds(150))
-        guard !Task.isCancelled else { return }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { proxy.scrollTo(request.anchor, anchor: .center) }
+        guard !Task.isCancelled, request == navigator.request else { return }
+        // A covered Settings window can drop an animated scroll altogether. Land immediately;
+        // the row highlight supplies the visual cue, including when re-opening the same pane.
+        proxy.scrollTo(request.anchor, anchor: .center)
         navigator.finish(request)
     }
 
