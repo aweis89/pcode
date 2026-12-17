@@ -660,6 +660,23 @@ struct PCodeInspectorModelsTests {
         #expect(state.activityFilter == .agents)
     }
 
+    @Test @MainActor func overviewActivityListClearsPriorCommandAndAnswerTargets() {
+        let state = PCodeInspectorState()
+        state.openCommand(callID: "worker:command")
+        state.close()
+        state.activityFilter = .agents
+        state.openAgent(callID: nil)
+        #expect(state.activeTab == .activity)
+        #expect(state.activityFilter == .agents)
+        #expect(state.focusedCommandID == nil)
+
+        state.openAgent(callID: "waiting", focusAnswer: true)
+        #expect(state.focusedAgentID == "waiting")
+        state.openAgent(callID: nil)
+        #expect(state.focusedAgentID == nil)
+        #expect(state.pendingAnswerAgentID == nil)
+    }
+
     @Test func eventTargetsResolveRegistryIDsToInspectorCalls() {
         let commands: [PCodeInspectorCommandItem] = [
             .init(id: "old", command: "old", sequence: 1, jobID: "j1"),

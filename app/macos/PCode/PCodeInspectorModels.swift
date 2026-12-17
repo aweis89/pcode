@@ -1184,10 +1184,9 @@ final class PCodeInspectorState: ObservableObject {
 
     func openAgent(callID: String? = nil, focusAnswer: Bool = false) {
         pendingAnswerAgentID = focusAnswer ? callID : nil
-        if let callID {
-            focusedAgentID = callID
-            focusedCommandID = nil
-        }
+        // A list request must not re-reveal a nested command and switch back to Tools.
+        focusedAgentID = callID
+        focusedCommandID = nil
         if activityFilter == .commands { activityFilter = .all }
         activityRevealToken &+= 1
         activeTab = .activity

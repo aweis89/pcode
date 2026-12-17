@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import SwiftUI
 import Testing
@@ -534,7 +535,8 @@ struct PCodeParkedTranscriptTests {
         p.scroll.removeFromSuperview()
     }
 
-    @Test @MainActor func busyRemountKeepsWorkerDraftAcrossDiskWelcomeAndEditHydration() async throws {
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func busyRemountKeepsWorkerDraftAcrossDiskWelcomeAndEditHydration() async throws {
         let root = try Self.tempRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let sid = "busy-\(UUID().uuidString.prefix(8))"
@@ -599,9 +601,12 @@ struct PCodeParkedTranscriptTests {
         defer { window.close() }
         window.contentView = host
         window.layoutIfNeeded()
-        try await Self.waitUntil { controller.connectionState == .connected && !pane.changesStore.sessionFiles.isEmpty }
+        // The representable enqueues attach on the main queue. Under load it may not
+        // even start within a polling deadline. Await the edit published by hydration.
+        var edits = pane.changesStore.$sessionFiles.filter { !$0.isEmpty }.values.makeAsyncIterator()
+        let hydrated = await edits.next()
         #expect(controller.connectionState == .connected)
-        #expect(pane.changesStore.sessionFiles.map(\.path) == ["New.swift"])
+        #expect(hydrated?.map(\.path) == ["New.swift"])
         #expect(overview.mode == .expanded)
         #expect(overview.focusedID == "review")
         #expect(overview.input(for: "review") === input)

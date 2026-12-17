@@ -355,11 +355,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 case "worker", "worker_message", "worker_question":
                     prepareActivity(pane)
                     let agent = PCodeTranscriptEventTarget.worker(id, in: pane.agentsStore.agents)
-                    if agent == nil {
-                        state.focusedCommandID = nil
-                        state.focusedAgentID = nil
-                        state.activityFilter = .agents
-                    }
+                    if agent == nil { state.activityFilter = .agents }
                     state.openAgent(callID: agent?.id, focusAnswer: source == "worker_question")
                 case "schedule":
                     guard let workspace = PCodeWorkspaceController.existing?.workspace else { return }
