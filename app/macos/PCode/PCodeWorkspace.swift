@@ -3455,6 +3455,13 @@ final class PCodeWorkspace: ObservableObject {
         return composer
     }
 
+    private func reportUnavailableProject(_ path: String) {
+        let alert = NSAlert()
+        alert.messageText = "Project folder unavailable"
+        alert.informativeText = path
+        if let window = alertWindow { alert.beginSheetModal(for: window) } else { alert.runModal() }
+    }
+
     /// ⌘N: new session in the current session's project, or open the picker if none is open.
     @discardableResult
     func newSession(directory: String? = nil, reuseDraft: Bool = true, fromPicker: Bool = false) -> PCodeSessionPane? {
@@ -3471,18 +3478,15 @@ final class PCodeWorkspace: ObservableObject {
         // deliberate project choice use the restore path's home fallback.
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDirectory), isDirectory.boolValue else {
-            let alert = NSAlert()
-            alert.messageText = "Project folder unavailable"
-            alert.informativeText = dir
-            if let window = alertWindow { alert.beginSheetModal(for: window) } else { alert.runModal() }
+            reportUnavailableProject(dir)
             return nil
         }
         return withDeferredFolderOrderSync {
             hiddenFolders.remove(dir)
             collapsedFolders.remove(dir)
             let source = fromPicker ? pickerDraft : nil
-            showingDirectoryPicker = false
             if source != nil, let current = selectedPane, projectPath(for: current) == dir {
+                showingDirectoryPicker = false
                 select(current)
                 return current
             }
@@ -3498,13 +3502,15 @@ final class PCodeWorkspace: ObservableObject {
                 if let destination = pane.composer { source?.moveDraft(to: destination) }
             } else {
                 guard let created = makePane(
-                    args: ["--host"], directory: dir, projectPath: dir, sessionID: nil, draftSource: source
+                    args: ["--host"], directory: dir, projectPath: dir, sessionID: nil,
+                    allowHomeFallback: false, draftSource: source
                 ) else { return nil }
                 adopt(created)
                 panes.insert(created, at: 0)
                 pane = created
                 syncWatchedTaskProjects()
             }
+            showingDirectoryPicker = false
             select(pane)
             return pane
         }
@@ -6993,6 +6999,7 @@ final class PCodeWorkspace: ObservableObject {
         directory: String,
         projectPath: String? = nil,
         sessionID: String?,
+        allowHomeFallback: Bool = true,
         existingHostID: String? = nil,
         fork: PCodeForkSpawnOptions? = nil,
         taskID: String? = nil,
@@ -7015,6 +7022,10 @@ final class PCodeWorkspace: ObservableObject {
             resolvedDir = projectPath
             resolvedProject = projectPath
         } else {
+            guard allowHomeFallback else {
+                reportUnavailableProject(directory)
+                return nil
+            }
             let home = Self.normalizePath(NSHomeDirectory())
             resolvedDir = home
             resolvedProject = home
