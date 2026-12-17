@@ -169,7 +169,15 @@ def test_ci_gate_uses_session_then_merged_tip(repo, session, monkeypatch):
     policy = {"requireCI": True}
     checks = _Checks(repo)
     run = {"headSha": change.head, "status": "queued", "conclusion": ""}
-    monkeypatch.setattr(checks, "gh", lambda *args: [run.copy()])
+
+    def gh(*args):
+        assert args[:4] == ("run", "list", "--repo", "github.com/example/repo")
+        return [run.copy()]
+
+    monkeypatch.setattr(checks, "gh", gh)
+    git(repo, "remote", "add", "upstream", "git@github.com:upstream/repo.git")
+    assert delivery.inspect(checks, change, policy).status == "blocked"
+    git(repo, "remote", "add", "origin", "git@github.com:example/repo.git")
     assert delivery.inspect(checks, change, policy).status == "waiting"
     run.update(status="completed", conclusion="failure")
     blocked = delivery.inspect(checks, change, policy)

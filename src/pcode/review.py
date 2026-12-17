@@ -47,7 +47,26 @@ class Projection:
             "title": work.title,
             "checks": work.checks,
             "reviews": work.reviews,
+            "viewer": work.viewer,
         }
+        if change:
+            # Unlike the click revision this survives a moving baseline and CI
+            # transitions. A receipt can clear a review hold, never a delivery gate.
+            identity = [
+                sid,
+                change.evidence.revision,
+                policy,
+                change.head,
+                change.diff_base,
+                change.base,
+                work.source,
+                work.url,
+                work.number,
+                work.viewer,
+            ]
+            row["deliveryID"] = hashlib.sha256(
+                json.dumps(identity, sort_keys=True).encode()
+            ).hexdigest()
         # A stale-click guard, not a credential. Bind the user's decision to the
         # exact turn, policy, Git range, provider and available action.
         key = [
@@ -160,6 +179,8 @@ def _policy(raw: dict[str, object], sid: str) -> dict[str, object]:
         raise _Blocked("Invalid session")
     policy = dict(raw, review=mode_for(raw, sid))
     policy.pop("overrides", None)
+    if policy["review"] == "invalid":
+        raise _Blocked("Check the saved review policy before completing")
     if policy.get("requirement") not in ("committed", "pushed", "merged", "pr", "manual"):
         raise _Blocked("Unknown completion policy")
     if any(
@@ -206,16 +227,27 @@ def _detail(checks: _Checks, change: Change, since: str) -> dict[str, object]:
                 start = since
         except _Blocked:
             pass  # Checkpoint was rewritten or garbage collected: show the whole change.
-    patch = checks.git(
-        "diff",
+    args = (
         "--no-ext-diff",
         "--no-textconv",
         "--no-color",
         "--no-renames",
+        "--ignore-submodules=none",
         start,
         change.head,
         "--",
     )
+    # Binary placeholders and gitlink OIDs aren't reviewable contents. Inspect
+    # machine-readable metadata, not localized messages in a rendered patch.
+    stat = checks.git("diff", "--raw", "--numstat", "-z", *args).split("\0")
+    i = 0
+    while i < len(stat) and stat[i].startswith(":"):
+        if "160000" in stat[i][1:].split()[:2]:
+            raise _Blocked("Review submodule changes outside Pcode.")
+        i += 2  # --no-renames: one raw record and one NUL-terminated path.
+    if any(record.startswith("-\t-\t") for record in stat[i:]):
+        raise _Blocked("Review binary changes outside Pcode.")
+    patch = checks.git("diff", "--src-prefix=a/", "--dst-prefix=b/", *args)
     return {
         "patch": patch[:_MAX_PATCH],
         "truncated": len(patch) > _MAX_PATCH,
@@ -278,13 +310,10 @@ def perform(
     provider: Delivery = GitHubDelivery() if work.source == "pullRequest" else LocalDelivery()
     provider.merge(checks, change, work, policy, validate)
     # A zero exit code isn't a receipt. Re-read the session, refs and checks.
-    updated = inspect(_Checks(project), sid, policy, accepted=True)
-    if updated.change and (
-        updated.change.head != change.head
-        or updated.change.evidence.revision != change.evidence.revision
-    ):
-        raise _Blocked("Work changed during merge. Refresh to verify delivery.")
-    return updated.snapshot(sid, policy)
+    updated = inspect(_Checks(project), sid, policy, accepted=True).snapshot(sid, policy)
+    if updated.get("deliveryID") != row["deliveryID"] or updated["canMerge"]:
+        raise _Blocked("Merge submitted. Refresh to verify delivery before taking another action.")
+    return updated
 
 
 def main(args: list[str]) -> int:

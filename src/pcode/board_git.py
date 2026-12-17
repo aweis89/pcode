@@ -167,6 +167,21 @@ class _Checks:
                 return
         raise _Blocked("Session commits not verified on origin; push or fetch and retry")
 
+    def github_origin(self, *, required: bool = True) -> str:
+        """Return origin's owner/name, never gh's inferred upstream or default repo."""
+        if "origin" in self.git("remote").splitlines():
+            url = self.git("remote", "get-url", "origin")
+            match = re.fullmatch(
+                r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                r"([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
+                url,
+            )
+            if match and match[1].split("/")[1] not in (".", ".."):
+                return match[1]
+        if required:
+            raise _Blocked("Expected a GitHub.com origin")
+        return ""
+
     def gh(self, *args: str) -> list[dict[str, object]]:
         data = json.loads(self.run("gh", *args))
         if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
@@ -177,7 +192,8 @@ class _Checks:
         runs = self.gh(
             "run",
             "list",
-            *(["--repo", repo] if repo else []),
+            "--repo",
+            repo or f"github.com/{self.github_origin()}",
             "--commit",
             tip,
             "--limit",
@@ -239,11 +255,15 @@ class _Checks:
             raise _Blocked("Session commit is no longer reachable from a Git ref")
         if mode == "pushed" or policy.get("requirePush"):
             self.pushed(verified, branch if mode == "merged" else None)
+        repo = ""
         if mode == "pr":
             assert branch is not None
+            repo = f"github.com/{self.github_origin()}"
             prs = self.gh(
                 "pr",
                 "list",
+                "--repo",
+                repo,
                 "--base",
                 branch,
                 "--state",
@@ -261,7 +281,7 @@ class _Checks:
             ):
                 raise _Blocked(f"No verified pull request into {branch} for {tip[:10]}")
         if policy.get("requireCI"):
-            self.ci(tip)
+            self.ci(tip, repo=repo)
         return {
             "merged": f"Merged into {branch}",
             "pr": f"PR opened into {branch}",

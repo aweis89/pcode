@@ -4,7 +4,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Any
+from typing import Any, NamedTuple
 
 from pcode.board_git import _Blocked, _Checks, _Pending
 from pcode.review_types import Change, Work
@@ -14,22 +14,8 @@ class NoPullRequest(_Blocked):
     """Only a successful, exhaustive lookup can permit local fallback."""
 
 
-def _origin(checks: _Checks) -> str:
-    if "origin" not in checks.git("remote").splitlines():
-        return ""
-    url = checks.git("remote", "get-url", "origin")
-    match = re.fullmatch(
-        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
-        r"([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
-        url,
-    )
-    if not match or match[1].split("/")[1] in (".", ".."):
-        return ""
-    return match[1]
-
-
 def github_project(checks: _Checks) -> bool:
-    return bool(_origin(checks))
+    return bool(checks.github_origin(required=False))
 
 
 # Look up both associations: a force-push may have removed our commit from
@@ -37,6 +23,7 @@ def github_project(checks: _Checks) -> bool:
 _QUERY = """
 query($owner:String!, $name:String!, $head:String!,
       $branch:String!, $known:Boolean!, $base:String!) {
+  viewer { login }
   repository(owner:$owner, name:$name) {
     nameWithOwner
     ref(qualifiedName:$base) { target { oid } }
@@ -69,9 +56,17 @@ def _api(checks: _Checks, *args: str) -> dict[str, Any]:
     return data
 
 
-def _lookup(checks: _Checks, repo: str, change: Change) -> tuple[dict[str, Any], str, str]:
+class _Observation(NamedTuple):
+    repo: str
+    pr: dict[str, Any]
+    base: str
+    status: str
+    viewer: str
+
+
+def _lookup(checks: _Checks, repo: str, change: Change) -> _Observation:
     owner, name = repo.split("/")
-    result = _api(
+    data = _api(
         checks,
         "graphql",
         "-f",
@@ -88,7 +83,11 @@ def _lookup(checks: _Checks, repo: str, change: Change) -> tuple[dict[str, Any],
         f"known={str(bool(change.branch)).lower()}",
         "-f",
         f"base=refs/heads/{change.base}",
-    )["data"]["repository"]
+    )["data"]
+    viewer = data["viewer"]["login"]
+    if not isinstance(viewer, str) or not viewer or any(c.isspace() for c in viewer):
+        raise _Blocked("Could not verify the GitHub account")
+    result = data["repository"]
     if result["nameWithOwner"].lower() != repo.lower():
         raise _Blocked("GitHub repository does not match origin")
     base = result["ref"]["target"]["oid"]
@@ -128,21 +127,43 @@ def _lookup(checks: _Checks, repo: str, change: Change) -> tuple[dict[str, Any],
     ):
         raise _Blocked("Pull request repository, revision or branch does not match this review")
     rollup = commit["statusCheckRollup"]
-    return pr, base, "NONE" if rollup is None else rollup["state"]
+    return _Observation(repo, pr, base, "NONE" if rollup is None else rollup["state"], viewer)
+
+
+def _observe(
+    checks: _Checks, change: Change, policy: dict[str, object], *, expected_repo: str = ""
+) -> _Observation:
+    if any(not isinstance(policy.get(k, False), bool) for k in ("requirePush", "requireCI")):
+        raise _Blocked("Invalid completion policy")
+    repo = checks.github_origin()
+    if expected_repo and repo != expected_repo:
+        raise _Blocked("GitHub origin changed; refresh before merging")
+    try:
+        return _lookup(checks, repo, change)
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise _Blocked("Could not verify GitHub pull request") from exc
 
 
 class GitHubDelivery:
     def inspect(self, checks: _Checks, change: Change, policy: dict[str, object]) -> Work:
+        try:
+            observed = _observe(checks, change, policy)
+        except NoPullRequest:
+            raise
+        except _Blocked as exc:
+            return Work("blocked", str(exc), "pullRequest")
+        return self._evaluate(checks, change, policy, observed)
+
+    def _evaluate(
+        self,
+        checks: _Checks,
+        change: Change,
+        policy: dict[str, object],
+        observed: _Observation,
+    ) -> Work:
         work = Work("blocked", "Could not verify GitHub pull request", "pullRequest")
         try:
-            if any(
-                not isinstance(policy.get(k, False), bool) for k in ("requirePush", "requireCI")
-            ):
-                raise _Blocked("Invalid completion policy")
-            repo = _origin(checks)
-            if not repo:
-                raise _Blocked("Expected a GitHub.com origin")
-            pr, base, status = _lookup(checks, repo, change)
+            repo, pr, base, status, viewer = observed
             number = pr["number"]
             decision = pr["reviewDecision"]
             if (
@@ -158,6 +179,7 @@ class GitHubDelivery:
                 url=f"https://github.com/{repo}/pull/{number}",
                 checks=status,
                 reviews=decision or "NONE",
+                viewer=viewer,
             )
             merged = pr["state"] == "MERGED"
             # For an automatic PR-opened target the PR is the deliverable, not
@@ -219,8 +241,6 @@ class GitHubDelivery:
             if mergeable != "MERGEABLE" or state != "CLEAN":
                 raise _Blocked("GitHub does not report a clean, mergeable pull request")
             return replace(work, status="review", reason=f"Review #{number}", can_merge=True)
-        except NoPullRequest:
-            raise
         except _Pending as exc:
             return replace(work, status="waiting", reason=str(exc), checks="Actions: PENDING")
         except _Blocked as exc:
@@ -238,24 +258,27 @@ class GitHubDelivery:
     ) -> None:
         # The caller rechecks project policy at click time. Recheck live PR
         # identity and mergeability here, then pin the write itself to the head.
-        current = self.inspect(checks, change, policy)
-        repo = _origin(checks)
+        observed = _observe(checks, change, policy)
+        current = self._evaluate(checks, change, policy, observed)
         if (
             not reviewed.can_merge
             or reviewed.status != "review"
             or reviewed.source != "pullRequest"
             or not current.can_merge
             or current != reviewed
-            or current.url != f"https://github.com/{repo}/pull/{current.number}"
         ):
             raise _Blocked("Pull request changed; refresh before merging")
         validate()
+        # REST pins only the head. After slow gates and local validation,
+        # reread the viewer, base and PR together as close to PUT as possible.
+        if _observe(checks, change, policy, expected_repo=observed.repo) != observed:
+            raise _Blocked("Pull request changed; refresh before merging")
         try:
             result = _api(
                 checks,
                 "--method",
                 "PUT",
-                f"repos/{repo}/pulls/{current.number}/merge",
+                f"repos/{observed.repo}/pulls/{current.number}/merge",
                 "-f",
                 f"sha={change.head}",
             )

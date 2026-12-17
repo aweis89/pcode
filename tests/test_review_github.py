@@ -49,7 +49,9 @@ class Fake(_Checks):
             object=self.commit,
             pullRequests=self.results,
         )
-        self.response = {"data": {"repository": self.repo}}
+        self.response: dict[str, Any] = {
+            "data": {"viewer": {"login": "reviewer"}, "repository": self.repo}
+        }
         self.runs = [dict(headSha=HEAD, status="completed", conclusion="success")]
         self.compare = "ahead"
         self.writes: list[tuple[str, ...]] = []
@@ -73,6 +75,8 @@ class Fake(_Checks):
             return json.dumps(self.runs)
         assert args[:4] == ("gh", "api", "--hostname", "github.com")
         if args[4] == "graphql":
+            assert "viewer { login }" in args[6]
+            assert ("known=true" if "branch=topic" in args else "known=false") in args
             assert {"owner=example", "name=repo", f"head={HEAD}", "base=refs/heads/main"} <= set(
                 args
             )
@@ -98,6 +102,24 @@ def test_origin(origin: str, expected: bool):
     fake = Fake()
     fake.origin = origin
     assert github_project(fake) is expected
+
+
+@pytest.mark.parametrize("viewer", [None, {}, {"login": None}, {"login": 42}, {"login": " "}])
+def test_unverified_viewer_blocks_even_local_fallback(viewer):
+    fake = Fake()
+    fake.response["data"]["viewer"] = viewer
+    assert DELIVERY.inspect(fake, CHANGE, {}).status == "blocked"
+    fake.results["nodes"] = []
+    assert DELIVERY.inspect(fake, CHANGE, {}).status == "blocked"
+    del fake.response["data"]["viewer"]
+    assert DELIVERY.inspect(fake, CHANGE, {}).status == "blocked"
+
+
+def test_other_repository_cannot_authorize_local_fallback():
+    fake = Fake()
+    fake.repo["nameWithOwner"] = "other/repo"
+    fake.results["nodes"] = []
+    assert DELIVERY.inspect(fake, CHANGE, {}).status == "blocked"
 
 
 def test_only_clean_miss_allows_fallback():
@@ -207,6 +229,7 @@ def test_merge_rechecks_identity_and_pins_write_without_claiming_delivery():
     reviewed = DELIVERY.inspect(fake, CHANGE, policy)
     assert reviewed.status == "review" and reviewed.can_merge
     assert reviewed.url == "https://github.com/example/repo/pull/42"
+    assert reviewed.viewer == "reviewer"
     assert reviewed.title == "Test" and reviewed.checks == "SUCCESS"
     with pytest.raises(_Blocked):
         DELIVERY.merge(
@@ -227,7 +250,31 @@ def test_merge_rechecks_identity_and_pins_write_without_claiming_delivery():
         DELIVERY.merge(fake, CHANGE, reviewed, policy, lambda: None)
 
 
-@pytest.mark.parametrize("mutation", ["ci", "push", "session", "title"])
+@pytest.mark.parametrize("mutation", ["viewer", "retarget", "base", "origin", "permissions"])
+def test_recheck_after_validation(mutation):
+    fake = Fake()
+    reviewed = DELIVERY.inspect(fake, CHANGE, {})
+    assert reviewed.can_merge
+
+    def validate():
+        if mutation == "viewer":
+            fake.response["data"]["viewer"]["login"] = "different-user"
+        elif mutation == "retarget":
+            fake.pr["baseRefName"] = "release"
+        elif mutation == "base":
+            fake.pr["baseRefOid"] = SQUASH
+            fake.repo["ref"]["target"]["oid"] = SQUASH
+        elif mutation == "origin":
+            fake.origin = "git@github.com:other/repo.git"
+        else:
+            fake.pr["repository"]["viewerPermission"] = "READ"
+
+    with pytest.raises(_Blocked):
+        DELIVERY.merge(fake, CHANGE, reviewed, {}, validate)
+    assert not fake.writes
+
+
+@pytest.mark.parametrize("mutation", ["ci", "push", "session", "title", "viewer"])
 def test_merge_rechecks_all_gates_before_put(mutation):
     fake = Fake()
     policy: dict[str, object] = {"requirePush": True, "requireCI": True}
@@ -239,6 +286,8 @@ def test_merge_rechecks_all_gates_before_put(mutation):
         fake.pushed_head = BASE
     elif mutation == "title":
         fake.pr["title"] = "Changed"
+    elif mutation == "viewer":
+        fake.response["data"]["viewer"]["login"] = "different-user"
 
     def validate():
         if mutation == "session":

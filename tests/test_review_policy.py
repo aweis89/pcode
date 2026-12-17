@@ -28,16 +28,29 @@ def test_only_known_overrides_replace_project_review():
     settings = {"review": "local", "overrides": {"a": "automatic", "b": "pullRequest", "c": []}}
     assert mode_for(settings, "a") == "automatic"
     assert mode_for(settings, "b") == "pullRequest"
-    assert mode_for(settings, "c") == mode_for(settings, "d") == "local"
+    assert mode_for(settings, "c") == "invalid"
+    assert mode_for(settings, "d") == "local"
     assert mode_for({"overrides": {"a": "local"}}, "a") == "local"
-    assert mode_for({"review": {}, "overrides": []}, "a") == "automatic"
+    assert mode_for({"review": {}, "overrides": []}, "a") == "invalid"
 
 
-def test_missing_or_invalid_policy_does_not_add_instructions(tmp_path, policy):
+def test_missing_policy_is_legacy_but_corrupt_policy_holds_delivery(tmp_path, policy, monkeypatch):
     assert review_instruction(tmp_path, "a") is None
-    for text in ("{", "[]", '{"review":"inject"}', '{"review":"automatic"}'):
+    policy.write_text('{"review":"automatic"}')
+    assert review_instruction(tmp_path, "a") is None
+    for text in ("{", "[]", '{"review":"inject"}', '{"overrides":{"a":[]}}'):
         policy.write_text(text)
-        assert review_instruction(tmp_path, "a") is None
+        warning = review_instruction(tmp_path, "a")
+        assert "Do not merge" in warning and "inject" not in warning
+
+    policy.write_text('{"review":"pullRequest"}')
+    assert "GitHub" in review_instruction(tmp_path, "a")
+
+    def denied(*args, **kwargs):
+        raise PermissionError
+
+    monkeypatch.setattr(type(policy), "read_text", denied)
+    assert "Do not merge" in review_instruction(tmp_path, "a")
 
 
 def test_live_session_refreshes_review_without_changing_prompt(tmp_path, policy):
@@ -116,6 +129,10 @@ def test_review_prevents_silent_exit_merge_even_for_unloaded_host(tmp_path, poli
     try:
         policy.write_text(json.dumps({"overrides": {owner: "pullRequest"}}))
         assert "GitHub" in review_instruction(linked.path, owner)
+        leave()
+        assert "human review" in notes[-1]
+        assert linked.path.exists() and not (tmp_path / "change").exists()
+        policy.write_text("{")
         leave()
         assert "human review" in notes[-1]
         assert linked.path.exists() and not (tmp_path / "change").exists()

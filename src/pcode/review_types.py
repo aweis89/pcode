@@ -34,6 +34,7 @@ class Work:
     title: str = ""
     checks: str = ""
     reviews: str = ""
+    viewer: str = ""
 
 
 class Delivery(Protocol):

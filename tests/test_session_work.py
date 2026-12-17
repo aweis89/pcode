@@ -96,6 +96,7 @@ def test_unverified_post_merge_does_not_complete(repo, sessions, gate):
     card = review.perform(repo, policy, "probe", "session")
     result = review.perform(repo, policy, "finish", "session", card["revision"])
     assert result["status"] == "blocked" and "Push" in result["reason"]
+    assert result["deliveryID"] == card["deliveryID"]
     assert not result["canMerge"]
 
 
@@ -104,12 +105,13 @@ def test_pr_flow_cannot_fall_through_to_a_local_merge(repo, sessions, monkeypatc
     missing = review.perform(repo, policy, "probe", "session")
     assert missing["status"] == "blocked" and not missing["canMerge"]
     calls = []
+    account = "reviewer"
 
     class Provider:
         def inspect(self, checks, change, policy):
             if calls:
-                return Work("done", "Merged #12", "pullRequest", number=12)
-            return Work("review", "Ready", "pullRequest", can_merge=True, number=12)
+                return Work("done", "Merged #12", "pullRequest", number=12, viewer=account)
+            return Work("review", "Ready", "pullRequest", can_merge=True, number=12, viewer=account)
 
         def merge(self, checks, change, reviewed, policy, validate):
             validate()
@@ -117,7 +119,12 @@ def test_pr_flow_cannot_fall_through_to_a_local_merge(repo, sessions, monkeypatc
 
     monkeypatch.setattr(review, "GitHubDelivery", Provider)
     card = review.perform(repo, policy, "probe", "session")
-    assert card["source"] == "pullRequest" and card["canMerge"]
+    assert card["source"] == "pullRequest" and card["canMerge"] and card["viewer"] == account
+    account = "someone-else"
+    with pytest.raises(_Blocked, match="changed"):
+        review.perform(repo, policy, "finish", "session", card["revision"])
+    assert not calls
+    account = "reviewer"
     result = review.perform(repo, policy, "finish", "session", card["revision"])
     assert result["status"] == "done" and calls == [(card["head"], 12)]
     assert not (repo / "change").exists()
@@ -191,6 +198,46 @@ def test_completed_review_receipt_after_baseline_moves(repo, sessions):
         review.perform(repo, LOCAL, "receipt", "session", git(repo, "rev-parse", "HEAD"))
 
 
+@pytest.mark.parametrize("kind", ["binary", "submodule"])
+def test_mixed_patch_cannot_hide_unreviewable_changes(repo, sessions, kind):
+    session = sessions["session"]
+    tree = session.workspace
+    if kind == "binary":
+        (tree / "blob").write_bytes(b"\0\1\2")
+        git(tree, "add", "blob")
+    else:
+        git(repo, "config", "diff.ignoreSubmodules", "all")
+        git(tree, "update-index", "--add", "--cacheinfo", f"160000,{session.commits[0]},module")
+        (tree / "module").mkdir()
+    git(tree, "commit", "-qm", "extra")
+    sessions["session"] = replace(
+        session, commits=session.commits + [git(tree, "rev-parse", "HEAD")]
+    )
+    card = review.perform(repo, LOCAL, "probe", "session")
+    assert card["canMerge"]
+    for action in ("detail", "finish"):
+        with pytest.raises(_Blocked, match=kind):
+            review.perform(repo, LOCAL, action, "session", card["revision"])
+    assert not (repo / "change").exists()
+
+
+def test_pending_delivery_identity_does_not_transfer_to_another_turn_or_policy(
+    repo, sessions, monkeypatch
+):
+    monkeypatch.setattr(_Checks, "pushed", lambda *args: None)
+    card = review.perform(repo, LOCAL, "probe", "session")
+    result = review.perform(repo, LOCAL, "finish", "session", card["revision"])
+    assert card["revision"] != result["revision"]
+    assert card["deliveryID"] == result["deliveryID"]
+    commit(repo, "later")
+    verified = review.perform(repo, LOCAL, "probe", "session")
+    assert verified["canAccept"] and verified["deliveryID"] == result["deliveryID"]
+    changed = review.perform(repo, LOCAL | {"requirePush": True}, "probe", "session")
+    assert verified["deliveryID"] != changed["deliveryID"]
+    sessions["session"] = replace(sessions["session"], revision="second")
+    assert review.perform(repo, LOCAL, "probe", "session")["deliveryID"] != verified["deliveryID"]
+
+
 def test_accept_requires_full_patch(repo, sessions, monkeypatch):
     git(repo, "merge", "--ff-only", "topic")
     card = review.perform(repo, LOCAL, "probe", "session")
@@ -201,6 +248,7 @@ def test_accept_requires_full_patch(repo, sessions, monkeypatch):
 
 
 def test_inflight_ci_not_an_inbox_request(repo, sessions, monkeypatch):
+    git(repo, "remote", "add", "origin", "https://github.com/example/repo.git")
     run = {"status": "in_progress", "headSha": sessions["session"].commits[0]}
     monkeypatch.setattr(_Checks, "gh", lambda *args: [run])
     policy = LOCAL | {"requireCI": True}

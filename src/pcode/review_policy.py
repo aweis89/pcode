@@ -14,6 +14,9 @@ _HOLD = (
     "and commit them there. "
 )
 _INSTRUCTIONS = {
+    "invalid": "The session review policy could not be read. Do not merge, push, approve, "
+    "enable auto-merge, or delegate those actions. Keep work local and ask the user to "
+    "check the project's review settings before delivery.",
     "local": _HOLD + "Keep the changes local. Stop and report the branch, commit and "
     "verification results for a human to review and merge.",
     "pullRequest": _HOLD + "Prepare a GitHub pull request. Push and open or update the PR "
@@ -32,14 +35,12 @@ def known_instruction(parts: Iterable[str]) -> str | None:
 
 
 def mode_for(policy: dict[str, object], session_id: str | None) -> str:
-    """Valid overrides (including explicit automatic) take precedence over the project."""
-    overrides = policy.get("overrides")
-    if isinstance(overrides, dict) and session_id is not None:
-        mode = overrides.get(session_id)
-        if isinstance(mode, str) and (mode == "automatic" or mode in _INSTRUCTIONS):
-            return mode
-    mode = policy.get("review")
-    return mode if isinstance(mode, str) and mode in _INSTRUCTIONS else "automatic"
+    """A damaged setting must not silently opt a held session into automatic merge."""
+    overrides = policy.get("overrides", {})
+    if not isinstance(overrides, dict):
+        return "invalid"
+    mode = overrides.get(session_id, policy.get("review", "automatic"))
+    return mode if mode in ("local", "pullRequest", "automatic") else "invalid"
 
 
 def session_mode(workspace: Path, session_id: str | None) -> str:
@@ -47,9 +48,11 @@ def session_mode(workspace: Path, session_id: str | None) -> str:
     try:
         path = TaskStore(workspace).directory / ".review-policy.json"
         policy = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "automatic"  # Projects that have never saved review settings.
     except OSError, ValueError, RecursionError:
-        return "automatic"
-    return mode_for(policy, session_id) if isinstance(policy, dict) else "automatic"
+        return "invalid"
+    return mode_for(policy, session_id) if isinstance(policy, dict) else "invalid"
 
 
 def review_instruction(workspace: Path, session_id: str) -> str | None:

@@ -101,10 +101,16 @@ def test_pr_and_ci(repo, feature, monkeypatch):
 
     def fake(self, tool, *args, **kwargs):
         if tool == "gh":
+            assert args[1:4] == ("list", "--repo", "github.com/example/repo")
             return json.dumps(responses[args[0]])
         return original(self, tool, *args, **kwargs)
 
     monkeypatch.setattr(_Checks, "run", fake)
+    git(repo, "remote", "add", "upstream", "git@github.com:upstream/repo.git")
+    assert completion_reason(repo, tree, commits, [], policy) is None
+    git(repo, "remote", "add", "origin", "https://example.org/example/repo.git")
+    assert completion_reason(repo, tree, commits, [], policy) is None
+    git(repo, "remote", "set-url", "origin", "https://github.com/example/repo.git")
     assert completion_reason(repo, tree, commits, [], policy)
     for bad in ({"state": "CLOSED"}, {"baseRefName": "other"}, {"headRefOid": "bad"}):
         responses["pr"] = [pr | bad]
