@@ -669,6 +669,7 @@ enum PCodeHostEventDecoder {
             let rawArguments = (fields["arguments"] as? String) ?? ""
             let keepArguments = PCodeSessionChangesStore.isSynthesizableEditTool(name)
                 || PCodeToolGrouper.isDelegateTool(name)
+                || PCodeWorkerPrompt.takesArguments(name)
                 || PCodeInspectorCommandsStore.wantsToolArguments(
                     name: name, command: command, toolKind: toolKind, arguments: rawArguments)
             let arguments: String = keepArguments ? rawArguments : ""
@@ -1545,7 +1546,7 @@ final class PCodeTranscriptEventReducer {
                 in: doc,
                 reveal: reveal)
 
-        case .toolStarted(let callID, let parentCallID, let name, let detail, let command, let purpose, _, _, _, _, let isBackgroundJob, let toolKind, _, _):
+        case .toolStarted(let callID, let parentCallID, let name, let detail, let command, let purpose, let arguments, _, _, _, let isBackgroundJob, let toolKind, _, _):
             if appendsTopLevelRow(callID: callID, parentCallID: parentCallID, in: doc) {
                 // A retried request can skip the `Thinking` marker; never leave a block pulsing.
                 settleActiveThinking(in: doc, reveal: reveal)
@@ -1596,6 +1597,13 @@ final class PCodeTranscriptEventReducer {
                 || PCodeInspectorCommandsStore.looksLikeBackgroundJob(name: name, callID: callID)
             let resolvedCommand = !command.isEmpty ? command : (existing?.command.isEmpty == false ? existing!.command : (pendingHandle?.command ?? ""))
             let resolvedPurpose = !purpose.isEmpty ? purpose : (existing?.purpose.isEmpty == false ? existing!.purpose : (pendingHandle?.purpose ?? ""))
+            var workerPrompt = existing?.workerPrompt
+            if workerPrompt == nil, var prompt = PCodeWorkerPrompt.started(
+                name: name, arguments: arguments, parentWorkerID: toolCallsByID[parentCallID]?.workerID)
+            {
+                if !parentCallID.isEmpty { prompt.afterItemID = doc.rawItems.last?.id }
+                workerPrompt = prompt
+            }
             let call = PCodePeekToolCall(
                 id: existing?.id ?? toolCounter,
                 name: name.isEmpty ? (existing?.name ?? "tool") : name,
@@ -1610,7 +1618,9 @@ final class PCodeTranscriptEventReducer {
                 purpose: resolvedPurpose,
                 toolKind: toolKind.isEmpty ? (existing?.toolKind ?? "") : toolKind,
                 streamsOutput: existing?.streamsOutput ?? false,
-                workerIdentity: existing?.workerIdentity)
+                workerIdentity: existing?.workerIdentity,
+                workerID: existing?.workerID,
+                workerPrompt: workerPrompt)
             toolCallsByID[callID] = call
             if liveClock && call.isDelegate { liveDelegates.insert(callID) }
             let depth = parentCallID.isEmpty ? 0 : 1
@@ -1763,6 +1773,11 @@ final class PCodeTranscriptEventReducer {
                 mergedDetail = existing?.detail ?? ""
             }
             let resolvedOutput = result ?? existing?.output ?? ""
+            var workerPrompt = existing?.workerPrompt
+            if workerPrompt == nil, var report = PCodeWorkerPrompt.report(name: name, result: resolvedOutput) {
+                if existing != nil { report.afterItemID = doc.rawItems.last?.id }
+                workerPrompt = report
+            }
             let resolvedToolKind = toolKind.isEmpty ? (existing?.toolKind ?? "") : toolKind
             let isShellTool = PCodeInspectorCommandsStore.classifyActivityTool(
                 name: name.isEmpty ? (existing?.name ?? "") : name,
@@ -1806,7 +1821,9 @@ final class PCodeTranscriptEventReducer {
                 exitCode: stillRunningBackgroundJob ? nil : resolvedExitCode,
                 purpose: resolvedSummaryPurpose,
                 toolKind: resolvedToolKind,
-                workerIdentity: existing?.workerIdentity)
+                workerIdentity: existing?.workerIdentity,
+                workerID: existing?.workerID,
+                workerPrompt: workerPrompt)
             toolCallsByID[key] = call
             if call.isDelegate {
                 liveDelegates.remove(key)
@@ -1969,8 +1986,12 @@ final class PCodeTranscriptEventReducer {
                 depth: depth)
             insertWithParentNesting(item: item, parentCallID: parentCallID, reveal: reveal, in: doc)
 
-        case .workerStatus(let callID, _, _, _, let status, _, _, _, let workspace, let model, let lead, let reason):
+        case .workerStatus(let callID, let workerID, _, _, let status, _, _, _, let workspace, let model, let lead, let reason):
             guard var call = toolCallsByID[callID], call.isDelegate else { return }
+            if !workerID.isEmpty, call.workerID != workerID {
+                call.workerID = workerID
+                toolCallsByID[callID] = call
+            }
             // The initial running notice can still carry an unresolved menu key.
             // Workspace selection is emitted after resolution, before the first request.
             if status == "running", workspace == nil { return }
@@ -2308,7 +2329,9 @@ final class PCodeTranscriptEventReducer {
                 exitCode: call.exitCode,
                 purpose: call.purpose,
                 toolKind: call.toolKind,
-                workerIdentity: call.workerIdentity)
+                workerIdentity: call.workerIdentity,
+                workerID: call.workerID,
+                workerPrompt: call.workerPrompt)
             toolCallsByID[callID] = settled
             let itemID = "call-\(callID)"
             let item = PCodeTranscriptItem(

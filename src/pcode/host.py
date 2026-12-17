@@ -152,6 +152,9 @@ OBSERVER_KEPT_ARGUMENT_TOOLS = OBSERVER_EDIT_ARGUMENT_TOOLS | {
     "delegate_task",
     "delegate",
     "invoke_subagent",
+    # Transcript worker prompts need valid JSON, even beyond the Activity cap.
+    "ask_parent",
+    "manage_worker",
 }
 OBSERVER_ACTIVITY_ARGUMENT_KINDS = frozenset({"mcp", "other"})
 OBSERVER_ACTIVITY_ARGUMENT_LIMIT = 8 * 1024
