@@ -743,6 +743,11 @@ struct PCodeUsageGroup: Equatable, Codable, Identifiable {
     let windows: [PCodeUsageWindow]
 
     var id: String { name }
+
+    var isClaudeOrGPT: Bool {
+        let family = name.lowercased()
+        return family.contains("claude") || family.contains("gpt")
+    }
 }
 
 /// Decoded payload from `pcode --usage-json <provider>`.
@@ -790,10 +795,7 @@ struct PCodeProviderUsage: Equatable, Codable {
             // `src/pcode/implementation_routing.py` (Python); keep in sync.
             let modelName = PCodeSessionMetadataDisplay.splitModel(model).name.lowercased()
             if modelName.contains("claude") || modelName.contains("gpt") {
-                if let match = groups.first(where: {
-                    let name = $0.name.lowercased()
-                    return name.contains("claude") || name.contains("gpt")
-                }), !match.windows.isEmpty {
+                if let match = groups.first(where: \.isClaudeOrGPT), !match.windows.isEmpty {
                     return match
                 }
             } else if modelName.contains("gemini") {
