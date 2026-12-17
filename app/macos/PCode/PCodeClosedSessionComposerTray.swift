@@ -29,9 +29,6 @@ struct PCodeClosedSessionComposerTray: View {
     @ObservedObject private var typography = PCodeTypography.shared
     @ObservedObject private var routing = PCodeImplementationRouting.shared
     @State private var agentsPolicy = PCodeSessionAgentPolicySnapshot.default
-    /// The composer card's measured width; nil until first laid out (the card's cap is
-    /// used meanwhile). Width only, so measuring never changes the tray's height.
-    @State private var measuredCardWidth: CGFloat?
 
     private static let cornerRadius: CGFloat = PCodeNativeSessionPaneContent.cornerRadius
     private static let toolbarHeight: CGFloat = 38
@@ -84,10 +81,7 @@ struct PCodeClosedSessionComposerTray: View {
         let contextRatio = PCodeSessionMetadataDisplay.contextFillRatio(seed.context)
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         let scale = PCodeComposerToolbarLayout.controlScale(typographySize: typography.snapshot.size)
-        let layout = PCodeComposerToolbarLayout.make(
-            width: measuredCardWidth ?? PCodeNativeSessionPaneContent.cardWidth(for: typography.snapshot),
-            content: Self.toolbarContent(seed: seed, modelDisplay: modelDisplay, effortLabel: effortLabel),
-            scale: scale)
+        let content = Self.toolbarContent(seed: seed, modelDisplay: modelDisplay, effortLabel: effortLabel)
         let accessLabel = seed.sandbox.enabled ? "Sandbox" : "Full access"
 
         VStack(spacing: 6) {
@@ -148,136 +142,16 @@ struct PCodeClosedSessionComposerTray: View {
                     .contentShape(Rectangle())
                     .onTapGesture { onWake(.focusEditor) }
 
-                HStack(spacing: PCodeComposerToolbarLayout.spacing) {
-                    if let modelDisplay {
-                        let isRateLimitFallback = !seed.rateLimitFallbackFrom.isEmpty
-                        let team = seed.team
-                        Button { onWake(.openModelPicker) } label: {
-                            PCodeComposerModelPillLabel(
-                                display: layout.modelDisplay(modelDisplay),
-                                isRateLimitFallback: isRateLimitFallback,
-                                showsChevron: true,
-                                isDark: theme.isDark
-                            )
-                            .frame(
-                                maxWidth: layout.tier == .compact ? PCodeComposerToolbarLayout.compactModelCap : nil,
-                                alignment: .leading)
-                        }
-                        .modifier(PCodeComposerControl())
-                        .accessibilityLabel(
-                            team.map { "\($0.lead) → \($0.worker)" }
-                                ?? worker.map { "\(seed.model) → \($0.spec)" } ?? seed.model)
-                        .help(
-                            PCodeNativeSessionPaneContent.modelPillTooltip(
-                                model: seed.model,
-                                team: team,
-                                rateLimitFallbackFrom: seed.rateLimitFallbackFrom,
-                                interactive: true,
-                                worker: worker
-                            )
-                        )
-                    }
-
-                    if let effortLabel, layout.effort != .menu {
-                        let isExplicit = effortLabel.lowercased() != "default"
-                        let pillTint: Color = isExplicit ? Color(nsColor: theme.accent) : .primary
-                        Button { onWake(.openEffortPopover) } label: {
-                            HStack(spacing: 3.5) {
-                                Image(systemName: "brain")
-                                    .font(.system(size: 10 * scale, weight: .medium))
-                                if layout.effort == .full {
-                                    Text(effortLabel == "persistent" ? "∞" : effortLabel)
-                                        .font(.system(size: 10.5 * scale, weight: .medium))
-                                        .lineLimit(1)
-                                }
-                            }
-                            .foregroundStyle(isExplicit ? pillTint.opacity(0.92) : .secondary.opacity(0.82))
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3.5)
-                            .contentShape(Capsule())
-                        }
-                        .modifier(PCodeComposerControl())
-                        .layoutPriority(1)
-                        .help("Thinking effort: \(effortLabel)")
-                        .accessibilityLabel("Thinking effort")
-                        .accessibilityValue(effortLabel)
-                    }
-
-                    Spacer(minLength: PCodeComposerToolbarLayout.spacerMinLength)
-
-                    if !seed.context.isEmpty, layout.contextInline {
-                        previewContextMeter(text: seed.context, ratio: contextRatio, scale: scale)
-                            .layoutPriority(1)
-                    }
-
-                    if layout.access != .menu {
-                        Button { onWake(.openSandboxPopover) } label: {
-                            let enabled = seed.sandbox.enabled
-                            let tint: Color = enabled ? .green : .primary
-                            HStack(spacing: 3.5) {
-                                Image(systemName: enabled ? "checkmark.shield" : "shield.slash")
-                                    .font(.system(size: 10 * scale, weight: .semibold))
-                                if layout.access == .full {
-                                    Text(accessLabel)
-                                        .font(.system(size: 10.5 * scale, weight: .medium))
-                                        .lineLimit(1)
-                                }
-                            }
-                            .foregroundStyle(enabled ? tint.opacity(0.92) : .secondary.opacity(0.85))
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3.5)
-                            .contentShape(Capsule())
-                        }
-                        .modifier(PCodeComposerControl())
-                        .layoutPriority(1)
-                        .help("Access: \(accessLabel)")
-                        .accessibilityLabel("Access")
-                        .accessibilityValue(accessLabel)
-                    }
-
-                    if layout.sendModeInline {
-                        Button { onWake(.cycleSendMode) } label: {
-                            let isInterrupt = seed.sendMode == "interrupt"
-                            let tint: Color = isInterrupt ? .orange : .primary
-                            Text(seed.sendMode)
-                                .font(.system(size: 10.5 * scale, weight: seed.sendMode == "steering" ? .regular : .medium))
-                                .foregroundStyle(isInterrupt ? tint.opacity(0.92) : .secondary.opacity(0.78))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3.5)
-                                .background(Capsule().fill(tint.opacity(isInterrupt ? 0.09 : 0)))
-                                .contentShape(Capsule())
-                        }
-                        .modifier(PCodeComposerControl())
-                        .layoutPriority(1)
-                        .accessibilityLabel("Send mode")
-                        .accessibilityValue(seed.sendMode)
-                    }
-
-                    if layout.showsOverflow {
-                        overflowMenu(
-                            layout: layout, effortLabel: effortLabel, accessLabel: accessLabel, scale: scale)
-                            .layoutPriority(2)
-                    }
-
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 11.5 * scale, weight: .bold))
-                        .foregroundStyle(Color.primary.opacity(0.28))
-                        .frame(width: PCodeComposerToolbarLayout.buttonSide * scale,
-                               height: PCodeComposerToolbarLayout.buttonSide * scale)
-                        .background(Circle().fill(Color.primary.opacity(0.07)))
-                        .fixedSize()
-                        .layoutPriority(3)
+                // Measure the proposal, not a row whose fixed-size pills can be wider
+                // than the card. The row and the live composer have the same height.
+                GeometryReader { proxy in
+                    let layout = PCodeComposerToolbarLayout.make(width: proxy.size.width, content: content, scale: scale)
+                    toolbar(layout: layout, modelDisplay: modelDisplay, worker: worker, effortLabel: effortLabel,
+                            contextRatio: contextRatio, accessLabel: accessLabel, scale: scale)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
                 }
-                .padding(.horizontal, PCodeComposerToolbarLayout.horizontalPadding)
-                .padding(.bottom, 8)
-                // Same height as the live toolbar at this scale, so waking doesn't resize the card.
                 .frame(height: Self.toolbarHeight + (scale - 1) * 24)
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measuredCardWidth = $0 }
             .background(
                 shape
                     .fill(cardSurfaceColor)
@@ -314,6 +188,138 @@ struct PCodeClosedSessionComposerTray: View {
                 refreshAgentsPolicy()
             }
         }
+    }
+
+    private func toolbar(
+        layout: PCodeComposerToolbarLayout, modelDisplay: PCodeComposerModelPillDisplay?,
+        worker: PCodeEffectiveWorker?, effortLabel: String?, contextRatio: Double?, accessLabel: String, scale: CGFloat
+    ) -> some View {
+        HStack(spacing: PCodeComposerToolbarLayout.spacing) {
+            if let modelDisplay {
+                let isRateLimitFallback = !seed.rateLimitFallbackFrom.isEmpty
+                let team = seed.team
+                Button { onWake(.openModelPicker) } label: {
+                    PCodeComposerModelPillLabel(
+                        display: layout.modelDisplay(modelDisplay),
+                        isRateLimitFallback: isRateLimitFallback,
+                        showsChevron: true,
+                        isDark: theme.isDark
+                    )
+                    .frame(
+                        maxWidth: layout.tier == .compact ? PCodeComposerToolbarLayout.compactModelCap : nil,
+                        alignment: .leading)
+                }
+                .modifier(PCodeComposerControl())
+                .accessibilityLabel(
+                    team.map { "\($0.lead) → \($0.worker)" }
+                        ?? worker.map { "\(seed.model) → \($0.spec)" } ?? seed.model)
+                .help(
+                    PCodeNativeSessionPaneContent.modelPillTooltip(
+                        model: seed.model,
+                        team: team,
+                        rateLimitFallbackFrom: seed.rateLimitFallbackFrom,
+                        interactive: true,
+                        worker: worker
+                    )
+                )
+            }
+
+            if let effortLabel, layout.effort != .menu {
+                let isExplicit = effortLabel.lowercased() != "default"
+                let pillTint: Color = isExplicit ? Color(nsColor: theme.accent) : .primary
+                Button { onWake(.openEffortPopover) } label: {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "brain")
+                            .font(.system(size: 10 * scale, weight: .medium))
+                        if layout.effort == .full {
+                            Text(effortLabel == "persistent" ? "∞" : effortLabel)
+                                .font(.system(size: 10.5 * scale, weight: .medium))
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(isExplicit ? pillTint.opacity(0.92) : .secondary.opacity(0.82))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3.5)
+                    .contentShape(Capsule())
+                }
+                .modifier(PCodeComposerControl())
+                .layoutPriority(1)
+                .help("Thinking effort: \(effortLabel)")
+                .accessibilityLabel("Thinking effort")
+                .accessibilityValue(effortLabel)
+            }
+
+            Spacer(minLength: PCodeComposerToolbarLayout.spacerMinLength)
+
+            if !seed.context.isEmpty, layout.contextInline {
+                previewContextMeter(text: seed.context, ratio: contextRatio, scale: scale)
+                    .layoutPriority(1)
+            }
+
+            if layout.access != .menu {
+                Button { onWake(.openSandboxPopover) } label: {
+                    let enabled = seed.sandbox.enabled
+                    let tint: Color = enabled ? .green : .primary
+                    HStack(spacing: 3.5) {
+                        Image(systemName: enabled ? "checkmark.shield" : "shield.slash")
+                            .font(.system(size: 10 * scale, weight: .semibold))
+                        if layout.access == .full {
+                            Text(accessLabel)
+                                .font(.system(size: 10.5 * scale, weight: .medium))
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(enabled ? tint.opacity(0.92) : .secondary.opacity(0.85))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .contentShape(Capsule())
+                }
+                .modifier(PCodeComposerControl())
+                .layoutPriority(1)
+                .help("Access: \(accessLabel)")
+                .accessibilityLabel("Access")
+                .accessibilityValue(accessLabel)
+            }
+
+            if layout.sendModeInline {
+                Button { onWake(.cycleSendMode) } label: {
+                    let isInterrupt = seed.sendMode == "interrupt"
+                    let tint: Color = isInterrupt ? .orange : .primary
+                    Text(seed.sendMode)
+                        .font(.system(size: 10.5 * scale, weight: seed.sendMode == "steering" ? .regular : .medium))
+                        .foregroundStyle(isInterrupt ? tint.opacity(0.92) : .secondary.opacity(0.78))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(Capsule().fill(tint.opacity(isInterrupt ? 0.09 : 0)))
+                        .contentShape(Capsule())
+                }
+                .modifier(PCodeComposerControl())
+                .layoutPriority(1)
+                .accessibilityLabel("Send mode")
+                .accessibilityValue(seed.sendMode)
+            }
+
+            if layout.showsOverflow {
+                overflowMenu(
+                    layout: layout, effortLabel: effortLabel, accessLabel: accessLabel, scale: scale)
+                    .layoutPriority(2)
+            }
+
+            Image(systemName: "arrow.up")
+                .font(.system(size: 11.5 * scale, weight: .bold))
+                .foregroundStyle(Color.primary.opacity(0.28))
+                .frame(width: PCodeComposerToolbarLayout.buttonSide * scale,
+                       height: PCodeComposerToolbarLayout.buttonSide * scale)
+                .background(Circle().fill(Color.primary.opacity(0.07)))
+                .fixedSize()
+                .layoutPriority(3)
+        }
+        .padding(.horizontal, PCodeComposerToolbarLayout.horizontalPadding)
+        .padding(.bottom, 8)
     }
 
     private func refreshAgentsPolicy() {

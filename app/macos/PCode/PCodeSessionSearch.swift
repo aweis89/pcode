@@ -563,7 +563,7 @@ struct PCodeSessionSearchPanel: View {
                     guard index > 0, previous.indices.contains(index) else { return }
                     search.selection = current.firstIndex(of: previous[index]) ?? min(index, max(0, current.count - 1))
                 }
-                .onChange(of: search.selection) { selection in
+                .onChange(of: search.selection) { _, selection in
                     guard all.indices.contains(selection) else { return }
                     proxy.scrollTo(all[selection].id)
                 }
@@ -849,23 +849,23 @@ struct PCodeSessionSearchScrim: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        let peeking = peek.target != nil
-        Color.black.opacity(peeking ? 0 : 0.28)
-            // An edge shade lifts the floating panel off the session it covers (a
-            // gradient, not `.shadow`, which would re-render the whole sidebar offscreen).
-            .overlay(alignment: .leading) {
-                LinearGradient(colors: [.black.opacity(peeking ? 0 : 0.22), .clear], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 14)
-                    .allowsHitTesting(false)
-            }
-            .allowsHitTesting(!peeking)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onDismiss)
-            .accessibilityElement()
-            .accessibilityLabel("Close search")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction(perform: onDismiss)
-            .help("Close search")
+        if peek.target == nil {
+            Rectangle()
+                .fill(Color.black.opacity(0.28))
+                // An edge gradient avoids rendering the entire sidebar into a shadow.
+                .overlay(alignment: .leading) {
+                    LinearGradient(colors: [.black.opacity(0.22), .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 14)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onDismiss)
+                .accessibilityElement()
+                .accessibilityLabel("Close search")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { onDismiss() }
+                .help("Close search")
+        }
     }
 }
 

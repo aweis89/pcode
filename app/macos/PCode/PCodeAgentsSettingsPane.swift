@@ -21,6 +21,7 @@ private struct PCodeQuotaSpillControls: View {
                     detailColor: routing.saveError == nil ? .secondary : .red)
             }
             .disabled(!routing.canEnable && !routing.spillEnabled)
+            .settingsAnchor("agents.advanced.spill")
 
             ForEach(Array(routing.models.enumerated()), id: \.element) { index, item in
                 HStack(spacing: 6) {
@@ -418,7 +419,6 @@ struct PCodeAgentsSettingsPane: View {
     private var quotaSpillSection: some View {
         Section {
             PCodeQuotaSpillControls(choices: routingEligibleChoices)
-                .settingsAnchor("agents.advanced.spill")
         } header: {
             Text("Quota Spill")
         } footer: {
