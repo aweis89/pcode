@@ -197,6 +197,7 @@ struct PCodeSettingsView: View {
     @AppStorage(PCodeSettingsPane.storageKey) private var selectedTag = PCodeSettingsPane.general.rawValue
     var onPaneChange: (PCodeSettingsPane) -> Void = { _ in }
     @ObservedObject private var navigator = PCodeSettingsNavigator.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var searchQuery = ""
     /// The highlighted search result's entry id.
@@ -244,7 +245,7 @@ struct PCodeSettingsView: View {
         guard let request else { return }
         try? await Task.sleep(for: .milliseconds(150))
         guard !Task.isCancelled else { return }
-        withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(request.anchor, anchor: .center) }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { proxy.scrollTo(request.anchor, anchor: .center) }
         navigator.finish(request)
     }
 

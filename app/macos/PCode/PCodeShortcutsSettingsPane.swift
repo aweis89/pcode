@@ -11,6 +11,7 @@ struct PCodeShortcutsSettingsPane: View {
     /// The recorder that is listening, if any.
     @State private var recording: Recorder?
     @State private var filter = Filter.all
+    @ObservedObject private var navigator = PCodeSettingsNavigator.shared
 
     enum Filter: Hashable { case all, conflicts }
 
@@ -79,6 +80,10 @@ struct PCodeShortcutsSettingsPane: View {
             }
         }
         .formStyle(.grouped)
+        .onChange(of: navigator.request, initial: true) { _, _ in
+            // A filtered-out shortcut must be present before the search scroll request runs.
+            if navigator.targets(disclosure: "shortcuts") { filter = .all }
+        }
         .onChange(of: recording) { _, now in globals.suspended = now != nil }
         .onDisappear {
             recording = nil

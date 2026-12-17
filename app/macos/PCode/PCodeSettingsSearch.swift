@@ -236,8 +236,15 @@ enum PCodeSettingsSearch {
             ]
             return rows
         case .agents:
-            // The rest of this pane is being reorganised; its pane entry carries those words.
             return [
+                Entry(.agents, "agents.usage", "Usage", in: "Usage", ["delegate", "sub-agent", "automatic"]),
+                Entry(.agents, "agents.workerModels", "Default worker model", in: "Worker Models",
+                      ["worker models", "pairings", "lead", "sub-agent model"]),
+                Entry(.agents, "agents.concurrency", "Max concurrent workers", in: "Limits", ["parallel", "sub-agent limit"]),
+                Entry(.agents, "agents.tokens", "Token budget", in: "Limits", ["worker tokens", "cap"]),
+                Entry(.agents, "agents.advanced.spill", "Quota Spill", in: "Advanced", ["quota routing", "pool"]),
+                Entry(.agents, "agents.advanced.allowed", "Allowed Worker Models", in: "Advanced", ["restriction", "allowlist"]),
+                Entry(.agents, "agents.advanced.teams", "Legacy Model Teams", in: "Advanced", ["team", "profile"]),
                 Entry(.agents, "agents.guiSandbox.enabled", "Let agents use the GUI Sandbox", in: "GUI Sandbox",
                       ["gui sandbox", "sandbox", "virtual display", "launch apps", "click", "type", "screenshots",
                        "accessibility", "screen recording", "permission"]),
@@ -406,6 +413,7 @@ extension View {
 @MainActor
 private struct PCodeSettingsAnchorModifier: ViewModifier {
     let anchor: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var navigator = PCodeSettingsNavigator.shared
 
     func body(content: Content) -> some View {
@@ -417,7 +425,7 @@ private struct PCodeSettingsAnchorModifier: ViewModifier {
                     .padding(.horizontal, -6)
                     .padding(.vertical, -3)
                     .allowsHitTesting(false)
-                    .animation(.easeOut(duration: lit ? 0.15 : 0.8), value: lit)
+                    .animation(reduceMotion ? nil : .easeOut(duration: lit ? 0.15 : 0.8), value: lit)
             }
             .id(anchor)
     }

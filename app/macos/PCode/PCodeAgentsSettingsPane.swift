@@ -271,6 +271,7 @@ struct PCodeAgentsSettingsPane: View {
                 PCodeSettingLabel("Usage", detail: store.settings.usage.summary)
             }
             .pickerStyle(.segmented)
+            .settingsAnchor("agents.usage")
         } header: {
             Text("Usage")
         } footer: {
@@ -320,6 +321,7 @@ struct PCodeAgentsSettingsPane: View {
                         : "Workers for any lead without a pairing below.",
                     detailColor: store.settings.fixedModelOutsideAllowedList ? .orange : .secondary)
             }
+            .settingsAnchor("agents.workerModels")
 
             ForEach(store.settings.workers.keys.sorted(), id: \.self) { lead in
                 let worker = store.settings.workers[lead] ?? lead
@@ -390,12 +392,14 @@ struct PCodeAgentsSettingsPane: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(showAdvanced ? "Hide advanced agent settings" : "Show advanced agent settings")
+            .settingsDisclosure("agents.advanced", isExpanded: $showAdvanced)
         }
     }
 
     private var quotaSpillSection: some View {
         Section {
             PCodeQuotaSpillControls(choices: routingEligibleChoices)
+                .settingsAnchor("agents.advanced.spill")
         } header: {
             Text("Quota Spill")
         } footer: {
@@ -427,6 +431,7 @@ struct PCodeAgentsSettingsPane: View {
                     detail: "Sub-agents running at once in a session. 0 means unlimited "
                         + "(default: \(PCodeAgentSettings.defaultMaxConcurrent)).")
             }
+            .settingsAnchor("agents.concurrency")
 
             LabeledContent {
                 HStack(spacing: 4) {
@@ -463,6 +468,7 @@ struct PCodeAgentsSettingsPane: View {
                             : "Optional sub-agent token cap. Enter a count like 250k or 1.5M, or 0 for unlimited."),
                     detailColor: tokenBudgetError == nil ? .secondary : .red)
             }
+            .settingsAnchor("agents.tokens")
         }
     }
 
@@ -483,6 +489,7 @@ struct PCodeAgentsSettingsPane: View {
                     }
                 }
             }
+            .settingsAnchor("agents.advanced.allowed")
 
             ForEach(store.settings.allowedModels, id: \.self) { spec in
                 HStack(spacing: 8) {
@@ -568,6 +575,8 @@ struct PCodeAgentsSettingsPane: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .settingsDisclosure("agents.advanced.teams", isExpanded: $showLegacyTeams)
+            .settingsAnchor("agents.advanced.teams")
         } footer: {
             Text(
                 "Model Teams (team:NAME) are kept for existing setups. The sub-agent settings above "
