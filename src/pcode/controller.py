@@ -176,13 +176,13 @@ AGENTS_ACTIONS = {
     "auto": "Let the model delegate when useful (session override)",
     "prefer": "Prefer delegating implementation and exploration (session override)",
     "inherit": "Clear this session's usage override and inherit global settings",
-    "model": "Show or override the worker model: same | auto | inherit | MODEL",
-    "status": "Show effective sub-agent policy, overrides, and routing",
+    "model": "Show or set the worker model: same | inherit | MODEL [--save to pair with this lead]",
+    "status": "Show effective sub-agent policy, pairing, and worker model",
 }
 AGENTS_USAGE = (
-    "Usage: /agents [off | auto | prefer | inherit | model [same|auto|inherit|MODEL] | status]"
+    "Usage: /agents [off | auto | prefer | inherit | model [same|inherit|MODEL] [--save] | status]"
 )
-AGENTS_MODEL_USAGE = "Usage: /agents model [same | auto | inherit | MODEL]"
+AGENTS_MODEL_USAGE = "Usage: /agents model [same | inherit | MODEL] [--save]"
 
 
 # The fields of `Activity` the session sets. Everything else in it is derived
@@ -1558,6 +1558,12 @@ class SessionController:
     def _policy_session_model(self):
         return getattr(getattr(self.runtime, "agent", None), "model", None) or self.model
 
+    def _lead_spec(self) -> str | None:
+        """The lead model spec pairings are keyed by, or None when it can't be resolved."""
+        return agent_policy.resolve_model_spec(self.model) or agent_policy.resolve_model_spec(
+            self._policy_session_model()
+        )
+
     def _agents_state(self) -> dict:
         """Per-session sub-agent policy snapshot for Pcode.app and hosted terminals."""
         policy = agent_policy.load_policy(self._session_directory_for_policy(create=False))
@@ -1574,6 +1580,8 @@ class SessionController:
             "token_budget": policy.token_budget,
             "allowed_models": list(policy.allowed_models),
             "invalid_allowed_models": policy.invalid_allowed_models,
+            "workers": dict(policy.workers),
+            "pairing": agent_policy.pairing_for(self._lead_spec(), policy=policy),
             "sources": dict(policy.sources),
             "session_overrides": overrides,
         }
@@ -1592,9 +1600,7 @@ class SessionController:
             model_tag = " (session)" if pol.sources.get("model") == "session" else ""
             route = (
                 f" -> {eff.model}"
-                if pol.model == "auto"
-                and eff.source in ("routing_auto", "routing_manual")
-                and eff.model
+                if eff.source in ("pairing", "routing_auto") and eff.model
                 else ""
             )
             parts.append(f"model: {pol.model}{model_tag}{route}")
@@ -4472,8 +4478,10 @@ class SessionController:
             else f"{eff.model or 'session model'} ({eff.reason})"
             + (f" — blocked: {eff.blocked_reason}" if not eff.allowed else "")
         )
+        pairing = agent_policy.pairing_for(self._lead_spec(), policy=pol)
         lines = [
             f"Sub-agent worker model: {pol.model} ({pol.sources.get('model', 'default')})",
+            f"  Pairing for this lead: {pairing or 'none'}",
             f"  Effective: {effective}",
         ]
         if pol.invalid_allowed_models:
@@ -4482,8 +4490,9 @@ class SessionController:
             lines.append(f"  Allowed models: {', '.join(pol.allowed_models)}")
         same_detail = f" ({self.model})" if self.model else ""
         global_model = agent_policy.load_policy(None).model
+        lines.append(f"  Options: same{same_detail} | inherit (global: {global_model}) | MODEL")
         lines.append(
-            f"  Options: same{same_detail} | auto | inherit (global: {global_model}) | MODEL"
+            "  Add --save to pair MODEL with this lead for every session (same --save unpairs)."
         )
         lines.append(f"  {AGENTS_MODEL_USAGE}")
         self.view.note("\n".join(lines))
@@ -4519,15 +4528,13 @@ class SessionController:
                 f"Global config: {agent_policy.global_policy_path()}",
                 f"Session config: {session_cfg}",
                 "Overrides: /agents off|auto|prefer|inherit · "
-                "/agents model same|auto|inherit|MODEL",
+                "/agents model same|inherit|MODEL [--save]",
             ]
         )
         self.view.note("\n".join(lines))
 
     async def manage_agents(self, argument: str) -> None:
         """`/agents` policy controls (`off|auto|prefer|inherit`, `model ...`, `status`)."""
-        from pcode.fallback_chains import get_chain, is_chain_spec, parse_chain_name
-
         tokens = argument.split()
         action = tokens[0].lower() if tokens else "status"
         if action == "status":
@@ -4552,12 +4559,17 @@ class SessionController:
             return
         if action != "model":
             raise ValueError(AGENTS_USAGE)
-        if len(tokens) == 1:
+        save = "--save" in tokens[1:]
+        values = [token for token in tokens[1:] if token != "--save"]
+        if not values and not save:
             self._show_agents_model()
             return
-        if len(tokens) != 2:
+        if len(values) != 1:
             raise ValueError(AGENTS_MODEL_USAGE)
-        raw, lower = tokens[1], tokens[1].lower()
+        raw, lower = values[0], values[0].lower()
+        if save:
+            await self._save_agents_pairing(raw, lower)
+            return
         if lower == "inherit":
             eff = self._set_session_agent_policy("model", None)
             self.view.note(
@@ -4580,21 +4592,76 @@ class SessionController:
             )
             self.view.note(f"Sub-agent worker model for this session: {lower}{detail}.")
             return
-        spec = agent_policy.validate_policy_value("model", raw)
+        spec = self._agents_worker_spec(raw)
+        self._set_session_agent_policy("model", spec)
+        await self._warn_unknown_worker(spec)
+        self.view.note(f"Sub-agent worker model for this session: {spec}.")
+
+    def _agents_worker_spec(self, raw: str) -> str:
+        """Validate a worker model for `/agents model`; a bare name takes the session provider."""
+        from pcode.fallback_chains import get_chain, is_chain_spec, parse_chain_name
+        from pcode.models import qualify_model
+
+        session = self._policy_session_model()
+        spec = agent_policy.validate_policy_value("model", qualify_model(raw, session))
+        if spec in agent_policy.MODEL_MODES:
+            raise ValueError(AGENTS_MODEL_USAGE)
         if is_chain_spec(spec) and get_chain(parse_chain_name(spec) or "") is None:
             raise ValueError(f"Unknown fallback chain: {spec}. List with /chain.")
         current = agent_policy.load_policy(self._session_directory_for_policy(create=False))
         allowed_ok, _, blocked_reason = agent_policy.check_model_allowed(
-            current, spec, session=self._policy_session_model()
+            current, spec, session=session
         )
         if not allowed_ok:
             raise ValueError(blocked_reason)
-        self._set_session_agent_policy("model", spec)
+        return spec
+
+    async def _warn_unknown_worker(self, spec: str) -> None:
+        from pcode.fallback_chains import is_chain_spec
+
         if not is_chain_spec(spec) and "@" not in spec and self.model:
             known = set(await asyncio.to_thread(self.model_suggestions))
             if known and spec not in known:
                 self.view.warning(f"Not in the /model catalog, so check the spelling: {spec}")
-        self.view.note(f"Sub-agent worker model for this session: {spec}.")
+
+    async def _save_agents_pairing(self, raw: str, lower: str) -> None:
+        """`/agents model MODEL|same --save`: pair (or unpair) a worker with this lead."""
+        if self.team is not None:
+            raise ValueError(
+                f"This session runs the team {self.team.spec}; --save pairs a worker with one "
+                "lead model. Switch /model to the lead model first, or edit the team with /team."
+            )
+        lead = self._lead_spec()
+        if lead is None:
+            raise ValueError(
+                "Can't tell which lead model to pair with; pick one with /model first."
+            )
+        if lower in ("inherit", "auto"):
+            raise ValueError(
+                "Use /agents model MODEL --save to pair a worker, or same --save to unpair."
+            )
+        spec = None if lower == "same" else self._agents_worker_spec(raw)
+        try:
+            agent_policy.set_pairing(lead, spec)
+        except OSError as error:
+            raise ValueError(f"Could not save the worker pairing: {error}") from error
+        # A session override would hide the pairing, so drop it.
+        self._set_session_agent_policy("model", None)
+        eff = agent_policy.effective_worker_model(
+            self._policy_session_model(),
+            directory=self._session_directory_for_policy(create=False),
+            team=self.team,
+        )
+        if spec is None:
+            self.view.note(
+                f"Removed the worker pairing for {lead} "
+                f"(workers now: {eff.model or 'session model'}, {eff.reason})."
+            )
+            return
+        if not eff.allowed:
+            self.view.warning(eff.blocked_reason)
+        await self._warn_unknown_worker(spec)
+        self.view.note(f"Saved pairing: when the lead is {lead}, workers use {spec}.")
 
     def agents_completions(self, argument: str):
         """Tab completions for `/agents model ...` (top-level actions come from arguments)."""
@@ -4608,13 +4675,20 @@ class SessionController:
             return
         words = argument.split()
         trailing = argument[-1].isspace()
-        if not words or words[0].lower() != "model" or len(words) > (1 if trailing else 2):
+        if not words or words[0].lower() != "model" or len(words) > (2 if trailing else 3):
             return
-        fragment = "" if trailing else words[1]
+        fragment = "" if trailing else words[-1]
         needle = fragment.casefold()
+        if len(words) == (2 if trailing else 3):
+            if "--save".startswith(fragment) and "--save" not in words[1:2]:
+                yield Completion(
+                    "--save",
+                    start_position=-len(fragment),
+                    display_meta="Pair this worker with the current lead model in every session",
+                )
+            return
         for option, meta in (
             ("same", "Use this session's model for workers"),
-            ("auto", "Use implementation routing when configured, else same"),
             ("inherit", "Clear this session's worker model override"),
         ):
             if option.startswith(needle):

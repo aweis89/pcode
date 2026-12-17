@@ -38,7 +38,7 @@ Delegate two workers in parallel:
 2. Have openai-codex:gpt-6.2-sol review the diff in acme_api/pricing.py for rounding bugs and report any issues without editing files.
 ```
 
-Configure global sub-agent defaults in **Settings → Agents** (`⌘,`) or override usage (`off`, `auto`, `prefer`) and worker model (`same`, `auto`, or a specific model) independently for a single session from the composer's **Agents** control or `/agents`. Pcode does not route workers across providers without opt-in. You can also register a standing list of extra models with `/subagents antigravity:gemini-4-neon openai-codex:gpt-6.2-sol`. For parallel editing without collisions, turn on worktrees and worker isolation (`pcode config project set worktree on` and `worker_isolation on`) so each worker gets its own branch for review and merge. See [Sub-agents](../subagents.md) and [worker worktrees](../tools.md#worker-worktrees).
+Pair each lead model with the model its workers use straight from the **Workers** row in the `⌘L` picker ("when Fable leads, workers use Opus"). The model pill then shows `Fable 5.2 → Opus 5.5`. Manage pairings, limits, and the optional quota spill in **Settings → Agents** (`⌘,`), or override usage (`off`, `auto`, `prefer`) and worker model (`same` or a specific model) for a single session with `/agents` subcommands. Pcode does not route workers across providers without opt-in. You can also register a standing list of extra models with `/subagents antigravity:gemini-4-neon openai-codex:gpt-6.2-sol`. For parallel editing without collisions, turn on worktrees and worker isolation (`pcode config project set worktree on` and `worker_isolation on`) so each worker gets its own branch for review and merge. See [Sub-agents](../subagents.md) and [worker worktrees](../tools.md#worker-worktrees).
 
 ### Sub-agent Overview
 
@@ -47,6 +47,7 @@ When the agent delegates work, the **Sub-agent Overview** opens below the conver
 ![Sub-agent Overview with live worker cards below the conversation](../assets/screenshots/app/subagent-overview-light.png#only-light)
 ![Sub-agent Overview with live worker cards below the conversation](../assets/screenshots/app/subagent-overview-dark.png#only-dark)
 
+- **Reopen the grid:** click the agent count in the composer (`2 agents`). It appears only while workers run and turns orange when one needs an answer.
 - **Resize or collapse:** drag the divider, or click **Sub-agents** or its chevron to hide or show the cards. Pcode remembers the collapsed state for this session.
 - **Focus one worker:** double-click its title or click **Focus worker** to fill the pane. Double-click again or click the grid icon to see all workers. The inspect button on a delegation in the transcript also focuses its worker.
 - **Find a question:** click the orange waiting count to focus the worker that needs an answer, even when its card is offscreen.

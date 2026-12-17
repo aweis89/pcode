@@ -556,8 +556,9 @@ struct PCodeEffortPopover: View {
     }
 }
 
-/// Scoped Agents toolbar button that observes `agentsStore` directly so live worker
-/// state updates only redraw this pill instead of the entire composer pane.
+/// Status-only Agents pill: hidden while no workers run, else `N agents` (orange when one waits
+/// for an answer). A click opens the Sub-agent Overview. It observes
+/// `agentsStore` directly so live worker updates redraw only this pill.
 struct PCodeComposerAgentsButton: View {
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
@@ -567,7 +568,46 @@ struct PCodeComposerAgentsButton: View {
     let accent: NSColor
     let isDark: Bool
     let workspace: PCodeWorkspace?
-    @Binding var popoverShown: Bool
+
+    private var activeCount: Int {
+        max(session.activeAgentCount, agentsStore.activeCount)
+    }
+
+    private var waitingCount: Int {
+        agentsStore.agents.reduce(0) { $0 + (PCodeSessionAgents.isWaiting($1) ? 1 : 0) }
+    }
+
+    var body: some View {
+        let clickable = interactive && canOpenInspector
+        if let display = PCodeSessionAgentsPillDisplay.make(
+            activeCount: activeCount, waitingCount: waitingCount, interactive: clickable)
+        {
+            let pill = PCodeSessionAgentsPillLabel(display: display, accent: accent, isDark: isDark)
+            if clickable {
+                Button { pane.showAgentOverview(in: workspace) } label: { pill }
+                    .modifier(PCodeComposerControl())
+                    .help(display.tooltip)
+                    .accessibilityLabel(display.accessibilityLabel)
+            } else {
+                pill
+                    .help(display.tooltip)
+                    .accessibilityLabel(display.accessibilityLabel)
+            }
+        }
+    }
+}
+
+/// The live composer's model pill: the lead model, plus `→ worker` when sub-agents default to
+/// another model (pairing, session override, global default, or quota spill). Owns the agent
+/// policy it needs so a settings change redraws only this pill.
+struct PCodeComposerModelPill: View {
+    @ObservedObject var pane: PCodeSessionPane
+    @ObservedObject var session: PCodeComposerSession
+    let model: String
+    let team: PCodeModelTeamInfo?
+    let rateLimitFallbackFrom: String
+    let interactive: Bool
+    let isDark: Bool
 
     @ObservedObject private var routing = PCodeImplementationRouting.shared
     @State private var policy = PCodeSessionAgentPolicySnapshot.default
@@ -586,103 +626,79 @@ struct PCodeComposerAgentsButton: View {
         )
     }
 
-    private var activeCount: Int {
-        max(session.activeAgentCount, agentsStore.activeCount)
-    }
-
-    private var waitingCount: Int {
-        agentsStore.agents.reduce(0) { $0 + (PCodeSessionAgents.isWaiting($1) ? 1 : 0) }
+    private var worker: PCodeEffectiveWorker? {
+        guard !session.isConductor else { return nil }
+        let profileID = session.conductorProfileID
+            ?? PCodeProfileStore.shared.profile(forProject: session.directory).id
+        return PCodeSessionAgents.pillWorker(
+            policy: policy, lead: model, team: team,
+            spillRoute: PCodeSessionAgents.spillRoute(lead: model, profileID: profileID, routing: routing))
     }
 
     var body: some View {
-        let display = PCodeSessionAgentsPillDisplay.make(
-            policy: policy,
-            activeCount: activeCount,
-            waitingCount: waitingCount,
-            interactive: interactive
-        )
-        let pill = PCodeSessionAgentsPillLabel(
-            display: display,
-            accent: accent,
-            isDark: isDark
-        )
-
-        Group {
-            if interactive {
-                Button {
-                    if !popoverShown {
-                        pane.flushDeferredInspectorEvents()
-                        refreshPolicy()
-                    }
-                    popoverShown.toggle()
-                } label: {
-                    pill
-                }
-                .modifier(PCodeComposerControl())
-                .help(display.tooltip)
-                .accessibilityLabel(display.accessibilityLabel)
-                .floatingCard(isPresented: $popoverShown) {
-                    PCodeSessionAgentsPopover(
-                        session: session,
-                        agentsStore: agentsStore,
-                        savedSessionDirectory: savedSessionDirectory,
-                        activeSessionID: activeSessionID,
-                        policy: policy,
-                        canOpenInspector: canOpenInspector,
-                        onPolicyDidChange: {
-                            refreshPolicy()
-                        },
-                        onInspectAgent: { callID in
-                            popoverShown = false
-                            pane.showAgentOverview(in: workspace, callID: callID)
-                        },
-                        onPrefillComposer: { text in
-                            popoverShown = false
-                            session.insert(text)
-                        },
-                        onOpenSettings: {
-                            popoverShown = false
-                            PCodeSettingsController.shared.show(tab: PCodeAgentsSettingsPane.tab)
+        let worker = worker
+        if let display = PCodeNativeSessionPaneContent.modelPillDisplay(model: model, team: team, worker: worker) {
+            let label = PCodeComposerModelPillLabel(
+                display: display,
+                isRateLimitFallback: !rateLimitFallbackFrom.isEmpty,
+                showsChevron: interactive,
+                isDark: isDark
+            )
+            let help = PCodeNativeSessionPaneContent.modelPillTooltip(
+                model: model, team: team, rateLimitFallbackFrom: rateLimitFallbackFrom,
+                interactive: interactive, worker: worker)
+            let accessibility = team.map { "\($0.lead) → \($0.worker)" }
+                ?? worker.map { "\(model) → \($0.spec)" } ?? model
+            Group {
+                if interactive {
+                    Button { session.openModelPicker() } label: { label }
+                        .modifier(PCodeComposerControl())
+                        .accessibilityLabel(accessibility)
+                        .help(help)
+                        .onAppear { session.modelPillAnchors += 1 }
+                        .onDisappear {
+                            session.modelPillAnchors -= 1
+                            // The popover went with its pill (another pane selected, the
+                            // model unknown), which SwiftUI doesn't report through the
+                            // binding: cancel, so the host isn't left waiting. Deferred,
+                            // in case a replacement pill appears in the same update.
+                            DispatchQueue.main.async {
+                                if session.modelPillAnchors == 0 { session.dismissModelPopover() }
+                            }
                         }
-                    )
+                        .pickerPopover(session.modelPopover, dismiss: { session.dismissModelPopover() }) { picker in
+                            PCodeNativePickerView(
+                                picker: picker, title: "Model", icon: "cpu", shortcut: PCodeShortcutAction.modelPicker.hint,
+                                placeholder: "Search, or provider:model-id", showsNote: false,
+                                rowText: PCodeNativePickerView.modelText,
+                                footer: session.isConductor ? nil : AnyView(PCodeModelPickerWorkersRow(picker: picker)))
+                                .frame(width: 300)
+                        }
+                } else {
+                    label
+                        .accessibilityLabel(accessibility)
+                        .help(help)
                 }
-            } else {
-                pill
-                    .help(display.tooltip)
-                    .accessibilityLabel(display.accessibilityLabel)
             }
-        }
-        .onChange(of: routing.mode) { _, _ in refreshPolicy() }
-        .onAppear {
-            refreshPolicy()
-        }
-        .onChange(of: savedSessionDirectory) { _, _ in
-            refreshPolicy()
-        }
-        .onChange(of: session.agentsPolicyRefreshToken) { _, _ in
-            refreshPolicy()
-        }
-        .onChange(of: popoverShown) { _, shown in
-            if shown { pane.flushDeferredInspectorEvents() }
-            refreshPolicy()
-        }
-        .onChange(of: session.activeAgentCount) { _, _ in
-            if popoverShown { pane.flushDeferredInspectorEvents() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-            refreshPolicy()
-        }
-        .onReceive(
-            NotificationCenter.default.publisher(for: PCodeAgentSettings.didChange)
-                .receive(on: RunLoop.main)
-        ) { notification in
-            if PCodeSessionAgents.didChangeAffects(notification: notification, sessionDirectory: savedSessionDirectory) {
+            .onAppear { refreshPolicy() }
+            .onChange(of: savedSessionDirectory) { _, _ in refreshPolicy() }
+            .onChange(of: session.agentsPolicyRefreshToken) { _, _ in refreshPolicy() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
                 refreshPolicy()
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: PCodeAgentSettings.didChange)
+                    .receive(on: RunLoop.main)
+            ) { notification in
+                if PCodeSessionAgents.didChangeAffects(notification: notification, sessionDirectory: savedSessionDirectory) {
+                    refreshPolicy()
+                }
             }
         }
     }
 
     private func refreshPolicy() {
-        policy = PCodeSessionAgents.loadPolicy(sessionDirectory: savedSessionDirectory, routingEnabled: routing.mode != "off")
+        let next = PCodeSessionAgents.loadPolicy(sessionDirectory: savedSessionDirectory)
+        if next != policy { policy = next }
     }
 }

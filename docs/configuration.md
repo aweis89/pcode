@@ -36,17 +36,18 @@ Names match exactly (`openai-codex` does not match `openai` or `openai-responses
 
 ## Sub-agents (`agents.json`)
 
-Sub-agent policy is stored outside `preferences.json` so Pcode.app (**Settings → Agents** and the composer's **Agents** control) and the CLI (`/agents`) share one contract:
+Sub-agent policy is stored outside `preferences.json` so Pcode.app (**Settings → Agents**) and the CLI (`/agents`) share one contract:
 
 - Global defaults: `~/.config/pcode/agents.json` (or `$PCODE_CONFIG_DIR/agents.json`)
 - Per-session overrides: `<saved session directory>/agents.json`
 
-All keys are optional. Missing keys in a session file inherit from global `agents.json`, and unset global keys preserve legacy routing, team, or manager defaults:
+All keys are optional. Missing keys in a session file inherit from global `agents.json`:
 
 ```json
 {
   "usage": "auto",
   "model": "same",
+  "workers": {"claude:claude-fable-5-2": "claude:claude-opus-5-5"},
   "max_concurrent": 10,
   "token_budget": 0,
   "allowed_models": []
@@ -54,7 +55,8 @@ All keys are optional. Missing keys in a session file inherit from global `agent
 ```
 
 - `usage`: `"off"`, `"auto"` (default, practical delegation), or `"prefer"`.
-- `model` (independent of `usage`): `"same"`, `"auto"` (quota-aware selection via `implementation-routing.json`, falling back to `"same"` with no cross-provider routing without opt-in), or a `provider:model` spec.
+- `model` (independent of `usage`): `"same"` (default) or a `provider:model` spec. A session `model` beats any pairing; a global spec applies only to leads without a pairing. `"auto"` from older files is accepted and means "no choice here".
+- `workers` (global file only): worker model pairings, `{"<lead provider:model>": "<worker provider:model>"}`. This is the main way to choose worker models; see [how the worker model is chosen](subagents.md#how-the-worker-model-is-chosen). Malformed entries are skipped.
 - `max_concurrent`: max concurrent workers per session (default `10`; `0` unlimited).
 - `token_budget`: optional worker token cap per session (default `0`, unlimited).
 - `allowed_models`: optional list of exact `provider:model` specs restricting which models workers may run on.
@@ -218,7 +220,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `subagent_models` | empty | `,`-separated models suggested to `delegate_task` ([`/subagents`](tools.md#sub-agents-on-other-models); `/reload` to apply) |
 | `advisor_model` | unset | Stronger model the session can consult ([`/advisor`](model-teams.md#advisor)) |
 | `worker_concurrency` | `0` | Legacy fallback for max concurrent built-in workers when `max_concurrent` in [`agents.json`](#sub-agents-agentsjson) is unset (`0` = unlimited; `/reload` to apply) |
-| `manager_worker_model` | unset | Legacy fallback worker model for [manager mode](manager.md) when `model` in [`agents.json`](#sub-agents-agentsjson) is unset |
+| `manager_worker_model` | unset | Legacy fallback worker model for [manager mode](manager.md) when no session override, pairing, or global worker model in [`agents.json`](#sub-agents-agentsjson) applies |
 | `manager_token_budget` | `0` | Legacy fallback worker token cap for [manager mode](manager.md) when `token_budget` in [`agents.json`](#sub-agents-agentsjson) is unset (`0` = unlimited) |
 | `tool_output_mode` | `spill` | `spill`, `truncate`, `off` (see [tool output limits](context.md#tool-output-limits)) |
 | `tool_output_threshold` | `10000` | Characters that trigger spill or truncation |

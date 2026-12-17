@@ -308,8 +308,11 @@ final class PCodeAgentOverviewSteering: ObservableObject {
     var canSubmit: Bool { !busy && !body.isEmpty }
 
     static func directID(_ agent: PCodeInspectorAgentItem, actions: PCodeInspectorActions) -> String? {
-        guard PCodeSessionAgents.canManageDirectly(agent, hostAttached: actions.manageWorker != nil) else { return nil }
-        return agent.workerID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Nested workers live in their parent's hub, not the top-level RPC registry.
+        guard actions.manageWorker != nil,
+              let id = agent.workerID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty, !id.contains(".") else { return nil }
+        return id
     }
 
     func submit(_ agent: PCodeInspectorAgentItem, actions: PCodeInspectorActions) {
@@ -325,7 +328,7 @@ final class PCodeAgentOverviewSteering: ObservableObject {
             return
         }
         busy = true
-        manage(PCodeSessionAgents.workerSteerAction(for: agent), id, message) { [weak self] result in
+        manage(PCodeSessionAgents.isWaiting(agent) ? "answer" : "message", id, message) { [weak self] result in
             guard let self else { return }
             busy = false
             switch result {

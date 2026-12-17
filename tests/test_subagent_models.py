@@ -534,14 +534,14 @@ def test_configured_subagents_omit_offered_models_from_delegate_schema(tmp_path,
     assert "openai-codex:gpt-6.2-sol" not in seen["description"]
 
 
-def test_dynamic_routing_emits_worker_status_model_and_frontmatter(tmp_path, monkeypatch):
+def test_paired_worker_emits_worker_status_model_and_frontmatter(tmp_path, monkeypatch):
     """When dynamic routing picks a worker model, live WorkerStatus and frontmatter carry it."""
     from pcode.runtime import ToolSummary, WorkerStatus
     from pcode.worker_channel import parse_frontmatter
 
     monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
-    (tmp_path / "implementation-routing.json").write_text(
-        json.dumps({"mode": "manual", "models": ["antigravity:gemini-4-neon"]}),
+    (tmp_path / "agents.json").write_text(
+        json.dumps({"workers": {"claude:claude-opus-5-5": "antigravity:gemini-4-neon"}}),
         encoding="utf-8",
     )
 
@@ -558,7 +558,7 @@ def test_dynamic_routing_emits_worker_status_model_and_frontmatter(tmp_path, mon
         if any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
             yield "All set."
             return
-        # Lead intentionally omits `model` as instructed under dynamic routing.
+        # Lead intentionally omits `model`; the lead's worker pairing picks it.
         yield {
             0: DeltaToolCall(
                 name="delegate_task",

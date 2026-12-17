@@ -664,24 +664,21 @@ class TeamCapability(AbstractCapability):
                 f"Configured sub-agent model {policy.invalid_model!r} is invalid. "
                 "Fix agents.json or reset it with /agents model inherit."
             )
-        elif policy.model not in agent_policy.MODEL_MODES:
-            worker = policy.model
-            layer = policy.sources.get("model", "global")
-            reason = f"Sub-agent policy ({layer})"
-        elif policy.model == "same":
-            clear_model = True
-            reason = "Session model (policy: same)"
-        elif route := await routing.resolve_worker(ctx, allowed_models=allowed):
-            worker = route.worker
-            reason = "Automatic routing" if route.mode == "auto" else "Manual routing"
-        elif policy.has_explicit_model:
-            clear_model = True
-            reason = "Session model (policy: auto)"
-        elif team := _current_team(self.team):
-            worker = team.worker
-            reason = f"Model team: {team.name}"
         else:
-            reason = "Default worker model"
+            # Same order as `agent_policy.effective_worker_model`, so status matches.
+            # `manager_worker_model` is left to manager mode's own hook, which
+            # only fills a model this one left unset (source `session`).
+            choice = agent_policy.configured_worker(policy, session)
+            if choice is None:
+                route = await routing.resolve_worker(ctx, allowed_models=allowed)
+                choice = agent_policy.fallback_worker(
+                    session, route=route, team=_current_team(self.team)
+                )
+            reason = choice.reason
+            if choice.source == "policy_same":
+                clear_model = True
+            elif choice.source != "session":
+                worker = choice.model
 
         if worker:
             updated = {**args, "model": worker}
@@ -752,13 +749,9 @@ class TeamCapability(AbstractCapability):
                         )
                     )
                 )
-            elif (
-                not policy.has_explicit_settings
-                and eff.source in ("routing_auto", "routing_manual")
-                and eff.model
-            ):
+            elif not policy.has_explicit_settings and eff.source == "routing_auto" and eff.model:
                 parts.append(UserPromptPart(routing.reminder(eff.model)))
-            elif policy.has_explicit_settings:
+            elif policy.has_explicit_settings or eff.source == "pairing":
                 parts.append(
                     UserPromptPart(
                         agent_policy.reminder(
@@ -786,23 +779,16 @@ def reminder(
             f"You lead the model team {team.spec}; configured sub-agent model "
             f"{policy.invalid_model!r} is invalid."
         )
-    elif model_source == "policy_same" or (policy is not None and policy.model == "same"):
+    elif model_source == "policy_same":
         target = f"{worker} (`same`)" if worker else "the session's model (`same`)"
         role = (
             f"You lead the model team {team.spec}; sub-agent policy overrides workers to "
             f"{target} unless you pass another model."
         )
-    elif model_source == "policy_auto_same" or (
-        policy is not None and policy.model == "auto" and policy.has_explicit_model and not worker
-    ):
-        target = (
-            f"{worker} (`auto`, no active route)"
-            if worker
-            else "the session's model (`auto`, no active route)"
-        )
+    elif model_source == "pairing" and worker:
         role = (
-            f"You lead the model team {team.spec}; sub-agent policy runs workers on "
-            f"{target} unless you pass another model."
+            f"You lead the model team {team.spec}; workers run on {worker} (the user's saved "
+            "pairing for this lead model) unless you pass another model."
         )
     else:
         effective_worker = worker or team.worker

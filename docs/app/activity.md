@@ -4,6 +4,8 @@ For live work, the [Sub-agent Overview](agents.md#sub-agent-overview) opens auto
 
 For the session's full history, open **Activity** from the toolbar or press `⌥⌘2`. The inspector shows the plan, workers, and commands beside the conversation. Use `/tools` to open the **Tools** filter directly, then **Reference** to bring command output into [the composer](composer.md).
 
+Choose a worker model in the **Workers** row of the `⌘L` picker. For session overrides, see [Sub-agents](../subagents.md).
+
 ![Inspector Activity tab showing Plan 3/5, two cross-provider sub-agents, and shell commands](../assets/screenshots/app/activity-overview-light.png#only-light)
 ![Inspector Activity tab showing Plan 3/5, two cross-provider sub-agents, and shell commands](../assets/screenshots/app/activity-overview-dark.png#only-dark)
 

@@ -7,7 +7,6 @@ final class PCodeImplementationRouting: ObservableObject {
     static let shared = PCodeImplementationRouting()
 
     nonisolated static let preferredWorkers = ["antigravity:gemini-4-neon", "claude:claude-opus-5-5"]
-    nonisolated static let alternateWorkers = ["antigravity:gemini-4-hydrogen", "claude:claude-sonnet-5"]
     /// Schema version written to `implementation-routing.json`.
     nonisolated static let schemaVersion = 1
     /// Maximum age of a quota sync before Auto routing treats it as stale.
@@ -25,12 +24,13 @@ final class PCodeImplementationRouting: ObservableObject {
         var updatedAt: TimeInterval
     }
 
+    /// `mode` is `off` or `auto` (quota spill). A legacy `manual` reads as `off` and is
+    /// rewritten on the next save; a legacy `expires_at` is ignored and dropped.
     private struct Configuration: Codable, Equatable {
         var version = PCodeImplementationRouting.schemaVersion
         var mode = "off"
         var models = PCodeImplementationRouting.preferredWorkers
         var reserve = 20
-        var expiresAt: TimeInterval?
         var profiles: [String: Decision] = [:]
 
         init(
@@ -38,14 +38,12 @@ final class PCodeImplementationRouting: ObservableObject {
             mode: String = "off",
             models: [String] = PCodeImplementationRouting.preferredWorkers,
             reserve: Int = 20,
-            expiresAt: TimeInterval? = nil,
             profiles: [String: Decision] = [:]
         ) {
             self.version = version
             self.mode = mode
             self.models = models
             self.reserve = reserve
-            self.expiresAt = expiresAt
             self.profiles = profiles
         }
 
@@ -55,7 +53,6 @@ final class PCodeImplementationRouting: ObservableObject {
             mode = try container.decode(String.self, forKey: .mode)
             models = try container.decode([String].self, forKey: .models)
             reserve = try container.decode(Int.self, forKey: .reserve)
-            expiresAt = try container.decodeIfPresent(TimeInterval.self, forKey: .expiresAt)
             profiles = try container.decode([String: Decision].self, forKey: .profiles)
         }
     }
@@ -86,9 +83,6 @@ final class PCodeImplementationRouting: ObservableObject {
 
     /// Preview the saved route, not a running worker or the foreground profile's summary.
     func workerRoute(for model: String, profileID: UUID, now: Date = Date()) -> String? {
-        if mode == "manual" {
-            return (config.expiresAt ?? .infinity) > now.timeIntervalSince1970 ? models.first : nil
-        }
         guard mode == "auto", let provider = PCodeUsageStore.provider(forModel: model),
               let decision = config.profiles[profileID.uuidString.lowercased()],
               (0..<Self.freshnessWindow).contains(now.timeIntervalSince1970 - decision.updatedAt)
@@ -131,13 +125,10 @@ final class PCodeImplementationRouting: ObservableObject {
             update(next)
         }
     }
-    var expiry: Date? {
-        get { config.expiresAt.map(Date.init(timeIntervalSince1970:)) }
-        set {
-            var next = config
-            next.expiresAt = newValue?.timeIntervalSince1970
-            update(next)
-        }
+    /// Quota spill on/off, as `mode` `auto`/`off`.
+    var spillEnabled: Bool {
+        get { mode == "auto" }
+        set { mode = newValue ? "auto" : "off" }
     }
 
     func refresh(from store: PCodeUsageStore, now: Date) {
@@ -145,7 +136,7 @@ final class PCodeImplementationRouting: ObservableObject {
         if mode == "auto" { update(config, now: now) }
     }
 
-    /// Periodic tick: recompute routes for resets/expiry and, in Auto mode, sync
+    /// Periodic tick: recompute routes for resets and, in Auto mode, sync
     /// stale providers across all tracked profiles regardless of window visibility.
     func tick(now: Date = Date()) {
         update(config, now: now)
@@ -160,22 +151,15 @@ final class PCodeImplementationRouting: ObservableObject {
         var seen = Set<String>()
         next.models = next.models.filter { Self.validModel($0) && seen.insert($0).inserted }
         next.reserve = min(100, max(0, next.reserve))
-        if next.models.isEmpty || !["manual", "auto"].contains(next.mode)
-            || (next.mode == "manual" && (next.expiresAt ?? .infinity) <= now.timeIntervalSince1970) {
+        if next.models.isEmpty || next.mode != "auto" {
             next.mode = "off"
         }
-        if next.mode != "manual" { next.expiresAt = nil }
         if next.mode != "auto" || next.models != config.models || next.reserve != config.reserve {
             next.profiles = [:]
         }
-        var label = "Off · Automatic workers use the session model."
-        if next.mode == "manual", let first = next.models.first {
-            label = "Manual: \(first)"
-            if let expiry = next.expiresAt {
-                label += " until \(Date(timeIntervalSince1970: expiry).formatted(date: .abbreviated, time: .shortened))"
-            }
-        } else if next.mode == "auto" {
-            label = "Auto · No active routes for this profile."
+        var label = "Off · Workers stay on their usual model."
+        if next.mode == "auto" {
+            label = "On · Every plan has room right now."
             if let usage {
                 for id in usage.routingProfileIDs {
                     let key = id.uuidString.lowercased()
@@ -192,7 +176,7 @@ final class PCodeImplementationRouting: ObservableObject {
                 }
                 let key = usage.activeProfileID.uuidString.lowercased()
                 if let routes = next.profiles[key]?.routes, !routes.isEmpty {
-                    label = "Auto · Conserving quota: " + routes.sorted(by: { $0.key < $1.key }).map { provider, model in
+                    label = "On · Conserving quota: " + routes.sorted(by: { $0.key < $1.key }).map { provider, model in
                         "\(PCodeUsageStore.shortName(for: provider)) → \(model)"
                     }.joined(separator: ", ")
                 }
@@ -212,9 +196,9 @@ final class PCodeImplementationRouting: ObservableObject {
                 return
             }
         }
-        if next.mode == "auto" || next.expiresAt != nil {
+        if next.mode == "auto" {
             // Keep auto routing fresh unattended (hidden windows and background profiles) and
-            // recover on reset or expiry; the store enforces its 300 s TTL per profile.
+            // recover on reset; the store enforces its 300 s TTL per profile.
             if timer == nil {
                 timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect().sink { [weak self] now in
                     guard let self else { return }

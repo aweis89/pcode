@@ -918,6 +918,7 @@ struct PCodeInspectorActivityView: View {
     @State private var pendingFocusEntryID: String?
 
     // Agents (used by the extension in PCodeInspectorAgents.swift).
+    @FocusState var focusedReplyAgentID: String?
     @State var expandedAgentIDs: Set<String> = []
     /// Agents whose sub-agent rows the user folded (true) or unfolded (false) by hand; the
     /// rest fold once their subtree settles (`PCodeAgentOutline`).

@@ -1,7 +1,7 @@
 # Advisor and model teams
 
 !!! note "Prefer Sub-agents for worker delegation"
-    For controlling when to delegate and which model workers use (including quota-aware routing), use [Sub-agents](subagents.md) via **Settings → Agents**, the composer's **Agents** control, or `/agents`. **Model teams** (`team:NAME`) remain supported for compatibility, and **`/advisor`** stays the way to keep one model driving while consulting a stronger model only when stuck.
+    For controlling when to delegate and which model workers use, use [Sub-agents](subagents.md): a [worker pairing](subagents.md#worker-model-pairings-fable-opus) such as "Fable → Opus" (set from the `⌘L` model picker's **Workers** row in Pcode.app, or `/agents model SPEC --save`) does what a team does without a separate `team:NAME` to pick. **Model teams** remain supported for compatibility (pcode turns each saved team into a pairing for its lead once, the first time it starts after the change), and **`/advisor`** stays the way to keep one model driving while consulting a stronger model only when stuck.
 
 When you want a flagship model's judgment without paying its cost or latency on every file read, test run, and mechanical edit, pcode offers **`/advisor`** (single-session consultation without workers) and compatibility **model teams** (`team:NAME`). Both work across providers (such as Claude with Codex or Antigravity) and with fallback chains (`chain:NAME`).
 
@@ -53,10 +53,10 @@ The composer, titlebar, and `/status` show the active pair (`lead → worker`). 
 ### How a team runs
 
 - The session runs on the lead model. Each turn, pcode appends a short reminder to delegate implementation and broad exploration to workers with self-contained briefs, and to check each worker's diff and focused tests before calling work done (small edits the lead can still make itself).
-- General-purpose workers default to the team's worker model unless a [Sub-agents](subagents.md) model override (`agents.json` or [Settings → Agents](app/settings.md#agents)) selects a different one. When `agents.json` leaves `model` unset, the team's worker default is preserved. An explicit model on a specific worker wins (unless restricted by `allowed_models`); `/side` threads and nested sub-agents are untouched.
+- General-purpose workers default to the team's worker model unless something earlier in the [worker model order](subagents.md#how-the-worker-model-is-chosen) applies: a session override, a pairing for the lead model, a global worker model, or quota spill. Since saved teams become pairings for their leads, the result is usually the same model either way. An explicit model on a specific worker wins (unless restricted by `allowed_models`); `/side` threads and nested sub-agents are untouched.
 - Switching to or from a team (even mid-turn) leaves the system prompt and tool list identical, so your prompt cache stays intact.
 - Definitions live in `teams.json` inside your config directory (shared across profiles, like `/chain`s), while picking `team:NAME` sets the default for the current profile only. Sessions record their resolved lead and worker in their manifest so `/resume` and background hosts restore the pair even if the team is later edited or deleted.
-- With legacy [Manager mode](manager.md) active on top of a team and `agents.json` worker model unset, the team's worker model takes precedence over `manager_worker_model`.
+- With legacy [Manager mode](manager.md) active on top of a team, the team's worker model takes precedence over `manager_worker_model`.
 
 Teams are for whole sessions only. Anywhere pcode requires a single model (`/btw`, `/side`, `/advisor`, `/subagents`, fallback chains, rate-limit backups, Conductor, or `$MODEL` single-turn overrides), `team:NAME` is refused.
 

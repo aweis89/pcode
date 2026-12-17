@@ -85,9 +85,9 @@ main conversation:
 
 Workers can nest up to three levels deep (`w1.1`, `w1.1.1`) and can ask the
 parent questions when blocked. Control how readily the agent delegates
-(`off`, `auto`, `prefer`) and which model workers run on (`same`, `auto`, or a
-specific model) independently in **Settings → Agents**, the composer's
-**Agents** control, or `/agents`. See [Sub-agents](../subagents.md).
+(`off`, `auto`, `prefer`) and which model workers run on (`same` or a
+specific model) independently in **Settings → Agents** or with `/agents`
+subcommands. See [Sub-agents](../subagents.md).
 
 ### See and steer every worker live: `/agents`
 
@@ -105,7 +105,7 @@ full report ([talking to workers](../tools.md#talking-to-workers)).
 
 To inspect or override sub-agent policy for the active session from the prompt,
 use `/agents status`, `/agents off|auto|prefer|inherit`, and
-`/agents model same|auto|inherit|SPEC` (see [Sub-agents](../subagents.md)).
+`/agents model same|inherit|SPEC` (see [Sub-agents](../subagents.md)).
 
 ### Delegate across providers
 
@@ -115,9 +115,9 @@ the worker runs on that subscription or API login. This works across
 subscriptions in either direction, including Antigravity sessions delegating to
 Claude or Codex workers and vice versa.
 
-To default workers to another model (or enable quota-aware routing with
-`model: auto`), configure **Model** in **Settings → Agents** or run
-`/agents model ...` (pcode never routes across providers without opt-in). You
+To pair a worker model with the current lead, use the **Workers** row in
+`⌘L` or run `/agents model SPEC --save`. Turn on optional quota spill in
+**Settings → Agents → Advanced**. pcode never routes across providers without opt-in. You
 can also register a standing list of extra models the agent can pick from on
 its own with `/subagents`:
 

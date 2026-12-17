@@ -685,20 +685,31 @@ def test_explicit_worker_policy_wins_over_manager_fallbacks(api, tmp_path, monke
     with pytest.raises(ModelRetry, match="manager token budget"):
         call(api, "delegate_task", BRIEF, ctx)
 
-    # Global agents.json with explicit model="same" and token_budget=0 (unlimited) wins.
+    # Global agents.json token_budget=0 (unlimited) wins; global model="same" picks no
+    # worker, so the legacy manager_worker_model still fills in.
     global_agents = config_dir() / "agents.json"
     global_agents.parent.mkdir(parents=True, exist_ok=True)
     global_agents.write_text(json.dumps({"model": "same", "token_budget": 0}))
     out = call(api, "delegate_task", BRIEF, ctx)
-    assert "model" not in out
+    assert out["model"] == "anthropic:claude-haiku-5"
 
-    # Explicit model="auto" also suppresses legacy manager_worker_model fallback.
-    global_agents.write_text(json.dumps({"model": "auto", "token_budget": 500_000}))
+    # A global worker spec suppresses the legacy manager_worker_model fallback.
+    global_agents.write_text(json.dumps({"model": "openai:gpt-5.4", "token_budget": 500_000}))
     out = call(api, "delegate_task", BRIEF, ctx)
     assert "model" not in out
     api.commands["/manager"]("status")
-    assert "Worker model: auto (from /agents policy)" in api.notes[-1]
+    assert "Worker model: openai:gpt-5.4 (from /agents policy)" in api.notes[-1]
     assert "500,000 (from /agents policy)" in api.notes[-1]
+
+    # So does a pairing for the session's lead model.
+    global_agents.write_text(
+        json.dumps(
+            {"token_budget": 0, "workers": {"claude:claude-fable-5-2": "claude:claude-opus-5-5"}}
+        )
+    )
+    paired_ctx = SimpleNamespace(**{**vars(ctx), "model": "claude:claude-fable-5-2"})
+    assert "model" not in call(api, "delegate_task", BRIEF, paired_ctx)
+    assert call(api, "delegate_task", BRIEF, ctx)["model"] == "anthropic:claude-haiku-5"
 
     # Session agents.json overrides global; null inherits global (or falls back when global unset).
     global_agents.unlink()

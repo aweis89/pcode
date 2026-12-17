@@ -2,7 +2,7 @@
 
 Sub-agents let the main agent split separable, parallel, or context-heavy work across clean worker contexts without crowding your main conversation. Each worker is a full tool-using agent with its own plan and context window, returning a structured report when it finishes.
 
-You control sub-agents through two independent choices: **usage** (how readily the main agent delegates) and **model** (which model workers run on). Both can be set globally in **Settings → Agents** or overridden for a single session from the composer's **Agents** control or `/agents`.
+You control sub-agents through two independent choices: **usage** (how readily the main agent delegates) and **model** (which model workers run on). The usual way to pick the worker model is a **pairing**: "when my lead is Fable, workers use Opus". Usage can be set globally in **Settings → Agents** or overridden for a single session with `/agents`.
 
 ## Usage and model policies
 
@@ -14,20 +14,45 @@ Usage and model are independent. You can delegate heavily on the same model to k
 - **`prefer`:** lean toward delegating implementation, broad exploration, and separable work to workers while the main session focuses on planning, coordination, and review.
 - **`off`:** disable sub-agent delegation.
 
-### Model (`same`, `auto`, or a specific model)
+### Worker model pairings ("Fable → Opus")
 
-- **`same`:** workers inherit the session's current model. Pcode does not route workers across providers without opt-in.
-- **`auto`:** quota-aware selection using your configured worker list in `implementation-routing.json`. When the lead subscription is ahead of pace or near its reserve, pcode routes new workers to an opted-in worker model with more headroom, falling back to `same` when no worker applies or usage data is unavailable.
-- **`<model spec>`:** default workers to a specific `provider:model` (such as `anthropic:claude-sonnet-5` or `openai-codex:gpt-5.6-sol`).
+A pairing ties a worker model to the lead model you're running. With one subscription you might lead with your strongest model and hand the implementation to a cheaper one in the same plan:
 
-An explicit `provider:model` requested in a prompt or delegation still applies unless restricted by `allowed_models`.
+```text
+❯ /model claude:claude-fable-5-2
+❯ /agents model claude:claude-opus-5-5 --save
+Saved pairing: when the lead is claude:claude-fable-5-2, workers use claude:claude-opus-5-5.
+```
+
+From then on, every session led by Fable sends its workers to Opus, while sessions on other models keep their own pairing (or the session's own model). Pairings are global, so they follow you into new sessions, the CLI, and Pcode.app alike.
+
+- **Pcode.app:** open the model picker (`⌘L`) and set the **Workers** row for the current lead. The model pill in the composer then shows `Lead → Worker`.
+- **CLI and composer:** `/agents model SPEC --save` pairs `SPEC` with the current lead; `/agents model same --save` removes the pairing. A bare model name (`claude-opus-5-5`) takes the session's provider when that provider lists it.
+- A pairing matches the lead's exact `provider:model`. If none matches exactly, a pairing for the same model name under another provider or account still applies, so a pairing saved on `claude:` also covers `anthropic:`.
+
+### How the worker model is chosen
+
+When the lead delegates without naming a model, pcode picks the first of these that applies:
+
+1. **This session's override** (`/agents model SPEC` or `same`).
+2. **The pairing for the current lead.**
+3. **A global worker model** (a `provider:model` set as `model` in global `agents.json`).
+4. Otherwise: **quota spill** if you turned it on and it applies right now, then a legacy [model team](model-teams.md#model-teams)'s worker, then [`manager_worker_model`](manager.md), and finally the session's own model.
+
+A model the lead names on a delegation always wins, subject to `allowed_models`. `/agents status` shows which step decided and why.
+
+### Quota spill (optional)
+
+Quota spill is for when a plan runs hot. Turn it on in Pcode.app under **Settings → Agents → Advanced** ("When a plan runs hot, send workers to…") and pick the worker models you're willing to spill onto. While the lead subscription is ahead of pace or near its reserve, new workers go to an opted-in model with more headroom; otherwise they stay put. Spill only kicks in when nothing above it chose a worker, so a pairing or a session override is never overridden by spill.
+
+The old "manual" routing mode, which pinned every worker to one model for a while, is gone: a pairing does the same job permanently and per lead. An old routing file set to manual now simply reads as off.
 
 ## Global and per-session controls
 
 ### In Pcode.app
 
-- **Global defaults:** open **Settings → Agents** (`⌘,`) to configure usage, worker model policy (including your opted-in worker list for `model: auto`), concurrency limit, optional worker token budget, and optional `allowed_models` list. Changes write `~/.config/pcode/agents.json` (or `$PCODE_CONFIG_DIR/agents.json`). See [Settings → Agents](app/settings.md#agents).
-- **Per-session overrides:** click **Agents** in [the composer](app/composer.md#session-agents-override) to override usage or worker model for the current session only, or reset either back to inheriting your global defaults. Session overrides are saved in `<saved session directory>/agents.json`.
+- **Global defaults:** open **Settings → Agents** (`⌘,`) to configure usage, worker pairings, the optional quota spill, concurrency limit, optional worker token budget, and optional `allowed_models` list. Changes write `~/.config/pcode/agents.json` (or `$PCODE_CONFIG_DIR/agents.json`). See [Settings → Agents](app/settings.md#agents).
+- **Per-session overrides:** use `/agents` subcommands (below) to override usage or worker model for the current session only, or `inherit` to fall back to your global defaults. Session overrides are saved in `<saved session directory>/agents.json`.
 
 ### In the CLI and composer (`/agents`)
 
@@ -42,14 +67,16 @@ Use `/agents` subcommands to inspect or override policy for the current session:
 ❯ /agents auto
 ❯ /agents inherit
 ❯ /agents model same
-❯ /agents model auto
 ❯ /agents model anthropic:claude-sonnet-5
+❯ /agents model anthropic:claude-sonnet-5 --save
+❯ /agents model same --save
 ❯ /agents model inherit
 ```
 
 - `/agents off|auto|prefer|inherit` sets the session's usage policy, or clears the session override (`inherit`) so it falls back to global defaults.
-- `/agents model same|auto|inherit|SPEC` sets the session's worker model policy independently of usage, or clears the session override (`inherit`).
-- `/agents status` prints the effective policy for the session (usage, model, concurrency, token budget, and any `allowed_models` list) along with where each value comes from.
+- `/agents model same|inherit|SPEC` sets this session's worker model independently of usage, or clears the session override (`inherit`).
+- `/agents model SPEC --save` saves `SPEC` as the pairing for the current lead (and clears this session's override so the pairing takes effect); `/agents model same --save` removes it. A session running a `team:NAME` can't save a pairing; switch `/model` to the lead model first.
+- `/agents status` prints the effective policy for the session (usage, the pairing for this lead, the effective worker model and why, concurrency, token budget, and any `allowed_models` list) along with where each value comes from.
 
 ## Configuration files (`agents.json`)
 
@@ -58,12 +85,15 @@ Sub-agent policy is stored in JSON so Pcode.app and the CLI share the same setti
 - Global defaults: `~/.config/pcode/agents.json` (or `$PCODE_CONFIG_DIR/agents.json`)
 - Per-session overrides: `<saved session directory>/agents.json`
 
-All keys are optional. Missing keys in a session file inherit from global `agents.json`; keys left unset globally preserve existing legacy routing, team, or manager defaults.
+All keys are optional. Missing keys in a session file inherit from global `agents.json`.
 
 ```json
 {
   "usage": "auto",
   "model": "same",
+  "workers": {
+    "claude:claude-fable-5-2": "claude:claude-opus-5-5"
+  },
   "max_concurrent": 10,
   "token_budget": 0,
   "allowed_models": []
@@ -71,7 +101,8 @@ All keys are optional. Missing keys in a session file inherit from global `agent
 ```
 
 - `usage`: `"off"`, `"auto"`, or `"prefer"`.
-- `model`: `"same"`, `"auto"`, or a `provider:model` spec.
+- `model`: `"same"` (default) or a `provider:model` spec. In a session file, `same` means "workers use this session's model" and beats any pairing; globally, `same` leaves the choice to quota spill and the legacy defaults. `"auto"` is still accepted from older files and means "no choice here".
+- `workers`: pairings from lead model to worker model, each an exact `provider:model` (or `chain:NAME`). Global file only; a `workers` key in a session file is ignored, and a malformed entry is skipped rather than blocking delegation.
 - `max_concurrent`: maximum concurrent workers per session (default `10`; `0` means unlimited).
 - `token_budget`: optional worker token cap per session (default `0`, unlimited). When reached, the agent stops launching new workers and finishes with what it has.
 - `allowed_models`: optional list of exact `provider:model` specs that restricts which models delegated workers may run on. This controls worker model selection only; it does not change what tools, MCP servers, or main-session providers can see.
@@ -93,7 +124,7 @@ By default, sub-agent runs do not create project-level memory files. Cross-sessi
 Older commands and configurations continue to work alongside `agents.json`:
 
 - **Legacy `/manager`:** still available if you explicitly want project-level `.pcode/manager/decisions.md` and `.pcode/manager/lessons.md` memory across managed turns. See [Manager mode (legacy)](manager.md).
-- **Model teams (`team:NAME`) and `/team`:** remain supported for compatibility if you prefer picking a named lead-plus-worker pair in `/model`. When `agents.json` leaves `model` unset, a team's worker model still applies. See [Advisor and model teams](model-teams.md).
+- **Model teams (`team:NAME`) and `/team`:** still work. The first time pcode starts after this change, each saved team's lead and worker become a pairing (unless that lead already had one), so the same split applies even when you pick the lead model directly. See [Advisor and model teams](model-teams.md).
 - **Standing model list (`/subagents`):** still lets you register extra models the agent can pick from on its own. See [sub-agents on other models](tools.md#sub-agents-on-other-models).
-- **Quota-aware routing (`implementation-routing.json`):** powers `model: "auto"` and continues to work when `agents.json` is unset.
+- **Quota spill (`implementation-routing.json`):** no longer a `model` setting; it's the optional spill toggle described above.
 - **`/advisor`:** separate from sub-agents. Keeps a single model driving the session while letting it consult a stronger model on hard decisions without spawning workers. See [Advisor](model-teams.md#advisor).
