@@ -457,6 +457,7 @@ struct PCodeUsagePopoverView: View {
     let dismiss: () -> Void
 
     @State private var clock = Date()
+    @State private var showAntigravityClaudeGPT = false
     @AppStorage(PCodeTitleBarUsageDisplayMode.storageKey)
     private var titleBarUsageDisplayModeRaw = PCodeTitleBarUsageDisplayMode.compact.rawValue
     private static let clockTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
@@ -710,6 +711,17 @@ struct PCodeUsagePopoverView: View {
                             .scaleEffect(0.7)
                     }
 
+                    if provider == "antigravity", usage?.groups?.contains(where: \.isClaudeOrGPT) == true {
+                        PCodeUsageIconButton(
+                            systemImage: showAntigravityClaudeGPT ? "chevron.down" : "chevron.right",
+                            label: showAntigravityClaudeGPT ? "Hide Claude / GPT usage" : "Show Claude / GPT usage",
+                            iconSize: 9,
+                            buttonSize: CGSize(width: 20, height: 18)
+                        ) {
+                            showAntigravityClaudeGPT.toggle()
+                        }
+                    }
+
                     PCodeUsageIconButton(
                         systemImage: isHidden ? "eye.slash" : "eye",
                         label: isHidden
@@ -735,7 +747,7 @@ struct PCodeUsagePopoverView: View {
                     let model = usageStore.usageModel(forProvider: provider, activeModel: activeModel)
                     let selectedGroup = usage.group(forModel: model)?.id
                     VStack(alignment: .leading, spacing: 9) {
-                        ForEach(groups) { group in
+                        ForEach(groups.filter { showAntigravityClaudeGPT || !$0.isClaudeOrGPT }) { group in
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(group.name)
                                     .font(.system(size: 10, weight: .medium))

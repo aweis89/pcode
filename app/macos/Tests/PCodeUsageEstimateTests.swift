@@ -5,6 +5,13 @@ import Testing
 
 /// Projecting quota windows from the local usage ledger between real syncs.
 struct PCodeUsageEstimateTests {
+    @Test func antigravityClaudeGPTMatchesSharedAndSeparateGroups() {
+        let groups = ["Gemini", "Claude / GPT", "Claude", "gpt-5", "Other"].map {
+            PCodeUsageGroup(name: $0, windows: [])
+        }
+        #expect(groups.filter(\.isClaudeOrGPT).map(\.name) == ["Claude / GPT", "Claude", "gpt-5"])
+    }
+
     @Test func remainingBudgetUsesWindowUnitsAndProjectedUsage() {
         let now = Date(timeIntervalSince1970: 1_750_000_000)
         let weekly = PCodeUsageWindow(
