@@ -46,8 +46,12 @@ struct PCodeEditorSettingsPane: View {
                 .pickerStyle(.segmented)
                 .fixedSize()
                 .settingsAnchor("editor.keyBindings")
+
+                PCodeEditorPreview(settings: requested ?? saved)
             } header: {
                 Text("Editing")
+            } footer: {
+                PCodeSettingsScopeNote(.userWithProjectOverride)
             }
 
             Section {

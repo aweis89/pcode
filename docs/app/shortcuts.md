@@ -116,3 +116,7 @@ When focus is inside **Files**, `⌘L` and `⌘O` act on the open file or diff.
 | App shortcuts (`⌘K`, `⌘I`, `⌥⌘1`–`3`, `⌥⌘K`, `⇧⌘O`, `⌘L`, composer keys) | Yes | **Settings > Keyboard Shortcuts**: click a shortcut and press the new keys |
 | Composer vi leader shortcuts | Yes | `/bind` and `/unbind` in `~/.config/pcode/bindings.json` ([keybindings](../keybindings.md#vi-editing-in-pcodeapp)) |
 | Built-in shell (`⌘J`) and Ghostty-backed menus | Yes | **Settings > General > Open Ghostty Config…**, add `keybind = ...` lines, and press `⇧⌘,` |
+
+A shortcut whose keys clash with another shortcut, a global shortcut or another
+menu item says so under its name. Choose **Conflicts** at the top of
+**Settings > Keyboard Shortcuts** to list only those.

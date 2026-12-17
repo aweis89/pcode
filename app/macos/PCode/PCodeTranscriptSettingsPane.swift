@@ -8,6 +8,12 @@ struct PCodeTranscriptSettingsPane: View {
 
     var body: some View {
         Form {
+            Section {
+                PCodeTranscriptPreview(prefs: transcriptPrefs)
+            } footer: {
+                PCodeSettingsScopeNote(.appOnly)
+            }
+
             Section("Layout") {
                 Picker("Prompt style", selection: $transcriptPrefs.promptStyle) {
                     ForEach(PCodePromptStyle.cycleOrder) { style in
@@ -49,7 +55,11 @@ struct PCodeTranscriptSettingsPane: View {
                     Text("Typed").tag(PCodeStreamingPaceMode.typed)
                     Text("Off").tag(PCodeStreamingPaceMode.off)
                 } label: {
-                    PCodeSettingLabel("Pace", detail: "Applies to sessions opened afterwards.")
+                    PCodeSettingLabel(
+                        "Pace",
+                        detail: "Applies to sessions opened afterwards. Unlike the rest of this pane, terminal "
+                            + "pcode shares it and a project's .pcode/preferences.json can override it "
+                            + "(paced_scrollback).")
                 }
                 .pickerStyle(.segmented)
                 .fixedSize()

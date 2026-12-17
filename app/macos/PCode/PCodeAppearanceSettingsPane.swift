@@ -21,7 +21,9 @@ struct PCodeAppearanceSettingsPane: View {
     var body: some View {
         Form {
             Section {
-                preview
+                PCodeAppearancePreview(typography: typography)
+            } footer: {
+                PCodeSettingsScopeNote(.appOnly)
             }
 
             Section {
@@ -183,34 +185,6 @@ struct PCodeAppearanceSettingsPane: View {
             && typography.windowAppearance == nil
             && typography.lightTheme == nil
             && typography.darkTheme == nil
-    }
-
-    /// Sample transcript text in the chosen fonts: prose with inline code, then a code line.
-    private var preview: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            (Text("Updated ")
-                .font(typography.proseFont())
-                + Text("PCodeTypography")
-                .font(typography.codeFont(scale: typography.inlineCodeScale))
-                + Text(" to keep scrollback and popups consistent.")
-                .font(typography.proseFont()))
-                .lineLimit(2)
-
-            Text("let font = typography.codeNSFont(scale: 0.92)")
-                .font(typography.codeFont(scale: typography.codeBlockScale))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.primary.opacity(0.05))
-                )
-        }
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

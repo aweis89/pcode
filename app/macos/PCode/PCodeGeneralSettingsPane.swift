@@ -21,8 +21,9 @@ struct PCodeGeneralSettingsPane: View {
                 Toggle(isOn: sandboxBinding) {
                     PCodeSettingLabel(
                         "Sandbox new sessions",
-                        detail: "Limits writes to the repo, caches and temp, and hides credential files. "
-                            + "Each session can switch it in the composer toolbar.")
+                        detail: "Limits what agents' commands can write to the repo, caches and temp, and "
+                            + "hides credential files. Your default for every project (a repository can't "
+                            + "change it); each session can switch it in the composer toolbar.")
                 }
                 .settingsAnchor("general.sandbox")
                 Toggle(isOn: Binding(get: { taskBoard.enabled }, set: { taskBoard.set($0) })) {
@@ -89,11 +90,17 @@ struct PCodeGeneralSettingsPane: View {
                     PCodeSettingLabel(
                         "Model access to Pcode",
                         detail: modelAccessCaption,
-                        detailColor: modelAccess.problem == nil ? .secondary : .red)
+                        detailColor: modelAccessDetailColor)
                 }
                 .settingsAnchor("general.modelAccess")
             } header: {
                 Text("Automation")
+            } footer: {
+                Text(
+                    "Model access opens this Pcode app itself, with your real sessions, to models. It is not "
+                        + "a sandbox: to let agents test other apps on a hidden display, use Agents › GUI "
+                        + "Sandbox; to limit what their commands can write, use Sandbox new sessions above.")
+                    .settingsFooter()
             }
 
             Section {
@@ -154,10 +161,18 @@ struct PCodeGeneralSettingsPane: View {
         case .off:
             return "Lets models in pcode sessions see this app's windows, without Screen Recording permission."
         case .view:
-            return "Models can snapshot Pcode's windows and read their layout and terminal text."
+            return "Models can snapshot every Pcode window, including other sessions, and read their "
+                + "layout and terminal text."
         case .full:
-            return "Models can also type, click and choose menu items in this app. For debugging Pcode."
+            return "Models can also type, click and choose menu items in this app, in any session. "
+                + "For debugging Pcode."
         }
+    }
+
+    /// Red for a problem, orange while models can drive the app, else secondary.
+    private var modelAccessDetailColor: Color {
+        if modelAccess.problem != nil { return .red }
+        return modelAccess.mode == .full ? .orange : .secondary
     }
 
     private func reload() {
