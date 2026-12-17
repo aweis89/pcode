@@ -38,9 +38,7 @@ struct PCodeNativePickerView: View {
     @State private var listHeight: CGFloat?
     /// The row the pointer last selected, which the list must not scroll to.
     @State private var hovered: Int?
-    /// Where the pointer was when it last selected a row: rows scrolling under a
-    /// pointer that stays put don't take the selection from the keyboard.
-    @State private var pointer: CGPoint?
+    @State private var pointer = PCodeCardPointer()
 
     static let estimatedRowHeight: CGFloat = 38
     /// How far each level of a nested list (`/copy`'s code blocks) is indented.
@@ -78,7 +76,7 @@ struct PCodeNativePickerView: View {
         .padding(PCodeFloatingCard.padding)
         .opacity(picker.busy ? 0.6 : 1)
         // A pointer the list opened under hasn't chosen anything yet.
-        .onAppear { pointer = NSEvent.mouseLocation }
+        .onAppear { pointer.reset(to: NSEvent.mouseLocation) }
     }
 
     private var header: some View {
@@ -222,10 +220,7 @@ struct PCodeNativePickerView: View {
         .accessibilityAddTraits(current ? .isSelected : [])
         .onContinuousHover { phase in
             guard case .active = phase else { return }
-            let location = NSEvent.mouseLocation
-            guard location != pointer else { return }
-            pointer = location
-            guard index != picker.selected else { return }
+            guard pointer.moved(to: NSEvent.mouseLocation), index != picker.selected else { return }
             hovered = index
             picker.select(index)
         }

@@ -19,6 +19,18 @@ struct PCodeFloatingCardTests {
             size: size, anchor: anchor, preferred: preferred, alignment: alignment, gap: 5, bounds: Self.screen)
     }
 
+    @Test func hoveringDoesNotFollowRowsScrollingUnderAStationaryPointer() {
+        let pointer = PCodeCardPointer()
+        let initial = CGPoint(x: 50, y: 10)
+        let next = CGPoint(x: 50, y: 11)
+        pointer.reset(to: initial)
+        #expect(!pointer.moved(to: initial))
+        #expect(pointer.moved(to: next))
+        #expect(!pointer.moved(to: next))
+        pointer.reset(to: initial)
+        #expect(!pointer.moved(to: initial))
+    }
+
     @Test func sitsAboveItsControlWithAGap() {
         let anchor = CGRect(x: 100, y: 40, width: 60, height: 20)
         let result = place(anchor: anchor)

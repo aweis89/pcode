@@ -165,6 +165,10 @@ enum PCodeSidebarLayout {
         if layout.visible.contains(.sessions) {
             available = layout.width(of: .sessions, in: detail, fraction: fraction)
             if alongside && !layout.isSplit { available = (available - 1) / 2 }
+        } else if layout.isSplit, let right = layout.right {
+            // Without a session, protect both spaces (especially a running terminal).
+            available = min(layout.width(of: layout.left, in: detail, fraction: fraction),
+                            layout.width(of: right, in: detail, fraction: fraction))
         }
         let required = max(PCodeInspectorState.splitMinContainerWidth,
                            PCodeConductorLayout.splitThreshold, PCodeBtwSideChatLayout.splitThreshold)

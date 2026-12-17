@@ -479,6 +479,20 @@ struct PCodeCardRow<Content: View>: View {
     }
 }
 
+/// Scrolling or refiltering under a stationary pointer must not override keyboard
+/// selection. Keep raw motion out of SwiftUI state; only a new row needs a redraw.
+final class PCodeCardPointer {
+    private var location: CGPoint?
+
+    func reset(to point: CGPoint) { location = point }
+
+    func moved(to point: CGPoint) -> Bool {
+        guard point != location else { return false }
+        location = point
+        return true
+    }
+}
+
 /// VoiceOver for card lists whose keyboard stays in a text field (the `/` and `@`
 /// menus, a picker's search line): moving the highlight doesn't move VoiceOver's
 /// cursor, so the newly highlighted row is announced instead, as a combo box does.

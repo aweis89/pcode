@@ -310,6 +310,7 @@ final class PCodeWorkspace: ObservableObject {
     /// The sidebar shows session search instead of the project list.
     @Published private(set) var sessionSearchActive = false
     private weak var preSearchResponder: NSView?
+    private var preSearchSpace: PCodeSpace?
     @Published var usagePopoverShown = false
 
     func toggleUsagePopover() {
@@ -1911,7 +1912,7 @@ final class PCodeWorkspace: ObservableObject {
             || showingQuickAddTask
             || editingTask != nil
             || peek.isShowing
-            || sessionSearchActive
+            || sessionSearchOwnsEscape
             || hasKeyboardPickerOrOverlay
         let hasActiveConductorPopoverOrMenu = conductorPane?.composer?.hasActivePopoverOrMenu == true
         let hasFindBarOrTranscriptSelection: Bool = {
@@ -3642,6 +3643,13 @@ final class PCodeWorkspace: ObservableObject {
         return true
     }
 
+    /// Search handles Escape in its field; the window handles it on non-editable chrome.
+    /// A text editor beside a reflowed search still owns its own Escape actions.
+    @MainActor
+    var sessionSearchOwnsEscape: Bool {
+        sessionSearchActive && (sessionSearch.fieldFocused || !focusIsTextInput)
+    }
+
     /// Whether the keyboard is in a terminal or an editable text view (composer,
     /// browser address bar...), which use Escape themselves.
     @MainActor
@@ -4002,14 +4010,7 @@ final class PCodeWorkspace: ObservableObject {
     func wakePeekTarget(_ target: PCodePeekTarget, action: PCodePeekWakeAction) {
         openForPeek(target) { [weak self] pane in
             guard let self else { return }
-            if self.sessionSearchActive && (pane.id == self.selected || pane.id == self.alongsideID) {
-                // Already mounted: take the action in its real editor, never a second copy.
-                MainActor.assumeIsolated { self.openPeekTarget(target) }
-            } else if pane.id == self.selected {
-                self.peek.dismiss(restoreFocus: false)
-            } else {
-                self.peek.promoteToLive(self.peekTarget(for: pane))
-            }
+            MainActor.assumeIsolated { self.presentWokenPeek(pane) }
             guard let composer = pane.composer else { return }
             switch action {
             case .focusEditor:
@@ -4026,6 +4027,21 @@ final class PCodeWorkspace: ObservableObject {
                 composer.cycleSendMode()
                 DispatchQueue.main.async { composer.focus() }
             }
+        }
+    }
+
+    /// The main and alongside editors cannot also mount inside Peek. Use them in
+    /// place when visible: selecting the alongside pane would tear down the split.
+    @MainActor
+    private func presentWokenPeek(_ pane: PCodeSessionPane) {
+        guard pane.id == selected || pane.id == alongsideID else {
+            peek.promoteToLive(peekTarget(for: pane))
+            return
+        }
+        endSessionSearch(openedID: pane.sessionID)
+        peek.dismiss(restoreFocus: false)
+        if spaceLayout.focused != .sessions || (pane.id == alongsideID && spaceLayout.isSplit) {
+            select(pane)
         }
     }
 
@@ -4070,11 +4086,7 @@ final class PCodeWorkspace: ObservableObject {
             } else if !target.isOpen {
                 openForPeek(target) { [weak self] pane in
                     guard let self else { return }
-                    if pane.id == self.selected {
-                        self.peek.dismiss(restoreFocus: false)
-                    } else {
-                        self.peek.promoteToLive(self.peekTarget(for: pane))
-                    }
+                    MainActor.assumeIsolated { self.presentWokenPeek(pane) }
                     pane.composer?.adjustEffort(direction)
                 }
             }
@@ -6365,6 +6377,7 @@ final class PCodeWorkspace: ObservableObject {
         guard !sessionSearchActive else { return sessionSearch.focus() }
         peek.dismiss(restoreFocus: false)
         preSearchResponder = window?.firstResponder as? NSView
+        preSearchSpace = spaceLayout.focused
         sessionSearch.begin(projectPath: (projectPath ?? selectedPane?.projectPath).map(Self.normalizePath))
         sessionSearchActive = true
     }
@@ -6381,8 +6394,13 @@ final class PCodeWorkspace: ObservableObject {
         let shown = sessionSearch.rows(sessions: allHistory, tabs: browserRegistry.entries).targets
         sessionSearch.end(targetIDs: shown.map(\.id), openedID: openedID)
         sidebar.scheduleHideIfPointerOutside()
-        defer { preSearchResponder = nil }
-        guard openedID == nil else { return } // The opened result owns focus.
+        defer {
+            preSearchResponder = nil
+            preSearchSpace = nil
+        }
+        // The opened result or an editor the user moved into owns focus now.
+        guard openedID == nil, spaceLayout.focused == preSearchSpace,
+              sessionSearch.fieldFocused || !focusIsTextInput else { return }
         if let previous = preSearchResponder, let window, previous.window === window,
            !previous.isHiddenOrHasHiddenAncestor, (previous as? NSTextView)?.isFieldEditor != true,
            window.makeFirstResponder(previous) { return }
@@ -6399,13 +6417,23 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     @discardableResult
     func peekSearchResult(sessionID: String) -> Bool {
-        if let pane = panes.first(where: { $0.sessionID == sessionID }),
-           pane.id != selected, pane.id != alongsideID {
+        if let pane = panes.first(where: { $0.sessionID == sessionID }) { return peekSession(pane) }
+        guard let info = historyByID[sessionID] else {
+            peek.dismiss()
+            return false
+        }
+        peek.peekFromMenu(peekTarget(for: info))
+        return true
+    }
+
+    /// Resolve on click, not when the sidebar menu was built. Both mounted editors
+    /// already have an AppKit parent, so preview their saved transcript instead.
+    @MainActor
+    func peekSession(_ pane: PCodeSessionPane) -> Bool {
+        if pane.id != selected, pane.id != alongsideID {
             peek.peekFromMenu(peekTarget(for: pane))
-        } else if let info = historyByID[sessionID] {
-            // The selected and alongside editors already have an AppKit parent. Preview
-            // their saved transcript instead; typing returns to the existing editor.
-            peek.peekFromMenu(peekTarget(for: info))
+        } else if let saved = info(for: pane) {
+            peek.peekFromMenu(peekTarget(for: saved))
         } else {
             peek.dismiss()
             return false

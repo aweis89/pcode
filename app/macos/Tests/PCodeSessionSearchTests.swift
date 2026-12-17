@@ -159,6 +159,22 @@ struct PCodeSessionSearchTests {
             sidebarWidth: 250, totalWidth: 1400, alongside: true).reflows)
     }
 
+    @Test @MainActor func searchProtectsBothPanesWhenNeitherIsSessions() {
+        var layout = PCodeSpaceLayout()
+        layout.activate(.terminal)
+        layout.split(with: .browser)
+        func reflows(_ width: CGFloat, _ fraction: CGFloat = 0.5) -> Bool {
+            PCodeSidebarLayout.searchPresentation(
+                sidebarWidth: 250, totalWidth: width, layout: layout, fraction: fraction).reflows
+        }
+        #expect(!reflows(1400))
+        #expect(reflows(2400))
+        #expect(!reflows(2400, 0.25))
+        #expect(!reflows(2400, 0.75))
+        layout.maximize()
+        #expect(reflows(1400))
+    }
+
     @Test @MainActor func searchPeekClearsResultsOverTheWholeWorkspaceOrCentersWhenTooTight() {
         for width: CGFloat in [700, 900, 940, 1100, 1420] {
             let preview = PCodePeekOverlay.searchLayout(totalWidth: width, panelWidth: 480)

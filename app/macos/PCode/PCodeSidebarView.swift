@@ -452,7 +452,7 @@ struct PCodeSidebarView: View {
     @ViewBuilder private func openMenu(_ pane: PCodeSessionPane) -> some View {
         if pane.id != workspace.selected {
             Button {
-                workspace.peek.peekFromMenu(workspace.peekTarget(for: pane))
+                if !workspace.peekSession(pane) { NSSound.beep() }
             } label: {
                 Label("Peek", systemImage: "eye")
             }

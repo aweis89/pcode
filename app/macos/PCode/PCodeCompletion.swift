@@ -176,9 +176,7 @@ struct PCodeCompletionList: View {
     let onAccept: (Int) -> Void
 
     @State private var hovered: Int?
-    /// Where the pointer was when the menu opened or last hovered a row, so rows
-    /// appearing or scrolling under a stationary pointer don't flash a hover highlight.
-    @State private var pointer: CGPoint?
+    @State private var pointer = PCodeCardPointer()
     @Namespace private var selectionNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -195,9 +193,7 @@ struct PCodeCompletionList: View {
                             .onContinuousHover { phase in
                                 switch phase {
                                 case .active:
-                                    let location = NSEvent.mouseLocation
-                                    guard location != pointer else { return }
-                                    pointer = location
+                                    guard pointer.moved(to: NSEvent.mouseLocation) else { return }
                                     if hovered != index { hovered = index }
                                 case .ended:
                                     if hovered == index { hovered = nil }
@@ -218,13 +214,13 @@ struct PCodeCompletionList: View {
             }
             .scrollIndicators(showsScrollIndicators ? .automatic : .never)
             .onAppear {
-                pointer = NSEvent.mouseLocation
+                pointer.reset(to: NSEvent.mouseLocation)
                 proxy.scrollTo(selected ?? 0)
             }
             // Keep the selected row in view; with none (a fresh or refiltered list), show the top.
             .onChange(of: revision) {
                 hovered = nil
-                pointer = NSEvent.mouseLocation
+                pointer.reset(to: NSEvent.mouseLocation)
                 proxy.scrollTo(selected ?? 0)
             }
             .onChange(of: rowStyle) { proxy.scrollTo(selected ?? 0) }
