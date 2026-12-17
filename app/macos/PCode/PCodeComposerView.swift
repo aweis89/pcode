@@ -416,9 +416,10 @@ struct PCodeNativeSessionPaneContent: View {
                 if interactive { togglePlan(cardFits: planCardWidth != nil) }
             }
             .onReceive(pane.inspectorState.$visibleInlinePlan) { inspectorInlinePlan = $0 }
-            .onReceive(session.btwDrawer.objectWillChange) { _ in
-                // `objectWillChange` fires before the change lands; read it after.
-                DispatchQueue.main.async { btwHidesInspector = session.btwDrawer.isOpen }
+            .onReceive(session.btwDrawer.$visible.combineLatest(session.btwDrawer.$thread)
+                .map { visible, thread in visible && thread != nil }.removeDuplicates()
+            ) { open in
+                if open != btwHidesInspector { btwHidesInspector = open }
             }
             .onChange(of: inlinePlan != nil) { _, inline in
                 // The plan came into view in the inspector: drop the floating copy.
@@ -619,7 +620,9 @@ struct PCodeNativeSessionPaneContent: View {
                 }
             }
 
-            composerToolbar(width: width)
+            PCodeComposerToolbarWorkers(pane: pane, session: session, model: activeModel, team: activeTeam) { worker, count in
+                composerToolbar(width: width, worker: worker, activeAgentCount: count)
+            }
         }
         .background(
             shape
@@ -652,7 +655,7 @@ struct PCodeNativeSessionPaneContent: View {
     }
 
     private func toolbarContent(
-        status: PCodeComposerStatus, modelDisplay: PCodeComposerModelPillDisplay?, effortLabel: String?
+        status: PCodeComposerStatus, modelDisplay: PCodeComposerModelPillDisplay?, effortLabel: String?, activeAgentCount: Int
     ) -> PCodeComposerToolbarLayout.Content {
         let badge: PCodeComposerToolbarLayout.Badge
         switch draftMode {
@@ -669,7 +672,7 @@ struct PCodeNativeSessionPaneContent: View {
             isRateLimitFallback: !activeRateLimitFallbackFrom.isEmpty,
             showsModelChevron: interactive,
             effort: effortLabel,
-            showsAgents: !session.isConductor && (session.activeAgentCount > 0 || pane.agentsStore.activeCount > 0),
+            activeAgentCount: activeAgentCount,
             badge: badge,
             context: activeContext.isEmpty ? "" : Self.contextLabel(activeContext),
             access: session.isConductor ? nil : (session.sandboxState.enabled ? "Sandbox" : "Full access"),
@@ -677,24 +680,26 @@ struct PCodeNativeSessionPaneContent: View {
             sendMode: status.sendModeOnce ? "\(status.sendMode) (once)" : status.sendMode)
     }
 
-    private func composerToolbar(width: CGFloat) -> some View {
+    private func composerToolbar(width: CGFloat, worker: PCodeEffectiveWorker?, activeAgentCount: Int) -> some View {
         let status = session.composerStatus
         let team = activeTeam
-        let modelDisplay = Self.modelPillDisplay(model: activeModel, team: team)
+        let modelDisplay = Self.modelPillDisplay(model: activeModel, team: team, worker: worker)
         let effortLabel = PCodeSessionMetadataDisplay.normalizedEffort(activeEffort)
         let contextRatio = PCodeSessionMetadataDisplay.contextFillRatio(activeContext)
         let scale = controlScale
         let layout = PCodeComposerToolbarLayout.make(
             width: width,
-            content: toolbarContent(status: status, modelDisplay: modelDisplay, effortLabel: effortLabel),
+            content: toolbarContent(
+                status: status, modelDisplay: modelDisplay, effortLabel: effortLabel, activeAgentCount: activeAgentCount),
             scale: scale)
 
         return HStack(spacing: PCodeComposerToolbarLayout.spacing) {
             PCodeComposerModelPill(
-                pane: pane,
                 session: session,
                 model: activeModel,
                 team: team,
+                worker: worker,
+                display: modelDisplay,
                 rateLimitFallbackFrom: activeRateLimitFallbackFrom,
                 interactive: interactive,
                 isDark: theme.isDark,

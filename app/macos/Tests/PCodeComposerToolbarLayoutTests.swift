@@ -19,6 +19,9 @@ struct PCodeComposerToolbarLayoutTests {
         model: "antigravity:claude-opus-5-5",
         team: PCodeModelTeamInfo(
             name: "review", lead: "antigravity:claude-opus-5-5", worker: "google-cloud:gemini-3.1-pro-preview"))!
+    private static let workerPair = PCodeNativeSessionPaneContent.modelPillDisplay(
+        model: "provider:long-lead-model", team: nil,
+        worker: PCodeEffectiveWorker(spec: "provider:long-worker-model", source: .pairing(lead: "provider:long-lead-model")))!
     private static let longPaired = PCodeComposerModelPillDisplay(
         provider: nil, model: "antigravity-claude-opus-5-5-extended-thinking", isTeam: true,
         worker: "google-cloud-gemini-3.1-pro-preview-latest")
@@ -32,7 +35,7 @@ struct PCodeComposerToolbarLayoutTests {
         Layout.Content(
             model: model,
             effort: "default",
-            showsAgents: !conductor,
+            activeAgentCount: conductor ? 0 : 2,
             badge: badge,
             context: "21.1k/1m",
             access: conductor ? nil : "Full access",
@@ -48,7 +51,7 @@ struct PCodeComposerToolbarLayoutTests {
     /// is pushed past the card's edge; even the long paired label at 340pt with a large font.
     @Test(arguments: [CGFloat(1), CGFloat(1.2)])
     func everyTierFitsItsToolbar(scale: CGFloat) {
-        for model in [Self.single, Self.paired, Self.longPaired] {
+        for model in [Self.single, Self.paired, Self.workerPair, Self.longPaired] {
             for badge in [Layout.Badge.none, .shell, .command, .unknown("Unknown command")] {
                 for pane in Self.paneWidths {
                     let width = Self.toolbarWidth(paneWidth: pane)
@@ -61,6 +64,18 @@ struct PCodeComposerToolbarLayoutTests {
                 }
             }
         }
+    }
+
+    @Test func reservesTheActualWorkerAndAgentCount() {
+        var content = Self.content(model: Self.workerPair)
+        let wide = Layout.preset(.wide, badge: .none)
+        let paired = Layout.requiredWidth(content, layout: wide, scale: 1)
+        #expect(content.model?.isTeam == false && content.model?.worker != nil)
+        content.activeAgentCount = 12
+        #expect(Layout.requiredWidth(content, layout: wide, scale: 1) > paired)
+        content.activeAgentCount = 0
+        #expect(Layout.requiredWidth(content, layout: wide, scale: 1) < paired - 60)
+        #expect(Layout.preset(.minimal, badge: .none).modelDisplay(Self.workerPair).worker == nil)
     }
 
     @Test func narrowSplitWidthsPickCompactTiers() {

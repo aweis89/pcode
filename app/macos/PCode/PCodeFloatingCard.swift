@@ -163,15 +163,18 @@ struct PCodeCardPalette: Equatable {
 
     /// From the app's Ghostty config, remembered until the config changes.
     static func of(_ config: Ghostty.Config) -> PCodeCardPalette {
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
+        let cached = cacheLock.withLock { cache }
+        // Resolve dynamic AppKit colours outside the lock. Don't read the Ghostty
+        // palette again unless the config or the system accent actually changed.
+        if let cached, cached.config === config,
+           cached.accent == systemAccent(isLight: cached.palette.isLight) {
+            return cached.palette
+        }
         let base = PCodePickTheme.Base(config)
-        // Keyed by the accent too: changing it in System Settings recolours the next popup.
         let accent = systemAccent(isLight: base.background.luminance > 0.4)
-        if let cached = cache, cached.config === config, cached.accent == accent { return cached.palette }
         let palette = PCodeCardPalette(
             base: base, border: PCodeRGB(config.splitDividerColor), systemAccent: accent)
-        cache = (config, accent, palette)
+        cacheLock.withLock { cache = (config, accent, palette) }
         return palette
     }
 

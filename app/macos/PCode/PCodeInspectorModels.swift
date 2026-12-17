@@ -923,10 +923,9 @@ final class PCodeInspectorState: ObservableObject {
 
     // MARK: Inline plan
 
-    /// Where the plan is drawn inline right now, whether or not its tab is showing.
-    private var mountedPlanSurfaces: Set<PCodeInlinePlanSurface> = [] {
-        didSet { refreshVisibleInlinePlan() }
-    }
+    /// A replacement view can appear before the old one disappears. Keep the surface
+    /// visible until the last copy unmounts, even while switching sessions.
+    private var planMountCounts: [PCodeInlinePlanSurface: Int] = [:]
     /// The inline plan in view, which the composer's floating plan defers to.
     @Published private(set) var visibleInlinePlan: PCodeInlinePlanSurface?
     /// Bumped to bring the inline plan into view and highlight it.
@@ -934,11 +933,9 @@ final class PCodeInspectorState: ObservableObject {
 
     /// An inline plan appeared or went away (its view's appear and disappear).
     func setPlanSurface(_ surface: PCodeInlinePlanSurface, mounted: Bool) {
-        if mounted {
-            mountedPlanSurfaces.insert(surface)
-        } else {
-            mountedPlanSurfaces.remove(surface)
-        }
+        let count = planMountCounts[surface, default: 0] + (mounted ? 1 : -1)
+        planMountCounts[surface] = count > 0 ? count : nil
+        refreshVisibleInlinePlan()
     }
 
     /// The plan shortcut, with the plan inline: open its steps and point at them.
@@ -949,7 +946,7 @@ final class PCodeInspectorState: ObservableObject {
 
     private func refreshVisibleInlinePlan() {
         let visible = PCodePlanPlacement.visibleInlineSurface(
-            inspectorOpen: isOpen, activeTab: activeTab, mounted: mountedPlanSurfaces)
+            inspectorOpen: isOpen, activeTab: activeTab, mounted: Set(planMountCounts.keys))
         if visible != visibleInlinePlan { visibleInlinePlan = visible }
     }
 

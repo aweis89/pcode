@@ -590,7 +590,8 @@ struct PCodeBoardView: View {
                 .padding(PCodeBoardLaneLayout.padding)
                 .frame(minHeight: height, alignment: .top)
             }
-            .onChange(of: laneScrollRequest) {
+            // Also consume a request made while the single-lane selector was mounted.
+            .onChange(of: laneScrollRequest, initial: true) {
                 guard let lane = laneScrollRequest else { return }
                 laneScrollRequest = nil
                 guard layout.needsScroll else { return }

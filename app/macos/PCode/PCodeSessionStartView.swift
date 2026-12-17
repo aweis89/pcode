@@ -288,7 +288,7 @@ private struct PCodeSessionStartPlan: View {
     @ObservedObject var session: PCodeComposerSession
     /// Told when this plan is on the page, so the composer doesn't float a second copy,
     /// and asks it to come into view (`planRevealToken`).
-    @ObservedObject var inspector: PCodeInspectorState
+    let inspector: PCodeInspectorState
 
     static let scrollID = "session-start-plan"
 
@@ -316,7 +316,7 @@ private struct PCodeSessionStartPlan: View {
             .accessibilityLabel(PCodeTaskStripSummary.accessibilityLabel(items))
             .onAppear { inspector.setPlanSurface(.files, mounted: true) }
             .onDisappear { inspector.setPlanSurface(.files, mounted: false) }
-            .onChange(of: inspector.planRevealToken) { _, _ in
+            .onReceive(inspector.$planRevealToken.dropFirst()) { _ in
                 PCodePlanRevealHighlight.flash($highlighted, reduceMotion: reduceMotion)
             }
         }

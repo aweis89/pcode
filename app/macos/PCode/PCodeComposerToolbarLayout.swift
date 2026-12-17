@@ -53,9 +53,8 @@ struct PCodeComposerToolbarLayout: Equatable {
         var isRateLimitFallback = false
         var showsModelChevron = true
         var effort: String?
-        /// The Agents pill (never in Conductor). Owned elsewhere, so it is reserved at
-        /// a fixed width and always stays inline.
-        var showsAgents = false
+        /// The Agents pill stays inline while workers run; it is absent when idle.
+        var activeAgentCount = 0
         var badge: Badge = .none
         var context = ""
         /// `Full access` / `Sandbox`; nil in Conductor.
@@ -88,8 +87,6 @@ struct PCodeComposerToolbarLayout: Equatable {
     static let spacerMinLength: CGFloat = 8
     /// Send/Stop and the overflow button, before scaling.
     static let buttonSide: CGFloat = 24
-    /// Room reserved for the Agents pill (`Auto` idle, `2 agents` busy), which isn't scaled.
-    static let agentsReserve: CGFloat = 60
     /// The narrowest the model pill's name gets before the row gives up something else.
     static let modelNameMinWidth: CGFloat = 46
     /// The narrowest a paired label's worker gets (it truncates before the lead).
@@ -160,7 +157,10 @@ struct PCodeComposerToolbarLayout: Equatable {
         if let effort = content.effort, layout.effort != .menu {
             items.append(pillWidth(label: layout.effort == .full ? effort : nil, padding: 7, scale: scale))
         }
-        if content.showsAgents { items.append(agentsReserve) }
+        if let agents = PCodeSessionAgentsPillDisplay.make(activeCount: content.activeAgentCount) {
+            // The wider of the two unscaled status glyphs, gap and horizontal insets.
+            items.append(14 + 3.5 + 2 * 7 + textWidth(agents.label, size: 10.5, monospacedDigits: true))
+        }
         if layout.badgeInline {
             switch content.badge {
             case .none, .command: break

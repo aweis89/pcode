@@ -163,7 +163,7 @@ struct PCodeNativePickerView: View {
                     } else {
                         proxy.scrollTo(index)
                         // The search field keeps the keyboard; say which row the arrows reached.
-                        if let index, picker.rows.indices.contains(index) {
+                        if picker.rows.indices.contains(index) {
                             let text = rowText(picker.rows[index])
                             PCodeCardAccessibility.announceHighlight(
                                 PCodeCardAccessibility.label(text.title, text.subtitle))

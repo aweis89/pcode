@@ -180,6 +180,10 @@ struct PCodeInspectorPlanAndWrapTests {
         #expect(state.visibleInlinePlan == nil)
         state.reveal()
         #expect(state.visibleInlinePlan == .files)
+        // A new copy mounted first; an old copy disappearing must not resurrect the floating plan.
+        state.setPlanSurface(.files, mounted: true)
+        state.setPlanSurface(.files, mounted: false)
+        #expect(state.visibleInlinePlan == .files)
         state.setPlanSurface(.files, mounted: false)
         #expect(state.visibleInlinePlan == nil)
 

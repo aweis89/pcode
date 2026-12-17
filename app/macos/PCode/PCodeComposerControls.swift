@@ -604,18 +604,15 @@ struct PCodeComposerAgentsButton: View {
     }
 }
 
-/// The live composer's model pill: the lead model, plus `→ worker` when sub-agents default to
-/// another model (pairing, session override, global default, or quota spill). Owns the agent
-/// policy it needs so a settings change redraws only this pill.
-struct PCodeComposerModelPill: View {
+/// Only the toolbar needs to reflow when a worker pairing changes or the agent count
+/// grows. Use the same effective worker to measure and render the model pill.
+struct PCodeComposerToolbarWorkers<Content: View>: View {
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
     let model: String
     let team: PCodeModelTeamInfo?
-    let rateLimitFallbackFrom: String
-    let interactive: Bool
-    let isDark: Bool
-    let layout: PCodeComposerToolbarLayout
+    let content: (PCodeEffectiveWorker?, Int) -> Content
+    @State private var storeCount = 0
 
     @ObservedObject private var routing = PCodeImplementationRouting.shared
     @State private var policy = PCodeSessionAgentPolicySnapshot.default
@@ -644,8 +641,49 @@ struct PCodeComposerModelPill: View {
     }
 
     var body: some View {
-        let worker = worker
-        if let display = PCodeNativeSessionPaneContent.modelPillDisplay(model: model, team: team, worker: worker) {
+        let count = session.isConductor ? 0 : max(session.activeAgentCount, storeCount)
+        content(worker, count)
+            .onReceive(pane.agentsStore.$agents.map { agents in
+                agents.reduce(0) { $0 + ($1.isActive ? 1 : 0) }
+            }.removeDuplicates()) { count in
+                if count != storeCount { storeCount = count }
+            }
+            .onAppear { refreshPolicy() }
+            .onChange(of: savedSessionDirectory) { _, _ in refreshPolicy() }
+            .onChange(of: session.agentsPolicyRefreshToken) { _, _ in refreshPolicy() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+                refreshPolicy()
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: PCodeAgentSettings.didChange)
+                    .receive(on: RunLoop.main)
+            ) { notification in
+                if PCodeSessionAgents.didChangeAffects(notification: notification, sessionDirectory: savedSessionDirectory) {
+                    refreshPolicy()
+                }
+            }
+    }
+
+    private func refreshPolicy() {
+        guard !session.isConductor else { return }
+        let next = PCodeSessionAgents.loadPolicy(sessionDirectory: savedSessionDirectory)
+        if next != policy { policy = next }
+    }
+}
+
+struct PCodeComposerModelPill: View {
+    @ObservedObject var session: PCodeComposerSession
+    let model: String
+    let team: PCodeModelTeamInfo?
+    let worker: PCodeEffectiveWorker?
+    let display: PCodeComposerModelPillDisplay?
+    let rateLimitFallbackFrom: String
+    let interactive: Bool
+    let isDark: Bool
+    let layout: PCodeComposerToolbarLayout
+
+    var body: some View {
+        if let display {
             let label = PCodeComposerModelPillLabel(
                 display: layout.modelDisplay(display),
                 isRateLimitFallback: !rateLimitFallbackFrom.isEmpty,
@@ -689,25 +727,6 @@ struct PCodeComposerModelPill: View {
                         .help(help)
                 }
             }
-            .onAppear { refreshPolicy() }
-            .onChange(of: savedSessionDirectory) { _, _ in refreshPolicy() }
-            .onChange(of: session.agentsPolicyRefreshToken) { _, _ in refreshPolicy() }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-                refreshPolicy()
-            }
-            .onReceive(
-                NotificationCenter.default.publisher(for: PCodeAgentSettings.didChange)
-                    .receive(on: RunLoop.main)
-            ) { notification in
-                if PCodeSessionAgents.didChangeAffects(notification: notification, sessionDirectory: savedSessionDirectory) {
-                    refreshPolicy()
-                }
-            }
         }
-    }
-
-    private func refreshPolicy() {
-        let next = PCodeSessionAgents.loadPolicy(sessionDirectory: savedSessionDirectory)
-        if next != policy { policy = next }
     }
 }

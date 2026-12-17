@@ -277,10 +277,15 @@ final class PCodeSessionSearchModel: ObservableObject {
     }
 
     /// Reselect the remembered row if `ids` lists it now.
-    func applyPendingSelection(ids: [String]) {
-        guard let index = Self.restoredSelection(pendingID: pendingSelectionID, ids: ids) else { return }
+    @discardableResult
+    func applyPendingSelection(ids: [String]) -> Bool {
+        guard let index = Self.restoredSelection(pendingID: pendingSelectionID, ids: ids) else {
+            if !searching { pendingSelectionID = nil }
+            return false
+        }
         pendingSelectionID = nil
         selection = index
+        return true
     }
 
     /// Move the keyboard selection by `delta` rows within `count`.
@@ -553,7 +558,7 @@ struct PCodeSessionSearchPanel: View {
                 }
                 // A live tab can stop matching or move while navigating the list.
                 .onChange(of: all.map(\.id)) { previous, current in
-                    if search.pendingSelectionID != nil { return search.applyPendingSelection(ids: current) }
+                    if search.applyPendingSelection(ids: current) { return }
                     let index = search.selection
                     guard index > 0, previous.indices.contains(index) else { return }
                     search.selection = current.firstIndex(of: previous[index]) ?? min(index, max(0, current.count - 1))
@@ -706,9 +711,12 @@ struct PCodeSessionSearchPanel: View {
         case .move(let delta):
             search.moveSelection(by: delta, count: all.count)
             // An open Peek follows the selection, as ⌥-hover follows the pointer.
-            if workspace.peek.isShowing, all.indices.contains(search.selection),
-               case .session(let row) = all[search.selection] {
-                workspace.peekSearchResult(sessionID: row.id)
+            if workspace.peek.isShowing {
+                if all.indices.contains(search.selection), case .session(let row) = all[search.selection] {
+                    workspace.peekSearchResult(sessionID: row.id)
+                } else {
+                    workspace.peek.dismiss()
+                }
             }
         case .open:
             switch selected {
