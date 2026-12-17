@@ -554,14 +554,42 @@ final class PCodeRowDisclosureGlyph: NSView {
 /// while mouse presses and drags forward seamlessly to the row's disclosure header or document.
 final class PCodeDelegateModelBadgeView: NSButton {
     private var presentation: PCodeAgentModelPresentation?
-    private var symbol: String {
+    private var providerIcon: NSImage? {
+        let symbol: String
         switch presentation?.palette {
-        case .claude, .anthropic: return "asterisk"
-        case .google, .googleCloud, .antigravity: return "sparkle"
-        case .openai: return "hexagon"
-        default: return "cpu"
+        case .claude, .anthropic: symbol = "asterisk"
+        case .google, .googleCloud, .antigravity: symbol = "sparkle"
+        case .openai: return Self.openAIIcon
+        default: symbol = "cpu"
         }
+        return NSImage(systemSymbolName: symbol, accessibilityDescription: presentation?.providerLabel)?
+            .withSymbolConfiguration(Self.iconSymbolConfig)
     }
+
+    private static let openAIIcon: NSImage = {
+        let size = NSSize(width: iconSize, height: iconSize)
+        let image = NSImage(size: size, flipped: false) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            // Each lobe turns inward to form one side of the central hexagon.
+            // Leave a little padding around the 24-unit mark for antialiasing.
+            context.translateBy(x: rect.midX, y: rect.midY)
+            context.scaleBy(x: rect.width / 25, y: rect.height / 25)
+            context.setStrokeColor(NSColor.black.cgColor)
+            context.setLineWidth(1.8)
+            context.setLineJoin(.round)
+            for _ in 0..<6 {
+                context.addArc(center: CGPoint(x: -1.25, y: 5.95), radius: 5.25,
+                               startAngle: .pi / 5, endAngle: .pi, clockwise: false)
+                context.addLine(to: CGPoint(x: -6.5, y: 0.4))
+                context.addLine(to: CGPoint(x: 0, y: -3.35))
+                context.strokePath()
+                context.rotate(by: .pi / 3)
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
 
     /// The trailing slot's own height, so the name shares the clock's baseline.
     static let height: CGFloat = PCodeToolRowHeader.durationHeight
@@ -626,8 +654,8 @@ final class PCodeDelegateModelBadgeView: NSButton {
         presentation = PCodeAgentModelPresentation.parse(identity.model)
         lastTheme = theme
         lastRunning = running
-        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: presentation?.providerLabel)?
-            .withSymbolConfiguration(Self.iconSymbolConfig)
+        iconView.image = providerIcon
+        iconView.setAccessibilityLabel(presentation?.providerLabel)
         labelView.stringValue = identity.shortName
         toolTip = identity.help
         setAccessibilityElement(true)
