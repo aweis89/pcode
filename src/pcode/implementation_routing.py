@@ -1,15 +1,17 @@
-"""Global implementation routing overlay written by Pcode.app.
+"""Quota spill: the optional worker-routing overlay written by Pcode.app.
 
-Pcode.app persists live worker-routing preferences and per-profile quota
-decisions to `<config_dir>/implementation-routing.json` (where `config_dir` is
-`pcode.preferences.config_dir()`). Schema::
+When the user turns on "send workers elsewhere when a plan runs hot", Pcode.app
+samples quota and persists per-profile routes to
+`<config_dir>/implementation-routing.json` (where `config_dir` is
+`pcode.preferences.config_dir()`). Spill is only consulted after the session's
+worker override, the lead's worker pairing, and a global worker model (see
+`pcode.agent_policy`). Schema::
 
     {
         "version": 1,
-        "mode": "off" | "manual" | "auto",
+        "mode": "off" | "auto",
         "models": ["provider:model", ...],
         "reserve": 20,
-        "expires_at": 1700000000.0 | null,
         "profiles": {
             "<lowercase profile uuid>": {
                 "routes": {
@@ -22,7 +24,8 @@ decisions to `<config_dir>/implementation-routing.json` (where `config_dir` is
     }
 
 Files without a `"version"` field or with `"version": 1` are accepted; any other
-version disables routing. This module never writes the file and never breaks a
+version disables routing. The retired `"manual"` mode reads as `"off"`, and a
+leftover `expires_at` is ignored. This module never writes the file and never breaks a
 turn when it is missing, stale, malformed, or names an unusable model.
 
 Sync invariant: `SNAPSHOT_FRESHNESS_SECONDS` (900 s) and the Antigravity
@@ -58,7 +61,7 @@ USABILITY_CACHE_TTL_SECONDS = 60.0
 REMINDER_TAG = "<implementation-routing>"
 REMINDER = """\
 <implementation-routing>
-Global implementation routing sends `delegate_task` workers to {worker} by default \
+Quota spill sends `delegate_task` workers to {worker} by default \
 (checked at each delegation). Pass `model` only when the user asks for a specific \
 model or the task needs a stronger one, such as a code review.
 </implementation-routing>"""
@@ -214,30 +217,6 @@ def _validate_worker(
     return RouteDecision(worker=validated, mode=mode, provider_key=provider_key)
 
 
-def _select_manual(
-    policy: dict, models: list, now: float, path: Path, mtime_ns: int
-) -> RouteDecision | None:
-    if not models:
-        logger.debug("Implementation routing in manual mode has no configured models")
-        return None
-    expiry = policy.get("expires_at")
-    if expiry is not None:
-        expires_at = _parse_finite_float(expiry)
-        if expires_at is None:
-            _warn_once(
-                path,
-                mtime_ns,
-                "Malformed implementation routing %s: invalid expires_at %r",
-                path,
-                expiry,
-            )
-            return None
-        if not now < expires_at:
-            logger.debug("Manual implementation routing expired at %.0f", expires_at)
-            return None
-    return _validate_worker(models[0], models, "manual", None, path, mtime_ns)
-
-
 def _select_auto(
     model, policy: dict, models: list, now: float, path: Path, mtime_ns: int
 ) -> RouteDecision | None:
@@ -315,15 +294,11 @@ def select_route_for_model(
         models = policy["models"]
         mode = policy.get("mode")
         now = time.time()
-        decision: RouteDecision | None
-        if mode == "off":
-            logger.debug("Implementation routing is off")
+        if mode in ("off", "manual"):
+            # `manual` (a pinned worker) is retired; worker pairings replace it.
+            logger.debug("Implementation routing is off (mode=%s)", mode)
             return None
-        if mode == "manual":
-            decision = _select_manual(policy, models, now, path, mtime_ns)
-        elif mode == "auto":
-            decision = _select_auto(model, policy, models, now, path, mtime_ns)
-        else:
+        if mode != "auto":
             _warn_once(
                 path,
                 mtime_ns,
@@ -332,6 +307,7 @@ def select_route_for_model(
                 mode,
             )
             return None
+        decision = _select_auto(model, policy, models, now, path, mtime_ns)
         if decision is not None and allowed_models and decision.worker not in allowed_models:
             logger.debug(
                 "Implementation routing skipping %s: not in allowed_models",

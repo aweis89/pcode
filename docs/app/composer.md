@@ -20,6 +20,12 @@ To switch the session's model across every connected provider (Claude Code, Open
 
 When pcode falls back to a backup model after a rate limit, the model pill tints orange with an arrow; hover it to see what it switched from. For models with configurable thinking effort, click the effort pill or step with `⌥⌘N` / `⌥⌘P` (or run `/effort`).
 
+### Pairing a worker model with each lead
+
+The bottom of the `⌘L` picker has a **Workers** row for the highlighted model: "when this model leads, sub-agents use...". Pick **Same as lead** or any model from the catalog (models from the lead's own provider come first). Or press `Tab` / `⇧Tab` from the search field to cycle through the options without leaving the keyboard. The choice saves right away as a global pairing in `agents.json`, so it applies to every session led by that model, now and later, with no restart. Pairing `claude:claude-fable-5-2` also covers the same model from another provider unless that provider has its own pairing. Edit or remove pairings later in [Settings → Agents](settings.md#agents).
+
+When sub-agents default to a different model than the lead, the model pill shows both, like `Fable 5.2 → Opus 5.5`. Hover it to see where the worker came from: a pairing, this session's `/agents model` override, the Default in **Settings → Agents**, or quota spill when the lead's plan is running hot. Model teams (`team:NAME`) still show their own worker.
+
 ## Live mid-turn send modes: steer, queue, interrupt
 
 You never have to wait for a turn to finish before writing your next instruction. The send-mode pill on the right (`steering` by default) controls what `Return` does while the agent is busy. Press `Ctrl+S` (or click the pill) to cycle the mode for your next message only, or press `Ctrl+Return` to interrupt and send immediately.
@@ -47,12 +53,15 @@ Beside the access pill, the context meter tracks input tokens against the model'
 
 ## Session Agents override
 
-Use the composer's **Agents** control to override [sub-agent](../subagents.md) settings for the active session without changing your global defaults in **Settings → Agents**:
+While [sub-agents](../subagents.md) are running, an **Agents** pill in the composer toolbar shows how many (`2 agents`). It turns orange when a worker is waiting for your answer. Click it to open the [Activity](activity.md) tab, where you can watch, answer, steer, or stop workers. With no workers running, the pill is hidden.
 
-- **Usage:** choose **Off**, **Auto** (practical delegation), or **Prefer**.
-- **Model:** choose **Same** (match the session model), **Auto** (quota-aware routing via `implementation-routing.json`, falling back to Same), or **Fixed** for a specific `provider:model`.
+To change delegation for just this session without touching your global defaults, use `/agents`:
 
-The highlighted choices are the ones in effect. **Global Settings** opens the defaults. Choose **Use global** beside either override to reset just that choice, or select the global value directly. Session overrides save to `<saved session directory>/agents.json`, and any field left unset inherits from global `agents.json`. You can set or inspect the same overrides from the composer with `/agents off|auto|prefer|inherit`, `/agents model same|auto|inherit|SPEC`, and `/agents status`.
+- `/agents off|auto|prefer|inherit` sets how much this session delegates.
+- `/agents model SPEC|same|inherit` pins this session's workers to a model, to the lead (`same`), or back to the global pairing and default (`inherit`).
+- `/agents status` shows what's in effect.
+
+Session overrides save to `<saved session directory>/agents.json` and beat any pairing. Anything left unset inherits from global `agents.json`.
 
 ## Side threads
 

@@ -3919,8 +3919,6 @@ final class PCodeWorkspace: ObservableObject {
                 composer.pendingPopover = .model
             case .openEffortPopover:
                 composer.pendingPopover = .effort
-            case .openAgentsPopover:
-                composer.pendingPopover = .agents
             case .openSandboxPopover:
                 composer.pendingPopover = .sandbox
             case .openMCPPopover:

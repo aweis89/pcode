@@ -63,6 +63,12 @@ def _save(mode: str, *, models: list[str] | None = None, **extra) -> None:
     _write_policy(payload)
 
 
+def _spill(worker: str = FIRST, *, models: list[str] | None = None, **extra) -> None:
+    """Quota spill (`mode: auto`) sending openai-codex and claude leads to `worker`."""
+    snapshot = {"routes": {"openai-codex": worker, "claude": worker}, "updated_at": 9999}
+    _save("auto", models=models, profiles={"aabb": snapshot}, **extra)
+
+
 async def _route(
     cap: TeamCapability,
     *,
@@ -81,22 +87,36 @@ async def _route(
     return result.get("model")
 
 
-# --- Manual mode & versioning ---
+# --- Spill, retired manual mode & versioning ---
 
 
-def test_manual_routing_selects_first_model_and_logs_info(caplog):
+def test_spill_selects_route_and_logs_info(caplog):
     cap = TeamCapability(TEAM)
     assert asyncio.run(_route(cap)) == TEAM.worker
 
-    _save("manual")
+    _spill()
     with caplog.at_level(logging.INFO, logger="pcode.implementation_routing"):
         assert asyncio.run(_route(cap)) == FIRST
     assert any(
-        record.levelno == logging.INFO
-        and FIRST in record.message
-        and "mode=manual" in record.message
+        record.levelno == logging.INFO and FIRST in record.message and "mode=auto" in record.message
         for record in caplog.records
     )
+
+
+@pytest.mark.parametrize("expires_at", [None, 10001, 9999, "soon"])
+def test_retired_manual_mode_reads_as_off(expires_at, caplog):
+    extra = {"expires_at": expires_at} if expires_at is not None else {}
+    _save("manual", **extra)
+    cap = TeamCapability(TEAM)
+    with caplog.at_level(logging.WARNING, logger="pcode.implementation_routing"):
+        assert asyncio.run(_route(cap)) == TEAM.worker
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+
+
+@pytest.mark.parametrize("expires_at", [9999, 10000, "soon", True])
+def test_spill_ignores_leftover_expires_at(expires_at):
+    _spill(expires_at=expires_at)
+    assert asyncio.run(_route(TeamCapability(TEAM))) == FIRST
 
 
 @pytest.mark.parametrize(
@@ -113,7 +133,7 @@ def test_manual_routing_selects_first_model_and_logs_info(caplog):
     ],
 )
 def test_version_handling(extra, expected, caplog):
-    _save("manual", **extra)
+    _spill(**extra)
     cap = TeamCapability(TEAM)
     with caplog.at_level(logging.WARNING, logger="pcode.implementation_routing"):
         assert asyncio.run(_route(cap)) == expected
@@ -129,40 +149,26 @@ def test_version_handling(extra, expected, caplog):
 
 
 @pytest.mark.parametrize(
-    ("expires_at", "expected", "log_level"),
-    [
-        (None, FIRST, None),
-        (10001, FIRST, None),
-        (10000, TEAM.worker, logging.DEBUG),
-        (9999, TEAM.worker, logging.DEBUG),
-        ("soon", TEAM.worker, logging.WARNING),
-        (True, TEAM.worker, logging.WARNING),
-    ],
-)
-def test_manual_expiry(expires_at, expected, log_level, caplog):
-    extra = {"expires_at": expires_at} if expires_at is not None else {}
-    _save("manual", **extra)
-    cap = TeamCapability(TEAM)
-    with caplog.at_level(logging.DEBUG, logger="pcode.implementation_routing"):
-        assert asyncio.run(_route(cap)) == expected
-    if log_level is not None:
-        assert any(r.levelno == log_level for r in caplog.records)
-
-
-@pytest.mark.parametrize(
     ("policy", "args", "reason"),
     [
-        ({"mode": "manual"}, {}, "Manual routing"),
+        ({"mode": "manual"}, {}, "Model team: duo"),
         (
             {
                 "mode": "auto",
                 "profiles": {"aabb": {"routes": {"openai-codex": SECOND}, "updated_at": 9999}},
             },
             {},
-            "Automatic routing",
+            "Quota spill",
         ),
         ({"mode": "off"}, {}, "Model team: duo"),
-        ({"mode": "manual"}, {"model": "openai:o3"}, "Model specified on this delegation"),
+        (
+            {
+                "mode": "auto",
+                "profiles": {"aabb": {"routes": {"openai-codex": SECOND}, "updated_at": 9999}},
+            },
+            {"model": "openai:o3"},
+            "Model specified on this delegation",
+        ),
     ],
 )
 def test_sources_record_why_a_worker_was_chosen(policy, args, reason):
@@ -181,7 +187,7 @@ def test_sources_record_why_a_worker_was_chosen(policy, args, reason):
 
 
 def test_explicit_model_wins_over_routing(monkeypatch):
-    _save("manual")
+    _spill()
     calls = []
     monkeypatch.setattr("pcode.agent.worker_model", lambda *a, **k: calls.append(a))
     cap = TeamCapability(TEAM)
@@ -199,7 +205,7 @@ def test_explicit_model_wins_over_routing(monkeypatch):
     ],
 )
 def test_side_worker_specialist_and_other_tools_untouched(kwargs, in_worker, monkeypatch):
-    _save("manual")
+    _spill()
     calls = []
     monkeypatch.setattr("pcode.agent.worker_model", lambda *a, **k: calls.append(a))
     if in_worker:
@@ -307,7 +313,13 @@ def test_mode_off_falls_back_and_logs_debug(caplog):
         "[]",
         json.dumps({"mode": "manual"}),
         json.dumps({"mode": "manual", "models": "not-a-list"}),
-        json.dumps({"mode": "manual", "models": ["team:bad"]}),
+        json.dumps(
+            {
+                "mode": "auto",
+                "models": ["team:bad"],
+                "profiles": {"aabb": {"routes": {"openai-codex": "team:bad"}, "updated_at": 9999}},
+            }
+        ),
         json.dumps({"mode": "bogus", "models": [FIRST]}),
         json.dumps({"mode": "auto", "models": [FIRST], "profiles": []}),
         json.dumps(
@@ -341,7 +353,7 @@ def test_broken_files_fall_back_and_warn_once_per_mtime(broken, caplog):
 
 
 def test_unusable_routed_model_falls_back_and_caches(monkeypatch, caplog):
-    _save("manual", version=1)
+    _spill(version=1)
     now = [100.0]
     monkeypatch.setattr("pcode.implementation_routing.time.monotonic", lambda: now[0])
 
@@ -407,7 +419,7 @@ def test_distinct_problems_in_one_file_version_each_warn_once(caplog):
 
 
 def test_unusable_routed_model_unexpected_exception_falls_back(monkeypatch, caplog):
-    _save("manual", version=1)
+    _spill(version=1)
 
     def broken_worker_model(name, session=None):
         raise RuntimeError("corrupt auth file")
@@ -426,7 +438,7 @@ def test_unusable_routed_model_unexpected_exception_falls_back(monkeypatch, capl
 
 
 def test_reminder_without_team_uses_implementation_routing_tag(monkeypatch):
-    _save("manual", version=1)
+    _spill(version=1)
     # Reminder path must never call worker_model (stays cheap even when logged out).
     monkeypatch.setattr(
         "pcode.agent.worker_model",
@@ -469,7 +481,7 @@ def test_reminder_with_team_overrides_worker_name():
 
     async def run():
         # Routing active: team reminder names the routed worker in place of team.worker.
-        _save("manual", version=1)
+        _spill(version=1)
         req1 = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("implement x")])])
         await cap.before_model_request(_ctx("run-1", messages=req1.messages), req1)
         assert len(req1.messages[0].parts) == 2
@@ -507,8 +519,13 @@ def test_reminder_with_team_overrides_worker_name():
     asyncio.run(run())
 
 
-def test_routing_changes_on_an_existing_plain_session():
+def test_routing_changes_on_an_existing_plain_session(monkeypatch):
     from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+    # A FunctionModel lead names no provider; route it as an openai-codex one.
+    monkeypatch.setattr(
+        "pcode.implementation_routing._provider_route_key", lambda model, routes: "openai-codex"
+    )
 
     workers = []
     routing_reminders = []
@@ -533,8 +550,11 @@ def test_routing_changes_on_an_existing_plain_session():
         lead = FunctionModel(stream_function=respond)
         runtime = AgentRuntime(Agent(lead, tools=[delegate_task]))
         try:
-            for mode in ("off", "manual", "off"):
-                _save(mode, version=1, models=[SECOND])
+            for spill in (False, True, False):
+                if spill:
+                    _spill(SECOND, version=1, models=[SECOND])
+                else:
+                    _save("off", version=1, models=[SECOND])
                 _ = [event async for event in runtime.stream("implement")]
                 assert runtime.agent.model is lead and runtime.team is None
         finally:

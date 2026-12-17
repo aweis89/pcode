@@ -1,7 +1,7 @@
 # Manager mode (legacy)
 
 !!! note "Sub-agents is now the primary workflow"
-    You no longer need `/manager` for delegation controls, worker models, token budgets, or review gates. Configure sub-agents in **Settings → Agents**, the composer's **Agents** control, or `/agents` (`off`, `auto`, `prefer`, `model`, `status`), and pcode automatically applies review gates for plan steps linked to workers. See [Sub-agents](subagents.md).
+    You no longer need `/manager` for delegation controls, worker models, token budgets, or review gates. Configure sub-agents in **Settings → Agents** or `/agents` (`off`, `auto`, `prefer`, `model`, `status`), and pcode automatically applies review gates for plan steps linked to workers. See [Sub-agents](subagents.md).
 
     `/manager` remains supported for compatibility and is the only workflow that maintains project-level `.pcode/manager/decisions.md` and `.pcode/manager/lessons.md` memory files.
 
@@ -51,8 +51,10 @@ says so.
 
 New setups should configure `token_budget` and `model` in
 [Settings → Agents](app/settings.md#agents) (`agents.json`) or via `/agents`.
-The legacy preferences remain supported and apply when the corresponding keys in
-`agents.json` are unset:
+The legacy preferences remain supported. The token budget applies when
+`token_budget` in `agents.json` is unset; the worker model applies only when no
+session override, [worker pairing](subagents.md#how-the-worker-model-is-chosen),
+global worker model, or quota spill picked one:
 
 ```sh
 pcode config set manager_token_budget 2000000                     # stop delegating after ~2M worker tokens
@@ -64,9 +66,8 @@ what it has, and tells you so you can raise the cap if needed. Both settings are
 read on each delegation with no reload required (see
 [configuration](configuration.md#tools-and-sub-agents)).
 
-When you use `/manager` on top of a legacy [model team](model-teams.md#model-teams)
-and `agents.json` leaves `model` unset, the team's worker model takes precedence
-over `manager_worker_model`.
+When you use `/manager` on top of a legacy [model team](model-teams.md#model-teams),
+the team's worker model takes precedence over `manager_worker_model`.
 
 ## Commands
 
