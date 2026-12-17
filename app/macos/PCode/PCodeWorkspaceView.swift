@@ -144,6 +144,23 @@ enum PCodeSidebarLayout {
     }
     static let searchPanelWidth: CGFloat = 480
     static let searchMinDetailWidth: CGFloat = 200
+    /// The session width that stays readable beside the widened search panel; below it
+    /// search floats over the session instead of squeezing it.
+    static let searchReflowMinDetailWidth: CGFloat = 760
+
+    /// How session search sits beside the session: `panelWidth` wide, and either pushing
+    /// the session over (`reflows`) or floating over its left edge behind a scrim.
+    struct SearchPresentation: Equatable {
+        let panelWidth: CGFloat
+        let reflows: Bool
+    }
+
+    static func searchPresentation(sidebarWidth: CGFloat, totalWidth: CGFloat) -> SearchPresentation {
+        let width = searchWidth(sidebarWidth, totalWidth: totalWidth)
+        // No wider than the sidebar covers nothing, so it counts as reflowing.
+        let reflows = width <= sidebarWidth || totalWidth - width >= searchReflowMinDetailWidth
+        return SearchPresentation(panelWidth: width, reflows: reflows)
+    }
 
     static func clampedWidth(_ proposed: CGFloat, totalWidth: CGFloat) -> CGFloat {
         let candidate = (proposed.isFinite && proposed > 0) ? proposed : defaultWidth
@@ -255,14 +272,17 @@ struct PCodeWorkspaceView: View {
                 GeometryReader { geometry in
                     let totalWidth = geometry.size.width
                     let sidebarWidth = workspace.effectiveSidebarWidth(in: totalWidth)
-                    // Search widens the sidebar over the session (whose inset stays put,
-                    // so nothing reflows) to give result snippets room.
-                    let panelWidth = workspace.sessionSearchActive
-                        ? PCodeSidebarLayout.searchWidth(sidebarWidth, totalWidth: totalWidth)
-                        : sidebarWidth
+                    // Search widens the sidebar to give result snippets room. With space to
+                    // spare the session moves over; otherwise search floats over its left
+                    // edge behind a scrim that dismisses it, so it reads as temporary.
+                    let search = workspace.sessionSearchActive
+                        ? PCodeSidebarLayout.searchPresentation(sidebarWidth: sidebarWidth, totalWidth: totalWidth)
+                        : PCodeSidebarLayout.SearchPresentation(panelWidth: sidebarWidth, reflows: true)
+                    let panelWidth = search.panelWidth
                     let sidebarVisible = sidebar.visible
+                    let searchFloats = sidebarVisible && !search.reflows
                     let detailLeadingInset: CGFloat = sidebarVisible
-                        ? sidebarWidth
+                        ? (search.reflows ? panelWidth : sidebarWidth)
                         : PCodeChromeStyle.panelOuterInset
                     let frameBackground = PCodeChromeStyle.frameBackground(
                         for: NSColor(ghostty.config.backgroundColor)
@@ -289,6 +309,18 @@ struct PCodeWorkspaceView: View {
                             }
                             .padding(.leading, detailLeadingInset)
                             .padding(.bottom, PCodeChromeStyle.panelOuterInset)
+
+                        ZStack {
+                            if searchFloats {
+                                PCodeSessionSearchScrim(peek: workspace.peekTargetMirror) { workspace.endSessionSearch() }
+                                    .transition(.opacity)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.leading, panelWidth)
+                        .allowsHitTesting(searchFloats)
+                        .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: searchFloats)
+                        .zIndex(1)
 
                         ZStack(alignment: .leading) {
                             if sidebarVisible {

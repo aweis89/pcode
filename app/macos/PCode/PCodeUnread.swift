@@ -144,6 +144,23 @@ enum PCodeUnread {
         return count > 99 ? "99+" : String(count)
     }
 
+    /// What Next/Previous Unread says when it has nowhere to go.
+    static let nothingUnreadNotice = "Nothing unread"
+    static let nothingUnreadNoticeSeconds: TimeInterval = 1.8
+
+    /// Tell VoiceOver that Next/Previous Unread found nothing: the sidebar's notice and
+    /// nudge are visual, and the sidebar may be hidden.
+    @MainActor
+    static func announceNothingUnread() {
+        guard let app = NSApp else { return }
+        NSAccessibility.post(
+            element: app, notification: .announcementRequested,
+            userInfo: [
+                .announcement: countDescription(0),
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ])
+    }
+
     /// Spoken form of a count ("3 unread sessions").
     static func countDescription(_ count: Int) -> String {
         switch count {

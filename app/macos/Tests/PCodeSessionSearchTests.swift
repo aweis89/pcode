@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Ghostty
@@ -93,5 +94,70 @@ struct PCodeSessionSearchTests {
         #expect(PCodeSidebarLayout.searchWidth(500, totalWidth: 1400) == 500)
         #expect(PCodeSidebarLayout.searchWidth(250, totalWidth: 600) == 400)
         #expect(PCodeSidebarLayout.searchWidth(250, totalWidth: 300) == 250)
+    }
+
+    @Test func searchReflowsTheSessionWhenRoomyAndFloatsWhenTight() {
+        typealias Layout = PCodeSidebarLayout
+        // 1400 - 480 leaves 920 for the session: it moves over.
+        #expect(Layout.searchPresentation(sidebarWidth: 250, totalWidth: 1400)
+            == .init(panelWidth: 480, reflows: true))
+        // 1100 - 480 leaves 620: search floats over the session behind a scrim.
+        #expect(Layout.searchPresentation(sidebarWidth: 250, totalWidth: 1100)
+            == .init(panelWidth: 480, reflows: false))
+        #expect(Layout.searchPresentation(sidebarWidth: 250, totalWidth: 480 + Layout.searchReflowMinDetailWidth)
+            .reflows)
+        // No wider than the sidebar covers nothing, so there is nothing to float.
+        #expect(Layout.searchPresentation(sidebarWidth: 250, totalWidth: 300)
+            == .init(panelWidth: 250, reflows: true))
+        #expect(Layout.searchPresentation(sidebarWidth: 500, totalWidth: 900)
+            == .init(panelWidth: 500, reflows: true))
+    }
+
+    @Test func closedSearchRemembersItsQueryAndSelection() {
+        let memory = Model.remembering(query: "discount", scope: .project, projectPath: "/repo", selectedID: "aaa")
+        #expect(memory == .init(query: "discount", scope: .project, projectPath: "/repo", selectedID: "aaa"))
+        // Clearing the query first (Esc) closes without remembering.
+        #expect(Model.remembering(query: "  ", scope: .project, projectPath: "/repo", selectedID: "aaa") == nil)
+    }
+
+    @Test func rememberedSearchReturnsInItsProjectOrFromAnywhereForAllProjects() {
+        let project = Model.Memory(query: "discount", scope: .project, projectPath: "/repo", selectedID: "aaa")
+        #expect(Model.restoring(project, projectPath: "/repo") == project)
+        #expect(Model.restoring(project, projectPath: "/other") == nil)
+        #expect(Model.restoring(project, projectPath: nil) == nil)
+        // Opening an All Projects result usually switches project; coming back still finds it.
+        let all = Model.Memory(query: "discount", scope: .all, projectPath: "/repo", selectedID: "bbb")
+        #expect(Model.restoring(all, projectPath: "/other") == all)
+        #expect(Model.restoring(nil, projectPath: "/repo") == nil)
+    }
+
+    @Test func rememberedRowIsReselectedOnceListed() {
+        #expect(Model.restoredSelection(pendingID: "bbb", ids: ["aaa", "bbb"]) == 1)
+        // Conversation matches arrive later: not listed yet, keep waiting.
+        #expect(Model.restoredSelection(pendingID: "zzz", ids: ["aaa", "bbb"]) == nil)
+        #expect(Model.restoredSelection(pendingID: nil, ids: ["aaa"]) == nil)
+    }
+
+    @Test func searchKeysMoveOpenPeekAndCloseInOrder() {
+        typealias Key = PCodeSessionSearchKey
+        let none: NSEvent.ModifierFlags = []
+        func action(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], empty: Bool = false, peek: Bool = false) -> Key {
+            Key.action(keyCode: code, flags: flags, queryIsEmpty: empty, peekIsShowing: peek)
+        }
+        #expect(action(125) == .move(1))
+        #expect(action(45, .control) == .move(1))
+        #expect(action(126) == .move(-1))
+        #expect(action(35, .control) == .move(-1))
+        #expect(action(36) == .open)
+        #expect(action(76, none) == .open)
+        // ⌥Return is the keyboard's ⌥-hover: Peek without opening.
+        #expect(action(36, .option) == .peek)
+        #expect(action(76, .option) == .peek)
+        #expect(action(36, [.option, .shift]) == .pass)
+        // Esc closes a Peek first, then clears the query, then closes the search.
+        #expect(action(53, peek: true) == .dismissPeek)
+        #expect(action(53) == .clearQuery)
+        #expect(action(53, empty: true) == .close)
+        #expect(action(0) == .pass)
     }
 }

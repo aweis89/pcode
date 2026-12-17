@@ -60,8 +60,8 @@ enum PCodeSidebarStyle {
     /// that adapts cleanly to light themes instead of saturated accent blue.
     static func selectionFill(colorScheme: ColorScheme) -> Color {
         colorScheme == .dark
-            ? Color.white.opacity(0.095)
-            : Color.black.opacity(0.085)
+            ? Color.white.opacity(0.12)
+            : Color.black.opacity(0.1)
     }
 
     static func hoverFill(colorScheme: ColorScheme) -> Color {

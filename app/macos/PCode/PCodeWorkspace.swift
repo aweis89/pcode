@@ -568,9 +568,11 @@ final class PCodeWorkspace: ObservableObject {
         }
         peek.onRestoreFocus = { [weak self] in
             guard let self, !self.showingDirectoryPicker,
-                  self.window?.isKeyWindow == true,
-                  let pane = self.selectedPane
+                  self.window?.isKeyWindow == true
             else { return }
+            // A Peek opened from session search hands the keyboard back to its field.
+            if self.sessionSearchActive { return MainActor.assumeIsolated { self.sessionSearch.focus() } }
+            guard let pane = self.selectedPane else { return }
             DispatchQueue.main.async { pane.focusInput() }
         }
         let center = NotificationCenter.default
@@ -6246,6 +6248,11 @@ final class PCodeWorkspace: ObservableObject {
             let row = rows.first(where: { $0.key == key })
         else {
             nothingUnreadSignal += 1
+            MainActor.assumeIsolated {
+                PCodeUnread.announceNothingUnread()
+                // The sidebar's notice can't be seen while it is hidden.
+                if !sidebar.visible { NSSound.beep() }
+            }
             return
         }
         if showingDirectoryPicker { showingDirectoryPicker = false }
@@ -6265,13 +6272,32 @@ final class PCodeWorkspace: ObservableObject {
         sessionSearchActive = true
     }
 
+    /// Close session search. It remembers its query and selected row (`openedID` when a
+    /// result was clicked open), so reopening it returns to the same match.
     @MainActor
-    func endSessionSearch() {
+    func endSessionSearch(openedID: String? = nil) {
         guard sessionSearchActive else { return }
         sessionSearchActive = false
-        sessionSearch.end()
+        let shown = sessionSearch.rows(sessions: allHistory, tabs: browserRegistry.entries).targets
+        sessionSearch.end(targetIDs: shown.map(\.id), openedID: openedID)
         sidebar.scheduleHideIfPointerOutside()
         selectedPane?.focusInput()
+    }
+
+    /// ⌥Return in session search: Peek the result without opening it or leaving the
+    /// search, the keyboard's Option-hover. Opening it afterwards promotes the Peek
+    /// through the normal selection path. False when there is nothing to Peek.
+    @MainActor
+    @discardableResult
+    func peekSearchResult(sessionID: String) -> Bool {
+        if let pane = panes.first(where: { $0.sessionID == sessionID }) {
+            peek.peekFromMenu(peekTarget(for: pane))
+        } else if let info = historyByID[sessionID] {
+            peek.peekFromMenu(peekTarget(for: info))
+        } else {
+            return false
+        }
+        return true
     }
 
     /// Open a search result, scrolled to `turnID` when given, and close the search.
@@ -6279,7 +6305,7 @@ final class PCodeWorkspace: ObservableObject {
     func openSearchResult(sessionID: String, turnID: String?) {
         let reveal: @MainActor (PCodeSessionInfo) -> Void = { [weak self] info in
             guard let self else { return }
-            self.endSessionSearch()
+            self.endSessionSearch(openedID: info.id)
             if let turnID, let current = self.selectedPane, current.sessionID == info.id, !self.showingBoard,
                current.navigationPosition?() != .turn(turnID, offset: -12) {
                 self.leaveNavigationLocation()
