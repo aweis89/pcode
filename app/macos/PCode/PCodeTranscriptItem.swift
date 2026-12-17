@@ -85,12 +85,60 @@ struct PCodeTranscriptItem: Identifiable {
         // pcode wrote this prompt, not the user: label it so it never reads as theirs.
         case "job": return "Job finished"
         case "schedule": return "Scheduled follow-up"
+        case "worker": return "Worker report"
+        case "worker_question": return "Worker question"
+        case "worker_message": return "Message to worker"
         default: return ""
         }
     }
 
     static func usesMarkdown(forSource source: String) -> Bool {
-        source == "side" || source == "conductor"
+        source == "side" || source == "conductor" || source == "worker"
+            || source == "worker_question" || source == "worker_message"
+    }
+
+    var hasWorkerPrompt: Bool {
+        if case .tool(let call, _) = payload { return call.workerPrompt != nil && !call.failed }
+        return promptSource == "worker" || promptSource == "worker_question" || promptSource == "worker_message"
+    }
+
+    /// Leave raw tool rows intact for inspectors, updates by call ID and replay.
+    /// Questions should be visible even when the delegate's child tools are folded.
+    /// Keep its whole child block contiguous, then show questions before the report.
+    static func projectWorkerPrompts(in items: [Self]) -> [Self] {
+        guard items.contains(where: \.hasWorkerPrompt) else { return items }
+        var output: [Self] = []
+        var indexByID: [String: Int] = [:]
+        for (index, item) in items.enumerated() { indexByID[item.id] = index }
+        var arrivals: [Int: [Self]] = [:]
+        var pending: [Self] = []
+        var pendingReports: [Self] = []
+        for (index, item) in items.enumerated() {
+            if case .tool(let call, _) = item.payload, !call.failed, let prompt = call.workerPrompt {
+                let isReport = prompt.source == "worker"
+                let row = Self(
+                    id: isReport ? "worker-report-\(item.id)" : item.id,
+                    payload: .prompt(label: promptLabel(forSource: prompt.source), text: prompt.text, isSide: false),
+                    spacingAfter: 12, revision: item.revision, isMainTurnPrompt: false, promptSource: prompt.source)
+                if isReport { output.append(item) }
+                let anchor = prompt.afterItemID.flatMap { indexByID[$0] } ?? index
+                arrivals[max(index, anchor), default: []].append(row)
+            } else {
+                output.append(item)
+            }
+            for row in arrivals.removeValue(forKey: index) ?? [] {
+                if row.promptSource == "worker" { pendingReports.append(row) }
+                else if row.promptSource == "worker_message" { output.append(row) }
+                else { pending.append(row) }
+            }
+            if index + 1 == items.count || items[index + 1].depth == 0 {
+                output.append(contentsOf: pending)
+                output.append(contentsOf: pendingReports)
+                pending.removeAll(keepingCapacity: true)
+                pendingReports.removeAll(keepingCapacity: true)
+            }
+        }
+        return output
     }
 
     var kind: Kind {
@@ -329,7 +377,7 @@ struct PCodeTranscriptItem: Identifiable {
             depth: depth,
             turnID: turnID,
             isMainTurnPrompt: isMainTurnPrompt,
-            fromSide: fromSide)
+            promptSource: promptSource)
     }
 
     func withDepth(_ newDepth: Int) -> PCodeTranscriptItem {

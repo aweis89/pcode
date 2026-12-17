@@ -3870,6 +3870,19 @@ def test_observer_history_keeps_delegate_task_arguments_and_worker_status(tmp_pa
     assert history[3]["question"] == "Continue?" and history[3]["tokens"] == 420
 
 
+@pytest.mark.parametrize("name", ["ask_parent", "manage_worker"])
+def test_observer_history_keeps_worker_prompt_json(tmp_path, name):
+    from types import SimpleNamespace
+
+    from pcode.host import OBSERVER_ACTIVITY_ARGUMENT_LIMIT, observer_history
+
+    arguments = json.dumps({"text": "a" * OBSERVER_ACTIVITY_ARGUMENT_LIMIT})
+    record = {"kind": "ToolStarted", "call_id": "c1", "name": name, "arguments": arguments}
+    (tmp_path / "transcript.jsonl").write_text(json.dumps(record) + "\n")
+    journal = SimpleNamespace(directory=tmp_path, tree=SimpleNamespace(nodes={}))
+    assert observer_history(journal) == [record]
+
+
 def test_observer_history_caps_activity_tool_arguments_and_drops_internal_tools(tmp_path):
     from types import SimpleNamespace
 
