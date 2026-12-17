@@ -5,7 +5,12 @@ make release                  # tag origin/master as the next patch and push the
 make release BUMP=minor       # or BUMP=major, or VERSION=0.2.0rc1 for an exact one
 ```
 
-That tag is the whole release. `.github/workflows/publish.yml` then:
+`make release` waits up to 30 minutes for the tag's `publish` workflow to
+succeed, then runs `make brew-update` for stable versions. If you interrupt
+it after the push, publication continues on GitHub. Run `make brew-update`
+once publishing succeeds rather than tagging another release.
+
+Pushing the tag starts `.github/workflows/publish.yml`, which:
 
 1. builds the sdist and wheel, with the version read from the tag by
    `hatch-vcs` (`pyproject.toml` holds no version);

@@ -156,7 +156,7 @@ sync: ## Set up hooks and identity, then align the mainline with origin (safe af
 clean-merged: worktree-clean ## Also delete merged branches left behind, local and on origin (ARGS=--dry-run)
 	@sh scripts/clean-merged-branches.sh $(ARGS)
 
-release: ## Tag origin's master as the next release and push it (BUMP=minor|major, VERSION=x.y.z); CI publishes
+release: ## Tag origin's master, wait for publish, then upgrade Homebrew pcode (BUMP=minor|major, VERSION=x.y.z)
 	@sh scripts/release.sh
 
 brew-stats: ## Homebrew downloads per release and in total (installs plus upgrades, not unique users)

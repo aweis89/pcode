@@ -75,4 +75,27 @@ fi
 
 git tag -a "$tag" -m "pcode $next" "$commit"
 git push --quiet origin "refs/tags/$tag"
-echo "Pushed $tag. Follow the release: gh run list --workflow publish --limit 1"
+echo "Pushed $tag. Waiting for publish (gh run list -w publish -c $commit)..."
+# The run may not exist yet, and multiple tags can point at one commit.
+# Poll run metadata rather than requiring checks:read for gh run watch.
+deadline=$(($(date +%s) + 1800))
+while :; do
+	result=$(gh run list --workflow publish --event push --commit "$commit" \
+		--json headBranch,status,conclusion \
+		--jq "map(select(.headBranch == \"$tag\"))[0] | if .status == \"completed\" then .conclusion else \"waiting\" end")
+	case "$result" in
+		success) break ;;
+		waiting) ;;
+		*) echo "Publish for $tag ended with '$result'; skipping upgrade" >&2; exit 1 ;;
+	esac
+	if [ "$(date +%s)" -ge "$deadline" ]; then
+		echo "Timed out waiting for $tag; check publish before running make brew-update" >&2
+		exit 1
+	fi
+	sleep 10
+done
+
+echo "Published $tag"
+if printf '%s\n' "$next" | grep -qE '^[0-9]+(\.[0-9]+)*$'; then
+	make brew-update
+fi
