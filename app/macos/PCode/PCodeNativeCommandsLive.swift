@@ -148,9 +148,10 @@ extension PCodeNativeCommands {
             // (`newSession` reuses it), so the prompt goes here. Never hijack another
             // blank pane that already holds an unsent draft.
             let fromBlank = pane?.isBlank == true
-            workspace.newSession(directory: pane?.projectPath ?? session.directory, reuseDraft: false)
+            guard let target = workspace.newSession(directory: pane?.projectPath ?? session.directory,
+                                                    reuseDraft: false) else { return }
             // The new pane's composer queues it until its host is up.
-            guard let composer = workspace.selectedPane?.composer, composer !== session || fromBlank else {
+            guard let composer = target.composer, composer !== session || fromBlank else {
                 return toast("Started a session; send the prompt there.")
             }
             _ = composer.submit(prompt)

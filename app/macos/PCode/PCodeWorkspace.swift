@@ -2935,13 +2935,13 @@ final class PCodeWorkspace: ObservableObject {
     /// transitions (e.g. startup restore, waking dormant panes, opening/removing folders).
     private var folderOrderSyncSuppressionDepth = 0
 
-    private func withDeferredFolderOrderSync(_ body: () -> Void) {
+    private func withDeferredFolderOrderSync<T>(_ body: () -> T) -> T {
         folderOrderSyncSuppressionDepth += 1
         defer {
             folderOrderSyncSuppressionDepth = max(0, folderOrderSyncSuppressionDepth - 1)
             syncFolderOrders()
         }
-        body()
+        return body()
     }
     /// Collapsed project folders in the sidebar.
     @Published var collapsedFolders: Set<String> = Set(
@@ -3456,7 +3456,8 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     /// ⌘N: new session in the current session's project, or open the picker if none is open.
-    func newSession(directory: String? = nil, reuseDraft: Bool = true, fromPicker: Bool = false) {
+    @discardableResult
+    func newSession(directory: String? = nil, reuseDraft: Bool = true, fromPicker: Bool = false) -> PCodeSessionPane? {
         let dir: String
         if let directory {
             dir = Self.normalizePath(directory)
@@ -3464,16 +3465,26 @@ final class PCodeWorkspace: ObservableObject {
             dir = projectPath(for: pane)
         } else {
             openDirectoryPicker()
-            return
+            return nil
         }
-        withDeferredFolderOrderSync {
+        // History and pinned projects can outlive their folders. Don't let a
+        // deliberate project choice use the restore path's home fallback.
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDirectory), isDirectory.boolValue else {
+            let alert = NSAlert()
+            alert.messageText = "Project folder unavailable"
+            alert.informativeText = dir
+            if let window = alertWindow { alert.beginSheetModal(for: window) } else { alert.runModal() }
+            return nil
+        }
+        return withDeferredFolderOrderSync {
             hiddenFolders.remove(dir)
             collapsedFolders.remove(dir)
             let source = fromPicker ? pickerDraft : nil
             showingDirectoryPicker = false
             if source != nil, let current = selectedPane, projectPath(for: current) == dir {
                 select(current)
-                return
+                return current
             }
             // Never overwrite another project's waiting draft.
             let candidates = panes.map {
@@ -3488,13 +3499,14 @@ final class PCodeWorkspace: ObservableObject {
             } else {
                 guard let created = makePane(
                     args: ["--host"], directory: dir, projectPath: dir, sessionID: nil, draftSource: source
-                ) else { return }
+                ) else { return nil }
                 adopt(created)
                 panes.insert(created, at: 0)
                 pane = created
                 syncWatchedTaskProjects()
             }
             select(pane)
+            return pane
         }
     }
 

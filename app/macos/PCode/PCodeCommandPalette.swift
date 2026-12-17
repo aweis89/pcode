@@ -243,7 +243,8 @@ struct PCodeCommandPalette: Equatable {
             let limit = scope == .all ? Self.limits[name] ?? 6 : Self.scopedLimit
             let kept = ranked.prefix(limit)
             guard let best = kept.first?.1 else { return }
-            sections.append((name, kept.map(\.0), best))
+            // An exact project name breaks ties within Projects, not across sections.
+            sections.append((name, kept.map(\.0), max(0, best)))
         }
 
         let sessions = terms.isEmpty && scope == .all
@@ -253,8 +254,10 @@ struct PCodeCommandPalette: Equatable {
             (.session(session), Self.score(terms, title: session.title,
                                            details: [session.project, session.detail ?? "", session.id]))
         })
+        let foldedQuery = PCodePickMatch.casefold(text)
         add("Projects", sources.projects.map { project in
-            (.project(project), Self.score(terms, title: project.name, details: [project.abbreviatedPath]))
+            (.project(project), Self.projectScore(terms, query: foldedQuery, name: project.name,
+                                                  paths: [project.abbreviatedPath]))
         })
         // Commands and Settings match substrings only, so stray letters never list them.
         add("Commands", sources.commands.map { command in
@@ -284,6 +287,13 @@ struct PCodeCommandPalette: Equatable {
         }
         self.items = items
         selection = items.isEmpty ? nil : 0
+    }
+
+    /// Both project pickers list the current project first. A prefix match there
+    /// must not take Return away from the exact folder name the user typed.
+    static func projectScore(_ terms: [String], query: String, name: String, paths: [String]) -> Int? {
+        if !query.isEmpty, PCodePickMatch.casefold(name) == query { return -1 }
+        return score(terms, title: name, details: paths)
     }
 
     /// Lower is better; nil is no match. Per word: a word prefix of the title scores 0, a

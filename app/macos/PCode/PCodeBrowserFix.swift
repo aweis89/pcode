@@ -257,9 +257,8 @@ enum PCodeBrowserFixHandoff {
         case .newSession(let path):
             let directory = PCodeWorkspace.normalizePath(path)
             let before = workspace.selectedPane
-            workspace.newSession(directory: directory, reuseDraft: false)
-            // A failed launch leaves the old selection: never fall back to an existing session.
-            guard let created = workspace.selectedPane, workspace.projectPath(for: created) == directory,
+            guard let created = workspace.newSession(directory: directory, reuseDraft: false),
+                  workspace.projectPath(for: created) == directory,
                   created !== before || created.isBlank else {
                 return NSSound.beep()
             }

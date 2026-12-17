@@ -60,6 +60,17 @@ struct PCodeCommandPaletteTests {
         #expect(commands.count == Palette.Command.all.count)
     }
 
+    @Test func exactProjectBeatsCurrentPrefixAndPathMatches() {
+        let current = Palette.Project(path: "/p/api-tools", name: "api-tools", abbreviatedPath: "~/p/api-tools")
+        let nested = Palette.Project(path: "/p/api/client", name: "client", abbreviatedPath: "~/p/api/client")
+        let exact = sources.projects[1]
+        let projects = Palette.Sources(projects: [current, nested, exact])
+        #expect(Palette(query: "@", sources: projects).selectedItem == .project(current))
+        let results = Palette(query: "@ API", sources: projects)
+        #expect(results.items.prefix(3) == [.project(exact), .project(current), .project(nested)])
+        #expect(results.selectedItem == .project(exact))
+    }
+
     @Test func searchingRanksSectionsByTheirBestMatch() {
         // "board" is a word prefix in a session, a task, and a command: ties keep the section order.
         // Mid-word hits ("Keyboard", "dashboards") put their sections after.

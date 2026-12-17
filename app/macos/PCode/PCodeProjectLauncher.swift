@@ -61,6 +61,7 @@ struct PCodeProjectLauncher: View {
     @State private var hoveredID: String?
     @State private var isDropTargeted = false
     @State private var statusBanner: String?
+    @State private var statusIcon = "pin.fill"
     @State private var statusClearWork: DispatchWorkItem?
     @FocusState private var searchFocused: Bool
 
@@ -95,14 +96,12 @@ struct PCodeProjectLauncher: View {
         }
 
         let terms = PCodePickMatch.terms(trimmed)
-        return base.filter { candidate in
-            let texts = [
-                PCodePickMatch.casefold(candidate.name),
-                PCodePickMatch.casefold(candidate.abbreviatedPath),
-                PCodePickMatch.casefold(candidate.path),
-            ]
-            return PCodePickMatch.matches(texts, terms: terms, fuzzy: true)
-        }
+        let folded = PCodePickMatch.casefold(trimmed)
+        return base.compactMap { candidate -> (PCodeDirectoryCandidate, Int)? in
+            PCodeCommandPalette.projectScore(terms, query: folded, name: candidate.name,
+                                             paths: [candidate.abbreviatedPath, candidate.path])
+                .map { (candidate, $0) }
+        }.sorted { $0.1 < $1.1 }.map(\.0)
     }
 
     private func refreshPathSuggestions(for newQuery: String) {
@@ -257,7 +256,7 @@ struct PCodeProjectLauncher: View {
             HStack(spacing: 10) {
                 if let statusBanner {
                     HStack(spacing: 5) {
-                        Image(systemName: "pin.fill")
+                        Image(systemName: statusIcon)
                             .font(.caption2)
                             .foregroundStyle(Color.accentColor)
                         Text(statusBanner)
@@ -396,11 +395,17 @@ struct PCodeProjectLauncher: View {
     }
 
     private func selectCandidate(_ item: PCodeDirectoryCandidate) {
-        guard workspace.addFolder(item.path) else {
-            NSSound.beep()
-            return
-        }
+        guard addProject(item) else { return }
         workspace.newSession(directory: item.path, fromPicker: true)
+    }
+
+    private func addProject(_ item: PCodeDirectoryCandidate) -> Bool {
+        guard workspace.addFolder(item.path) else {
+            showStatus("Folder unavailable: \(item.abbreviatedPath)", icon: "exclamationmark.triangle")
+            searchFocused = true
+            return false
+        }
+        return true
     }
 
     private func openCandidateInEditor(_ item: PCodeDirectoryCandidate) {
@@ -420,14 +425,15 @@ struct PCodeProjectLauncher: View {
     }
 
     private func pinCandidate(_ item: PCodeDirectoryCandidate) {
-        if workspace.addFolder(item.path) {
+        if addProject(item) {
             showStatus("Pinned \(item.name) to sidebar")
         }
         searchFocused = true
     }
 
-    private func showStatus(_ message: String) {
+    private func showStatus(_ message: String, icon: String = "pin.fill") {
         statusClearWork?.cancel()
+        statusIcon = icon
         statusBanner = message
         let work = DispatchWorkItem {
             statusBanner = nil
