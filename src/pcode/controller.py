@@ -4570,13 +4570,15 @@ class SessionController:
         if save:
             await self._save_agents_pairing(raw, lower)
             return
-        if lower == "inherit":
+        if lower in ("inherit", "auto"):
+            # `auto` was "no choice at this layer", which is just clearing the override.
             eff = self._set_session_agent_policy("model", None)
+            alias = " (auto now means inherit)" if lower == "auto" else ""
             self.view.note(
-                f"Sub-agent worker model for this session: inherit (effective: {eff.model})."
+                f"Sub-agent worker model for this session: inherit{alias} (effective: {eff.model})."
             )
             return
-        if lower in agent_policy.MODEL_MODES:
+        if lower == "same":
             policy = self._set_session_agent_policy("model", lower)
             eff = agent_policy.effective_worker_model(
                 self._policy_session_model(), policy=policy, team=self.team
@@ -4646,7 +4648,10 @@ class SessionController:
         except OSError as error:
             raise ValueError(f"Could not save the worker pairing: {error}") from error
         # A session override would hide the pairing, so drop it.
+        before = agent_policy.load_policy(self._session_directory_for_policy(create=False))
+        had_override = before.sources.get("model") == "session"
         self._set_session_agent_policy("model", None)
+        cleared = " Cleared this session's worker model override." if had_override else ""
         eff = agent_policy.effective_worker_model(
             self._policy_session_model(),
             directory=self._session_directory_for_policy(create=False),
@@ -4655,13 +4660,13 @@ class SessionController:
         if spec is None:
             self.view.note(
                 f"Removed the worker pairing for {lead} "
-                f"(workers now: {eff.model or 'session model'}, {eff.reason})."
+                f"(workers now: {eff.model or 'session model'}, {eff.reason}).{cleared}"
             )
             return
         if not eff.allowed:
             self.view.warning(eff.blocked_reason)
         await self._warn_unknown_worker(spec)
-        self.view.note(f"Saved pairing: when the lead is {lead}, workers use {spec}.")
+        self.view.note(f"Saved pairing: when the lead is {lead}, workers use {spec}.{cleared}")
 
     def agents_completions(self, argument: str):
         """Tab completions for `/agents model ...` (top-level actions come from arguments)."""

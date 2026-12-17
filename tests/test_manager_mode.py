@@ -685,13 +685,17 @@ def test_explicit_worker_policy_wins_over_manager_fallbacks(api, tmp_path, monke
     with pytest.raises(ModelRetry, match="manager token budget"):
         call(api, "delegate_task", BRIEF, ctx)
 
-    # Global agents.json token_budget=0 (unlimited) wins; global model="same" picks no
+    # Global agents.json token_budget=0 (unlimited) wins; global model="auto" picks no
     # worker, so the legacy manager_worker_model still fills in.
     global_agents = config_dir() / "agents.json"
     global_agents.parent.mkdir(parents=True, exist_ok=True)
-    global_agents.write_text(json.dumps({"model": "same", "token_budget": 0}))
+    global_agents.write_text(json.dumps({"model": "auto", "token_budget": 0}))
     out = call(api, "delegate_task", BRIEF, ctx)
     assert out["model"] == "anthropic:claude-haiku-5"
+
+    # An explicit global "same" is a choice: workers run on the lead, not the manager model.
+    global_agents.write_text(json.dumps({"model": "same", "token_budget": 0}))
+    assert "model" not in call(api, "delegate_task", BRIEF, ctx)
 
     # A global worker spec suppresses the legacy manager_worker_model fallback.
     global_agents.write_text(json.dumps({"model": "openai:gpt-5.4", "token_budget": 500_000}))

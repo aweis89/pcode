@@ -675,7 +675,7 @@ class TeamCapability(AbstractCapability):
                     session, route=route, team=_current_team(self.team)
                 )
             reason = choice.reason
-            if choice.source == "policy_same":
+            if choice.source in agent_policy.SAME_SOURCES:
                 clear_model = True
             elif choice.source != "session":
                 worker = choice.model
@@ -751,7 +751,7 @@ class TeamCapability(AbstractCapability):
                 )
             elif not policy.has_explicit_settings and eff.source == "routing_auto" and eff.model:
                 parts.append(UserPromptPart(routing.reminder(eff.model)))
-            elif policy.has_explicit_settings or eff.source == "pairing":
+            elif policy.has_explicit_settings or eff.source in ("pairing", "pairing_same"):
                 parts.append(
                     UserPromptPart(
                         agent_policy.reminder(
@@ -779,7 +779,7 @@ def reminder(
             f"You lead the model team {team.spec}; configured sub-agent model "
             f"{policy.invalid_model!r} is invalid."
         )
-    elif model_source == "policy_same":
+    elif model_source in agent_policy.SAME_SOURCES:
         target = f"{worker} (`same`)" if worker else "the session's model (`same`)"
         role = (
             f"You lead the model team {team.spec}; sub-agent policy overrides workers to "
