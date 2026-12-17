@@ -34,6 +34,8 @@ look at it with `read_file`, then drive the interaction that broke.
 # Pcode.app untouched. Uses a fast incremental Debug build by default locally
 # (pass --release for ReleaseLocal, or --clean for a full reset). Add
 # GHOSTTY_SRC=<checkout> to try patch work in progress (make app-patches-checkout).
+# A fresh worktree needs its own Python host and debug client interpreter.
+test -x .venv/bin/pcode || uv sync --locked
 D=$(mktemp -d /tmp/pcode-ui.XXXXXX)
 APP_NAME=PcodeMytest BUNDLE_ID=com.pcode.terminal.test${D##*.} app/scripts/build.sh --out "$D/PcodeMytest.app"
 
