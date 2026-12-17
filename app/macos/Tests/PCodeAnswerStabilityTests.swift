@@ -872,6 +872,27 @@ extension PCodeTranscriptTests {
         #expect(try #require(Self.screenY(answerID, doc, scrollView)) >= answerY - 0.5)
     }
 
+    @Test @MainActor func closingAnAutoOpenedGroupDuringAnEditHoldKeepsTheEditInside() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.groupTools = true
+        doc.autoExpand = [.edits]
+        doc.minimumLiveCardSeconds = 3
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.toolSummary(callID: "r", parentCallID: "", name: "read_file", detail: "a.swift",
+                                   command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil,
+                                   isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolStarted(callID: "e", parentCallID: "", name: "edit_file", detail: "a.swift",
+                                   command: "", purpose: ""), reveal: true)
+        reducer.apply(.editCompleted(callID: "e", parentCallID: "", path: "a.swift", operation: "edit",
+                                     patch: "+line", added: 1, removed: 0, truncated: false), reveal: true)
+        let id = try #require(doc.items.first(where: { $0.kind == .toolGroup })?.id)
+        #expect(doc.isItemExpanded(id: id))
+        doc.toggleExpansionForAccessibility(id: id)
+        #expect(doc.items.map(\.kind) == [.toolGroup])
+        #expect(!doc.isItemExpanded(id: id))
+    }
+
     @Test @MainActor func autoExpandedEditRowsKeepDiffsFoldedAndRespectManualCollapse() throws {
         let (scroll, doc) = Self.stabilityDoc()
         doc.groupTools = true

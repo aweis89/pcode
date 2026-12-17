@@ -6169,6 +6169,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 removeHeldOpen(rawItemID)
             }
         } else {
+            // A freshly settled call can already be visible inside an auto-opened group.
+            // Don't eject it back below the group when the reader closes it mid-hold.
+            if !heldOpenIDs.isEmpty {
+                for entry in payload.entries where heldOpenIDs.contains(entry.id) && !entry.isRunning {
+                    removeHeldOpen(entry.id)
+                }
+            }
             var childIDs: [String] = []
             let parentDepth = items[index].depth
             var scan = index + 1
