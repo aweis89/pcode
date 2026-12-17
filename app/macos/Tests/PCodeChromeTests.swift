@@ -35,6 +35,19 @@ struct PCodeChromeTests {
         #expect(Layout.showsSidebarLabels(width: PCodeSidebarLayout.defaultWidth - 20, count: 4))
     }
 
+    @Test func dividerKeysMoveTheBoundaryRatherThanAlwaysGrowingTheSamePane() {
+        typealias Growth = PCodeDividerControls.Growth
+        #expect(Growth.left.step(for: .leftArrow) == 20)
+        #expect(Growth.left.step(for: .rightArrow) == -20)
+        #expect(Growth.right.step(for: .leftArrow) == -20)
+        #expect(Growth.right.step(for: .rightArrow) == 20)
+        #expect(Growth.right.step(for: .upArrow) == nil)
+        #expect(Growth.down.step(for: .upArrow) == -20)
+        #expect(Growth.down.step(for: .downArrow) == 20)
+        #expect(Growth.down.step(for: .rightArrow) == nil)
+        #expect(Growth.left.step(for: .tab) == nil)
+    }
+
     @Test @MainActor func workspaceGripTracksHoverAndDoubleClickWithoutStartingADrag() throws {
         let handle = PCodeResizeHandle.HandleView()
         var transitions: [String] = []

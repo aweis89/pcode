@@ -40,23 +40,26 @@ struct PCodeSpacePanes<Content: View>: View {
     }
 
     private func divider(width: CGFloat, left: CGFloat) -> some View {
-        PCodeResizeHandle(
+        func resize(_ newWidth: CGFloat) {
+            guard width > 0 else { return }
+            workspace.spaceFraction = PCodeSpaceLayout.leftWidth(width, fraction: newWidth / width) / width
+        }
+        return PCodeResizeHandle(
             orientation: .horizontal,
             onHover: { hovered = $0 },
             onDoubleClick: { workspace.equalizeSpaces() },
             onDragStart: { dragStart = left },
-            onDragChanged: { delta in
-                guard width > 0 else { return }
-                let proposed = ((dragStart ?? left) + delta) / width
-                workspace.spaceFraction = PCodeSpaceLayout.leftWidth(width, fraction: proposed) / width
-            },
+            onDragChanged: { delta in resize((dragStart ?? left) + delta) },
             onDragEnded: { dragStart = nil }
         )
         .frame(width: 12)
         .frame(width: PCodeChromeStyle.panelChannelWidth)
         .overlay { PCodeResizeGrip(hovered: hovered, dragging: dragStart != nil) }
         .zIndex(1)
-        .accessibilityLabel("Workspace divider")
+        .modifier(PCodeDividerControls(
+            label: "Workspace divider, left pane", size: left, actionTitle: "Equal widths",
+            action: { workspace.equalizeSpaces() }, resize: resize
+        ))
     }
 }
 

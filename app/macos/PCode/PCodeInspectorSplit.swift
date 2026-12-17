@@ -756,7 +756,11 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     }
 
     private func resizeHandle(totalWidth: CGFloat, displayedWidth: CGFloat, isOverlay: Bool) -> some View {
-        PCodeResizeHandle(
+        func resize(_ width: CGFloat) {
+            let maxFrac: CGFloat = isOverlay ? 0.85 : PCodeInspectorState.maxSplitFraction
+            inspectorState.splitFraction = min(maxFrac, max(PCodeInspectorState.minSplitFraction, width / max(1, totalWidth)))
+        }
+        return PCodeResizeHandle(
             orientation: .horizontal,
             onHover: { dividerHovered = $0 },
             onDoubleClick: { inspectorState.toggleExpanded() },
@@ -764,16 +768,17 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 dragStartFraction = displayedWidth / max(1, totalWidth)
             },
             onDragChanged: { delta in
-                let base = dragStartFraction ?? (displayedWidth / max(1, totalWidth))
-                let nextFraction = base - (delta / max(1, totalWidth))
-                let maxFrac: CGFloat = isOverlay ? 0.85 : PCodeInspectorState.maxSplitFraction
-                let clamped = min(maxFrac, max(PCodeInspectorState.minSplitFraction, nextFraction))
-                inspectorState.splitFraction = clamped
+                let base = dragStartFraction.map { $0 * totalWidth } ?? displayedWidth
+                resize(base - delta)
             },
             onDragEnded: {
                 dragStartFraction = nil
             }
         )
+        .modifier(PCodeDividerControls(
+            label: "Inspector divider", size: displayedWidth, growth: .left,
+            actionTitle: "Expand inspector", action: { inspectorState.toggleExpanded() }, resize: resize
+        ))
     }
 
     private func inspectorPanel(totalWidth: CGFloat, isOverlay: Bool) -> some View {

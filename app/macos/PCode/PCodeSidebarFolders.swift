@@ -306,6 +306,16 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                         endFolderDragState()
                     }
                 )
+                .modifier(PCodeDividerControls(
+                    label: "\(group.name) folder height", size: visibleHeight, growth: .down,
+                    actionTitle: "Fit folder", action: { workspace.resetFolderHeight(for: group.path) },
+                    resize: { height in
+                        switch PCodeSidebarLayout.resolvedFolderResize(proposedHeight: height, contentHeight: contentHeight) {
+                        case .custom(let clamped): workspace.setFolderHeight(clamped, maxHeight: contentHeight, for: group.path)
+                        case .autoFit: workspace.resetFolderHeight(for: group.path)
+                        }
+                    }
+                ))
                 .transition(.identity)
             }
         }

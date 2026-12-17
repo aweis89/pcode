@@ -142,15 +142,11 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
         .onTapGesture(count: 2) {
             savedAssistantWidth = Double(PCodeBrowserAssistantLayout.defaultWidth)
         }
-        .accessibilityElement()
-        .accessibilityLabel("Browser assistant divider")
-        .accessibilityValue("\(Int(currentWidth.rounded())) points")
-        .accessibilityAdjustableAction { direction in
-            let step: CGFloat = direction == .increment ? 20 : -20
-            savedAssistantWidth = Double(
-                PCodeBrowserAssistantLayout.clampedWidth(currentWidth + step, totalWidth: totalWidth)
-            )
-        }
+        .modifier(PCodeDividerControls(
+            label: "Browser assistant divider", size: currentWidth, growth: .left,
+            action: { savedAssistantWidth = Double(PCodeBrowserAssistantLayout.defaultWidth) },
+            resize: { savedAssistantWidth = Double(PCodeBrowserAssistantLayout.clampedWidth($0, totalWidth: totalWidth)) }
+        ))
     }
 
     @ViewBuilder
@@ -591,13 +587,11 @@ private struct PCodeBrowserSplitPanes<Pane: View>: View {
         .onTapGesture(count: 2) {
             savedFraction = Double(PCodeBrowserSplit.defaultFraction)
         }
-        .accessibilityElement()
-        .accessibilityLabel("Split divider")
-        .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
-        .accessibilityAdjustableAction { direction in
-            let step: CGFloat = direction == .increment ? 0.05 : -0.05
-            savedFraction = Double(PCodeBrowserSplit.clampedFraction(fraction + step, width: width))
-        }
+        .modifier(PCodeDividerControls(
+            label: "Browser divider, left pane", size: fraction * width, actionTitle: "Equal widths",
+            action: { savedFraction = Double(PCodeBrowserSplit.defaultFraction) },
+            resize: { savedFraction = Double(PCodeBrowserSplit.clampedFraction($0 / max(1, width), width: width)) }
+        ))
     }
 }
 

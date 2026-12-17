@@ -5,6 +5,53 @@ import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Arrow keys move the divider on screen. Accessibility increment always grows the
+/// named pane, including right-hand panes whose divider moves left as they grow.
+struct PCodeDividerControls: ViewModifier {
+    enum Growth {
+        case left, right, down
+
+        func step(for key: KeyEquivalent) -> CGFloat? {
+            switch (self, key) {
+            case (.left, .leftArrow), (.right, .rightArrow), (.down, .downArrow): 20
+            case (.left, .rightArrow), (.right, .leftArrow), (.down, .upArrow): -20
+            default: nil
+            }
+        }
+    }
+
+    let label: String
+    let size: CGFloat
+    var growth: Growth = .right
+    var actionTitle = "Reset size"
+    let action: () -> Void
+    let resize: (CGFloat) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .focusable(interactions: .activate)
+            .onKeyPress { press in
+                guard press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty else {
+                    return .ignored
+                }
+                if press.key == .return || press.key == .space {
+                    if press.phase == .down { action() }
+                    return .handled
+                }
+                guard let step = growth.step(for: press.key) else { return .ignored }
+                resize(size + step)
+                return .handled
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(label))
+            .accessibilityValue("\(Int(size.rounded())) points")
+            .accessibilityAdjustableAction { direction in
+                resize(size + (direction == .increment ? 20 : -20))
+            }
+            .accessibilityAction(named: Text(actionTitle), action)
+    }
+}
+
 /// AppKit-backed resize handle with reliable cursor tracking (`resetCursorRects` + `cursorUpdate`)
 /// and screen-space dragging so sibling `NSView`s (like Ghostty's terminal) never steal the cursor.
 struct PCodeResizeHandle: NSViewRepresentable {

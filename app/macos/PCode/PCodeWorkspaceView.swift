@@ -349,6 +349,11 @@ struct PCodeWorkspaceView: View {
                                 }
                             )
                             .frame(width: 11)
+                            .modifier(PCodeDividerControls(
+                                label: "Sidebar divider", size: sidebarWidth,
+                                action: { workspace.resetSidebarWidth() },
+                                resize: { workspace.sidebarWidth = PCodeSidebarLayout.clampedWidth($0, totalWidth: totalWidth) }
+                            ))
                             .overlay { PCodeResizeGrip(hovered: sidebarHandleHovered, dragging: sidebarDragStart != nil) }
                             .offset(x: sidebarWidth - 5)
                             .zIndex(5)

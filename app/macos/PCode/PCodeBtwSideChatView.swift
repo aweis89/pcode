@@ -1125,31 +1125,35 @@ struct PCodeBtwSideChatCard: View {
 
     // MARK: Resize handle
 
+    private func resize(to fraction: CGFloat) {
+        if let onResizeInspector {
+            onResizeInspector(fraction)
+        } else {
+            let minFrac = min(1, PCodeBtwSideChatLayout.minCardWidth / max(1, totalWidth))
+            let maxFrac = usesOverlayClamp
+                ? PCodeBtwSideChatLayout.maxOverlayFraction
+                : PCodeBtwSideChatLayout.maxSplitFraction
+            drawer.sideChatFraction = min(max(minFrac, maxFrac), max(minFrac, fraction))
+        }
+    }
+
     private var resizeStrip: some View {
-        Color.clear
+        // A thread sharing the inspector column is inset inside that column.
+        let inset = onResizeInspector == nil ? 0 : PCodeBtwSideChatLayout.trailingInset + PCodeBtwSideChatLayout.splitGap
+        return PCodeResizeStrip(dragging: dragStart != nil)
             .frame(width: 10)
-            .contentShape(Rectangle())
-            .backport.pointerStyle(.resizeLeftRight)
-            .onHover { inside in
-                if #available(macOS 15, *) { return }
-                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-            }
+            .modifier(PCodeDividerControls(
+                label: "Side thread divider", size: cardWidth, growth: .left,
+                action: { resize(to: PCodeBtwSideChatLayout.defaultFraction) },
+                resize: { resize(to: ($0 + inset) / max(1, totalWidth)) }
+            ))
             .gesture(
                 DragGesture(coordinateSpace: .global)
                     .onChanged { gesture in
                         guard totalWidth > 0 else { return }
-                        let start = dragStart ?? (cardWidth / totalWidth)
+                        let start = dragStart ?? ((cardWidth + inset) / totalWidth)
                         dragStart = start
-                        let next = start - gesture.translation.width / totalWidth
-                        if let onResizeInspector {
-                            onResizeInspector(next)
-                        } else {
-                            let minFrac = min(1, PCodeBtwSideChatLayout.minCardWidth / totalWidth)
-                            let maxFrac = usesOverlayClamp
-                                ? PCodeBtwSideChatLayout.maxOverlayFraction
-                                : PCodeBtwSideChatLayout.maxSplitFraction
-                            drawer.sideChatFraction = min(max(minFrac, maxFrac), max(minFrac, next))
-                        }
+                        resize(to: start - gesture.translation.width / totalWidth)
                     }
                     .onEnded { _ in dragStart = nil }
             )

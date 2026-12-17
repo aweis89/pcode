@@ -2307,7 +2307,17 @@ struct PCodeConductorSidePanel: View {
     }
 
     private var resizeStrip: some View {
-        PCodeResizeStrip(dragging: dragStart != nil)
+        func saveWidth(_ width: CGFloat) {
+            workspace.conductorWidthFraction = PCodeConductorLayout.clampedDragFraction(
+                proposed: width / max(1, totalWidth), in: totalWidth, isOverlay: isOverlay
+            )
+            PCodeConductorLayout.saveFraction(workspace.conductorWidthFraction)
+        }
+        return PCodeResizeStrip(dragging: dragStart != nil)
+            .modifier(PCodeDividerControls(
+                label: "Conductor divider", size: cardWidth, growth: .left,
+                action: { saveWidth(PCodeConductorLayout.defaultFraction * totalWidth) }, resize: saveWidth
+            ))
             .frame(width: 10)
             .onHover { inside in
                 if #available(macOS 15, *) { return }
