@@ -106,8 +106,8 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
     private weak var hoveredButton: PCodeBlockActionButton?
     private var buttonTrackingAreas: [NSTrackingArea] = []
 
-    var primaryTextView: PCodeTextKit2BlockView? { textView }
-    var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
+    var primaryTextView: PCodeTextKit2BlockView? { textView.isHidden ? nil : textView }
+    var selectableTextLength: Int { primaryTextView?.textContentStorage.attributedString?.length ?? 0 }
     var hasVisibleSurface: Bool { !surfaceLayer.isHidden && surfaceLayer.backgroundColor != nil }
     var isActionBarVisible: Bool { !actionBarView.isHidden && actionBarView.alphaValue > 0.5 }
     var isBranchSwitcherVisible: Bool { !branchSwitcherView.isHidden }
@@ -445,7 +445,8 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             accentBar.frame = CGRect(x: 0, y: 4, width: 3, height: promptHeight - 8)
             let target = card.target.isEmpty ? "" : " · " + card.target
             let title = card.title + target
-            let label = NSMutableAttributedString(string: title, attributes: [
+            let disclosure = card.expanded ? "  ▾  " : "  ▸  "
+            let label = NSMutableAttributedString(string: disclosure + title, attributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: theme.foreground])
             if !card.expanded && !card.preview.isEmpty {
                 label.append(NSAttributedString(string: "    " + card.preview, attributes: [
@@ -456,9 +457,8 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             eventDisclosure.contentTintColor = tint
             eventDisclosure.toolTip = card.expanded ? "Collapse \(title)" : "Expand \(title)"
             eventDisclosure.setAccessibilityLabel(eventDisclosure.toolTip)
-            eventAction.title = card.action + " ›"
-            eventAction.font = .systemFont(ofSize: 12, weight: .medium)
-            eventAction.contentTintColor = theme.accent
+            eventAction.attributedTitle = NSAttributedString(string: card.action + " ›", attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: theme.accent])
             let actionWidth = ceil(eventAction.fittingSize.width) + 8
             let right = width - (promptPayload.isEmpty ? 10 : 90)
             eventAction.isHidden = onOpenEvent == nil || card.action.isEmpty || right < actionWidth + 150
