@@ -6,7 +6,7 @@ Points are window content points from the top-left; `--cell COL ROW` with
 `-s SURFACE` targets the middle of a terminal cell instead. Surface IDs are
 the 8-character prefixes `dump` prints. Stdlib only: run it with `python3 -I`.
 
-    gdbg.py launch --app /tmp/mytest/PcodeMytest.app --command /tmp/run.sh
+    gdbg.py launch --app /tmp/mytest/PcodeMytest.app
     gdbg.py dump                   # windows, terminals, frames, focus
     gdbg.py snap                   # PNG of the front window; open it with read_file
     gdbg.py key ctrl+a '\\'         # keystrokes to the focused terminal
@@ -147,7 +147,13 @@ def launch(args: argparse.Namespace) -> int:
     while time.monotonic() < deadline:
         try:
             reply = call(path, {"cmd": "dump"}, timeout=2)
-            if reply.get("ok") and any(w["surfaces"] for w in reply["windows"]):
+            # A native workspace (including the project picker) needs no terminal.
+            windows = reply.get("windows", [])
+            if (
+                reply.get("ok")
+                and windows
+                and (not args.wait_terminal or any(w["surfaces"] for w in windows))
+            ):
                 print(f"pid {proc.pid} socket {path}")
                 print_dump(reply)
                 return 0
@@ -157,7 +163,8 @@ def launch(args: argparse.Namespace) -> int:
             print(f"app exited with {proc.returncode}; see {args.log}", file=sys.stderr)
             return 1
         time.sleep(0.25)
-    print(f"no terminal on {path} after {args.timeout}s; see {args.log}", file=sys.stderr)
+    target = "terminal" if args.wait_terminal else "visible window"
+    print(f"no {target} on {path} after {args.timeout}s; see {args.log}", file=sys.stderr)
     return 1
 
 
@@ -200,7 +207,12 @@ def main() -> int:
 
     p = sub.add_parser("launch", help="start an app build with the socket on")
     p.add_argument("--app", required=True, help=".app bundle (or its binary)")
-    p.add_argument("--command", help="Ghostty --command for the first terminal")
+    p.add_argument("--command", help="Ghostty terminal command (ignored by the Swift workspace)")
+    p.add_argument(
+        "--wait-terminal",
+        action="store_true",
+        help="require a terminal instead of a visible window",
+    )
     p.add_argument("--timeout", type=float, default=30)
     p.add_argument("--log", default="/tmp/gdbg-app.log")
     p.add_argument(

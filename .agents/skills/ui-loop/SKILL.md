@@ -34,26 +34,34 @@ look at it with `read_file`, then drive the interaction that broke.
 # Pcode.app untouched. Uses a fast incremental Debug build by default locally
 # (pass --release for ReleaseLocal, or --clean for a full reset). Add
 # GHOSTTY_SRC=<checkout> to try patch work in progress (make app-patches-checkout).
-APP_NAME=PcodeMytest BUNDLE_ID=com.pcode.terminal.mytest app/scripts/build.sh --out /tmp/mytest/PcodeMytest.app
+D=$(mktemp -d /tmp/pcode-ui.XXXXXX)
+APP_NAME=PcodeMytest BUNDLE_ID=com.pcode.terminal.test${D##*.} app/scripts/build.sh --out "$D/PcodeMytest.app"
 
-# Replaces whatever app was on the socket, waits for a terminal.
-G="python3 -I scripts/gdbg.py"
-$G launch --app /tmp/mytest/PcodeMytest.app --command /tmp/run.sh
-$G dump                      # windows, surfaces (id, overlay or pane, grid, frame, focus)
-$G snap /tmp/s.png           # then read_file /tmp/s.png
+# Keep the state overrides local to the test app, not subsequent build/git commands.
+g() { .venv/bin/python -I scripts/gdbg.py --socket "$D/app.sock" "$@"; }
+(
+  export XDG_STATE_HOME="$D/state" XDG_CONFIG_HOME="$D/config" PCODE_CONFIG_DIR="$D/config/pcode"
+  export PCODE_HOST_DIR="$D/state/pcode/hosts" PCODE_SESSION_DIR="$D/state/pcode/sessions"
+  export PCODE_WORKSPACE=1 PCODE_NATIVE_COMPOSER=1 PCODE_COMMAND="$PWD/.venv/bin/pcode"
+  g launch --app "$D/PcodeMytest.app" --log "$D/app.log"
+)
+g dump
+g views --depth 0            # look for PCodeWorkspaceView
+g snap "$D/window.png"       # then read_file the PNG
 ```
 
 Don't launch `builds/current`: that is the user's app, which `make app`
 replaces.
 
-`/tmp/run.sh` is whatever the first terminal should run, for example
-`cd /tmp/demo && exec pcode --no-worktree`, or
-`PCODE_EDITOR_ONLY=1 uv run --no-sync pcode --host` in a pcode worktree for the
-old single-surface docked editor card. Workspace session panes don't run a
-terminal for the session any more: they use the native composer
-(`PCodeComposer*.swift`), which spawns the host headless with
-`pcode --host --spawn-only` and talks to its socket. `PCODE_NATIVE_COMPOSER=0`
-(or `native_composer off`) brings back the terminal editor card in new panes.
+`launch` waits for a visible window, not a ready session. On a fresh launch,
+choose a throwaway project in the picker. Before judging session UI, verify
+`g dump` shows `responder=PCodeComposerTextView` with the composer focused,
+or find `PCodeComposerTextView` in `g views`. Zero terminal surfaces is normal.
+A Swift sidebar alone proves nothing: `PCODE_NATIVE_COMPOSER=0` keeps the
+Swift transcript but puts a Ghostty editor underneath. Use that only to test
+the legacy editor. For standalone Ghostty tests use `PCODE_WORKSPACE=0` with
+`launch --wait-terminal --command /tmp/run.sh`.
+
 Launching stays in the background (`PCODE_BACKGROUND_LAUNCH=1`): the window
 opens behind the user's windows and never takes focus (Restart Pcode keeps
 it there too); `snap` and `record` still show it.
