@@ -228,18 +228,81 @@ final class PCodeSessionSearchModel: ObservableObject {
 
     var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    /// What a closed search showed, so reopening it in the same project picks up where
+    /// it left off: reading the answer a result opened and coming back is one round trip.
+    struct Memory: Equatable {
+        let query: String
+        let scope: Scope
+        let projectPath: String?
+        /// The selected row's `Rows.Target.id`, reselected once it is listed again.
+        let selectedID: String?
+    }
+    private(set) var memory: Memory?
+    /// A remembered row to reselect when the rows first list it; cleared by any typing
+    /// or keyboard movement.
+    private(set) var pendingSelectionID: String?
+
     func begin(projectPath: String?) {
         self.projectPath = projectPath
-        // Each search starts in the selected session's project, if there is one.
-        scope = projectPath == nil ? .all : .project
+        if let restored = Self.restoring(memory, projectPath: projectPath) {
+            scope = restored.scope
+            query = restored.query
+            pendingSelectionID = restored.selectedID
+        } else {
+            // Each search starts in the selected session's project, if there is one.
+            scope = projectPath == nil ? .all : .project
+        }
         focusRequest += 1
+    }
+
+    /// `memory` when it belongs to the search being opened, else nil: an All Projects
+    /// search comes back from anywhere (opening a result often switches project), a
+    /// This Project search only in its own project.
+    nonisolated static func restoring(_ memory: Memory?, projectPath: String?) -> Memory? {
+        guard let memory, !memory.query.isEmpty else { return nil }
+        return memory.scope == .all || memory.projectPath == projectPath ? memory : nil
+    }
+
+    nonisolated static func remembering(
+        query: String, scope: Scope, projectPath: String?, selectedID: String?
+    ) -> Memory? {
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return Memory(query: query, scope: scope, projectPath: projectPath, selectedID: selectedID)
+    }
+
+    /// The row index to reselect for `pendingID`, once `ids` lists it.
+    nonisolated static func restoredSelection(pendingID: String?, ids: [String]) -> Int? {
+        guard let pendingID else { return nil }
+        return ids.firstIndex(of: pendingID)
+    }
+
+    /// Reselect the remembered row if `ids` lists it now.
+    func applyPendingSelection(ids: [String]) {
+        guard let index = Self.restoredSelection(pendingID: pendingSelectionID, ids: ids) else { return }
+        pendingSelectionID = nil
+        selection = index
+    }
+
+    /// Move the keyboard selection by `delta` rows within `count`.
+    func moveSelection(by delta: Int, count: Int) {
+        pendingSelectionID = nil
+        guard count > 0 else { return }
+        selection = min(max(selection + delta, 0), count - 1)
     }
 
     func focus() {
         focusRequest += 1
     }
 
-    func end() {
+    /// Close the search, remembering its query and selected row (an empty query forgets).
+    /// `targetIDs` are the rows it listed, in order; `openedID` a row just clicked open,
+    /// which wins over the keyboard selection.
+    func end(targetIDs: [String] = [], openedID: String? = nil) {
+        memory = Self.remembering(
+            query: query, scope: scope, projectPath: projectPath,
+            selectedID: openedID ?? pendingSelectionID
+                ?? (targetIDs.indices.contains(selection) ? targetIDs[selection] : nil))
+        pendingSelectionID = nil
         debounce?.cancel()
         query = ""
         hits = []
@@ -250,6 +313,7 @@ final class PCodeSessionSearchModel: ObservableObject {
 
     private func queryChanged() {
         selection = 0
+        pendingSelectionID = nil
         debounce?.cancel()
         guard trimmedQuery.count >= Self.minContentQuery else {
             hits = []
@@ -489,6 +553,7 @@ struct PCodeSessionSearchPanel: View {
                 }
                 // A live tab can stop matching or move while navigating the list.
                 .onChange(of: all.map(\.id)) { previous, current in
+                    if search.pendingSelectionID != nil { return search.applyPendingSelection(ids: current) }
                     let index = search.selection
                     guard index > 0, previous.indices.contains(index) else { return }
                     search.selection = current.firstIndex(of: previous[index]) ?? min(index, max(0, current.count - 1))
@@ -496,6 +561,11 @@ struct PCodeSessionSearchPanel: View {
                 .onChange(of: search.selection) { selection in
                     guard all.indices.contains(selection) else { return }
                     proxy.scrollTo(all[selection].id)
+                }
+                .onAppear {
+                    // A reopened search's titles are listed at once; its row may be among them.
+                    search.applyPendingSelection(ids: all.map(\.id))
+                    if all.indices.contains(search.selection) { proxy.scrollTo(all[search.selection].id) }
                 }
             }
         }
@@ -530,7 +600,7 @@ struct PCodeSessionSearchPanel: View {
             }
             Button("Done") { workspace.endSessionSearch() }
                 .buttonStyle(.borderless)
-                .help("Close search (Esc)")
+                .help("Close search; reopening it returns to this query (Esc clears, then closes)")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -605,7 +675,7 @@ struct PCodeSessionSearchPanel: View {
     }
 
     private static func openTab(_ id: UUID, workspace: PCodeWorkspace) {
-        workspace.endSessionSearch()
+        workspace.endSessionSearch(openedID: PCodeSessionSearchModel.Rows.Target.tab(id).id)
         workspace.showBrowserTab(id)
     }
 
@@ -618,27 +688,41 @@ struct PCodeSessionSearchPanel: View {
             return event
         }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let action = PCodeSessionSearchKey.action(
+            keyCode: event.keyCode, flags: flags,
+            queryIsEmpty: search.query.isEmpty, peekIsShowing: workspace.peek.isShowing)
+        guard action != .pass else { return event }
         let all = search.rows(sessions: workspace.allHistory, tabs: workspace.browserRegistry.entries).targets
-        switch event.keyCode {
-        case 53 where flags.isEmpty:
-            if search.query.isEmpty { workspace.endSessionSearch() } else { search.query = "" }
-            return nil
-        case 125 where flags.isEmpty, 45 where flags == .control:
-            if !all.isEmpty { search.selection = min(search.selection + 1, all.count - 1) }
-            return nil
-        case 126 where flags.isEmpty, 35 where flags == .control:
-            search.selection = max(search.selection - 1, 0)
-            return nil
-        case 36 where flags.isEmpty, 76 where flags.isEmpty:
-            guard all.indices.contains(search.selection) else { return nil }
-            switch all[search.selection] {
-            case .session(let row): workspace.openSearchResult(sessionID: row.id, turnID: row.turns.first?.turnID)
-            case .tab(let id): openTab(id, workspace: workspace)
-            }
-            return nil
-        default:
+        let selected = all.indices.contains(search.selection) ? all[search.selection] : nil
+        switch action {
+        case .pass:
             return event
+        case .dismissPeek:
+            workspace.peek.dismiss()
+        case .clearQuery:
+            search.query = ""
+        case .close:
+            workspace.endSessionSearch()
+        case .move(let delta):
+            search.moveSelection(by: delta, count: all.count)
+            // An open Peek follows the selection, as ⌥-hover follows the pointer.
+            if workspace.peek.isShowing, all.indices.contains(search.selection),
+               case .session(let row) = all[search.selection] {
+                workspace.peekSearchResult(sessionID: row.id)
+            }
+        case .open:
+            switch selected {
+            case .session(let row)?: workspace.openSearchResult(sessionID: row.id, turnID: row.turns.first?.turnID)
+            case .tab(let id)?: openTab(id, workspace: workspace)
+            case nil: break
+            }
+        case .peek:
+            guard case .session(let row)? = selected, workspace.peekSearchResult(sessionID: row.id) else {
+                NSSound.beep()
+                return nil
+            }
         }
+        return nil
     }
 }
 
@@ -713,6 +797,67 @@ private struct PCodeSessionSearchSnippet: View {
         .focusable(false)
         .onHover { hovering = $0 }
         .help("Open at this turn")
+    }
+}
+
+/// What a key does while the search field has the keyboard.
+enum PCodeSessionSearchKey: Equatable {
+    case pass
+    /// Esc with a Peek open closes the Peek first, keeping the search.
+    case dismissPeek
+    /// Esc clears the query, then closes the search.
+    case clearQuery
+    case close
+    /// ↑/↓ or ⌃P/⌃N.
+    case move(Int)
+    /// Return opens the selected result.
+    case open
+    /// ⌥Return Peeks the selected session without opening it.
+    case peek
+
+    static func action(
+        keyCode: UInt16, flags: NSEvent.ModifierFlags, queryIsEmpty: Bool, peekIsShowing: Bool
+    ) -> PCodeSessionSearchKey {
+        switch keyCode {
+        case 53 where flags.isEmpty:
+            if peekIsShowing { return .dismissPeek }
+            return queryIsEmpty ? .close : .clearQuery
+        case 125 where flags.isEmpty, 45 where flags == .control: return .move(1)
+        case 126 where flags.isEmpty, 35 where flags == .control: return .move(-1)
+        case 36 where flags.isEmpty, 76 where flags.isEmpty: return .open
+        case 36 where flags == .option, 76 where flags == .option: return .peek
+        default: return .pass
+        }
+    }
+}
+
+/// Dims the session a floating search covers; clicking it closes the search, which
+/// remembers its query and selection for next time.
+/// A Peek opened from the search brings its own backdrop, so the scrim steps aside
+/// rather than dimming (and swallowing clicks on) the Peek card. Observes `peek` here so
+/// Peek target changes redraw only this view.
+struct PCodeSessionSearchScrim: View {
+    @ObservedObject var peek: PCodePeekTargetMirror
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let peeking = peek.target != nil
+        Color.black.opacity(peeking ? 0 : 0.28)
+            // An edge shade lifts the floating panel off the session it covers (a
+            // gradient, not `.shadow`, which would re-render the whole sidebar offscreen).
+            .overlay(alignment: .leading) {
+                LinearGradient(colors: [.black.opacity(peeking ? 0 : 0.22), .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 14)
+                    .allowsHitTesting(false)
+            }
+            .allowsHitTesting(!peeking)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onDismiss)
+            .accessibilityElement()
+            .accessibilityLabel("Close search")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(perform: onDismiss)
+            .help("Close search")
     }
 }
 

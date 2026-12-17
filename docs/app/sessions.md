@@ -43,11 +43,11 @@ Use the options button above the session list to switch views. Pcode remembers y
 
 **Recent** shows one chronological list across projects, newest first, with drafts at the top. Use it to find a conversation without remembering which project it belonged to.
 
-A session becomes **unread** whenever a turn finishes while you are not looking at it (including while the app is in the background or closed), incrementing its project count and the Dock badge. Use **Sidebar View > Unread Only** for a single oldest-first triage queue across every repo, or step through unread sessions with `⌃⌘U` and `⌃⇧⌘U` (`⌥⌘U` toggles read state; see [keyboard shortcuts](shortcuts.md)).
+A session becomes **unread** whenever a turn finishes while you are not looking at it (including while the app is in the background or closed), incrementing its project count and the Dock badge. Use **Sidebar View > Unread Only** for a single oldest-first triage queue across every repo, or step through unread sessions with `⌃⌘U` and `⌃⇧⌘U` (`⌥⌘U` toggles read state; see [keyboard shortcuts](shortcuts.md)). When nothing is unread, the sidebar briefly shows **Nothing unread** and VoiceOver announces it.
 
 ## Peek and quick-reply without switching sessions
 
-Hover over any sidebar row (or hold `⌥` while pointing to open immediately) to float a **Peek** card beside the sidebar. It opens on the session's latest answer, lets you scroll the full conversation, and embeds that session's own composer at the bottom.
+Hover over any sidebar row (or hold `⌥` while pointing to open immediately) to float a **Peek** card beside the sidebar. From the keyboard, choose **Peek** from a row's menu, or press `⌥Return` on a result in session search. It opens on the session's latest answer, lets you scroll the full conversation, and embeds that session's own composer at the bottom.
 
 ![Floating Peek card over the main session showing a session's latest answer and quick-message composer](../assets/screenshots/app/peek-card-light.png#only-light)
 ![Floating Peek card over the main session showing a session's latest answer and quick-message composer](../assets/screenshots/app/peek-card-dark.png#only-dark)
@@ -111,7 +111,9 @@ Press `⌘N` to open a draft in the current project. Click the project name abov
 
 Empty drafts are discarded when you leave. In a new draft opened from a main Git checkout, click the branch next to the project to choose **New Worktree** or **Main Checkout** before sending. **Project Default** follows your `worktree` setting. Pin important sessions from the row menu to keep them at the top of Idle.
 
-Press `⇧⌘O` to search across **This Project** or **All Projects**. Results match session titles, folders, IDs, and full-text snippets inside saved conversations; picking a snippet opens the session straight at that turn.
+Press `⇧⌘O` to search across **This Project** or **All Projects**. Results match session titles, folders, IDs, and full-text snippets inside saved conversations; picking a snippet opens the session straight at that turn. Use `↑`/`↓` to choose a result, `Return` to open it, and `⌥Return` to Peek it without leaving the search (the Peek follows `↑`/`↓`, and `Esc` closes it). `Esc` clears the query, then closes the search.
+
+When the window is wide enough, the session moves over to make room for search. In a narrower window search floats over the session's left edge and dims the rest; click the dimmed area or press **Done** to go back. Search remembers your query and selected result, so after opening one to read it, `⇧⌘O` takes you back to the same match.
 
 ![Sidebar search mode filtering across All Projects with matching session titles and conversation snippets](../assets/screenshots/app/session-search-light.png#only-light){ .shot-compact }
 ![Sidebar search mode filtering across All Projects with matching session titles and conversation snippets](../assets/screenshots/app/session-search-dark.png#only-dark){ .shot-compact }

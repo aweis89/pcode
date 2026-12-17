@@ -465,11 +465,12 @@ struct PCodeSessionRow<Actions: View>: View {
         let titleColor: Color = {
             if isDraft { return Color.secondary }
             if unread || isSelected || showsPeekOutline { return Color.primary.opacity(0.94) }
-            if isFlat { return Color.primary.opacity(isActive ? 0.92 : 0.72) }
+            // Idle titles stay a step below active ones but readable at a glance.
+            if isFlat { return Color.primary.opacity(isActive ? 0.92 : 0.8) }
             if isNested {
-                return Color.primary.opacity(isActive ? 0.84 : 0.65)
+                return Color.primary.opacity(isActive ? 0.84 : 0.72)
             }
-            return Color.primary.opacity(0.76)
+            return Color.primary.opacity(0.82)
         }()
         let titleFont: Font = isNested
             ? .system(size: 11.5)
@@ -503,9 +504,10 @@ struct PCodeSessionRow<Actions: View>: View {
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                                 HStack(spacing: 5) {
+                                    // Fits the row's 15pt metadata line, so no taller row.
                                     Text(folderName ?? "")
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(Color.secondary.opacity(isSelected ? 1 : 0.85))
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Color.secondary)
                                         .lineLimit(1)
                                         .truncationMode(.tail)
                                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -574,6 +576,16 @@ struct PCodeSessionRow<Actions: View>: View {
                     .animation(nil, value: isSelected)
                     .animation(nil, value: hovering)
                     .animation(nil, value: showsPeekOutline)
+                // A leading accent tick makes the selection findable at a glance
+                // without the saturated fill the calm palette avoids.
+                if isSelected {
+                    Capsule()
+                        .fill(Color.accentColor)
+                        .frame(width: isNested ? 2 : 3, height: isNested ? 10 : 14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 1.5)
+                        .accessibilityHidden(true)
+                }
                 pill
                     .strokeBorder(PCodePeekStyle.outline, lineWidth: 1.5)
                     .opacity(showsPeekOutline ? 1 : 0)
@@ -717,7 +729,7 @@ struct PCodeSessionRow<Actions: View>: View {
             Text(ageText)
                 .font(compact ? .system(size: 10) : .caption)
                 .monospacedDigit()
-                .foregroundStyle(Color.secondary.opacity(compact ? 0.68 : 0.85))
+                .foregroundStyle(Color.secondary.opacity(compact ? 0.8 : 0.9))
                 .lineLimit(1)
                 .fixedSize()
                 .accessibilityHidden(true)

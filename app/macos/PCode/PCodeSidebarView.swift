@@ -95,6 +95,7 @@ struct PCodeSidebarView: View {
                     .padding(.leading, 4)
                     .accessibilityAddTraits(.isHeader)
             }
+            PCodeNothingUnreadNotice(trigger: workspace.nothingUnreadSignal)
             Spacer(minLength: 4)
             sidebarIconButton("magnifyingglass", help: PCodeShortcutAction.findSession.help("Search sessions and open tabs")) {
                 workspace.beginSessionSearch()
@@ -577,6 +578,39 @@ struct PCodeSidebarView: View {
         Divider()
         Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(info.workspace) }
         Button("Copy Session ID") { PCodeWorkspace.copy(info.id) }
+    }
+}
+
+/// Next/Previous Unread found nothing: a short-lived "Nothing unread" beside the header
+/// title each time `trigger` changes. It shows under Reduce Motion too (fading rather
+/// than nudging), so the cue isn't motion alone; VoiceOver hears it from the workspace.
+private struct PCodeNothingUnreadNotice: View {
+    let trigger: Int
+    @State private var shownFor: Int?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if shownFor != nil {
+                Label(PCodeUnread.nothingUnreadNotice, systemImage: "checkmark.circle")
+                    .labelStyle(.titleAndIcon)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .transition(.opacity)
+                    // The workspace announces it; this copy is for sight.
+                    .accessibilityHidden(true)
+            }
+        }
+        .layoutPriority(-1)
+        .onChange(of: trigger) { token in
+            withAnimation(reduceMotion ? nil : Animation.easeOut(duration: PCodeMotion.scaled(0.12))) { shownFor = token }
+            DispatchQueue.main.asyncAfter(deadline: .now() + PCodeUnread.nothingUnreadNoticeSeconds) {
+                guard shownFor == token else { return }
+                withAnimation(reduceMotion ? nil : Animation.easeOut(duration: PCodeMotion.scaled(0.2))) { shownFor = nil }
+            }
+        }
     }
 }
 

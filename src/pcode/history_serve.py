@@ -76,7 +76,23 @@ def snippet(chunk: Chunk, query: str) -> str:
     if start:
         space = chunk.text.find(" ", start, position)
         start = space + 1 if space != -1 else start
-    text = " ".join(chunk.text[start : position + SNIPPET_AFTER].split())
+    # Tool summary lines ("Tool: write_plan 4 steps…") crowd out the prose after a
+    # match, so they are skipped (unless the match is on one) and the prose after
+    # them fills the snippet instead.
+    budget = position - start + SNIPPET_AFTER
+    parts: list[str] = []
+    offset = start
+    # Bounded so a huge turn isn't split whole for one line of context.
+    for line in chunk.text[start : position + SNIPPET_AFTER * 8].split("\n"):
+        holds_match = offset <= position <= offset + len(line)
+        offset += len(line) + 1
+        if not holds_match and line.lstrip().startswith("Tool: "):
+            continue
+        parts.append(line[:budget])
+        budget -= len(parts[-1]) + 1
+        if budget <= 0:
+            break
+    text = " ".join(" ".join(parts).split())
     return redact(("…" if start else "") + text)
 
 

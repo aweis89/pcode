@@ -55,6 +55,24 @@ def test_search_groups_turns_by_session_with_a_snippet_at_the_match(tmp_path, ro
     assert not long["snippet"].startswith("…User")
 
 
+def test_snippet_skips_tool_summaries_after_the_match(tmp_path, root):
+    records = [
+        {"kind": "turn_started", "run_id": "run-a", "prompt": "Fix the discount math"},
+        {"kind": "ToolSummary", "name": "write_plan", "detail": "4 steps · 0 complete"},
+        {"kind": "ToolSummary", "name": "read_file", "detail": "orders.py"},
+        {"kind": "Message", "markdown": "total() treated the percentage as dollars."},
+        {"kind": "turn_completed"},
+    ]
+    save(root, tmp_path, records=records)
+
+    [reply] = ask(root, {"id": 1, "query": "discount", "workspace": str(tmp_path)})
+
+    [turn_hit] = reply["sessions"][0]["turns"]
+    assert "discount math" in turn_hit["snippet"]
+    assert "Tool:" not in turn_hit["snippet"]
+    assert "treated the percentage" in turn_hit["snippet"]
+
+
 def test_scope_and_turn_cap(tmp_path, root):
     here, elsewhere = tmp_path / "here", tmp_path / "elsewhere"
     here.mkdir()
