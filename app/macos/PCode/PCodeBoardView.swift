@@ -132,6 +132,10 @@ struct PCodeBoardView: View {
     @State private var completionTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
     @State private var dropTargetColumn: PCodeTaskColumn?
     @State private var headerWidth: CGFloat = 0
+    /// The lane shown when only one fits; nil follows `PCodeBoardLaneLayout.defaultLane`.
+    @State private var selectedLane: PCodeTaskColumn?
+    /// A lane to scroll into view (status pill clicks) when lanes scroll horizontally.
+    @State private var laneScrollRequest: PCodeTaskColumn?
 
     private var activeProjectPath: String {
         workspace.effectiveBoardProjectPath
@@ -184,28 +188,16 @@ struct PCodeBoardView: View {
                 emptyNoProject
             } else {
                 GeometryReader { proxy in
-                    let padding: CGFloat = 12
-                    let spacing: CGFloat = 10
-                    let minColWidth: CGFloat = 172
-                    let count = CGFloat(PCodeTaskColumn.allCases.count)
-                    let minTotalWidth: CGFloat = count * minColWidth + (count - 1) * spacing + 2 * padding
-                    let needsScroll = proxy.size.width < minTotalWidth
-                    let columnWidth: CGFloat = needsScroll
-                        ? 210
-                        : max(minColWidth, (proxy.size.width - 2 * padding - (count - 1) * spacing) / count)
-
-                    ScrollView(needsScroll ? .horizontal : [], showsIndicators: true) {
-                        HStack(alignment: .top, spacing: spacing) {
-                            ForEach(PCodeTaskColumn.allCases) { column in
-                                boardColumn(
-                                    column: column,
-                                    cards: columns[column] ?? [],
-                                    width: columnWidth
-                                )
-                            }
-                        }
-                        .padding(padding)
-                        .frame(minHeight: proxy.size.height, alignment: .top)
+                    let layout = PCodeBoardLaneLayout.plan(
+                        width: proxy.size.width,
+                        counts: columns.mapValues(\.count),
+                        selected: selectedLane
+                    )
+                    switch layout.mode {
+                    case .single(let lane):
+                        singleLaneBoard(lane: lane, columns: columns, layout: layout)
+                    case .lanes:
+                        laneBoard(columns: columns, layout: layout, height: proxy.size.height)
                     }
                 }
             }
@@ -251,6 +243,12 @@ struct PCodeBoardView: View {
 
     private var compactActionLabels: Bool {
         headerWidth > 0 && headerWidth < 520
+    }
+
+    /// Below this the New Task label goes icon-only (still labelled for VoiceOver) so the
+    /// button never clips off a split-view board.
+    private var iconOnlyNewTask: Bool {
+        headerWidth > 0 && headerWidth < 400
     }
 
     private func boardHeader(columns: [PCodeTaskColumn: [PCodeBoardCard]]) -> some View {
@@ -321,10 +319,10 @@ struct PCodeBoardView: View {
             if runningCount > 0 || needsYouCount > 0 {
                 HStack(spacing: 6) {
                     if runningCount > 0 {
-                        statusSummaryPill(text: "\(runningCount) running", color: .blue)
+                        statusSummaryPill(text: "\(runningCount) running", color: .blue, lane: .running)
                     }
                     if needsYouCount > 0 {
-                        statusSummaryPill(text: "\(needsYouCount) needs you", color: .orange)
+                        statusSummaryPill(text: "\(needsYouCount) needs you", color: .orange, lane: .needsYou)
                     }
                 }
                 .fixedSize()
@@ -357,7 +355,7 @@ struct PCodeBoardView: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
             }
-            .frame(minWidth: 96, idealWidth: 140, maxWidth: 220)
+            .frame(minWidth: 64, idealWidth: 140, maxWidth: 220)
             if !workspace.boardSearch.isEmpty {
                 Button {
                     workspace.boardSearch = ""
@@ -432,29 +430,45 @@ struct PCodeBoardView: View {
             Button {
                 workspace.openQuickAddTask(for: activeProjectPath)
             } label: {
-                Label("New Task", systemImage: "plus")
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
+                if iconOnlyNewTask {
+                    Label("New Task", systemImage: "plus")
+                        .labelStyle(.iconOnly)
+                } else {
+                    Label("New Task", systemImage: "plus")
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                }
             }
             .buttonStyle(.borderedProminent)
+            .layoutPriority(1)
             .controlSize(.small)
             .fixedSize()
             .help(PCodeShortcutAction.quickAddTask.help("Add a task to Backlog"))
         }
     }
 
-    private func statusSummaryPill(text: String, color: Color) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(text)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+    /// A header count that jumps to its lane (selects it on a one-lane board, scrolls to it
+    /// when lanes scroll).
+    private func statusSummaryPill(text: String, color: Color, lane: PCodeTaskColumn) -> some View {
+        Button {
+            focusLane(lane)
+        } label: {
+            HStack(spacing: 4) {
+                Circle().fill(color).frame(width: 6, height: 6)
+                Text(text)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.primary.opacity(0.8))
+                    .lineLimit(1)
+            }
+            .fixedSize()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(color.opacity(0.14), in: Capsule())
+            .contentShape(Capsule())
         }
-        .fixedSize()
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(color.opacity(0.11), in: Capsule())
+        .buttonStyle(.plain)
+        .help("Show \(lane.title)")
+        .accessibilityHint("Shows the \(lane.title) lane")
     }
 
     private func boardColumn(column: PCodeTaskColumn, cards: [PCodeBoardCard], width: CGFloat) -> some View {
@@ -480,8 +494,11 @@ struct PCodeBoardView: View {
                         Image(systemName: "plus")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("New Task")
                     .help(PCodeShortcutAction.quickAddTask.help("Quick add task to Backlog"))
                 } else if column == .needsYou && !cards.isEmpty {
                     Button {
@@ -493,8 +510,11 @@ struct PCodeBoardView: View {
                         Image(systemName: PCodeConductor.summarizeInboxSystemImage)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Summarize Inbox")
                     .disabled(workspace.isConductorRunning)
                     .help("Ask Conductor to summarize Inbox and check what is actually done")
                 }
@@ -507,7 +527,7 @@ struct PCodeBoardView: View {
                     if cards.isEmpty {
                         Text(emptyColumnHint(column))
                             .font(.caption)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 14)
@@ -537,15 +557,179 @@ struct PCodeBoardView: View {
                     lineWidth: isTargeted ? 1.5 : 1
                 )
         )
-        .onDrop(of: [.plainText], isTargeted: Binding(
-            get: { dropTargetColumn == column },
-            set: { targeted in
-                if targeted { dropTargetColumn = column }
-                else if dropTargetColumn == column { dropTargetColumn = nil }
+        .modifier(laneDropTarget(column))
+    }
+
+    // MARK: Responsive lanes
+
+    /// Every lane side by side (wide), or only the meaningful ones at full width with empty
+    /// lanes folded into narrow strips that still take drops (medium).
+    private func laneBoard(
+        columns: [PCodeTaskColumn: [PCodeBoardCard]],
+        layout: PCodeBoardLaneLayout,
+        height: CGFloat
+    ) -> some View {
+        ScrollViewReader { scroller in
+            ScrollView(layout.needsScroll ? .horizontal : [], showsIndicators: true) {
+                HStack(alignment: .top, spacing: PCodeBoardLaneLayout.spacing) {
+                    ForEach(PCodeTaskColumn.allCases) { column in
+                        Group {
+                            if layout.collapsed.contains(column) {
+                                collapsedColumn(column: column)
+                            } else {
+                                boardColumn(
+                                    column: column,
+                                    cards: columns[column] ?? [],
+                                    width: layout.columnWidth
+                                )
+                            }
+                        }
+                        .id(column)
+                    }
+                }
+                .padding(PCodeBoardLaneLayout.padding)
+                .frame(minHeight: height, alignment: .top)
             }
-        )) { providers in
-            handleDrop(providers, onto: column)
+            .onChange(of: laneScrollRequest) {
+                guard let lane = laneScrollRequest else { return }
+                laneScrollRequest = nil
+                guard layout.needsScroll else { return }
+                withAnimation(.easeOut(duration: 0.2)) {
+                    scroller.scrollTo(lane, anchor: .leading)
+                }
+            }
         }
+    }
+
+    /// One full-width lane under a status selector, for widths where two lanes can't fit.
+    private func singleLaneBoard(
+        lane: PCodeTaskColumn,
+        columns: [PCodeTaskColumn: [PCodeBoardCard]],
+        layout: PCodeBoardLaneLayout
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            laneSelector(selected: lane, columns: columns)
+            boardColumn(column: lane, cards: columns[lane] ?? [], width: layout.columnWidth)
+        }
+        .padding(PCodeBoardLaneLayout.padding)
+    }
+
+    /// Status selector with per-lane counts. Each segment is also a drop target, so a card can
+    /// still be dragged to Running or Done while only Backlog is on screen.
+    private func laneSelector(
+        selected: PCodeTaskColumn,
+        columns: [PCodeTaskColumn: [PCodeBoardCard]]
+    ) -> some View {
+        ViewThatFits(in: .horizontal) {
+            laneSelectorRow(selected: selected, columns: columns, showAllTitles: true)
+            laneSelectorRow(selected: selected, columns: columns, showAllTitles: false)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Board lane")
+    }
+
+    private func laneSelectorRow(
+        selected: PCodeTaskColumn,
+        columns: [PCodeTaskColumn: [PCodeBoardCard]],
+        showAllTitles: Bool
+    ) -> some View {
+        HStack(spacing: 4) {
+            ForEach(PCodeTaskColumn.allCases) { column in
+                let count = columns[column]?.count ?? 0
+                let isSelected = column == selected
+                let isTargeted = dropTargetColumn == column
+                Button {
+                    selectedLane = column
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(columnAccent(column))
+                            .frame(width: 6, height: 6)
+                        if showAllTitles || isSelected {
+                            Text(column.title)
+                                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                .lineLimit(1)
+                        }
+                        Text("\(count)")
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundStyle(isSelected ? .primary : .secondary)
+                    }
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 24)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        isSelected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05),
+                        in: RoundedRectangle(cornerRadius: 6)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(isTargeted ? Color.accentColor.opacity(0.85) : .clear, lineWidth: 1.5)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(PCodeBoardLaneLayout.accessibilityLabel(column, count: count))
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .help("Show \(column.title)")
+                .modifier(laneDropTarget(column))
+            }
+        }
+    }
+
+    /// An empty lane at medium widths: a narrow labelled strip that keeps its drop behavior.
+    private func collapsedColumn(column: PCodeTaskColumn) -> some View {
+        let isTargeted = dropTargetColumn == column
+        return VStack(spacing: 8) {
+            Circle()
+                .fill(columnAccent(column))
+                .frame(width: 7, height: 7)
+            Text("0")
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary)
+            Text(column.title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+                .rotationEffect(.degrees(90))
+                .frame(width: 20, height: 70)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 12)
+        .frame(width: PCodeBoardLaneLayout.collapsedWidth)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(columnBackground, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(
+                    isTargeted ? Color.accentColor.opacity(0.85) : ghostty.config.splitDividerColor.opacity(0.6),
+                    lineWidth: isTargeted ? 1.5 : 1
+                )
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .help("\(column.title) is empty. \(emptyColumnHint(column))")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(PCodeBoardLaneLayout.accessibilityLabel(column, count: 0))
+        .modifier(laneDropTarget(column))
+    }
+
+    private func laneDropTarget(_ column: PCodeTaskColumn) -> PCodeBoardLaneDropTarget {
+        PCodeBoardLaneDropTarget(
+            isTargeted: Binding(
+                get: { dropTargetColumn == column },
+                set: { targeted in
+                    if targeted { dropTargetColumn = column }
+                    else if dropTargetColumn == column { dropTargetColumn = nil }
+                }
+            ),
+            onDrop: { handleDrop($0, onto: column) }
+        )
+    }
+
+    /// Brings `lane` into view: selects it when one lane shows, else scrolls to it.
+    private func focusLane(_ lane: PCodeTaskColumn) {
+        selectedLane = lane
+        laneScrollRequest = lane
     }
 
     private func handleDrop(_ providers: [NSItemProvider], onto column: PCodeTaskColumn) -> Bool {
@@ -788,13 +972,18 @@ private struct PCodeBoardCardView: View {
                     chip(text: wt, icon: "arrow.triangle.branch", color: .secondary)
                 }
                 if let from = card.task?.discoveredFrom, !from.isEmpty {
+                    let source = PCodeTaskSourceLabel.text(
+                        sessionID: from,
+                        title: workspace.sessionTitle(forID: from)
+                    )
                     Button {
                         workspace.openSessionByID(from)
                     } label: {
-                        chip(text: "from \(String(from.prefix(6)))", icon: "sparkle", color: .accentColor)
+                        chip(text: "from \(source)", icon: "sparkle", color: .accentColor)
+                            .frame(maxWidth: 150, alignment: .leading)
                     }
                     .buttonStyle(.plain)
-                    .help("Filed during session \(String(from.prefix(8)))")
+                    .help("Filed during \(PCodeTaskSourceLabel.tooltip(sessionID: from, title: source))")
                 }
                 Spacer(minLength: 0)
             }
@@ -808,8 +997,9 @@ private struct PCodeBoardCardView: View {
                     .font(.system(size: 8.5, weight: .semibold))
             }
             Text(text)
-                .font(.system(size: 10, weight: .medium))
+                .font(.system(size: 10.5, weight: .medium))
                 .lineLimit(1)
+                .truncationMode(.tail)
         }
         .foregroundStyle(color)
         .padding(.horizontal, 5)
@@ -819,19 +1009,25 @@ private struct PCodeBoardCardView: View {
 
     private var actionRow: some View {
         HStack(spacing: 6) {
+            // Secondary, not tertiary: metadata must stay legible on the lifted card surface.
             if let task = card.task {
                 Text(task.id)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .layoutPriority(-1)
             } else if let sid = card.sessionID {
                 Text(String(sid.prefix(8)))
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .layoutPriority(-1)
             }
             if let date = card.updatedDate, let rel = PCodeWorkspace.relativeTime(date) {
                 Text(rel)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
             Spacer(minLength: 4)
@@ -844,8 +1040,10 @@ private struct PCodeBoardCardView: View {
                     } label: {
                         Label("Start", systemImage: "play.fill")
                     }
-                    .controlSize(.mini)
+                    .controlSize(.small)
                     .buttonStyle(.borderedProminent)
+                    .fixedSize()
+                    .accessibilityHint("Starts \(task.title) in a new worktree session")
                     .disabled(card.isBlocked)
                     .help(
                         card.isBlocked
@@ -857,28 +1055,28 @@ private struct PCodeBoardCardView: View {
                 Button("Open") {
                     workspace.openBoardCard(card)
                 }
-                .controlSize(.mini)
+                .controlSize(.small)
                 .buttonStyle(.bordered)
             case .needsYou:
                 if card.canMerge {
                     Button("Merge") {
                         workspace.mergeBoardCard(card)
                     }
-                    .controlSize(.mini)
+                    .controlSize(.small)
                     .buttonStyle(.borderedProminent)
                     .help("Open session and run /worktree finish")
                 }
                 Button("Open") {
                     workspace.openBoardCard(card)
                 }
-                .controlSize(.mini)
+                .controlSize(.small)
                 .buttonStyle(.bordered)
             case .done:
                 if card.sessionID != nil {
                     Button("Open") {
                         workspace.openBoardCard(card)
                     }
-                    .controlSize(.mini)
+                    .controlSize(.small)
                     .buttonStyle(.bordered)
                 }
             }
@@ -1154,6 +1352,102 @@ struct PCodeSidebarBacklogSection: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Responsive Lane Layout
+
+/// How the four board lanes share the board's width.
+///
+/// - Wide: all four lanes side by side, equal widths (the classic Kanban).
+/// - Medium: lanes with cards get the width; empty lanes fold into narrow strips that still
+///   accept drops, so a split-view board shows Inbox instead of a blank Running lane.
+///   If even that doesn't fit, lanes scroll horizontally.
+/// - Narrow (fewer than two lanes fit): one full-width lane under a status selector.
+struct PCodeBoardLaneLayout: Equatable {
+    enum Mode: Equatable {
+        case single(PCodeTaskColumn)
+        case lanes
+    }
+
+    static let padding: CGFloat = 12
+    static let spacing: CGFloat = 10
+    /// Narrowest lane in the wide, all-lanes layout.
+    static let minColumnWidth: CGFloat = 172
+    /// Narrowest lane once empty lanes are folded away (cards are still two-line readable).
+    static let compactColumnWidth: CGFloat = 156
+    /// Lane width when lanes have to scroll horizontally.
+    static let scrollColumnWidth: CGFloat = 190
+    static let collapsedWidth: CGFloat = 40
+
+    var mode: Mode
+    /// Empty lanes drawn as narrow strips (medium widths only).
+    var collapsed: Set<PCodeTaskColumn>
+    var columnWidth: CGFloat
+    var needsScroll: Bool
+
+    static func plan(
+        width: CGFloat,
+        counts: [PCodeTaskColumn: Int],
+        selected: PCodeTaskColumn?
+    ) -> Self {
+        let lanes = PCodeTaskColumn.allCases
+        let n = CGFloat(lanes.count)
+        let available = max(0, width - 2 * padding)
+
+        if available >= n * minColumnWidth + (n - 1) * spacing {
+            return Self(
+                mode: .lanes,
+                collapsed: [],
+                columnWidth: (available - (n - 1) * spacing) / n,
+                needsScroll: false
+            )
+        }
+
+        if available < 2 * compactColumnWidth + spacing {
+            return Self(
+                mode: .single(selected ?? defaultLane(counts: counts)),
+                collapsed: [],
+                columnWidth: available,
+                needsScroll: false
+            )
+        }
+
+        var collapsed = Set(lanes.filter { (counts[$0] ?? 0) == 0 })
+        if collapsed.count == lanes.count { collapsed.remove(.backlog) }
+        let expanded = n - CGFloat(collapsed.count)
+        let free = available - CGFloat(collapsed.count) * collapsedWidth - (n - 1) * spacing
+        let fitted = free / expanded
+        if fitted >= compactColumnWidth {
+            return Self(mode: .lanes, collapsed: collapsed, columnWidth: fitted, needsScroll: false)
+        }
+        return Self(mode: .lanes, collapsed: collapsed, columnWidth: scrollColumnWidth, needsScroll: true)
+    }
+
+    /// The lane a single-lane board opens on: whatever needs the user, else what's running,
+    /// else the Backlog.
+    static func defaultLane(counts: [PCodeTaskColumn: Int]) -> PCodeTaskColumn {
+        if (counts[.needsYou] ?? 0) > 0 { return .needsYou }
+        if (counts[.running] ?? 0) > 0 { return .running }
+        return .backlog
+    }
+
+    static func accessibilityLabel(_ column: PCodeTaskColumn, count: Int) -> String {
+        switch count {
+        case 0: return "\(column.title), empty"
+        case 1: return "\(column.title), 1 card"
+        default: return "\(column.title), \(count) cards"
+        }
+    }
+}
+
+/// Accepts dragged Backlog cards (`task:<id>` plain text) for one lane.
+struct PCodeBoardLaneDropTarget: ViewModifier {
+    @Binding var isTargeted: Bool
+    let onDrop: ([NSItemProvider]) -> Bool
+
+    func body(content: Content) -> some View {
+        content.onDrop(of: [.plainText], isTargeted: $isTargeted, perform: onDrop)
     }
 }
 

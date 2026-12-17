@@ -1050,3 +1050,122 @@ struct PCodeTaskStoreTests {
         }
     }
 }
+
+// MARK: - Board lanes, task sources, and task Markdown
+
+extension PCodeTaskStoreTests {
+    private static func counts(
+        backlog: Int = 0, running: Int = 0, inbox: Int = 0, done: Int = 0
+    ) -> [PCodeTaskColumn: Int] {
+        [.backlog: backlog, .running: running, .needsYou: inbox, .done: done]
+    }
+
+    @Test func wideBoardKeepsEveryLaneSideBySide() {
+        let layout = PCodeBoardLaneLayout.plan(width: 1000, counts: Self.counts(backlog: 3), selected: nil)
+        #expect(layout.mode == .lanes)
+        #expect(layout.collapsed.isEmpty, "wide Kanban never folds empty lanes")
+        #expect(!layout.needsScroll)
+        #expect(layout.columnWidth >= PCodeBoardLaneLayout.minColumnWidth)
+    }
+
+    @Test func mediumBoardFoldsEmptyLanesSoInboxStaysOnScreen() {
+        // The split-view board from the audit: Backlog 3, Running 1, Inbox 2, nothing Done.
+        let layout = PCodeBoardLaneLayout.plan(
+            width: 575, counts: Self.counts(backlog: 3, running: 1, inbox: 2), selected: nil)
+        #expect(layout.mode == .lanes)
+        #expect(layout.collapsed == [.done])
+        #expect(!layout.needsScroll, "Inbox must not scroll offscreen")
+        #expect(layout.columnWidth >= PCodeBoardLaneLayout.compactColumnWidth)
+
+        let emptyRunning = PCodeBoardLaneLayout.plan(
+            width: 520, counts: Self.counts(backlog: 4, inbox: 2), selected: nil)
+        #expect(emptyRunning.collapsed == [.running, .done])
+        #expect(!emptyRunning.needsScroll)
+    }
+
+    @Test func mediumBoardStillShowsBacklogWhenEverythingIsEmpty() {
+        let layout = PCodeBoardLaneLayout.plan(width: 560, counts: Self.counts(), selected: nil)
+        #expect(layout.collapsed == [.running, .needsYou, .done])
+    }
+
+    @Test func mediumBoardScrollsWhenMeaningfulLanesStillDontFit() {
+        let layout = PCodeBoardLaneLayout.plan(
+            width: 480, counts: Self.counts(backlog: 1, running: 1, inbox: 1, done: 1), selected: nil)
+        #expect(layout.mode == .lanes)
+        #expect(layout.needsScroll)
+        #expect(layout.columnWidth == PCodeBoardLaneLayout.scrollColumnWidth)
+    }
+
+    @Test func narrowBoardShowsOneFullLane() {
+        let attention = PCodeBoardLaneLayout.plan(
+            width: 335, counts: Self.counts(backlog: 4, inbox: 3), selected: nil)
+        #expect(attention.mode == .single(.needsYou), "a narrow board opens on what needs you")
+        #expect(attention.columnWidth == 335 - 2 * PCodeBoardLaneLayout.padding)
+
+        let chosen = PCodeBoardLaneLayout.plan(
+            width: 335, counts: Self.counts(backlog: 4, inbox: 3), selected: .backlog)
+        #expect(chosen.mode == .single(.backlog))
+
+        #expect(PCodeBoardLaneLayout.defaultLane(counts: Self.counts(backlog: 2, running: 1)) == .running)
+        #expect(PCodeBoardLaneLayout.defaultLane(counts: Self.counts()) == .backlog)
+    }
+
+    @Test func laneAccessibilityLabelsCarryCounts() {
+        #expect(PCodeBoardLaneLayout.accessibilityLabel(.needsYou, count: 0) == "Inbox, empty")
+        #expect(PCodeBoardLaneLayout.accessibilityLabel(.backlog, count: 1) == "Backlog, 1 card")
+        #expect(PCodeBoardLaneLayout.accessibilityLabel(.done, count: 5) == "Done, 5 cards")
+    }
+
+    @Test func taskSourcePrefersSessionTitleOverID() {
+        #expect(PCodeTaskSourceLabel.text(sessionID: "bd52cf2f9a", title: "Fix percentage discounts")
+            == "Fix percentage discounts")
+        #expect(PCodeTaskSourceLabel.text(sessionID: "bd52cf2f9a", title: nil) == "bd52cf2f")
+        #expect(PCodeTaskSourceLabel.text(sessionID: "bd52cf2f9a", title: "  New session ") == "bd52cf2f")
+        #expect(PCodeTaskSourceLabel.text(sessionID: "bd52cf2f9a", title: "Untitled session") == "bd52cf2f")
+        #expect(PCodeTaskSourceLabel.tooltip(sessionID: "bd52cf2f9a", title: "Fix discounts")
+            == "session “Fix discounts” (bd52cf2f)")
+        #expect(PCodeTaskSourceLabel.tooltip(sessionID: "bd52cf2f9a", title: "bd52cf2f") == "session bd52cf2f")
+    }
+
+    @Test func taskMarkdownEscapesPythonDunders() {
+        let escape = PCodeTaskMarkdown.protectingIdentifiers
+        #expect(escape("Raise ValueError in Order.__post_init__ when discount is negative.")
+            == #"Raise ValueError in Order.\_\_post_init\_\_ when discount is negative."#)
+        #expect(escape("Override __init__ and __repr__.") == #"Override \_\_init\_\_ and \_\_repr\_\_."#)
+        #expect(escape("Edit pkg/__init__.py") == #"Edit pkg/\_\_init\_\_.py"#)
+        #expect(escape("Call __enter__() first") == #"Call \_\_enter\_\_() first"#)
+    }
+
+    @Test func taskMarkdownKeepsDeliberateEmphasisAndCode() {
+        let escape = PCodeTaskMarkdown.protectingIdentifiers
+        #expect(escape("This is __Important__ and **bold**.") == "This is __Important__ and **bold**.")
+        #expect(escape("Stay __Calm__.") == "Stay __Calm__.", "a full stop after emphasis is not an attribute")
+        #expect(escape("Use `Order.__post_init__` here") == "Use `Order.__post_init__` here")
+        #expect(escape("Mixed `__init__` and Order.__post_init__")
+            == #"Mixed `__init__` and Order.\_\_post_init\_\_"#)
+        let fenced = "```python\ndef __init__(self):\n    pass\n```\nThen __init__."
+        #expect(escape(fenced) == "```python\ndef __init__(self):\n    pass\n```\nThen \\_\\_init\\_\\_.")
+        #expect(escape("See https://example.com/__init__ for more") == "See https://example.com/__init__ for more")
+        #expect(escape("Already Order.\\__post_init__") == "Already Order.\\__post_init__")
+    }
+
+    @Test func taskMarkdownRendersDundersLiterallyAndKeepsBold() {
+        let snap = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false)
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let markdown = PCodeTaskMarkdown.protectingIdentifiers(
+            "Raise ValueError in Order.__post_init__ when it is __Important__.")
+        let rendered = PCodeTranscriptMarkdown.attributedString(forProse: markdown, typography: snap, theme: theme)
+        let text = rendered.string as NSString
+        #expect(rendered.string == "Raise ValueError in Order.__post_init__ when it is Important.")
+
+        func font(at word: String) -> NSFont? {
+            let range = text.range(of: word)
+            guard range.location != NSNotFound else { return nil }
+            return rendered.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
+        }
+        let plain = font(at: "Raise")
+        #expect(plain != nil)
+        #expect(font(at: "post_init") == plain, "a dunder renders as plain prose, not bold")
+        #expect(font(at: "Important") != plain, "deliberate __emphasis__ stays bold")
+    }
+}

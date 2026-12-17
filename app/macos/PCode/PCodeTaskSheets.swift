@@ -240,7 +240,6 @@ struct PCodeTaskDetailSheet: View {
     @State private var blockedBy: Set<String>
     @State private var isEditing: Bool
     @State private var showBlockersEditor: Bool = false
-    @State private var copiedID: Bool = false
     @State private var copiedBody: Bool = false
     @State private var transientNotice: String?
     @State private var isRefreshingJira: Bool = false
@@ -419,27 +418,6 @@ struct PCodeTaskDetailSheet: View {
         return HStack(spacing: 8) {
             PCodeTaskStatusPill(status: status, isDark: isDark)
 
-            Button {
-                PCodeWorkspace.copy(savedTask.id)
-                copiedID = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                    copiedID = false
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(copiedID ? "Copied" : savedTask.id)
-                        .font(.system(size: 11, design: .monospaced))
-                    Image(systemName: copiedID ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 9))
-                }
-                .foregroundStyle(copiedID ? Color.accentColor : .secondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Color.primary.opacity(isDark ? 0.08 : 0.06), in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .help("Copy task ID")
-
             Text(projectDisplayName)
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
@@ -464,29 +442,42 @@ struct PCodeTaskDetailSheet: View {
             }
 
             if !savedTask.discoveredFrom.isEmpty {
+                let sourceTitle = workspace.sessionTitle(forID: savedTask.discoveredFrom)
                 Button {
                     workspace.openSessionByID(savedTask.discoveredFrom)
                     onDismiss()
                 } label: {
-                    Label("From \(String(savedTask.discoveredFrom.prefix(8)))", systemImage: "sparkle")
-                        .font(.system(size: 11, weight: .medium))
+                    Label(
+                        "From \(PCodeTaskSourceLabel.text(sessionID: savedTask.discoveredFrom, title: sourceTitle))",
+                        systemImage: "sparkle"
+                    )
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 240, alignment: .leading)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.accentColor)
-                .help("Open the session that filed this task")
+                .help("Open \(PCodeTaskSourceLabel.tooltip(sessionID: savedTask.discoveredFrom, title: sourceTitle)), which filed this task")
             }
 
             if !savedTask.sessionID.isEmpty {
+                let linkedTitle = workspace.sessionTitle(forID: savedTask.sessionID)
+                let linkedLabel = linkedTitle.map { "Session: \($0)" }
+                    ?? "Session \(String(savedTask.sessionID.prefix(8)))"
                 Button {
                     workspace.openSessionByID(savedTask.sessionID)
                     onDismiss()
                 } label: {
-                    Label("Session \(String(savedTask.sessionID.prefix(8)))", systemImage: "bubble.left.and.bubble.right")
-                        .font(.system(size: 11, weight: .medium))
+                    Label(linkedLabel, systemImage: "bubble.left.and.bubble.right")
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 240, alignment: .leading)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.accentColor)
-                .help("Open linked session")
+                .help("Open linked \(PCodeTaskSourceLabel.tooltip(sessionID: savedTask.sessionID, title: linkedTitle))")
             }
 
             Spacer(minLength: 8)
@@ -514,6 +505,14 @@ struct PCodeTaskDetailSheet: View {
             .buttonStyle(.plain)
             .keyboardShortcut("e", modifiers: .command)
             .help(isEditing ? "Preview formatted Markdown (⌘E)" : "Edit task (⌘E)")
+
+            PCodeTaskIDMenu(
+                taskID: savedTask.id,
+                sourceSessionID: savedTask.discoveredFrom,
+                linkedSessionID: savedTask.sessionID,
+                isDark: isDark,
+                onCopied: flashNotice
+            )
 
             Button {
                 onDismiss()
@@ -731,6 +730,17 @@ struct PCodeTaskDetailSheet: View {
                     }
                 }
                 .controlSize(.regular)
+
+                if savedTask.sessionID.isEmpty && !done {
+                    PCodeTaskStartSessionButton(
+                        workspace: workspace,
+                        projectPath: projectPath,
+                        task: savedTask,
+                        canStart: canStart,
+                        help: canStart ? "Start this task in a new worktree session (⌘↩)" : startHelp,
+                        onStarting: onDismiss
+                    )
+                }
             }
         }
         .padding(.horizontal, 20)
@@ -1301,6 +1311,127 @@ struct PCodeTaskStartBox: View {
         workspace.taskStartDrafts[task.id] = nil
         onStarting()
     }
+
+    /// Starts `task` with whatever is drafted in its start box (kept in `taskStartDrafts`),
+    /// for start buttons outside the box. False when `startTask` refused.
+    @discardableResult
+    static func startWithDraft(_ task: PCodeTask, projectPath: String, workspace: PCodeWorkspace) -> Bool {
+        let addition = workspace.taskStartDrafts[task.id] ?? ""
+        guard workspace.startTask(task, projectPath: projectPath, addingPrompt: addition) != nil else { return false }
+        workspace.taskStartDrafts[task.id] = nil
+        return true
+    }
+}
+
+/// The explicit "Start Session" footer button for a backlog task's detail views; the start
+/// box's arrow and ⌘↩ do the same thing, but read as "send" rather than "start".
+struct PCodeTaskStartSessionButton: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let projectPath: String
+    let task: PCodeTask
+    let canStart: Bool
+    let help: String
+    let onStarting: () -> Void
+
+    var body: some View {
+        Button {
+            guard canStart,
+                  PCodeTaskStartBox.startWithDraft(task, projectPath: projectPath, workspace: workspace)
+            else { return }
+            onStarting()
+        } label: {
+            Label("Start Session", systemImage: "play.fill")
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.regular)
+        .disabled(!canStart)
+        .help(help)
+        .accessibilityHint("Starts this task in a new worktree session")
+    }
+}
+
+/// Task and session IDs, kept behind one small menu so the header leads with names.
+struct PCodeTaskIDMenu: View {
+    let taskID: String
+    var sourceSessionID: String = ""
+    var linkedSessionID: String = ""
+    let isDark: Bool
+    let onCopied: (String) -> Void
+
+    var body: some View {
+        Menu {
+            Button("Copy Task ID (\(taskID))") {
+                PCodeWorkspace.copy(taskID)
+                onCopied("Task ID copied")
+            }
+            if !sourceSessionID.isEmpty {
+                Button("Copy Source Session ID (\(String(sourceSessionID.prefix(8))))") {
+                    PCodeWorkspace.copy(sourceSessionID)
+                    onCopied("Session ID copied")
+                }
+            }
+            if !linkedSessionID.isEmpty {
+                Button("Copy Linked Session ID (\(String(linkedSessionID.prefix(8))))") {
+                    PCodeWorkspace.copy(linkedSessionID)
+                    onCopied("Session ID copied")
+                }
+            }
+        } label: {
+            Image(systemName: "number")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 22)
+                .background(Color.primary.opacity(isDark ? 0.08 : 0.06), in: Circle())
+                .contentShape(Circle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Task \(taskID) · copy IDs")
+        .accessibilityLabel("Task IDs")
+    }
+}
+
+/// How a task names the session that filed it: the session's title when it has a real one,
+/// else its short ID.
+enum PCodeTaskSourceLabel {
+    private static let placeholderTitles: Set<String> = ["new session", "untitled session", "👻"]
+
+    /// `raw` trimmed, or nil when it is empty or a placeholder rather than a real title.
+    static func meaningfulTitle(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              !placeholderTitles.contains(trimmed.lowercased())
+        else { return nil }
+        return trimmed
+    }
+
+    static func text(sessionID: String, title: String?) -> String {
+        meaningfulTitle(title) ?? String(sessionID.prefix(8))
+    }
+
+    /// "session “Fix discounts” (bd52cf2f)", or just "session bd52cf2f" without a title.
+    static func tooltip(sessionID: String, title: String?) -> String {
+        let shortID = String(sessionID.prefix(8))
+        guard let title = meaningfulTitle(title), title != shortID else { return "session \(shortID)" }
+        return "session “\(title)” (\(shortID))"
+    }
+}
+
+extension PCodeWorkspace {
+    /// The human title of session `sessionID` (a full ID or prefix), from its open pane or saved
+    /// history; nil when unknown or untitled.
+    func sessionTitle(forID sessionID: String) -> String? {
+        let needle = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return nil }
+        if let pane = panes.first(where: { $0.sessionID == needle || ($0.sessionID?.hasPrefix(needle) ?? false) }) {
+            return PCodeTaskSourceLabel.meaningfulTitle(displayTitle(for: pane))
+        }
+        if let info = allHistory.first(where: { $0.id == needle || $0.id.hasPrefix(needle) }) {
+            return PCodeTaskSourceLabel.meaningfulTitle(info.name) ?? PCodeTaskSourceLabel.meaningfulTitle(info.title)
+        }
+        return nil
+    }
 }
 
 // MARK: - Shared Task Reader Components & Hover Peek Card
@@ -1345,6 +1476,117 @@ struct PCodeTaskStatusPill: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
         .background(status.color.opacity(isDark ? 0.16 : 0.12), in: Capsule())
+    }
+}
+
+/// Task-body Markdown fixes applied before the shared reader renders it.
+enum PCodeTaskMarkdown {
+    /// Escapes the underscores of Python dunders (`Order.__post_init__`, `__init__.py`) written
+    /// as plain prose, which CommonMark would otherwise render as bold `post_init`. A `__word__`
+    /// that doesn't look like code (`__Important__`) keeps its deliberate emphasis, and code
+    /// spans, fenced blocks and URLs are left exactly as written.
+    static func protectingIdentifiers(_ markdown: String) -> String {
+        guard markdown.contains("__") else { return markdown }
+        var output: [String] = []
+        var fence: String?
+        for line in markdown.components(separatedBy: "\n") {
+            let marker = fenceMarker(line)
+            if let open = fence {
+                if let marker, marker.hasPrefix(open) { fence = nil }
+                output.append(line)
+            } else if let marker {
+                fence = marker
+                output.append(line)
+            } else {
+                output.append(protectingLine(line))
+            }
+        }
+        return output.joined(separator: "\n")
+    }
+
+    private static let knownDunders: Set<String> = [
+        "init", "new", "del", "repr", "str", "bytes", "format", "hash", "bool", "call", "len",
+        "iter", "next", "getitem", "setitem", "delitem", "contains", "enter", "exit", "aenter",
+        "aexit", "aiter", "anext", "await", "eq", "ne", "lt", "le", "gt", "ge", "add", "sub",
+        "mul", "name", "main", "file", "doc", "dict", "slots", "all", "module", "qualname",
+        "class", "version", "annotations", "getattr", "setattr", "getattribute", "future",
+        "builtins", "import", "spec", "path", "package", "loader", "mro", "subclasses", "self",
+    ]
+
+    private static let dunderRegex = try! NSRegularExpression(
+        pattern: #"(?<!_)__([A-Za-z0-9](?:[A-Za-z0-9_]*[A-Za-z0-9])?)__(?!_)"#)
+
+    /// The opening run (```` ``` ```` or `~~~`, any length) of a fence line, else nil.
+    private static func fenceMarker(_ line: String) -> String? {
+        let trimmed = line.drop { $0 == " " }
+        guard line.count - trimmed.count <= 3, let first = trimmed.first, first == "`" || first == "~" else {
+            return nil
+        }
+        let run = trimmed.prefix { $0 == first }
+        return run.count >= 3 ? String(run) : nil
+    }
+
+    /// Escapes dunders in `line`, outside its inline code spans.
+    private static func protectingLine(_ line: String) -> String {
+        guard line.contains("__") else { return line }
+        var result = ""
+        var rest = Substring(line)
+        while let tick = rest.firstIndex(of: "`") {
+            result += protectingProse(String(rest[..<tick]))
+            let run = rest[tick...].prefix { $0 == "`" }
+            let afterOpen = rest[run.endIndex...]
+            if let close = closingRun(of: run.count, in: afterOpen) {
+                result += String(rest[tick..<close])
+                rest = rest[close...]
+            } else {
+                result += String(run)
+                rest = afterOpen
+            }
+        }
+        return result + protectingProse(String(rest))
+    }
+
+    /// The end of the backtick run of exactly `length` that closes a code span in `text`.
+    private static func closingRun(of length: Int, in text: Substring) -> String.Index? {
+        var index = text.startIndex
+        while let tick = text[index...].firstIndex(of: "`") {
+            let run = text[tick...].prefix { $0 == "`" }
+            if run.count == length { return run.endIndex }
+            index = run.endIndex
+        }
+        return nil
+    }
+
+    private static func protectingProse(_ text: String) -> String {
+        guard text.contains("__") else { return text }
+        let ns = text as NSString
+        var result = ""
+        var cursor = 0
+        for match in dunderRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            let inner = ns.substring(with: match.range(at: 1))
+            let before = match.range.location > 0
+                ? ns.substring(with: NSRange(location: match.range.location - 1, length: 1)) : ""
+            let end = NSMaxRange(match.range)
+            let after = end < ns.length ? ns.substring(with: NSRange(location: end, length: 1)) : ""
+            let afterNext = end + 1 < ns.length ? ns.substring(with: NSRange(location: end + 1, length: 1)) : ""
+            let wordStart = ns.substring(to: match.range.location)
+                .components(separatedBy: .whitespaces).last ?? ""
+            // `.` after counts only as an extension or attribute (`__init__.py`), not a full stop.
+            let looksLikeCode = before == "." || isWordCharacter(before)
+                || after == "(" || (after == "." && isWordCharacter(afterNext)) || isWordCharacter(after)
+                || inner.contains("_")
+                || knownDunders.contains(inner)
+            guard looksLikeCode, !before.hasSuffix("\\"), !wordStart.contains("://") else { continue }
+            result += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            result += #"\_\_"# + inner + #"\_\_"#
+            cursor = end
+        }
+        return result + ns.substring(from: cursor)
+    }
+
+    private static func isWordCharacter(_ character: String) -> Bool {
+        guard let scalar = character.unicodeScalars.first else { return false }
+        return CharacterSet.alphanumerics.contains(scalar)
     }
 }
 
@@ -1445,7 +1687,7 @@ struct PCodeTaskDocumentBody: View {
                     .padding(.vertical, 8)
                 } else {
                     PCodeMarkdownReaderView(
-                        markdown: bodyText,
+                        markdown: PCodeTaskMarkdown.protectingIdentifiers(bodyText),
                         typography: typography,
                         surfaceBackground: surfaceBackground,
                         foregroundColor: foregroundColor,
@@ -1498,7 +1740,6 @@ struct PCodeTaskPeekCard: View {
     /// Pins the Peek once the user types or opens a picker, so it doesn't close under them.
     var onEngage: () -> Void = {}
 
-    @State private var copiedID = false
     @State private var copiedBody = false
     @State private var transientNotice: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1558,43 +1799,29 @@ struct PCodeTaskPeekCard: View {
             HStack(spacing: 8) {
                 PCodeTaskStatusPill(status: status, isDark: isDark)
 
-                Button {
-                    PCodeWorkspace.copy(current.id)
-                    copiedID = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                        copiedID = false
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(copiedID ? "Copied" : current.id)
-                            .font(.system(size: 11, design: .monospaced))
-                        Image(systemName: copiedID ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 9))
-                    }
-                    .foregroundStyle(copiedID ? Color.accentColor : .secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.primary.opacity(isDark ? 0.08 : 0.06), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Copy task ID")
-
                 Text(projectDisplayName)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
 
                 if !current.discoveredFrom.isEmpty {
+                    let sourceTitle = workspace.sessionTitle(forID: current.discoveredFrom)
                     Button {
                         onDismiss(false)
                         workspace.openSessionByID(current.discoveredFrom)
                     } label: {
-                        Label("From \(String(current.discoveredFrom.prefix(8)))", systemImage: "sparkle")
-                            .font(.system(size: 11, weight: .medium))
+                        Label(
+                            "From \(PCodeTaskSourceLabel.text(sessionID: current.discoveredFrom, title: sourceTitle))",
+                            systemImage: "sparkle"
+                        )
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 200, alignment: .leading)
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(Color.accentColor)
-                    .help("Open the session that filed this task")
+                    .help("Open \(PCodeTaskSourceLabel.tooltip(sessionID: current.discoveredFrom, title: sourceTitle)), which filed this task")
                 }
 
                 Spacer(minLength: 8)
@@ -1618,6 +1845,14 @@ struct PCodeTaskPeekCard: View {
                 }
                 .buttonStyle(.plain)
                 .help("Edit task")
+
+                PCodeTaskIDMenu(
+                    taskID: current.id,
+                    sourceSessionID: current.discoveredFrom,
+                    linkedSessionID: current.sessionID,
+                    isDark: isDark,
+                    onCopied: flashNotice
+                )
 
                 Button {
                     onDismiss(true)
@@ -1691,6 +1926,19 @@ struct PCodeTaskPeekCard: View {
                     workspace.setTaskDone(!current.done, id: current.id, projectPath: projectPath)
                 }
                 .controlSize(.regular)
+
+                if current.sessionID.isEmpty && !current.done {
+                    PCodeTaskStartSessionButton(
+                        workspace: workspace,
+                        projectPath: projectPath,
+                        task: current,
+                        canStart: canStart,
+                        help: activeBlockerTitles.isEmpty
+                            ? "Start this task in a new worktree session"
+                            : "Blocked by: \(activeBlockerTitles.joined(separator: ", "))",
+                        onStarting: { onDismiss(false) }
+                    )
+                }
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 11)
