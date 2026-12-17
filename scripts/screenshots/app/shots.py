@@ -664,7 +664,7 @@ def launch(args: argparse.Namespace) -> None:
         subprocess.Popen(
             [str(binary)], cwd=ROOT, env=env, stdout=log, stderr=log, start_new_session=True
         )
-    # `gdbg.py launch` waits for a terminal surface; the workspace window has none.
+    # Verify the test bundle owns the socket before driving it.
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         reply = raw({"cmd": "ping"}, timeout=5)
