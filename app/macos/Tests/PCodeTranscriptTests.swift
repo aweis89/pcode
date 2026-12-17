@@ -7919,6 +7919,7 @@ struct PCodeTranscriptTests {
                 #expect(pending.filter { $0.promptSource == "worker_question" }.count == 1)
             }
         }
+        #expect(doc.items.filter { $0.hasWorkerPrompt }.map(\.promptSource).filter { !$0.isEmpty } == ["worker_question", "worker_message", "worker"])
         for raw in [history.rawItems, peek, doc.rawItems] {
             #expect(raw.filter { $0.kind == .tool }.count == 4)
             let projected = PCodeTranscriptItem.projectWorkerPrompts(in: raw)

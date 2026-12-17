@@ -845,6 +845,7 @@ enum PCodeToolGrouper {
         listedSectionIDs: Set<String> = []
     ) -> Projection {
         var rawItems = hideThinking ? rawItems.filter { $0.kind != .thinking } : rawItems
+        rawItems = PCodeTranscriptItem.projectWorkerPrompts(in: rawItems)
         var narrationMap: [String: String] = [:]
         if demoteNotes {
             let notes = PCodeNarration.project(rawItems: rawItems, expandedIDs: expandedNoteIDs)

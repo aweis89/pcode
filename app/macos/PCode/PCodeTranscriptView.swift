@@ -2251,7 +2251,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             needsProjection = listedRowChangedState
                 || (demoteNotes && existingRawIdx == nil && PCodeNarration.isToolLike(item))
         }
-        if item.promptSource != "job" &&
+        if !item.hasWorkerPrompt && item.promptSource != "job" &&
             ((!groupTools && !demoteNotes && (insertAt == nil || showThinking))
             || (!isGroupableItem && !hasRawNestedChildren && !needsProjection
                 && groupIDByRawItemID[item.id] == nil
