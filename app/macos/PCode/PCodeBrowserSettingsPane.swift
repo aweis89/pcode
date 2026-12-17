@@ -66,6 +66,7 @@ struct PCodeBrowserSettingsPane: View {
             Toggle("Enable CLI Fill fallback", isOn: Binding(
                 get: { store.settings.cliFillEnabled }, set: { store.setCLIFillEnabled($0) }
             ))
+            .settingsAnchor("browser.passwords")
             if store.settings.cliFillEnabled {
                 cliFillSettings
             }
@@ -92,6 +93,7 @@ struct PCodeBrowserSettingsPane: View {
                         detail: "Browser profiles are unified with account profiles. "
                             + "New tabs in a project default to that project's profile.")
                 }
+                .settingsAnchor("browser.profiles")
             }
 
             Section("Appearance") {
@@ -104,6 +106,7 @@ struct PCodeBrowserSettingsPane: View {
                         detail: "Click the site or press ⌘L to edit the full address. Split views and hidden sidebars use the toolbar.")
                 }
                 .pickerStyle(.menu)
+                .settingsAnchor("browser.addressBar")
             }
 
             Section("Links") {
@@ -117,6 +120,7 @@ struct PCodeBrowserSettingsPane: View {
                             : "Web links clicked in a session open in your macOS default browser.")
                 }
                 .pickerStyle(.menu)
+                .settingsAnchor("browser.openLinks")
                 if store.opensWebLinksInPcode {
                     Picker(selection: Binding(get: { store.sessionLinks }, set: { store.setSessionLinks($0) })) {
                         ForEach(PCodeSessionLinkMode.allCases) { Text($0.label).tag($0) }
@@ -148,6 +152,7 @@ struct PCodeBrowserSettingsPane: View {
                                 + "Favourites, pinned tabs and tabs a session or agent is using are never archived.")
                 }
                 .pickerStyle(.menu)
+                .settingsAnchor("browser.archiveTabs")
                 Picker(selection: Binding(get: { store.autoUnload }, set: { store.setAutoUnload($0) })) {
                     ForEach(PCodeBrowserAutoUnload.allCases) { Text($0.label).tag($0) }
                 } label: {
@@ -160,6 +165,7 @@ struct PCodeBrowserSettingsPane: View {
                                 + "playing, downloading, on screen or in use by a session are left alone.")
                 }
                 .pickerStyle(.menu)
+                .settingsAnchor("browser.unloadTabs")
             }
 
             Section("History") {
@@ -169,6 +175,7 @@ struct PCodeBrowserSettingsPane: View {
                         detail: "Save page URLs and titles separately for each profile, without address bar suggestions. "
                             + "Turning this off keeps past visits. Clear them in Profiles.")
                 }
+                .settingsAnchor("browser.agentHistory")
             }
 
             Section("Downloads") {
@@ -179,6 +186,7 @@ struct PCodeBrowserSettingsPane: View {
                             ? "Your downloads save straight to Downloads with unique filenames. Agent-triggered downloads still ask where to save."
                             : "Ask where to save every download.")
                 }
+                .settingsAnchor("browser.downloads")
             }
 
             Section("Content Blocking") {
@@ -191,6 +199,7 @@ struct PCodeBrowserSettingsPane: View {
                         detail: "Blocks third-party ad networks and trackers and hides ad slots using WebKit content rules, "
                             + "plus any filter lists and custom rules below. Localhost and loopback pages are never blocked.")
                 }
+                .settingsAnchor("browser.contentBlocking")
             }
             if store.contentBlocking.enabled {
                 filterListsSection
@@ -218,6 +227,7 @@ struct PCodeBrowserSettingsPane: View {
                             : "The agent opens any site except blocked ones, which ask first.")
                 }
                 .pickerStyle(.segmented)
+                .settingsAnchor("browser.agentAccess")
             } header: {
                 Text("Agent Sites")
             } footer: {
@@ -243,6 +253,7 @@ struct PCodeBrowserSettingsPane: View {
 
             Section("Extensions") {
                 PCodeBrowserExtensionsSettingsView(store: store)
+                    .settingsAnchor("browser.extensions")
             }
         }
         .formStyle(.grouped)
@@ -272,6 +283,7 @@ struct PCodeBrowserSettingsPane: View {
                     detail: "Bookmarks become pinned tabs in a new \u{201C}Imported from\u{201D} space, filed by their "
                         + "folders; Arc\u{2019}s favourites join your favourites. Pages you already pinned are skipped.")
             }
+            .settingsAnchor("browser.bookmarks")
             LabeledContent {
                 Button("Export\u{2026}") { PCodeBrowserBookmarksController.exportBookmarks() }
             } label: {
@@ -471,6 +483,7 @@ struct PCodeBrowserSettingsPane: View {
                 }
             }
             .pickerStyle(.menu)
+            .settingsAnchor("browser.searchEngine")
 
             if store.searchEngine.preset == .custom {
                 TextField(

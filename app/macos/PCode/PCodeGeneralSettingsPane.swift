@@ -24,11 +24,13 @@ struct PCodeGeneralSettingsPane: View {
                         detail: "Limits writes to the repo, caches and temp, and hides credential files. "
                             + "Each session can switch it in the composer toolbar.")
                 }
+                .settingsAnchor("general.sandbox")
                 Toggle(isOn: Binding(get: { taskBoard.enabled }, set: { taskBoard.set($0) })) {
                     PCodeSettingLabel(
                         "Show the Task Board",
                         detail: PCodeShortcutAction.toggleBoard.help("The board") + ", its Backlog section in the sidebar, and /todo.")
                 }
+                .settingsAnchor("general.taskBoard")
             }
 
             Section {
@@ -44,6 +46,7 @@ struct PCodeGeneralSettingsPane: View {
                         }
                     }
                 }
+                .settingsAnchor("general.conductorModel")
                 Picker("Effort", selection: $conductorEffort) {
                     Text("Default").tag("default")
                     Text("Low").tag("low")
@@ -51,6 +54,7 @@ struct PCodeGeneralSettingsPane: View {
                     Text("High").tag("high")
                     Text("XHigh").tag("xhigh")
                 }
+                .settingsAnchor("general.conductorEffort")
                 .onChange(of: conductorEffort) { _, next in
                     PCodeConductor.saveEffort(next)
                     PCodeWorkspaceController.existing?.workspace.applyConductorDefaults(effort: next)
@@ -87,6 +91,7 @@ struct PCodeGeneralSettingsPane: View {
                         detail: modelAccessCaption,
                         detailColor: modelAccess.problem == nil ? .secondary : .red)
                 }
+                .settingsAnchor("general.modelAccess")
             } header: {
                 Text("Automation")
             }
@@ -97,8 +102,10 @@ struct PCodeGeneralSettingsPane: View {
                         Text(option.label).tag(option)
                     }
                 }
+                .settingsAnchor("general.keepAwake")
                 Toggle("Only while plugged in", isOn: $keepAwake.onlyOnACPower)
                     .disabled(keepAwake.mode == .off)
+                    .settingsAnchor("general.keepAwakeOnAC")
             } header: {
                 Text("Power")
             } footer: {

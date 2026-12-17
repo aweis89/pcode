@@ -32,6 +32,7 @@ struct PCodeAppearanceSettingsPane: View {
                 }
                 .pickerStyle(.segmented)
                 .fixedSize()
+                .settingsAnchor("appearance.style")
 
                 LabeledContent("Code font") {
                     PCodeFontFamilyPicker(
@@ -46,6 +47,7 @@ struct PCodeAppearanceSettingsPane: View {
                         supportsMonospaceFilter: true
                     )
                 }
+                .settingsAnchor("appearance.codeFont")
 
                 LabeledContent {
                     PCodeFontFamilyPicker(
@@ -64,6 +66,7 @@ struct PCodeAppearanceSettingsPane: View {
                         "Prose font",
                         detail: typography.style == .mono ? "Mono style uses the code font everywhere." : nil)
                 }
+                .settingsAnchor("appearance.proseFont")
 
                 Picker("Weight", selection: $typography.weight) {
                     ForEach(PCodeTypography.Weight.allCases) { option in
@@ -72,6 +75,7 @@ struct PCodeAppearanceSettingsPane: View {
                 }
                 .pickerStyle(.segmented)
                 .fixedSize()
+                .settingsAnchor("appearance.weight")
 
                 LabeledContent {
                     PCodeSettingSlider(
@@ -82,6 +86,7 @@ struct PCodeAppearanceSettingsPane: View {
                 } label: {
                     PCodeSettingLabel("Size", detail: "⌘+, ⌘− and ⌘0 change it from anywhere.")
                 }
+                .settingsAnchor("appearance.size")
 
                 LabeledContent {
                     PCodeSettingSlider(
@@ -100,6 +105,7 @@ struct PCodeAppearanceSettingsPane: View {
                 } label: {
                     PCodeSettingLabel("Line width", detail: "The most characters a line of prose holds.")
                 }
+                .settingsAnchor("appearance.lineWidth")
             } header: {
                 Text("Text")
             }
@@ -111,12 +117,15 @@ struct PCodeAppearanceSettingsPane: View {
                     Text("Light").tag(PCodeTheme.WindowAppearance?.some(.light))
                     Text("Dark").tag(PCodeTheme.WindowAppearance?.some(.dark))
                 }
+                .settingsAnchor("appearance.windowAppearance")
                 LabeledContent("Light theme") {
                     PCodeThemePicker(selection: $typography.lightTheme, appearance: .light)
                 }
+                .settingsAnchor("appearance.lightTheme")
                 LabeledContent("Dark theme") {
                     PCodeThemePicker(selection: $typography.darkTheme, appearance: .dark)
                 }
+                .settingsAnchor("appearance.darkTheme")
             } header: {
                 Text("Theme")
             } footer: {

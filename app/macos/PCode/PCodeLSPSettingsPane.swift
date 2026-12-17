@@ -195,6 +195,7 @@ private struct PCodeLSPServerRow: View {
             status
         }
         .padding(.vertical, 2)
+        .settingsAnchor(PCodeSettingsSearch.Anchor.languageServer(server.id))
         .onAppear { draft = model.commandLine(for: server.id) }
         .onChange(of: isEditing) { editing in
             if !editing { commit() }

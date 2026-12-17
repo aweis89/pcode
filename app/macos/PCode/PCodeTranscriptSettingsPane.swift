@@ -14,12 +14,16 @@ struct PCodeTranscriptSettingsPane: View {
                         Text(style.title).tag(style)
                     }
                 }
+                .settingsAnchor("transcript.promptStyle")
                 Toggle(isOn: $transcriptPrefs.groupTools) {
                     PCodeSettingLabel("Group tool calls", detail: "Folds consecutive tool calls into one row.")
                 }
+                .settingsAnchor("transcript.groupTools")
                 Toggle("Cross-fade the summary as a call folds in", isOn: $transcriptPrefs.foldSummaryFade)
                     .disabled(!transcriptPrefs.groupTools)
+                    .settingsAnchor("transcript.foldSummaryFade")
                 Toggle("Dim and fold notes between tool calls", isOn: $transcriptPrefs.demoteNotes)
+                    .settingsAnchor("transcript.demoteNotes")
             }
 
             Section {
@@ -30,6 +34,7 @@ struct PCodeTranscriptSettingsPane: View {
                             if enabled { transcriptPrefs.autoExpand.insert(category) }
                             else { transcriptPrefs.autoExpand.remove(category) }
                         }))
+                    .settingsAnchor(PCodeSettingsSearch.Anchor.autoExpand(category))
                 }
             } header: {
                 Text("Auto-expand tool groups")
@@ -48,15 +53,19 @@ struct PCodeTranscriptSettingsPane: View {
                 }
                 .pickerStyle(.segmented)
                 .fixedSize()
+                .settingsAnchor("transcript.pace")
 
                 let effectsEnabled = streamingPace != .off
                 let anyEffect = transcriptPrefs.revealBlurRise || transcriptPrefs.revealEdgeTint
                 Toggle("Blur and rise", isOn: $transcriptPrefs.revealBlurRise)
                     .disabled(!effectsEnabled)
+                    .settingsAnchor("transcript.blurRise")
                 Toggle("Accent tint", isOn: $transcriptPrefs.revealEdgeTint)
                     .disabled(!effectsEnabled)
+                    .settingsAnchor("transcript.accentTint")
                 Toggle("Also on diffs, code and tool output", isOn: $transcriptPrefs.revealEffectOnBlocks)
                     .disabled(!effectsEnabled || !anyEffect)
+                    .settingsAnchor("transcript.effectOnBlocks")
             } header: {
                 Text("Streaming")
             } footer: {

@@ -140,12 +140,14 @@ struct PCodeGUISandboxSettingsSection: View {
                     detail: "Agents can launch dev apps on a hidden virtual display and click, type and take "
                         + "screenshots in the apps they launched. Each session asks once first.")
             }
+            .settingsAnchor("agents.guiSandbox.enabled")
             Toggle(isOn: $sandbox.allowSimulator) {
                 PCodeSettingLabel(
                     "Allow iOS Simulator",
                     detail: "Lets an agent attach to Simulator, which is shared by every session.")
             }
             .disabled(!sandbox.enabled)
+            .settingsAnchor("agents.guiSandbox.simulator")
             if sandbox.enabled {
                 permissionRow(
                     "Accessibility", granted: accessibility,
@@ -163,6 +165,7 @@ struct PCodeGUISandboxSettingsSection: View {
             } label: {
                 PCodeSettingLabel("Stranded windows", detail: "Bring every GUI Sandbox window to the main display.")
             }
+            .settingsAnchor("agents.guiSandbox.rescue")
         } header: {
             Text("GUI Sandbox")
         } footer: {

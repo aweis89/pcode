@@ -45,6 +45,7 @@ struct PCodeEditorSettingsPane: View {
                 }
                 .pickerStyle(.segmented)
                 .fixedSize()
+                .settingsAnchor("editor.keyBindings")
             } header: {
                 Text("Editing")
             }
@@ -77,6 +78,7 @@ struct PCodeEditorSettingsPane: View {
                             detail: "In normal mode, the leader then a key runs that key's /bind shortcut (vi_key_prefix).")
                     }
                 }
+                .settingsAnchor("editor.leader")
 
                 LabeledContent {
                     HStack(spacing: 8) {
@@ -108,12 +110,14 @@ struct PCodeEditorSettingsPane: View {
                                 + "Escape and Ctrl+[ always do (vi_escape_sequence).")
                     }
                 }
+                .settingsAnchor("editor.escape")
 
                 Toggle(isOn: $wrappedRows) {
                     PCodeSettingLabel(
                         "j and k move by wrapped row",
                         detail: "As vim's gj and gk. Off moves by whole line (vi_wrapped_rows).")
                 }
+                .settingsAnchor("editor.wrappedRows")
             } header: {
                 Text("Vi Mode")
             }
