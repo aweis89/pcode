@@ -19,6 +19,9 @@ import Foundation
 /// - and the end of the current main run-loop turn, so an input nobody announces can
 ///   at worst go unseen for the rest of the turn it changed in.
 ///
+/// That expiry is a backstop, not a redraw: SwiftUI can render from a build made earlier
+/// in the same turn. Any new input must announce itself through one of the first three.
+///
 /// Main thread only; `PCodeWorkspace.projectGroups` builds afresh off the main thread.
 final class PCodeProjectGroupsCache {
     private var groups: [PCodeProjectGroup]?

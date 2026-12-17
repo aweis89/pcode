@@ -2677,11 +2677,12 @@ final class PCodeWorkspace: ObservableObject {
     private func publishHistory() {
         // A hosted session with no turn is listed only because it is hosted;
         // others are open, detached (`detachedHostStatuses`), or plain recents.
+        let open = openSessionIDs
         let hostedOnly = allHistory.lazy.filter { $0.turns == 0 && self.hostedAtLastLoad.contains($0.id) }.map(\.id)
-        let activeDisk = activeDiskSessionIDs()
+        let activeDisk = activeDiskSessionIDs(open: open)
         let keep = starredSessionIDs
             .union(unseenIDs)
-            .union(openSessionIDs)
+            .union(open)
             .union(detachedHostStatuses.keys)
             .union(hostedOnly)
             .union(activeDisk)
@@ -2700,20 +2701,45 @@ final class PCodeWorkspace: ObservableObject {
     /// failed, running or waiting, which `publishHistory` keeps listed. Hosts are left out:
     /// every hosted session is kept anyway, open or detached, so the result depends only on
     /// what bumps `activeDiskGeneration`, and is reused until that changes.
-    private func activeDiskSessionIDs() -> Set<String> {
-        if let memo = activeDiskMemo, memo.generation == activeDiskGeneration { return memo.ids }
+    private func activeDiskSessionIDs(open: Set<String>) -> Set<String> {
+        let base: Set<String>
+        if let memo = activeDiskMemo, memo.generation == activeDiskGeneration {
+            base = memo.ids
+        } else {
+            var ids = Set<String>()
+            for info in allHistory {
+                let res = PCodeSidebarStatus.resolve(
+                    host: nil,
+                    info: info,
+                    isLockHeld: lockedRunningIDs.contains(info.id),
+                    acknowledgedToken: acknowledgedFailures[info.id])
+                if res.activity == .failed || res.activity == .running || res.activity == .waiting {
+                    ids.insert(info.id)
+                }
+            }
+            activeDiskMemo = (activeDiskGeneration, ids)
+            base = ids
+        }
+        let uncovered = uncoveredActiveHostSessionIDs(open: open)
+        return uncovered.isEmpty ? base : base.union(uncovered)
+    }
+
+    /// Hosted sessions neither open nor yet in `detachedHostStatuses` (a pane that just
+    /// switched sessions, before the detached set is synced) whose host reads as active.
+    /// Almost always empty; resolved fresh because it depends on live host state.
+    private func uncoveredActiveHostSessionIDs(open: Set<String>) -> Set<String> {
         var ids = Set<String>()
-        for info in allHistory {
+        for (id, host) in allHostStatuses where !open.contains(id) && detachedHostStatuses[id] == nil {
+            guard let info = historyByID[id] else { continue }
             let res = PCodeSidebarStatus.resolve(
-                host: nil,
+                host: host,
                 info: info,
-                isLockHeld: lockedRunningIDs.contains(info.id),
-                acknowledgedToken: acknowledgedFailures[info.id])
+                isLockHeld: lockedRunningIDs.contains(id),
+                acknowledgedToken: acknowledgedFailures[id])
             if res.activity == .failed || res.activity == .running || res.activity == .waiting {
-                ids.insert(info.id)
+                ids.insert(id)
             }
         }
-        activeDiskMemo = (activeDiskGeneration, ids)
         return ids
     }
 
