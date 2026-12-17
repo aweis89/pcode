@@ -130,6 +130,10 @@ struct PCodeClosedSessionComposerTray: View {
 
             // Composer card matching `PCodeNativeSessionPaneContent.composerCard`.
             VStack(spacing: 0) {
+                PCodeComposerDestinationTag(destination: .peek(title: title), focused: false, accent: theme.accent)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Text(PCodeComposerEditorView.placeholder)
                     .lineLimit(1)
                     .help(PCodeComposerEditorView.newlineHint)

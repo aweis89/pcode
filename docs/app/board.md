@@ -7,7 +7,7 @@ The Task Board (`⌥⌘B`) is a Kanban board for each project that also acts as 
 
 *The Task Board (⌥⌘B) for acme-api: Backlog with an agent-filed card tagged with its source session, Running, Inbox cards ready for review, and Done.*
 
-In a narrow split, the Board folds empty lanes or shows one lane at a time. Use the lane names and counts to switch lanes, or click the **needs you** count to jump to Inbox. The **+** button adds a task without leaving the split.
+In a narrow split, the Board folds empty lanes or shows one lane at a time. Use the lane names and counts to switch lanes, or click the **in Inbox** count to jump to that lane. The **+** button adds a task without leaving the split.
 
 ## Agents file side discoveries straight to Backlog
 

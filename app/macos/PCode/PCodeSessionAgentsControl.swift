@@ -369,11 +369,14 @@ struct PCodeModelPickerWorkersRow: View {
                 let current = PCodeModelPickerWorkers.current(lead: lead, workers: store.settings.workers)
                 let choices = choices(for: lead)
                 let leadProvider = PCodeModelPickerWorkers.provider(lead)
-                Text("Workers for \(PCodeSessionAgents.shortModelName(lead))")
-                    .cardFont(.detail)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                ViewThatFits(in: .horizontal) {
+                    Text("Workers for \(PCodeSessionAgents.shortModelName(lead))").fixedSize()
+                    Text("Workers")
+                }
+                .cardFont(.detail)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .help("Workers for \(lead)")
                 Spacer(minLength: 4)
                 Menu {
                     Button { save(lead: lead, worker: nil) } label: {

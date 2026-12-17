@@ -322,7 +322,7 @@ struct PCodeBoardView: View {
                         statusSummaryPill(text: "\(runningCount) running", color: .blue, lane: .running)
                     }
                     if needsYouCount > 0 {
-                        statusSummaryPill(text: "\(needsYouCount) needs you", color: .orange, lane: .needsYou)
+                        statusSummaryPill(text: "\(needsYouCount) in Inbox", color: .orange, lane: .needsYou)
                     }
                 }
                 .fixedSize()
@@ -643,20 +643,23 @@ struct PCodeBoardView: View {
                     selectedLane = column
                 } label: {
                     HStack(spacing: 4) {
-                        Circle()
-                            .fill(columnAccent(column))
-                            .frame(width: 6, height: 6)
+                        // Prefer four readable lane names to four dots. Even the fallback
+                        // distinguishes unselected lanes without relying on color alone.
                         if showAllTitles || isSelected {
                             Text(column.title)
                                 .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                                 .lineLimit(1)
+                        } else {
+                            Image(systemName: column.laneSymbol)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(columnAccent(column))
                         }
                         Text("\(count)")
                             .font(.system(size: 11, weight: .medium).monospacedDigit())
                             .foregroundStyle(isSelected ? .primary : .secondary)
                     }
                     .fixedSize()
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 5)
                     .frame(minHeight: 24)
                     .frame(maxWidth: .infinity)
                     .background(
@@ -1438,6 +1441,17 @@ struct PCodeBoardLaneLayout: Equatable {
         case 0: return "\(column.title), empty"
         case 1: return "\(column.title), 1 card"
         default: return "\(column.title), \(count) cards"
+        }
+    }
+}
+
+private extension PCodeTaskColumn {
+    var laneSymbol: String {
+        switch self {
+        case .backlog: "list.bullet"
+        case .running: "play.fill"
+        case .needsYou: "tray"
+        case .done: "checkmark"
         }
     }
 }

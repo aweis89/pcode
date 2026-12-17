@@ -1011,7 +1011,7 @@ struct PCodeTaskStoreTests {
                     }
                     HStack(spacing: 4) {
                         Circle().frame(width: 6, height: 6)
-                        Text("2 needs you")
+                        Text("2 in Inbox")
                             .font(.caption2.weight(.medium))
                             .lineLimit(1)
                     }
