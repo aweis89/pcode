@@ -1908,6 +1908,12 @@ extension PCodeInspectorActivityView {
         )
     }
 
+    private func focusRequestedAnswer(for agent: PCodeInspectorAgentItem) {
+        guard state.pendingAnswerAgentID == agent.id else { return }
+        state.pendingAnswerAgentID = nil
+        if PCodeSessionAgents.isWaiting(agent) { focusedReplyAgentID = agent.id }
+    }
+
     func activeActionBar(for agent: PCodeInspectorAgentItem) -> some View {
         let isWaiting = agent.status == .waiting || (agent.pendingQuestion?.isEmpty == false)
         let workerID = agent.workerID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1929,6 +1935,9 @@ extension PCodeInspectorActivityView {
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 11.5))
                 .disabled(isBusy)
+                .focused($focusedReplyAgentID, equals: agent.id)
+                .onAppear { focusRequestedAnswer(for: agent) }
+                .onChange(of: state.activityRevealToken) { _ in focusRequestedAnswer(for: agent) }
                 .onSubmit {
                     guard !isBusy else { return }
                     if canSteerDirectly {

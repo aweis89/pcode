@@ -660,6 +660,49 @@ struct PCodeInspectorModelsTests {
         #expect(state.activityFilter == .agents)
     }
 
+    @Test func eventTargetsResolveRegistryIDsToInspectorCalls() {
+        let commands: [PCodeInspectorCommandItem] = [
+            .init(id: "old", command: "old", sequence: 1, jobID: "j1"),
+            .init(id: "call", command: "new", sequence: 2, jobID: "j1"),
+            .init(id: "nested", parentCallID: "worker", command: "child", sequence: 3, jobID: "j1"),
+            .init(id: "job:j12", command: "watched"),
+        ]
+        #expect(PCodeTranscriptEventTarget.command("j1", in: commands) == "call")
+        #expect(PCodeTranscriptEventTarget.command("j12", in: commands) == "job:j12")
+        #expect(PCodeTranscriptEventTarget.command("", in: commands) == nil)
+
+        let agents: [PCodeInspectorAgentItem] = [
+            .init(id: "delegate", workerID: "w1", role: "worker", status: .waiting, sequence: 2),
+            .init(id: "prior", workerID: "w1", role: "worker", status: .completed, sequence: 1),
+        ]
+        #expect(PCodeTranscriptEventTarget.worker("w1", in: agents)?.id == "delegate")
+        #expect(PCodeTranscriptEventTarget.worker("w2", in: agents) == nil)
+    }
+
+    @Test func scheduleEventMatchesOnlyAnUnambiguousSessionSchedule() {
+        let schedules = [
+            PCodeSchedule(id: "a", title: "A", prompt: "check", sessionID: "one"),
+            PCodeSchedule(id: "b", title: "B", prompt: "review", sessionID: "one"),
+            PCodeSchedule(id: "c", title: "C", prompt: "review", runs: ["two"]),
+        ]
+        #expect(PCodeTranscriptEventTarget.schedule("review", sessionID: "one", in: schedules)?.id == "b")
+        #expect(PCodeTranscriptEventTarget.schedule("edited", sessionID: "one", in: schedules) == nil)
+        #expect(PCodeTranscriptEventTarget.schedule("review", sessionID: "two", in: schedules)?.id == "c")
+        #expect(PCodeTranscriptEventTarget.schedule("deleted", sessionID: "two", in: schedules) == nil)
+        #expect(PCodeTranscriptEventTarget.schedule("review", sessionID: nil, in: schedules) == nil)
+    }
+
+    @Test @MainActor func answerFocusDoesNotFollowOtherInspectorActions() {
+        let state = PCodeInspectorState(windowWidth: 2000)
+        state.openAgent(callID: "a", focusAnswer: true)
+        #expect(state.pendingAnswerAgentID == "a")
+        state.openAgent(callID: "a")
+        #expect(state.pendingAnswerAgentID == nil)
+        state.openAgent(callID: "a", focusAnswer: true)
+        state.openCommand(callID: "c")
+        #expect(state.pendingAnswerAgentID == nil)
+    }
+
     @Test @MainActor func leavingTheFilesTabDismissesItsOverlays() {
         let state = PCodeInspectorState()
         state.isQuickOpenPresented = true
