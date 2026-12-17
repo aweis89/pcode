@@ -210,6 +210,11 @@ final class PCodeCanvasSpinnerHostView: NSView {
     private var windowState: PCodeWindowActivityState = .hidden
     private var hasRenderedOnce = false
     private var lastRenderedSize: CGSize = .zero
+    /// Kept for the view's lifetime: each tick swaps its content rather than building and
+    /// tearing down a new SwiftUI render graph.
+    private var renderer: ImageRenderer<PCodeSpinCanvas>?
+    /// Bumped per rendered frame so each one is a distinct view value and redraws exactly once.
+    private var frameNumber: UInt64 = 0
 
     private weak var monitor: PCodeWindowActivityMonitor?
     private var monitorToken: UUID?
@@ -225,6 +230,9 @@ final class PCodeCanvasSpinnerHostView: NSView {
         layer?.masksToBounds = false
         contentLayer.isOpaque = false
         contentLayer.contentsGravity = .resize
+        // Frames swap in without a cross-fade, inside whatever transaction is open (the run
+        // loop's own), instead of each tick committing its own transaction to the render server.
+        contentLayer.actions = ["contents": NSNull(), "contentsScale": NSNull()]
         layer?.addSublayer(contentLayer)
     }
 
@@ -253,6 +261,7 @@ final class PCodeCanvasSpinnerHostView: NSView {
             PCodeSharedFrameClock.shared.unsubscribe(token)
             clockToken = nil
         }
+        renderer = nil
     }
 
     func update(
@@ -390,26 +399,57 @@ final class PCodeCanvasSpinnerHostView: NSView {
             isStill: reduceMotion,
             bleed: Double(Self.bleed)
         )
-        let bleed = Self.bleed
+        frameNumber &+= 1
+        let canvas = PCodeSpinCanvas(
+            frameNumber: frameNumber, frame: frame, slotSize: slotSize,
+            bleed: Self.bleed, draw: draw, scratch: scratch)
+        let renderer: ImageRenderer<PCodeSpinCanvas>
+        if let existing = self.renderer {
+            renderer = existing
+            renderer.content = canvas
+        } else {
+            renderer = ImageRenderer(content: canvas)
+            self.renderer = renderer
+        }
+        if renderer.scale != scale { renderer.scale = scale }
+        if let cgImage = renderer.cgImage {
+            hasRenderedOnce = true
+            lastRenderedSize = slotSize
+            if contentLayer.contentsScale != scale { contentLayer.contentsScale = scale }
+            contentLayer.contents = cgImage
+        }
+    }
+
+    /// The renderer in use, for tests that check it is reused across frames.
+    var rendererForTesting: AnyObject? { renderer }
+
+    /// Render one frame now, for tests (the clock only runs on screen).
+    func renderFrameForTesting(at now: CFTimeInterval) { renderFrame(at: now) }
+
+    /// The bitmap currently on the layer, for tests.
+    var contentsForTesting: Any? { contentLayer.contents }
+}
+
+/// One spinner frame as a view value, so a host view can keep a single `ImageRenderer`
+/// and hand it a new frame each tick.
+struct PCodeSpinCanvas: View {
+    let frameNumber: UInt64
+    let frame: PCodeSpinFrame
+    let slotSize: CGSize
+    let bleed: CGFloat
+    let draw: PCodeSpinDraw
+    let scratch: PCodeSpinScratch
+
+    var body: some View {
+        let bleed = bleed
         let drawFn = draw
         let scratchRef = scratch
-        let canvas = Canvas { gc, _ in
+        let frame = frame
+        Canvas { gc, _ in
             gc.translateBy(x: bleed, y: bleed)
             drawFn(&gc, frame, scratchRef)
         }
         .frame(width: slotSize.width + 2 * bleed, height: slotSize.height + 2 * bleed)
-
-        let renderer = ImageRenderer(content: canvas)
-        renderer.scale = scale
-        if let cgImage = renderer.cgImage {
-            hasRenderedOnce = true
-            lastRenderedSize = slotSize
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            contentLayer.contentsScale = scale
-            contentLayer.contents = cgImage
-            CATransaction.commit()
-        }
     }
 }
 
