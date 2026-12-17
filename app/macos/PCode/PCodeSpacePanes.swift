@@ -3,6 +3,7 @@ import SwiftUI
 
 struct PCodeSpacePanes<Content: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
+    @Environment(\.pcodeDetailCovered) private var searchFloats
     @ViewBuilder let content: (PCodeSpace) -> Content
     @State private var hovered = false
     @State private var dragStart: CGFloat?
@@ -12,7 +13,7 @@ struct PCodeSpacePanes<Content: View>: View {
         GeometryReader { proxy in
             let layout = workspace.spaceLayout
             let width = max(0, proxy.size.width - (layout.isSplit ? PCodeChromeStyle.panelChannelWidth : 0))
-            let left = PCodeSpaceLayout.leftWidth(width, fraction: workspace.spaceFraction)
+            let left = layout.width(of: layout.left, in: proxy.size.width, fraction: workspace.spaceFraction)
             HStack(spacing: 0) {
                 ForEach(layout.visible, id: \.self) { space in
                     content(space)
@@ -20,7 +21,10 @@ struct PCodeSpacePanes<Content: View>: View {
                         .frame(width: !layout.isSplit ? width : space == layout.left ? left : width - left)
                         .clipped()
                         .background(PCodeSpaceClick {
-                            guard workspace.spaceLayout.focused != space else { return }
+                            // This monitor sees clicks *through* the search scrim and its
+                            // preview. Don't activate a space that didn't receive the click.
+                            guard !searchFloats, !(workspace.sessionSearchActive && workspace.peek.isShowing),
+                                  workspace.spaceLayout.focused != space else { return }
                             workspace.spaceLayout.activate(space)
                         })
                     if layout.isSplit && space == layout.left { divider(width: width, left: left) }

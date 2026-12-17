@@ -240,6 +240,10 @@ struct PCodeAgentsSettingsPane: View {
             resetSection
         }
         .formStyle(.grouped)
+        // A grouped Form may not mount offscreen rows until after the scroll request.
+        // Open both levels from the form itself, even with a long list of worker pairings.
+        .settingsDisclosure("agents.advanced", isExpanded: $showAdvanced)
+        .settingsDisclosure("agents.advanced.teams", isExpanded: $showLegacyTeams)
         .onAppear {
             store.reload()
             profileStore.reload()
@@ -412,7 +416,6 @@ struct PCodeAgentsSettingsPane: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(showAdvanced ? "Hide advanced agent settings" : "Show advanced agent settings")
-            .settingsDisclosure("agents.advanced", isExpanded: $showAdvanced)
         }
     }
 
@@ -594,7 +597,6 @@ struct PCodeAgentsSettingsPane: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .settingsDisclosure("agents.advanced.teams", isExpanded: $showLegacyTeams)
             .settingsAnchor("agents.advanced.teams")
         } footer: {
             Text(

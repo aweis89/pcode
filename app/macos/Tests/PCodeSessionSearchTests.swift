@@ -96,7 +96,7 @@ struct PCodeSessionSearchTests {
         #expect(PCodeSidebarLayout.searchWidth(250, totalWidth: 300) == 250)
     }
 
-    @Test func searchReflowsTheSessionWhenRoomyAndFloatsWhenTight() {
+    @Test @MainActor func searchReflowsTheSessionWhenRoomyAndFloatsWhenTight() {
         typealias Layout = PCodeSidebarLayout
         // 1400 - 480 leaves 920 for the session: it moves over.
         #expect(Layout.searchPresentation(sidebarWidth: 250, totalWidth: 1400)
@@ -104,13 +104,40 @@ struct PCodeSessionSearchTests {
         // 1100 - 480 leaves 620: search floats over the session behind a scrim.
         #expect(Layout.searchPresentation(sidebarWidth: 250, totalWidth: 1100)
             == .init(panelWidth: 480, reflows: false))
-        #expect(Layout.searchPresentation(sidebarWidth: 250, totalWidth: 480 + Layout.searchReflowMinDetailWidth)
-            .reflows)
+        let threshold = 480 + PCodeChromeStyle.panelOuterInset + PCodeInspectorState.splitMinContainerWidth
+        #expect(!Layout.searchPresentation(sidebarWidth: 250, totalWidth: threshold - 1).reflows)
+        #expect(Layout.searchPresentation(sidebarWidth: 250, totalWidth: threshold).reflows)
         // No wider than the sidebar covers nothing, so there is nothing to float.
         #expect(Layout.searchPresentation(sidebarWidth: 250, totalWidth: 300)
             == .init(panelWidth: 250, reflows: true))
         #expect(Layout.searchPresentation(sidebarWidth: 500, totalWidth: 900)
             == .init(panelWidth: 500, reflows: true))
+    }
+
+    @Test @MainActor func searchMeasuresTheActualSessionsSplitOnEitherSide() {
+        var layout = PCodeSpaceLayout()
+        layout.split(with: .board, onLeft: false)
+        func reflows(_ fraction: CGFloat) -> Bool {
+            PCodeSidebarLayout.searchPresentation(
+                sidebarWidth: 250, totalWidth: 1800, layout: layout, fraction: fraction).reflows
+        }
+        #expect(!reflows(0.5))
+        #expect(reflows(0.7))
+        layout.swapSides()
+        #expect(!reflows(0.7))
+        #expect(reflows(0.3))
+        #expect(!PCodeSidebarLayout.searchPresentation(
+            sidebarWidth: 250, totalWidth: 1400, alongside: true).reflows)
+    }
+
+    @Test @MainActor func searchPeekClearsResultsOverTheWholeWorkspaceOrCentersWhenTooTight() {
+        for width: CGFloat in [700, 900, 940, 1100, 1420] {
+            let preview = PCodePeekOverlay.searchLayout(totalWidth: width, panelWidth: 480)
+            let usable = width - preview.leading - PCodeChromeStyle.panelOuterInset - preview.sideInset * 2
+            #expect(usable >= 400)
+            #expect(preview.sideInset >= 16)
+            #expect(preview.leading == (width < 920 ? 0 : 480))
+        }
     }
 
     @Test func closedSearchRemembersItsQueryAndSelection() {
@@ -149,6 +176,19 @@ struct PCodeSessionSearchTests {
         #expect(model.pendingSelectionID == nil)
         #expect(!model.applyPendingSelection(ids: ["remaining", "archived"]))
         #expect(model.selection == 0)
+    }
+
+    @Test @MainActor func handledPickerKeysNeverReachTheNewlyFocusedEditor() throws {
+        let monitor = PCodePickerKeyMonitor()
+        let key = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36))
+        #expect(monitor.handle(key) === key)
+        monitor.handler = { _ in nil }
+        #expect(monitor.handle(key) == nil)
+        monitor.handler = { $0 }
+        #expect(monitor.handle(key) === key)
     }
 
     @Test func searchKeysMoveOpenPeekAndCloseInOrder() {

@@ -50,6 +50,33 @@ struct PCodeAgentOverviewTests {
         #expect(overview.mode == .hidden)
     }
 
+    @Test func searchHitUncoversTheAnswerWithoutLosingWorkerDraftsOrSplitFiles() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,
+                                           launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: "search")
+        let overview = pane.agentsStore.overview
+        overview.open()
+        overview.input(for: "one").draft = "Check edge cases"
+        overview.toggleExpanded()
+        pane.inspectorState.openSource()
+        pane.inspectorState.isExpanded = true
+        pane.inspectorState.isFileListDropdownPresented = true
+        pane.uncoverSearchResult(width: 900)
+        #expect(overview.mode == .docked)
+        #expect(overview.input(for: "one").draft == "Check edge cases")
+        #expect(pane.inspectorState.isOpen)
+        #expect(!pane.inspectorState.isExpanded)
+        #expect(!pane.inspectorState.isFileListDropdownPresented)
+        overview.collapse()
+        overview.toggleExpanded()
+        pane.uncoverSearchResult(width: 650)
+        #expect(overview.mode == .collapsed)
+        #expect(!pane.inspectorState.isOpen)
+        #expect(overview.input(for: "one").draft == "Check edge cases")
+    }
+
     @Test func collapseIsRespectedAcrossLiveEventsAndTurnsAndScopedToOneSession() {
         let store = PCodeInspectorAgentsStore()
         let other = PCodeInspectorAgentsStore()

@@ -128,6 +128,14 @@ struct PCodeSpaceLayout: Equatable {
         let minimum = min(340, width / 2)
         return max(minimum, min(width - minimum, (width * fraction).rounded()))
     }
+
+    /// The same proposal for the real pane and for decisions about resizing it (e.g. search).
+    func width(of space: PCodeSpace, in total: CGFloat, fraction: CGFloat) -> CGFloat {
+        guard isSplit else { return max(0, total) }
+        let width = max(0, total - PCodeChromeStyle.panelChannelWidth)
+        let first = Self.leftWidth(width, fraction: fraction)
+        return space == left ? first : width - first
+    }
 }
 
 extension PCodeWorkspace {

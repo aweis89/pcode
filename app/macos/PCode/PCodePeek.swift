@@ -1998,6 +1998,18 @@ struct PCodePeekOverlay: View {
     static let cardMaxWidth: CGFloat = 780
     /// Keep a clickable way back to the active pane even when the card fills its available width.
     static let cardSideInset: CGFloat = 56
+
+    /// Keep search results clickable beside a readable card, even over a split workspace.
+    /// If both can't fit, center Peek above the results; Escape returns to the list.
+    static func searchLayout(totalWidth: CGFloat, panelWidth: CGFloat) -> (leading: CGFloat, sideInset: CGFloat) {
+        let available = totalWidth - PCodeChromeStyle.panelOuterInset
+        let gutter: CGFloat = 16
+        let minimumCard: CGFloat = 400
+        let beside = available - panelWidth
+        guard beside >= minimumCard + 2 * gutter else { return (0, gutter) }
+        return (panelWidth, min(cardSideInset, (beside - minimumCard) / 2))
+    }
+
     /// Gap above and below the floating card. The docked Conductor card shares it so the two
     /// line up when shown side by side.
     static let cardVerticalInset: CGFloat = 14
@@ -2012,6 +2024,7 @@ struct PCodePeekOverlay: View {
     @ObservedObject var peek: PCodePeekController
     @ObservedObject private var typography = PCodeTypography.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var sideInset: CGFloat = Self.cardSideInset
     let resolveLivePane: (UUID) -> PCodeSessionPane?
     /// Fork a saved session into a new one from a turn (turn ID, turn number, prompt excerpt).
     let onForkFromTurn: (PCodePeekTarget, String, Int?, String) -> Void
@@ -2130,7 +2143,7 @@ struct PCodePeekOverlay: View {
             )
             .contentShape(Rectangle())
             .onHover { peek.overlayHoverChanged($0) }
-            .padding(.horizontal, Self.cardSideInset)
+            .padding(.horizontal, sideInset)
             .padding(.vertical, Self.cardVerticalInset)
     }
 

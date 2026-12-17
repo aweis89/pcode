@@ -309,6 +309,7 @@ final class PCodeWorkspace: ObservableObject {
     let sessionSearch = PCodeSessionSearchModel()
     /// The sidebar shows session search instead of the project list.
     @Published private(set) var sessionSearchActive = false
+    private weak var preSearchResponder: NSView?
     @Published var usagePopoverShown = false
 
     func toggleUsagePopover() {
@@ -1910,7 +1911,7 @@ final class PCodeWorkspace: ObservableObject {
             || showingQuickAddTask
             || editingTask != nil
             || peek.isShowing
-            || (sessionSearchActive && sessionSearch.fieldFocused)
+            || sessionSearchActive
             || hasKeyboardPickerOrOverlay
         let hasActiveConductorPopoverOrMenu = conductorPane?.composer?.hasActivePopoverOrMenu == true
         let hasFindBarOrTranscriptSelection: Bool = {
@@ -3600,7 +3601,9 @@ final class PCodeWorkspace: ObservableObject {
             hasTerminalSurface: pane.surface != nil)
     }
 
+    @MainActor
     func openPeekTarget(_ target: PCodePeekTarget) {
+        if sessionSearchActive { endSessionSearch(openedID: target.sessionID) }
         if let paneID = target.paneID, let pane = panes.first(where: { $0.id == paneID }) {
             select(pane)
         } else if let info = target.info ?? target.sessionID.flatMap({ historyByID[$0] }) {
@@ -3999,7 +4002,10 @@ final class PCodeWorkspace: ObservableObject {
     func wakePeekTarget(_ target: PCodePeekTarget, action: PCodePeekWakeAction) {
         openForPeek(target) { [weak self] pane in
             guard let self else { return }
-            if pane.id == self.selected {
+            if self.sessionSearchActive && (pane.id == self.selected || pane.id == self.alongsideID) {
+                // Already mounted: take the action in its real editor, never a second copy.
+                MainActor.assumeIsolated { self.openPeekTarget(target) }
+            } else if pane.id == self.selected {
                 self.peek.dismiss(restoreFocus: false)
             } else {
                 self.peek.promoteToLive(self.peekTarget(for: pane))
@@ -6357,6 +6363,8 @@ final class PCodeWorkspace: ObservableObject {
     func beginSessionSearch(projectPath: String? = nil) {
         sidebar.reveal()
         guard !sessionSearchActive else { return sessionSearch.focus() }
+        peek.dismiss(restoreFocus: false)
+        preSearchResponder = window?.firstResponder as? NSView
         sessionSearch.begin(projectPath: (projectPath ?? selectedPane?.projectPath).map(Self.normalizePath))
         sessionSearchActive = true
     }
@@ -6366,11 +6374,23 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     func endSessionSearch(openedID: String? = nil) {
         guard sessionSearchActive else { return }
+        // A matching result will promote the Peek in `select`; Done, a browser
+        // result or a different session must not leave a preview behind.
+        if openedID == nil || peek.target?.sessionID != openedID { peek.dismiss(restoreFocus: false) }
         sessionSearchActive = false
         let shown = sessionSearch.rows(sessions: allHistory, tabs: browserRegistry.entries).targets
         sessionSearch.end(targetIDs: shown.map(\.id), openedID: openedID)
         sidebar.scheduleHideIfPointerOutside()
-        selectedPane?.focusInput()
+        defer { preSearchResponder = nil }
+        guard openedID == nil else { return } // The opened result owns focus.
+        if let previous = preSearchResponder, let window, previous.window === window,
+           !previous.isHiddenOrHasHiddenAncestor, (previous as? NSTextView)?.isFieldEditor != true,
+           window.makeFirstResponder(previous) { return }
+        guard spaceLayout.focused == .sessions, !isConductorSplitOverlay, let pane = selectedPane,
+              !pane.inspectorState.isExpanded, pane.agentsStore.overview.mode != .expanded,
+              !(pane.inspectorState.isOpen && pane.agentsStore.overview.inspectorOverlays),
+              pane.composer?.btwDrawer.isOpen != true else { return }
+        pane.focusInput()
     }
 
     /// ⌥Return in session search: Peek the result without opening it or leaving the
@@ -6379,11 +6399,15 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     @discardableResult
     func peekSearchResult(sessionID: String) -> Bool {
-        if let pane = panes.first(where: { $0.sessionID == sessionID }) {
+        if let pane = panes.first(where: { $0.sessionID == sessionID }),
+           pane.id != selected, pane.id != alongsideID {
             peek.peekFromMenu(peekTarget(for: pane))
         } else if let info = historyByID[sessionID] {
+            // The selected and alongside editors already have an AppKit parent. Preview
+            // their saved transcript instead; typing returns to the existing editor.
             peek.peekFromMenu(peekTarget(for: info))
         } else {
+            peek.dismiss()
             return false
         }
         return true
@@ -6399,8 +6423,21 @@ final class PCodeWorkspace: ObservableObject {
                current.navigationPosition?() != .turn(turnID, offset: -12) {
                 self.leaveNavigationLocation()
             }
-            self.open(info)
-            guard let turnID, let pane = self.panes.first(where: { $0.sessionID == info.id }) else { return }
+            guard let pane = self.open(info), let turnID else { return }
+            // By now `select` has activated Sessions, but SwiftUI may still be reporting
+            // the *previous* space's bounds. Use the restored sidebar and split proposal.
+            let total = self.window?.contentView?.bounds.width ?? 0
+            var width = self.detailSize.width
+            if total > 0 {
+                let detail = total - self.effectiveSidebarWidth(in: total) - PCodeChromeStyle.panelOuterInset
+                width = self.spaceLayout.width(of: .sessions, in: detail, fraction: self.spaceFraction)
+            }
+            if self.showingConductor && !self.isConductorPoppedOut,
+               PCodeConductorLayout.shouldUseOverlay(totalWidth: width) {
+                self.dismissConductor(recordHistory: false)
+            }
+            if !self.spaceLayout.isSplit, self.alongsidePane != nil { width = (width - 1) / 2 }
+            pane.uncoverSearchResult(width: width)
             // After the selection settles, so a pane already loaded scrolls now.
             let generation = self.navigationGeneration
             DispatchQueue.main.async { [weak self, weak pane] in

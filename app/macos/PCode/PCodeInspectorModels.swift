@@ -1111,7 +1111,7 @@ final class PCodeInspectorState: ObservableObject {
             || UserDefaults.standard.bool(forKey: showFileListKey)
     }
 
-    private func dismissTransientOverlays() {
+    func dismissTransientOverlays() {
         if isQuickOpenPresented { isQuickOpenPresented = false }
         if isFileListDropdownPresented { isFileListDropdownPresented = false }
     }

@@ -505,7 +505,7 @@ struct PCodeSessionSearchPanel: View {
     @ObservedObject var search: PCodeSessionSearchModel
     @ObservedObject private var registry: PCodeBrowserRegistry
     @FocusState private var fieldFocused: Bool
-    @StateObject private var keys = PCodeSessionSearchKeyMonitor()
+    @StateObject private var keys = PCodePickerKeyMonitor()
 
     init(workspace: PCodeWorkspace, search: PCodeSessionSearchModel) {
         self.workspace = workspace
@@ -584,6 +584,7 @@ struct PCodeSessionSearchPanel: View {
         }
         .onDisappear {
             keys.stop()
+            keys.handler = nil
             search.fieldFocused = false
         }
         .onChange(of: search.focusRequest) { _ in fieldFocused = true }
@@ -894,26 +895,4 @@ final class PCodeSessionSearchMenu: NSObject, NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         workspace != nil
     }
-}
-
-/// Owns the local keyDown monitor while the search panel is up.
-private final class PCodeSessionSearchKeyMonitor: ObservableObject {
-    private var monitor: Any?
-    var handler: ((NSEvent) -> NSEvent?)?
-
-    func start() {
-        stop()
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.handler?(event) ?? event
-        }
-    }
-
-    func stop() {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-            self.monitor = nil
-        }
-    }
-
-    deinit { stop() }
 }

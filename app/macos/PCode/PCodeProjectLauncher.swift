@@ -5,16 +5,24 @@ import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Owns the local keyDown monitor for `PCodeProjectLauncher` so it cleans up on teardown.
-private final class PCodePickerKeyMonitor: ObservableObject {
+/// Owns the local keyDown monitor for the project launcher and session search.
+final class PCodePickerKeyMonitor: ObservableObject {
     private var monitor: Any?
     var handler: ((NSEvent) -> NSEvent?)?
 
     func start() {
         stop()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.handler?(event) ?? event
+            guard let self else { return event }
+            return self.handle(event)
         }
+    }
+
+    func handle(_ event: NSEvent) -> NSEvent? {
+        guard let handler else { return event }
+        // A nil result means consumed. Never forward Return or Escape to the newly
+        // focused composer after opening a result or dismissing Peek.
+        return handler(event)
     }
 
     func stop() {

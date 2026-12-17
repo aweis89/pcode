@@ -113,7 +113,9 @@ Empty drafts are discarded when you leave. In a new draft opened from a main Git
 
 Press `⇧⌘O` to search across **This Project** or **All Projects**. Results match session titles, folders, IDs, and full-text snippets inside saved conversations; picking a snippet opens the session straight at that turn. Use `↑`/`↓` to choose a result, `Return` to open it, and `⌥Return` to Peek it without leaving the search (the Peek follows `↑`/`↓`, and `Esc` closes it). `Esc` clears the query, then closes the search.
 
-When the window is wide enough, the session moves over to make room for search. In a narrower window search floats over the session's left edge and dims the rest; click the dimmed area or press **Done** to go back. Search remembers your query and selected result, so after opening one to read it, `⇧⌘O` takes you back to the same match.
+When the window is wide enough, the session moves over to make room for search. In a narrower window search floats over the session's left edge and dims the rest; click the dimmed area or press **Done** to go back. Peek appears beside the results if there's room, or above them in a tight split. If the session is already on screen, Peek shows its saved transcript and clicking its composer takes you back to the live editor.
+
+Opening a matching passage uncovers the answer without closing side-by-side tools. Search remembers your query and selected result, so `⇧⌘O` takes you back to the same match.
 
 ![Sidebar search mode filtering across All Projects with matching session titles and conversation snippets](../assets/screenshots/app/session-search-light.png#only-light){ .shot-compact }
 ![Sidebar search mode filtering across All Projects with matching session titles and conversation snippets](../assets/screenshots/app/session-search-dark.png#only-dark){ .shot-compact }

@@ -1144,6 +1144,12 @@ struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
                 else {
                     return event
                 }
+                // These window monitors can run before the search field or Peek's own
+                // monitor. Even a file-list dropdown must yield to the topmost surface.
+                if let workspace = (window.windowController as? PCodeWorkspaceController)?.workspace,
+                   workspace.sessionSearchActive || workspace.peek.isShowing {
+                    return event
+                }
                 // Never swallow Escape during active IME composition.
                 if let inputClient = window.firstResponder as? NSTextInputClient, inputClient.hasMarkedText() {
                     return event

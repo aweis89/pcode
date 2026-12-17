@@ -144,9 +144,6 @@ enum PCodeSidebarLayout {
     }
     static let searchPanelWidth: CGFloat = 480
     static let searchMinDetailWidth: CGFloat = 200
-    /// The session width that stays readable beside the widened search panel; below it
-    /// search floats over the session instead of squeezing it.
-    static let searchReflowMinDetailWidth: CGFloat = 760
 
     /// How session search sits beside the session: `panelWidth` wide, and either pushing
     /// the session over (`reflows`) or floating over its left edge behind a scrim.
@@ -155,11 +152,23 @@ enum PCodeSidebarLayout {
         let reflows: Bool
     }
 
-    static func searchPresentation(sidebarWidth: CGFloat, totalWidth: CGFloat) -> SearchPresentation {
+    @MainActor
+    static func searchPresentation(
+        sidebarWidth: CGFloat, totalWidth: CGFloat, layout: PCodeSpaceLayout = .init(),
+        fraction: CGFloat = 0.5, alongside: Bool = false
+    ) -> SearchPresentation {
         let width = searchWidth(sidebarWidth, totalWidth: totalWidth)
-        // No wider than the sidebar covers nothing, so it counts as reflowing.
-        let reflows = width <= sidebarWidth || totalWidth - width >= searchReflowMinDetailWidth
-        return SearchPresentation(panelWidth: width, reflows: reflows)
+        // Don't turn a split Inspector, Conductor or side chat into an overlay just by
+        // searching. Measure the Sessions space, not the entire area right of the sidebar.
+        let detail = totalWidth - width - PCodeChromeStyle.panelOuterInset
+        var available = detail
+        if layout.visible.contains(.sessions) {
+            available = layout.width(of: .sessions, in: detail, fraction: fraction)
+            if alongside && !layout.isSplit { available = (available - 1) / 2 }
+        }
+        let required = max(PCodeInspectorState.splitMinContainerWidth,
+                           PCodeConductorLayout.splitThreshold, PCodeBtwSideChatLayout.splitThreshold)
+        return SearchPresentation(panelWidth: width, reflows: width <= sidebarWidth || available >= required)
     }
 
     static func clampedWidth(_ proposed: CGFloat, totalWidth: CGFloat) -> CGFloat {
@@ -277,7 +286,10 @@ struct PCodeWorkspaceView: View {
                     // spare the session moves over; otherwise search floats over its left
                     // edge behind a scrim that dismisses it, so it reads as temporary.
                     let search = workspace.sessionSearchActive
-                        ? PCodeSidebarLayout.searchPresentation(sidebarWidth: sidebarWidth, totalWidth: totalWidth)
+                        ? PCodeSidebarLayout.searchPresentation(
+                            sidebarWidth: sidebarWidth, totalWidth: totalWidth,
+                            layout: workspace.spaceLayout, fraction: workspace.spaceFraction,
+                            alongside: workspace.alongsideID != nil)
                         : PCodeSidebarLayout.SearchPresentation(panelWidth: sidebarWidth, reflows: true)
                     let panelWidth = search.panelWidth
                     let sidebarVisible = sidebar.visible
@@ -293,6 +305,7 @@ struct PCodeWorkspaceView: View {
                         // reflow and terminal resize happen once instead of jumping through
                         // intermediate widths while the sidebar animates.
                         detailPane
+                            .environment(\.pcodeDetailCovered, searchFloats)
                             .modifier(PCodeNavigationTransition(workspace: workspace))
                             .padding(.trailing, PCodeChromeStyle.panelOuterInset)
                             // Outside the navigation clip so the drawer reaches the window edge.
@@ -354,6 +367,17 @@ struct PCodeWorkspaceView: View {
                                 folderDrag.end()
                                 workspace.peek.clearHoverAndUnpinned()
                             }
+                        }
+
+                        // A search result can be previewed from *any* space. Keep it above
+                        // the floating sidebar and out of individual panes' clipping rects.
+                        if workspace.sessionSearchActive {
+                            let preview = PCodePeekOverlay.searchLayout(totalWidth: totalWidth, panelWidth: panelWidth)
+                            peekOverlay(sideInset: preview.sideInset)
+                                .padding(.leading, preview.leading)
+                                .padding(.trailing, PCodeChromeStyle.panelOuterInset)
+                                .padding(.bottom, PCodeChromeStyle.panelOuterInset)
+                                .zIndex(3)
                         }
 
                         // Mounted above both sidebar and detailPane so Ghostty's NSView
@@ -521,6 +545,24 @@ struct PCodeWorkspaceView: View {
         }
     }
 
+    private func peekOverlay(sideInset: CGFloat = PCodePeekOverlay.cardSideInset) -> some View {
+        PCodePeekOverlay(
+            workspace: workspace, peek: workspace.peek, sideInset: sideInset,
+            resolveLivePane: { paneID in
+                guard paneID != workspace.selected, paneID != workspace.alongsideID else { return nil }
+                return workspace.panes.first { $0.id == paneID }
+            },
+            onForkFromTurn: { target, turnID, turnNumber, excerpt in
+                MainActor.assumeIsolated {
+                    workspace.presentForkSheet(
+                        forPeek: target, turnID: turnID, turnNumber: turnNumber, promptExcerpt: excerpt)
+                }
+            },
+            onWakeAndInteract: { target, action in workspace.wakePeekTarget(target, action: action) },
+            onOpen: { workspace.openPeekTarget($0) }
+        )
+    }
+
     private var sessionsPane: some View {
         GeometryReader { proxy in
             let totalWidth = proxy.size.width
@@ -589,25 +631,7 @@ struct PCodeWorkspaceView: View {
                                 )
                         }
 
-                        PCodePeekOverlay(
-                            workspace: workspace,
-                            peek: workspace.peek,
-                            resolveLivePane: { paneID in
-                                guard paneID != workspace.selected, paneID != workspace.alongsideID else { return nil }
-                                return workspace.panes.first { $0.id == paneID }
-                            },
-                            onForkFromTurn: { target, turnID, turnNumber, excerpt in
-                                MainActor.assumeIsolated {
-                                    workspace.presentForkSheet(
-                                        forPeek: target, turnID: turnID, turnNumber: turnNumber, promptExcerpt: excerpt)
-                                }
-                            },
-                            onWakeAndInteract: { target, action in
-                                workspace.wakePeekTarget(target, action: action)
-                            }
-                        ) { target in
-                            workspace.openPeekTarget(target)
-                        }
+                        if !workspace.sessionSearchActive { peekOverlay() }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -930,9 +954,10 @@ enum PCodeDestinationLayout {
 /// Conductor and the Usage card sit beside or above the text and don't.
 private struct PCodeDetailCoverage: ViewModifier {
     @ObservedObject var peek: PCodePeekController
+    @Environment(\.pcodeDetailCovered) private var coveredBySearch
     let coveredByPanel: Bool
 
     func body(content: Content) -> some View {
-        content.environment(\.pcodeDetailCovered, coveredByPanel || peek.isShowing)
+        content.environment(\.pcodeDetailCovered, coveredBySearch || coveredByPanel || peek.isShowing)
     }
 }

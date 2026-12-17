@@ -218,6 +218,23 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// shows (another branch).
     static let revealTurnPatience: TimeInterval = 10
 
+    /// A search hit is a request to read the transcript. Keep side-by-side tools and
+    /// worker drafts, but move anything covering the answer out of its way first.
+    @MainActor
+    func uncoverSearchResult(width: CGFloat) {
+        if agentsStore.overview.mode == .expanded { agentsStore.overview.toggleExpanded() }
+        if composer?.btwDrawer.isOpen == true, PCodeBtwSideChatLayout.shouldUseOverlay(totalWidth: width) {
+            composer?.closeBtw()
+        }
+        guard inspectorState.isOpen else { return }
+        if PCodeInspectorState.shouldUseOverlay(containerWidth: width) {
+            inspectorState.close()
+        } else {
+            inspectorState.isExpanded = false
+            inspectorState.dismissTransientOverlays()
+        }
+    }
+
     /// Scroll to `turnID` now, or once the history holding it loads (soon).
     func revealTurn(_ turnID: String) {
         restoreNavigationPosition(.turn(turnID, offset: -12))
