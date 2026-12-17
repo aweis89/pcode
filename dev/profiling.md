@@ -505,6 +505,57 @@ persistence, and history optimizations remain unimplemented. Use a live profile
 of the high-resource workload to distinguish remaining preview/rendering work,
 backend work, and external processes before applying the remaining fixes.
 
+## Profiling Pcode.app (Swift)
+
+Everything above is about the Python side. When the app itself feels laggy, the
+main thread is the one to look at: in practice every other app thread stays well
+under one percent of a core, and the lag comes from the main thread being busy
+for 50 ms or more at a stretch. Profile a build you launched yourself if you can;
+attaching to someone's working app is fine for reading but don't click around in
+it while it records. The app binary is named `ghostty` in every trace, so filter
+for that name when you want Pcode's own frames.
+
+A quick look with `sample` (no Instruments needed) is 30 seconds of stacks from
+all threads, written as a call tree:
+
+```bash
+pgrep -lf 'Pcode.app/Contents/MacOS'      # find the pid
+sample <pid> 30 1 -file /tmp/pcode.sample.txt
+```
+
+Open the file and find the `Thread_... Main Thread` section. Its top count is the
+sample total; the count beside `__CFRunLoopServiceMachPort` / `mach_msg` is idle
+time, and the rest is busy time. Within the busy part, see how much sits under
+`NSHostingView.layout()` and `NSHostingView.beginTransaction` (SwiftUI graph
+updates and layout), under `displayCycleUpdateStructuralRegions` (AppKit
+rebuilding tracking areas, which hit-tests SwiftUI), and under Pcode's own frames.
+When those were measured with nine sessions open and a few turns running, SwiftUI
+update and layout was over half of all main-thread busy time.
+
+The call tree hides how long each busy stretch was, and stretches are what the
+user feels. For those, record with Time Profiler, which keeps a timestamp per
+sample:
+
+```bash
+xcrun xctrace record --template 'Time Profiler' --attach <pid> \
+    --time-limit 90s --output /tmp/pcode-tp.trace
+xcrun xctrace export --input /tmp/pcode-tp.trace --toc        # find the run number
+xcrun xctrace export --input /tmp/pcode-tp.trace \
+    --xpath '/trace-toc/run[@number="1"]/data/table[@schema="time-profile"]' \
+    > /tmp/pcode-tp.xml
+```
+
+The export has one row per sample (1 ms apart) with its thread and backtrace.
+Later rows refer back to earlier thread and frame elements by `ref` attributes, so
+a script that reads it has to resolve those `id`/`ref` pairs. Keep the main-thread
+rows, join samples less than about 2 ms apart into busy runs, and list the runs
+of 16 ms or more (a dropped frame) with their most common `ghostty` frames. A
+healthy app has few runs over 50 ms; when there are several a minute, the frames
+of the longest runs say what to fix. The `SwiftUI` template
+(`--template 'SwiftUI'`) adds which property change caused each SwiftUI update
+and how often each view body ran, which is how to tell which `@Published`
+property is redrawing too much.
+
 ## Profiler references
 
 The implementation uses Yappi 1.7.6's public `start(profile_threads=True)`, CPU
