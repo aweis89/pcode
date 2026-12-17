@@ -682,7 +682,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             liveStyle.defaultTabInterval = column
             out.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
             out.append(NSAttributedString(
-                string: "⎿\t",
+                string: "╰\t",
                 attributes: [
                     .font: font,
                     .foregroundColor: PCodeToolRowHeader.separatorColor(theme),

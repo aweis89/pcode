@@ -2222,7 +2222,7 @@ struct PCodeTranscriptTests {
         #expect(!compact.string.contains("j3"))
         #expect(PCodeToolCardView.trailingMetaText(for: call, isExpanded: false) == "j3 · 2 lines")
         // The newest line streams on a row of its own under a dim connector, with no label.
-        #expect(compact.string.hasSuffix("\n⎿\tchecks: 2/12"))
+        #expect(compact.string.hasSuffix("\n╰\tchecks: 2/12"))
         #expect(!compact.string.contains("live"))
         #expect(!compact.string.contains("checks: 1/12"))
         #expect(!compact.string.contains("wait_for_job"))
@@ -2652,11 +2652,11 @@ struct PCodeTranscriptTests {
             #expect(streamingCall.output.contains("line 2"))
             // Within liveOutputDelaySeconds, collapsed row stays single-line (no height flash).
             let collapsedEarly = PCodeToolCardView.attributedText(for: streamingCall, isExpanded: false, typography: snap, theme: theme)
-            #expect(!collapsedEarly.string.contains("⎿"))
+            #expect(!collapsedEarly.string.contains("╰"))
             // Once past liveOutputDelaySeconds, the newest output line streams beneath the command.
             let afterDelay = Date().addingTimeInterval(PCodePeekToolCall.liveOutputDelaySeconds + 0.1)
             let collapsedLive = PCodeToolCardView.attributedText(for: streamingCall, isExpanded: false, typography: snap, theme: theme, now: afterDelay)
-            #expect(collapsedLive.string.hasSuffix("\n⎿\tline 2"))
+            #expect(collapsedLive.string.hasSuffix("\n╰\tline 2"))
             #expect(PCodeToolCardView.trailingMetaText(for: streamingCall, isExpanded: false) == "2 lines")
         } else {
             Issue.record("Expected streaming tool item for call-c1")
@@ -6829,7 +6829,7 @@ struct PCodeTranscriptTests {
             command: "make test", output: "compiling a\ncompiling a much longer second module name",
             isRunning: true, startedAt: Date(timeIntervalSinceNow: -60))
         let text = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
-        #expect(text.string.contains("\n⎿\t"))
+        #expect(text.string.contains("\n╰\t"))
         let card = PCodeToolCardView()
         let height = card.configure(
             call: call, isExpanded: false, attributedText: text, width: 600, theme: theme,
