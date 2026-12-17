@@ -180,8 +180,11 @@ struct PCodeCompletionList: View {
                             .frame(height: rowHeight)
                             .id(index)
                             .onTapGesture { onAccept(index) }
-                            .accessibilityElement(children: .combine)
-                            .accessibilityAddTraits(.isButton)
+                            // The whole description, where the column cuts it short.
+                            .help(item.meta)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(PCodeCardAccessibility.label(item.text, item.meta))
+                            .accessibilityAddTraits(index == selected ? [.isButton, .isSelected] : .isButton)
                     }
                 }
                 .padding(PCodeCompletionLayer.listPadding)
@@ -193,7 +196,13 @@ struct PCodeCompletionList: View {
             .onAppear { proxy.scrollTo(selected ?? 0) }
             // Keep the selected row in view; with none (a fresh or refiltered list), show the top.
             .onChange(of: revision) { proxy.scrollTo(selected ?? 0) }
-            .onChange(of: selected) { proxy.scrollTo(selected ?? 0) }
+            .onChange(of: selected) {
+                proxy.scrollTo(selected ?? 0)
+                if let selected, rows.indices.contains(selected) {
+                    PCodeCardAccessibility.announceHighlight(
+                        PCodeCardAccessibility.label(rows[selected].text, rows[selected].meta))
+                }
+            }
         }
     }
 

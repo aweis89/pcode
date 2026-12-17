@@ -402,37 +402,37 @@ struct PCodeCommandCatalog: Equatable, Sendable {
     static let builtInCommands: [PCodeCommand] = [
         PCodeCommand("/help", "List available commands", aliases: ["/commands"], group: "App", handling: .native),
         PCodeCommand(
-            "/config", "Open Settings, or list / diff / get KEY / set KEY VALUE / unset KEY saved settings",
+            "/config", "Open Settings, or list / diff / get / set / unset a key",
             arguments: ["list", "diff", "get", "set", "unset"], freeArguments: true, group: "App", handling: .native),
         PCodeCommand("/quit", "Close this session's pane, ending its host", aliases: ["/exit"], group: "App", handling: .native),
         PCodeCommand("/status", "Show model, workspace, session, and context usage", group: "Inspect", handling: .native),
-        PCodeCommand("/tools", "Open the Inspector's Activity tab on shell commands and jobs", group: "Inspect", handling: .native),
-        PCodeCommand("/diffs", "Open the Inspector's Files tab on changed files, as diffs", group: "Inspect", handling: .native),
+        PCodeCommand("/tools", "Show shell commands and jobs in the Inspector", group: "Inspect", handling: .native),
+        PCodeCommand("/diffs", "Show changed files as diffs in the Inspector", group: "Inspect", handling: .native),
         PCodeCommand(
-            "/agents", "Inspect sub-agents or change this session's delegation and worker model",
+            "/agents", "Inspect sub-agents, or set delegation and worker model",
             arguments: ["status", "off", "auto", "prefer", "inherit", "model"], freeArguments: true,
             group: "Inspect", handling: .native),
         PCodeCommand("/links", "Pick a URL from this conversation and open it", group: "Inspect", handling: .native),
-        PCodeCommand("/copy", "Choose a response to copy, or a quote or code block from it", group: "Inspect", handling: .native),
+        PCodeCommand("/copy", "Copy a response, or a quote or code block from it", group: "Inspect", handling: .native),
         PCodeCommand("/tree", "Browse the conversation tree and fork from any point", group: "Inspect", handling: .native),
         PCodeCommand(
-            "/switch", "Search sessions by title and conversation, or give a session's ID",
+            "/switch", "Search sessions by title or content, or open an ID",
             aliases: ["/resume", "/attach"], freeArguments: true, group: "Session", handling: .native),
         PCodeCommand(
-            "/todo", "Add a backlog task, or browse project tasks to approve, start, or take here",
+            "/todo", "Add a backlog task, or browse and start project tasks",
             freeArguments: true, group: "Session", handling: .native),
         PCodeCommand(
-            "/fork", "Fork this session into a new parallel session (with a prompt, runs in background)",
+            "/fork", "Fork to a parallel session; a prompt runs in background",
             freeArguments: true, group: "Session", handling: .native),
-        PCodeCommand("/restart", "Restart this session's host on the pcode installed now, continuing a running turn", group: "Session", handling: .native),
+        PCodeCommand("/restart", "Restart the host on current pcode, continuing any turn", group: "Session", handling: .native),
         PCodeCommand(
-            "/show-thinking", "Show the model's thinking in the transcript: on / off; bare toggles",
+            "/show-thinking", "Show the model's thinking: on / off; bare toggles",
             arguments: ["on", "off"], group: "Display", handling: .native),
         PCodeCommand(
-            "/group-tools", "Fold runs of tool calls into one transcript row: on / off; bare toggles",
+            "/group-tools", "Fold tool-call runs into one row: on / off; bare toggles",
             arguments: ["on", "off"], group: "Display", handling: .native),
         PCodeCommand(
-            "/prompt-style", "Prompt framing in the transcript: band / left-wash / right-pill / bar; bare cycles",
+            "/prompt-style", "Prompt style: band/left-wash/right-pill/bar; bare cycles",
             arguments: ["band", "left-wash", "right-pill", "bar"], group: "Display", handling: .native),
     ]
 

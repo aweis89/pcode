@@ -441,11 +441,11 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
                 } else if isDirectlyHovered || isFlashing || isMenuActive {
                     button.alphaValue = 1.0
                 } else if isButtonHovered || isMoreMenuOpen {
-                    button.alphaValue = 0.78
+                    button.alphaValue = PCodeAnswerActionsRowView.buttonHoveredAlpha
                 } else if isRowHovered {
-                    button.alphaValue = 0.72
+                    button.alphaValue = PCodeAnswerActionsRowView.rowHoveredAlpha
                 } else {
-                    button.alphaValue = 0.35
+                    button.alphaValue = PCodeAnswerActionsRowView.idleButtonAlpha
                 }
             }
         }
@@ -500,6 +500,12 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
 
 final class PCodeAnswerActionsRowView: NSView, PCodeTranscriptRowHosting {
     static let rowHeight: CGFloat = 22
+    /// Turn actions (here and inline on the prose row) at rest: quiet beside the answer
+    /// but findable, since over the secondary colour a lower alpha reads as a ghost.
+    /// Hovering the row, then a button, brings them up.
+    static let idleButtonAlpha: CGFloat = 0.55
+    static let rowHoveredAlpha: CGFloat = 0.78
+    static let buttonHoveredAlpha: CGFloat = 0.85
     private static let idleButtonWidth: CGFloat = 24
     private static let buttonHeight: CGFloat = 20
     private static let buttonGap: CGFloat = 2
@@ -727,11 +733,11 @@ final class PCodeAnswerActionsRowView: NSView, PCodeTranscriptRowHosting {
                 } else if isDirectlyHovered || isFlashing || isMenuActive {
                     button.alphaValue = 1.0
                 } else if isButtonHovered || isMoreMenuOpen {
-                    button.alphaValue = 0.78
+                    button.alphaValue = PCodeAnswerActionsRowView.buttonHoveredAlpha
                 } else if isRowHovered {
-                    button.alphaValue = 0.72
+                    button.alphaValue = PCodeAnswerActionsRowView.rowHoveredAlpha
                 } else {
-                    button.alphaValue = 0.35
+                    button.alphaValue = PCodeAnswerActionsRowView.idleButtonAlpha
                 }
             }
         }

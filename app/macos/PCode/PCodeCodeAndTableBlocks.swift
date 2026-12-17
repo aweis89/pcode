@@ -214,25 +214,20 @@ final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
         headerView.isHidden = !showHeader
         if showHeader {
             headerView.frame = CGRect(x: 0, y: 0, width: width, height: headerH)
-            languageLabel.stringValue = (language?.isEmpty == false) ? (language ?? "") : "code"
-            languageLabel.font = typography.codeNSFont(scale: 0.78, weight: .medium)
+            languageLabel.stringValue = Self.languageTitle(language)
+            // The Copy button's face and colour, so the two header labels share a baseline
+            // and a weight; the label still reads as a caption under the code's own font.
+            languageLabel.font = PCodeBlockActionButton.titleFont
             languageLabel.textColor = theme.secondaryForeground
             languageLabel.sizeToFit()
-            languageLabel.frame = CGRect(
-                x: horizontalPad,
-                y: floor((headerH - languageLabel.frame.height) * 0.5),
-                width: max(40, width - 90),
-                height: languageLabel.frame.height)
 
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 copyButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
             }
-            let btnW = max(54, copyButton.frame.width + 8)
-            copyButton.frame = CGRect(
-                x: max(horizontalPad, width - btnW - 8),
-                y: floor((headerH - 20) * 0.5),
-                width: btnW,
-                height: 20)
+            let frames = Self.headerFrames(
+                width: width, labelSize: languageLabel.frame.size, buttonWidth: copyButton.frame.width)
+            languageLabel.frame = frames.label
+            copyButton.frame = frames.button
             dividerLayer.frame = CGRect(x: 0, y: headerH - 1, width: width, height: 1)
         }
 
@@ -288,6 +283,37 @@ final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
 
     /// Horizontal padding inside a code card around its text.
     static let textInsetX: CGFloat = 12
+    static let copyButtonHeight: CGFloat = 20
+    /// The Copy button's frame reaches past its glyphs; this much of the frame sits outside
+    /// them, so the glyphs end `textInsetX` from the card's edge as the label starts there.
+    static let copyButtonTrailing: CGFloat = 8
+
+    /// The header's caption: the fence's language, or "code" for a bare fence.
+    static func languageTitle(_ language: String?) -> String {
+        let trimmed = language?.trimmingCharacters(in: .whitespaces) ?? ""
+        return trimmed.isEmpty ? "code" : trimmed
+    }
+
+    /// The language label at the code's left inset and the Copy button at the right, both
+    /// centred on the header's midline. The label stops short of the button, so a long
+    /// language name truncates instead of running under it.
+    static func headerFrames(width: CGFloat, labelSize: CGSize, buttonWidth: CGFloat)
+        -> (label: CGRect, button: CGRect)
+    {
+        let buttonW = max(54, buttonWidth + 8)
+        let button = CGRect(
+            x: max(textInsetX, width - buttonW - copyButtonTrailing),
+            y: floor((headerHeight - copyButtonHeight) * 0.5),
+            width: buttonW,
+            height: copyButtonHeight)
+        let labelRoom = max(0, button.minX - 8 - textInsetX)
+        let label = CGRect(
+            x: textInsetX,
+            y: floor((headerHeight - labelSize.height) * 0.5),
+            width: min(ceil(labelSize.width), labelRoom),
+            height: labelSize.height)
+        return (label, button)
+    }
     /// Room past the widest line, so the last glyph never sits on the card's scroll edge.
     static let lineSlack: CGFloat = 12
 
