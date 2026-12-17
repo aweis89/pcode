@@ -49,6 +49,14 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
     let topDivider = CALayer()
     let bottomDivider = CALayer()
     private let accentBar = NSView()
+    let eventDisclosure = NSButton(title: "", target: nil, action: nil)
+    let eventAction = NSButton(title: "", target: nil, action: nil)
+    private var eventTint: NSColor?
+    private var toggleEvent: (() -> Void)?
+    private var openEvent: (() -> Void)?
+
+    @objc private func discloseEvent() { toggleEvent?() }
+    @objc private func visitEvent() { openEvent?() }
 
     // Hover action bar (`Edit`, `Copy`, `⋯`)
     private let actionBarView = PCodeFlippedContainerView()
@@ -117,6 +125,17 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         addSubview(accentBar)
 
         addSubview(textView)
+        for button in [eventDisclosure, eventAction] {
+            button.isBordered = false
+            button.isHidden = true
+            button.target = self
+            button.cell?.lineBreakMode = .byTruncatingTail
+            button.alignment = .left
+            button.imagePosition = .imageLeading
+            addSubview(button)
+        }
+        eventDisclosure.action = #selector(discloseEvent)
+        eventAction.action = #selector(visitEvent)
 
         actionBarView.wantsLayer = true
         actionBarView.layer?.cornerRadius = 6
@@ -194,6 +213,8 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         isRowHovered = false
         isMoreMenuOpen = false
         hoveredButton = nil
+        toggleEvent = nil
+        openEvent = nil
         promptPayload = ""
         turnActions = nil
         siblingActions = nil
@@ -316,8 +337,18 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         bandColumn: (originX: CGFloat, width: CGFloat)? = nil,
         promptText: String? = nil,
         turnActions: PCodeTurnRowActions? = nil,
-        siblingActions: PCodePromptSiblingActions? = nil
+        siblingActions: PCodePromptSiblingActions? = nil,
+        event: PCodeTranscriptEventCard? = nil,
+        onToggleEvent: (() -> Void)? = nil,
+        onOpenEvent: (() -> Void)? = nil
     ) -> CGFloat {
+        let style: PCodePromptStyle = event == nil ? style : .bar
+        toggleEvent = onToggleEvent
+        openEvent = onOpenEvent
+        eventTint = event.map { $0.tint ?? theme.accent }
+        eventDisclosure.isHidden = event == nil
+        eventAction.isHidden = true
+        textView.isHidden = false
         lastTheme = theme
         lastIsSide = isSidePrompt
         lastStyle = style
@@ -398,6 +429,43 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             contentMinX = columnX
             contentMaxX = columnX + textWidth
 
+        case .bar where event != nil:
+            let card = event!
+            let tint = card.tint ?? theme.accent
+            let header: CGFloat = 32
+            let hasBody = card.expanded && card.source != "event_group"
+            let bodyWidth = max(1, width - 30)
+            let bodyHeight = hasBody ? textView.configure(attributedText: attributedText, width: bodyWidth) : 0
+            textView.isHidden = !hasBody
+            textView.selectedRange = hasBody ? selectedRange : nil
+            textView.frame = CGRect(x: 15, y: header, width: bodyWidth, height: bodyHeight)
+            promptHeight = header + (hasBody ? bodyHeight + 10 : 0)
+            surfaceRect = CGRect(x: 0, y: 0, width: width, height: promptHeight)
+            accentBar.isHidden = false
+            accentBar.frame = CGRect(x: 0, y: 4, width: 3, height: promptHeight - 8)
+            let target = card.target.isEmpty ? "" : " · " + card.target
+            let title = card.title + target
+            let label = NSMutableAttributedString(string: title, attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: theme.foreground])
+            if !card.expanded && !card.preview.isEmpty {
+                label.append(NSAttributedString(string: "    " + card.preview, attributes: [
+                    .font: NSFont.systemFont(ofSize: 12), .foregroundColor: theme.secondaryForeground]))
+            }
+            eventDisclosure.attributedTitle = label
+            eventDisclosure.image = NSImage(systemSymbolName: card.symbol, accessibilityDescription: nil)
+            eventDisclosure.contentTintColor = tint
+            eventDisclosure.toolTip = card.expanded ? "Collapse \(title)" : "Expand \(title)"
+            eventDisclosure.setAccessibilityLabel(eventDisclosure.toolTip)
+            eventAction.title = card.action + " ›"
+            eventAction.font = .systemFont(ofSize: 12, weight: .medium)
+            eventAction.contentTintColor = theme.accent
+            let actionWidth = ceil(eventAction.fittingSize.width) + 8
+            let right = width - (promptPayload.isEmpty ? 10 : 90)
+            eventAction.isHidden = onOpenEvent == nil || card.action.isEmpty || right < actionWidth + 150
+            eventAction.frame = CGRect(x: right - actionWidth, y: 3, width: actionWidth, height: 26)
+            eventDisclosure.frame = CGRect(x: 10, y: 3, width: max(1, right - 12 - (eventAction.isHidden ? 0 : actionWidth)), height: 26)
+            contentMinX = 10
+            contentMaxX = width - 6
         case .bar:
             let topPad: CGFloat = 3
             let bottomPad: CGFloat = 3
@@ -742,6 +810,13 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
                 surfaceLayer.borderWidth = 0
                 surfaceLayer.borderColor = nil
             case .bar:
+                if let eventTint {
+                    accentBar.layer?.backgroundColor = eventTint.cgColor
+                    surfaceLayer.backgroundColor = eventTint.withAlphaComponent(theme.isDark ? 0.10 : 0.055).cgColor
+                    surfaceLayer.cornerRadius = 6
+                    surfaceLayer.borderWidth = 0
+                    break
+                }
                 surfaceLayer.backgroundColor = nil
                 surfaceLayer.cornerRadius = 0
                 surfaceLayer.borderWidth = 0

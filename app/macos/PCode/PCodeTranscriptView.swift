@@ -165,7 +165,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// A top-level prompt drawn as an edge-to-edge band (its text still sits in the column).
     func isFullBleedBand(_ item: PCodeTranscriptItem) -> Bool {
-        item.kind == .prompt && promptStyle == .band && item.depth == 0
+        item.kind == .prompt && promptStyle == .band && item.depth == 0 && item.eventCard == nil
     }
 
     /// Document-space x and width of `item`'s row view. Mounting, selection and
@@ -357,6 +357,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func hasTaskLink(id: String) -> Bool { taskLinkExists?(id) ?? false }
     /// Opens a backlog task's detail sheet for a clicked task ID.
     var onOpenTask: ((_ taskID: String) -> Void)?
+    var onOpenEvent: ((_ source: String, _ target: String) -> Void)?
+    private var toggledEventIDs: Set<String> = []
     var onInspectAgent: ((_ callID: String) -> Void)?
     var onInspectCommand: ((_ callID: String, _ command: String) -> Void)?
     /// In the `/btw` drawer, `q` hands focus back to the composer without forwarding `q` (`btw_tail`).
@@ -1183,6 +1185,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         expandedGroupIDs.removeAll(keepingCapacity: false)
         collapsedGroupIDs.removeAll(keepingCapacity: false)
         expandedNoteIDs.removeAll(keepingCapacity: false)
+        toggledEventIDs.removeAll()
         absorbPulseByGroupID.removeAll(keepingCapacity: false)
         activeSinceByRawID.removeAll(keepingCapacity: false)
         heldOpenIDs.removeAll(keepingCapacity: false)
@@ -1206,7 +1209,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         rawItems = newItems
         resetBottomSlack()
         rebuildRawItemIndexMap()
-        let projection = precomputedProjection ?? projectRawItems()
+        let projection = precomputedProjection?.groupingEvents(open: toggledEventIDs) ?? projectRawItems()
         var projectedItems = projection.items
         if precomputedProjection == nil {
             Self.normalizeStackedToolSpacings(&projectedItems)
@@ -2248,11 +2251,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             needsProjection = listedRowChangedState
                 || (demoteNotes && existingRawIdx == nil && PCodeNarration.isToolLike(item))
         }
-        if (!groupTools && !demoteNotes && (insertAt == nil || showThinking))
+        if item.promptSource != "job" &&
+            ((!groupTools && !demoteNotes && (insertAt == nil || showThinking))
             || (!isGroupableItem && !hasRawNestedChildren && !needsProjection
                 && groupIDByRawItemID[item.id] == nil
                 && narrationIDByRawItemID[item.id] == nil
-                && (existingRawIdx != nil ? itemIndexByID[item.id] != nil : insertAt == nil)) {
+                && (existingRawIdx != nil ? itemIndexByID[item.id] != nil : insertAt == nil))) {
             let updatedItem = rawItems[finalRawIdx]
             return upsertDisplayItemDirectly(updatedItem, insertAt: groupTools ? nil : insertAt, reveal: reveal)
         }
@@ -2369,7 +2373,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             demoteNotes: demoteNotes,
             expandedNoteIDs: expandedNoteIDs,
             expansion: .init(automatic: autoExpand, collapsed: collapsedGroupIDs),
-            listedSectionIDs: listedSectionIDs)
+            listedSectionIDs: listedSectionIDs).groupingEvents(open: toggledEventIDs)
     }
 
     // MARK: Folding a `Commands` section
@@ -5920,6 +5924,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         switch (rowView, item.payload) {
         case (let view as PCodePromptRowView, .prompt(let label, let text, let isSide)):
             view.pasteboard = pasteboard
+            var event = item.eventCard
+            if toggledEventIDs.contains(item.id) { event?.expanded.toggle() }
             let sideTint = isSide || item.fromSide
             let attr = cachedPromptAttributedString(
                 for: item.id,
@@ -5938,9 +5944,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 theme: theme,
                 selectedRange: localSel,
                 bandColumn: bandColumn,
-                promptText: text,
+                promptText: item.promptSource == "event_group" ? "" : text,
                 turnActions: actions,
-                siblingActions: siblings)
+                siblingActions: siblings,
+                event: event,
+                onToggleEvent: { [weak self] in self?.toggleEvent(id: item.id) },
+                onOpenEvent: onOpenEvent.map { open in
+                    { open(item.promptSource, item.promptSource == "schedule" ? text : event?.target ?? "") }
+                })
 
         case (let view as PCodeProseRowView, .prose(let markdown, let refDefs, let copyMarkdown, let showCopyButton, let indent, let quoteCopyText)):
             view.pasteboard = pasteboard
@@ -6114,6 +6125,24 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         default:
             return 0
+        }
+    }
+
+    func eventIsExpanded(_ item: PCodeTranscriptItem) -> Bool {
+        guard let card = item.eventCard else { return false }
+        return card.expanded != toggledEventIDs.contains(item.id)
+    }
+
+    func toggleEvent(id: String) {
+        guard let index = itemIndexByID[id], let card = items[index].eventCard else { return }
+        if card.expanded == toggledEventIDs.contains(id) { unpinFromBottom() }
+        if !toggledEventIDs.insert(id).inserted { toggledEventIDs.remove(id) }
+        userResizedIDs.insert(id)
+        appliedStates.removeValue(forKey: id)
+        if card.source == "event_group" {
+            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true, isUserToggle: true)
+        } else {
+            mountViews(in: pcodeClipViewportRect)
         }
     }
 
@@ -6986,6 +7015,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         else { return }
         finishWidthSettling()
         unpinFromBottom()
+        if localRange != nil, let card = items[index].eventCard, card.source != "event_group",
+           !eventIsExpanded(items[index]) {
+            toggleEvent(id: items[index].id)
+        }
 
         let scrollToY: (CGFloat) -> Void = { targetY in
             let clipHeight = scrollView.contentView.bounds.height
@@ -7065,6 +7098,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func toggleExpansionForAccessibility(id: String) {
         guard let idx = itemIndexByID[id], items.indices.contains(idx) else { return }
         switch items[idx].payload {
+        case .prompt:
+            toggleEvent(id: id)
         case .tool:
             toggleToolExpansion(id: id)
         case .toolGroup:
@@ -7736,6 +7771,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case .answerActions: return PCodeAnswerActionsRowView.rowHeight
         case .narration(let note): return PCodeNarrationRowView.estimatedHeight(for: note, typography: typography)
         case .prompt(let label, let text, let isSide):
+            if let card = item.eventCard, card.expanded == toggledEventIDs.contains(item.id) { return 32 }
             let newlineLines = Self.utf8LineCount(of: text, cap: 28)
             let wrappedLines = text.utf8.count / 68 + 1
             let lines = max(1, min(28, max(newlineLines, wrappedLines)))
@@ -7792,6 +7828,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let cached = cachedAttributedString(for: id) {
             return cached
         }
+        let label = PCodeTranscriptEventCard(source: promptSource, text: "") == nil ? label : ""
         let usesMarkdown = PCodeTranscriptItem.usesMarkdown(forSource: promptSource)
         let labelStyle = NSMutableParagraphStyle()
         let labelLineHeight = typography.lineHeight(scale: 0.82)
