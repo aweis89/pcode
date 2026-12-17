@@ -80,6 +80,47 @@ struct PCodeAgentOverviewTests {
         #expect(store.overview.focusedID == nil)
     }
 
+    @Test func returningToACompletedTeamKeepsFocusUntilANewMainTurn() {
+        let store = PCodeInspectorAgentsStore()
+        let start = PCodeHostEvent.turnStarted(prompt: "Check", isSide: false, runID: "")
+        let team = [start, delegate("a"), delegate("b"), PCodeHostEvent.turnEnded(status: .complete)]
+        for event in team { store.apply(event) }
+        store.overview.open(callID: "b")
+        store.overview.toggleExpanded()
+        store.coalescingRebuilds {
+            store.apply(.history([]))
+            for event in team { store.apply(event) }
+        }
+        #expect(store.overview.mode == .expanded)
+        #expect(store.overview.focusedID == "b")
+
+        // The host advanced while away. Even an identical prompt is a new turn.
+        store.coalescingRebuilds {
+            store.apply(.history(team))
+            store.apply(start)
+        }
+        #expect(store.overview.mode == .hidden)
+        #expect(store.overview.focusedID == nil)
+    }
+
+    @Test func promotedOverviewUsesFirstMeasurementOnlyForExplicitOpen() {
+        let state = PCodeAgentOverviewState()
+        state.workersChanged([PCodeInspectorAgentItem(id: "w", role: "Check")])
+        state.canDock = false
+        #expect(state.mode == .docked) // Automatic fallback is the bar.
+        state.canDock = nil
+        state.open(callID: "w")
+        state.canDock = false
+        #expect(state.mode == .expanded)
+        #expect(state.focusedID == "w")
+        state.toggleExpanded()
+        state.canDock = nil
+        state.open()
+        state.canDock = true
+        state.canDock = false // A later resize must not expand the grid on its own.
+        #expect(state.mode == .docked)
+    }
+
     @Test func explicitRequestInShortWindowExpandsInsteadOfOnlyShowingTheBar() {
         let state = PCodeAgentOverviewState()
         state.canDock = false

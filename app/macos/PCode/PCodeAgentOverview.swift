@@ -8,7 +8,16 @@ final class PCodeAgentOverviewState: ObservableObject {
     @Published private(set) var mode: Mode = .hidden
     @Published var focusedID: String?
     private var prefersCollapsed = false
-    var canDock = true
+    // Alongside and Peek have no split. Resolve an explicit request made there
+    // against the promoted pane's first measurement, not the previous window size.
+    private var pendingOpen = false
+    var canDock: Bool? {
+        didSet {
+            guard let canDock, pendingOpen else { return }
+            pendingOpen = false
+            if !canDock, mode == .docked { mode = .expanded }
+        }
+    }
     var inspectorOverlays = false
     private var inputs: [String: PCodeAgentOverviewSteering] = [:]
 
@@ -35,15 +44,20 @@ final class PCodeAgentOverviewState: ObservableObject {
     func open(callID: String? = nil) {
         focusedID = callID
         prefersCollapsed = false
-        if mode != .expanded { mode = canDock ? .docked : .expanded }
+        if mode != .expanded {
+            pendingOpen = canDock == nil
+            mode = canDock == false ? .expanded : .docked
+        }
     }
 
     func collapse() {
+        pendingOpen = false
         prefersCollapsed = true
         mode = .collapsed
     }
 
     func toggleExpanded() {
+        pendingOpen = false
         if mode == .expanded {
             mode = prefersCollapsed ? .collapsed : .docked
         } else {
@@ -52,6 +66,7 @@ final class PCodeAgentOverviewState: ObservableObject {
     }
 
     func dismiss() {
+        pendingOpen = false
         if mode != .hidden { mode = .hidden }
         if focusedID != nil { focusedID = nil }
         inputs.removeAll()
@@ -134,18 +149,17 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                 }
             }
             .clipped()
-            .onChange(of: size.fits, initial: true) { _, fits in state.canDock = fits }
-            .onChange(of: inspectorOverlays, initial: true) { _, overlays in state.inspectorOverlays = overlays }
-            .onChange(of: pane.id) { _, _ in
-                state.canDock = size.fits
-                state.inspectorOverlays = inspectorOverlays
-            }
             .background {
-                // Key only the focus lifecycle: switching between two expanded panes must
-                // release the old input gate and install the new one without remounting chat.
+                // Reset geometry and focus on a pane switch, even between two expanded
+                // grids of equal size, without remounting the conversation.
                 Color.clear
+                    .onChange(of: size.fits, initial: true) { _, fits in state.canDock = fits }
+                    .onChange(of: inspectorOverlays, initial: true) { _, overlays in state.inspectorOverlays = overlays }
                     .onChange(of: expanded, initial: true) { _, _ in pane.setAgentOverviewMounted(true) }
-                    .onDisappear { pane.setAgentOverviewMounted(false) }
+                    .onDisappear {
+                        state.canDock = nil
+                        pane.setAgentOverviewMounted(false)
+                    }
                     .id(pane.id)
             }
             .animation(previousPane == pane.id ? PCodeMotion.panel(reduceMotion: reduceMotion) : nil,

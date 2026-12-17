@@ -156,6 +156,12 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             wireSurfaceRecovery(composer: composer)
         }
         paneFor()?.startDebugActivityFeed()
+        controller.deferInspectorPreload = {
+            MainActor.assumeIsolated {
+                guard let pane = paneFor() else { return false }
+                return pane.agentsStore.overview.mode != .hidden
+            }
+        }
         controller.coalescingHostEvents = { body in
             // Catch-up is applied on the main queue (`connectToHost`).
             MainActor.assumeIsolated {

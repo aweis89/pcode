@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Ghostty
 
@@ -531,6 +532,84 @@ struct PCodeParkedTranscriptTests {
         try await Self.waitUntil { !doc.isWidthSettling }
         #expect(!doc.isWidthSettling)
         p.scroll.removeFromSuperview()
+    }
+
+    @Test @MainActor func busyRemountKeepsWorkerDraftAcrossDiskWelcomeAndEditHydration() async throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sid = "busy-\(UUID().uuidString.prefix(8))"
+        let dir = root.appendingPathComponent(sid)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let settled = [
+            ["kind": "turn_started", "prompt": "Write", "run_id": "first"],
+            ["kind": "ToolStarted", "call_id": "edit", "name": "write_file"],
+            ["kind": "ToolSummary", "call_id": "edit", "name": "write_file"],
+            ["kind": "turn_completed", "run_id": "first"],
+        ]
+        // An older host omits edit arguments. Disk has them, but also the open turn,
+        // which the observer sends separately in calls (without a run ID).
+        let worker = ["call_id": "review", "name": "delegate_task", "purpose": "checking"]
+        var disk = settled
+        disk[1]["arguments"] = #"{"path":"New.swift","content":"Hello"}"#
+        disk.append(["kind": "turn_started", "prompt": "Review", "run_id": "second"])
+        disk.append(worker.merging(["kind": "ToolStarted"]) { _, new in new })
+        let journal = dir.appendingPathComponent("transcript.jsonl")
+        let lines = try disk.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
+        try (lines.joined(separator: "\n") + "\n").write(to: journal, atomically: true, encoding: .utf8)
+        _ = PCodeJournalCache.shared.loadSync(sessionID: sid, path: journal.path)
+        func event(_ kind: String, _ fields: [String: String]) -> [Any] {
+            ["turn_event", [["$event": ["kind": kind, "fields": fields]]], [String: Any]()]
+        }
+        let calls: [[Any]] = [
+            ["turn_started", ["Review"], [String: Any]()],
+            event("ToolStarted", worker),
+            event("ChildText", ["call_id": "review", "text": "In progress"]),
+            event("WorkerStatus", ["call_id": "review", "worker_id": "w1", "status": "waiting", "question": "Ready?"]),
+        ]
+        let ready: [String: Any] = ["type": "ready", "version": 1, "id": "deadbeef", "session_id": sid,
+                                    "state": "working", "history": settled, "calls": calls]
+        let line = String(decoding: try JSONSerialization.data(withJSONObject: ready), as: UTF8.self) + "\n"
+        let path = "/tmp/pcode-busy-\(UUID().uuidString.prefix(8)).sock"
+        let server = try MockWelcomeHostSocket(path: path, welcomeLine: line)
+        defer { server.close() }
+
+        let session = PCodeComposerSession(directory: dir.path, resumeSessionID: nil,
+                                           launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir.path, sessionID: sid)
+        pane.inspectorState.close()
+        pane.applyInspectorEvent(.history(settled.compactMap(PCodeHostEventDecoder.decodeJournalRecord)))
+        pane.applyInspectorEvent(.turnStarted(prompt: "Review", isSide: false, runID: ""))
+        pane.applyInspectorEvent(.toolStarted(callID: "review", parentCallID: "", name: "delegate_task",
+                                             detail: "", command: "", purpose: "checking"))
+        let overview = pane.agentsStore.overview
+        overview.open(callID: "review")
+        overview.toggleExpanded()
+        let input = overview.input(for: "review")
+        input.draft = "Not yet"
+        let controller = PCodeLiveTranscriptController(
+            retryInterval: 60, resolveSocketPath: { _, _ in path }, resolveShowThinking: { _, _ in false }, sessionRoot: root)
+        defer { controller.detach() }
+        let host = NSHostingView(rootView: PCodeLiveTranscriptRepresentable(
+            sessionID: sid, hostID: "deadbeef", theme: Self.theme, typography: .shared,
+            controller: controller, nativePane: pane))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        window.layoutIfNeeded()
+        try await Self.waitUntil { controller.connectionState == .connected && !pane.changesStore.sessionFiles.isEmpty }
+        #expect(controller.connectionState == .connected)
+        #expect(pane.changesStore.sessionFiles.map(\.path) == ["New.swift"])
+        #expect(overview.mode == .expanded)
+        #expect(overview.focusedID == "review")
+        #expect(overview.input(for: "review") === input)
+        #expect(overview.input(for: "review").draft == "Not yet")
+        #expect(pane.agentsStore.agent(for: "review")?.pendingQuestion == "Ready?")
+        #expect(pane.agentsStore.streamEvents(for: "review") == [.textDelta("In progress")])
+        controller.receiveHostEvent(.turnEnded(status: .complete))
+        #expect(overview.input(for: "review").draft.isEmpty)
     }
 
     /// A live host welcome always includes a non-drawing `state` catch-up call and may cap or

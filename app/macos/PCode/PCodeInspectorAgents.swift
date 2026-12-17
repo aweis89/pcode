@@ -194,12 +194,18 @@ final class PCodeInspectorAgentsStore: ObservableObject {
     /// Apply a burst of live events (a host's catch-up on connect) with one rebuild of
     /// `agents` at the end instead of a full re-sort per event.
     func coalescingRebuilds(_ body: () -> Void) {
+        let previousTurn = currentTurnIndex
         rebuildBatchDepth += 1
         defer {
             rebuildBatchDepth -= 1
-            if rebuildBatchDepth == 0, rebuildPending {
-                rebuildPending = false
-                rebuildAgents()
+            if rebuildBatchDepth == 0 {
+                // A welcome replays turn_started even for the turn we just left. Its
+                // RPC carries no run ID; compare the main-turn ordinal after replay.
+                if previousTurn > 0, currentTurnIndex > previousTurn { overview.dismiss() }
+                if rebuildPending {
+                    rebuildPending = false
+                    rebuildAgents()
+                }
             }
         }
         body()
@@ -374,7 +380,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 if !runID.isEmpty { currentTurnID = runID }
                 return
             }
-            if !replayingHistory, activeCount == 0 { overview.dismiss() }
+            if !replayingHistory, rebuildBatchDepth == 0, activeCount == 0 { overview.dismiss() }
             currentTurnIndex += 1
             currentTurnID = runID.isEmpty ? nil : runID
             currentTurnTitle = Self.firstLineSnippet(prompt)
