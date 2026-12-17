@@ -1,0 +1,224 @@
+"""Resolve a session's Git range and land an explicitly reviewed local change."""
+
+import os
+import re
+from pathlib import Path
+
+from pcode import task_worktrees as tasks
+from pcode import worktree
+from pcode.board_evidence import Evidence
+from pcode.board_git import _Blocked, _Checks, _Pending
+from pcode.review_types import Change, Work
+
+
+def _branch(checks: _Checks, cwd: Path) -> str:
+    ref = checks.git("rev-parse", "--symbolic-full-name", "HEAD", cwd=cwd)
+    return ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ""
+
+
+def _base_oid(checks: _Checks, base: str) -> str:
+    try:
+        return checks.git("rev-parse", "--verify", f"refs/heads/{base}^{{commit}}")
+    except _Blocked as exc:
+        raise _Blocked(f"Check that baseline branch {base} exists locally") from exc
+
+
+def _landed_base(checks: _Checks, verified: list[str]) -> str:
+    # A session may span unrelated commits in a shared checkout. Never present
+    # those commits as the session's patch, even when all its receipts landed.
+    parents = checks.git("show", "-s", "--format=%P", verified[0], "--").split()
+    head = verified[-1]
+    if not parents:
+        return head
+    extra = checks.git("rev-list", f"--max-count={len(verified) + 1}", head, "^" + parents[0])
+    return parents[0] if set(extra.splitlines()) <= set(verified) else head
+
+
+def resolve_change(
+    checks: _Checks, session_id: str, evidence: Evidence, policy: dict[str, object]
+) -> Change:
+    name = policy.get("baseline", "auto")
+    if not isinstance(name, str):
+        raise _Blocked("Invalid baseline branch")
+    if any(not isinstance(policy.get(k, False), bool) for k in ("requireCI", "requirePush")):
+        raise _Blocked("Invalid delivery gates")
+    base = checks.baseline(name)
+    base_oid = _base_oid(checks, base)
+    workspace = evidence.workspace
+    paths = set(evidence.paths)
+    if any(not p or Path(p).is_absolute() or ".." in Path(p).parts for p in paths):
+        raise _Blocked("Invalid session path")
+    commits = evidence.commits.copy()
+    if paths and evidence.merge_candidates and not workspace.exists():
+        merges = checks.session_merges(session_id, evidence.merge_candidates)
+        if merges:
+            paths.difference_update(evidence.withdrawn)
+            if paths:
+                commits.extend(merges)
+    if not commits:
+        raise _Blocked("No session commit receipt; commit the change in the session first")
+    relative, dedicated = checks.clean(workspace, {str(Path(p)) for p in paths}, evidence.unscoped)
+    verified = checks.verify_commits(commits, relative)
+    head = verified[-1]
+    if dedicated and dedicated != head:
+        raise _Blocked("Worktree HEAD differs from the last session commit; review it manually")
+    if not checks.contains(head, verified):
+        raise _Blocked("Session commits are not all included in the latest session commit")
+    branch = ""
+    if dedicated or (workspace.exists() and checks.git("rev-parse", "HEAD", cwd=workspace) == head):
+        branch = _branch(checks, workspace)
+    if checks.contains(base_oid, [head]):
+        diff_base = _landed_base(checks, verified)
+    else:
+        try:
+            bases = checks.git("merge-base", "--all", base_oid, head).splitlines()
+        except _Blocked as exc:
+            raise _Blocked(f"Cannot verify common history with {base}; check the baseline") from exc
+        if len(bases) != 1:
+            raise _Blocked("Ambiguous merge base; reconcile the branch manually")
+        diff_base = bases[0]
+        # Include side parents: a receipt for a merge does not authorize the
+        # other branch's outstanding commits. Bound output on long histories.
+        pending = checks.git("rev-list", f"--max-count={len(verified) + 1}", head, "^" + base_oid)
+        if set(pending.splitlines()) - set(verified):
+            raise _Blocked("Branch contains commits outside this session; review them manually")
+    return Change(session_id, evidence, branch, head, base, base_oid, diff_base)
+
+
+def _source(checks: _Checks, change: Change) -> worktree.Worktree:
+    workspace = change.evidence.workspace
+    if not workspace.exists():
+        raise _Blocked("Session worktree was removed; restore it before merging")
+    # Unlike _Checks, the worktree/task helpers run Git in the ambient environment.
+    if any(
+        k in os.environ for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+    ):
+        raise _Blocked("Unset Git checkout overrides before merging")
+    tree = worktree.describe(workspace)
+    if not tree or tree.main != Path(checks.git("rev-parse", "--show-toplevel")).resolve():
+        raise _Blocked("Local merge requires a dedicated session worktree and the main checkout")
+    if not change.branch or tree.branch != change.branch or tree.branch == change.base:
+        raise _Blocked("Check out the reviewed session branch before merging")
+    owners = worktree.owners_of(tree)
+    if owners and change.session_id not in owners:
+        raise _Blocked("Worktree belongs to another session")
+    if re.fullmatch(r"pcode-[0-9a-f]{8}", tree.branch) and not owners:
+        if tree.branch != f"pcode-{change.session_id[:8]}":
+            raise _Blocked("Branch belongs to another session")
+    return tree
+
+
+def _ready(checks: _Checks, tree: worktree.Worktree, change: Change) -> None:
+    # The task manager creates its storage on construction; keep inspection
+    # read-only in repositories where it has never been used.
+    common = Path(checks.git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+    has_tasks = (common / "pcode-tasks").exists()
+    for checkout in (tree, worktree.Worktree(tree.main, change.base, tree.main)):
+        tasks._idle(checkout.path)
+        if has_tasks:
+            if reason := tasks.children_reason(checkout.path):
+                raise _Blocked(f"{checkout.branch} {reason}")
+            if tasks.task_for(checkout):
+                raise _Blocked("Use task integration for an isolated task worktree")
+    if _branch(checks, tree.main) != change.base:
+        raise _Blocked(f"Check out {change.base} in the main checkout first")
+    if checks.git(
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+        cwd=tree.main,
+    ):
+        raise _Blocked("Main checkout has uncommitted changes; commit them first")
+
+
+class LocalDelivery:
+    def inspect(self, checks: _Checks, change: Change, policy: dict[str, object]) -> Work:
+        landed = False
+        try:
+            landed = checks.contains(change.base_oid, [change.head])
+            if landed and policy.get("requirePush"):
+                try:
+                    checks.pushed([change.head], change.base)
+                except _Blocked as exc:
+                    raise _Blocked(
+                        f"Push to origin/{change.base} not verified; fetch and retry"
+                    ) from exc
+            if policy.get("requireCI"):
+                checks.ci(change.base_oid if landed else change.head)
+            if landed:
+                return Work("done", f"Merged into {change.base}", "local")
+            _ready(checks, _source(checks, change), change)
+        except _Pending as exc:
+            reason = f"Merged into {change.base}; {exc}" if landed else str(exc)
+            return Work("waiting", reason, "local")
+        except (_Blocked, worktree.WorktreeError, OSError) as exc:
+            reason = f"Merged into {change.base}; {exc}" if landed else str(exc)
+            return Work("blocked", reason, "local")
+        return Work("review", f"Ready to merge into {change.base}", "local", can_merge=True)
+
+    def merge(self, checks: _Checks, change: Change, reviewed: Work) -> None:
+        if reviewed.status != "review" or reviewed.source != "local" or not reviewed.can_merge:
+            raise _Blocked("Review the local change before merging")
+        try:
+            tree = _source(checks, change)
+            with (
+                tasks.parent_operation(tree.path, tree.main),
+                tasks.parent_operation(tree.main, tree.main),
+            ):
+                current = resolve_change(
+                    checks, change.session_id, change.evidence, {"baseline": change.base}
+                )
+                if current != change or checks.contains(change.base_oid, [change.head]):
+                    raise _Blocked("Review target changed; refresh before merging")
+                _ready(checks, tree, change)
+                target = _target(checks, change)
+                if (
+                    _branch(checks, tree.path) != change.branch
+                    or checks.git("rev-parse", "HEAD", cwd=tree.path) != change.head
+                    or _branch(checks, tree.main) != change.base
+                    or _base_oid(checks, change.base) != change.base_oid
+                ):
+                    raise _Blocked("Branch changed; refresh the review before merging")
+                try:
+                    checks.git(
+                        "merge",
+                        "--ff-only",
+                        "--no-autostash",
+                        "--no-overwrite-ignore",
+                        "--no-squash",
+                        target,
+                        cwd=tree.main,
+                    )
+                except _Blocked as exc:
+                    raise _Blocked(
+                        "Merge not confirmed; check the baseline before retrying"
+                    ) from exc
+        except (worktree.WorktreeError, OSError) as exc:
+            raise _Blocked(str(exc)) from exc
+
+
+def _target(checks: _Checks, change: Change) -> str:
+    """Build a divergent merge off-index. Only ever fast-forward a checkout."""
+    if change.diff_base == change.base_oid:
+        return change.head
+    # commit-tree does not run commit hooks. Don't silently skip repository policy.
+    hooks = Path(checks.git("rev-parse", "--path-format=absolute", "--git-path", "hooks"))
+    for name in ("pre-merge-commit", "prepare-commit-msg", "commit-msg"):
+        if os.access(hooks / name, os.X_OK):
+            raise _Blocked(f"Merge manually to run the repository's {name} hook")
+    try:
+        tree = checks.git("merge-tree", "--write-tree", change.base_oid, change.head)
+    except _Blocked as exc:
+        raise _Blocked("Could not merge cleanly; resolve conflicts in the session first") from exc
+    return checks.git(
+        "commit-tree",
+        tree,
+        "-p",
+        change.base_oid,
+        "-p",
+        change.head,
+        "-m",
+        f"Merge branch '{change.branch}' into {change.base}",
+    )

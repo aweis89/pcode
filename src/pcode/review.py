@@ -1,0 +1,266 @@
+"""On-demand work projections and revision-bound actions for the native Inbox.
+
+The app supplies a session ID, policy and (for actions) the revision it showed.
+Never accept a checkout, target ref, PR number or executable action from a card.
+"""
+
+import hashlib
+import json
+import re
+import subprocess
+import time
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from pcode.board_evidence import Evidence, evidence
+from pcode.board_git import _Blocked, _Checks, _Pending, completion_reason
+from pcode.review_github import GitHubDelivery, NoPullRequest, github_project
+from pcode.review_local import LocalDelivery, resolve_change
+from pcode.review_policy import mode_for
+from pcode.review_types import Change, Delivery, Work
+
+_MAX_PATCH = 512 * 1024
+
+
+@dataclass(frozen=True)
+class Projection:
+    work: Work
+    change: Change | None = None
+    can_accept: bool = False
+
+    def snapshot(self, sid: str, policy: dict[str, object]) -> dict[str, object]:
+        change, work = self.change, self.work
+        row = {
+            "sessionID": sid,
+            "source": work.source,
+            "status": work.status,
+            "reason": work.reason,
+            "canMerge": work.can_merge,
+            "canAccept": self.can_accept,
+            "branch": change.branch if change else "",
+            "head": change.head if change else "",
+            "base": change.base if change else "",
+            "baseOID": change.base_oid if change else "",
+            "url": work.url,
+            "number": work.number,
+            "title": work.title,
+            "checks": work.checks,
+            "reviews": work.reviews,
+        }
+        # A stale-click guard, not a credential. Bind the user's decision to the
+        # exact turn, policy, Git range, provider and available action.
+        key = [
+            row,
+            policy,
+            change.evidence.revision if change else "",
+            change.diff_base if change else "",
+        ]
+        row["revision"] = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+        return row
+
+
+def _inspect(
+    checks: _Checks, sid: str, session: Evidence, policy: dict[str, object], *, accepted: bool
+) -> Projection:
+    requirement = policy.get("requirement")
+    mode = policy["review"]
+    if requirement == "manual" and mode == "automatic":
+        return Projection(Work("manual", "Manual completion"))
+    if not session.commits and not session.merge_candidates:
+        if session.read_only and not session.paths and policy.get("readOnly") is True:
+            return Projection(Work("done", "Read-only session"))
+        if session.paths:
+            return Projection(Work("blocked", "Commit the session changes before review"))
+        # An unknown tool isn't proof of either a clean investigation or a change.
+        # Keep the manual Board decision without generating a spurious alert.
+        return Projection(Work("manual", "No verified session commits"))
+
+    if mode == "automatic" and requirement in ("committed", "pushed"):
+        # A failed push/CI gate is not a request to merge into the baseline.
+        try:
+            if not session.commits:
+                raise _Blocked("No verified session commits")
+            reason = checks.check(
+                session.workspace, session.commits, set(session.paths), policy, session.unscoped
+            )
+            work = Work("done", reason, "local")
+        except _Pending as exc:
+            work = Work("waiting", str(exc), "local")
+        except _Blocked as exc:
+            work = Work("blocked", str(exc), "local")
+        return _with_range(checks, sid, session, policy, work)
+    if mode == "automatic" and requirement == "merged":
+        reason = completion_reason(
+            checks.project,
+            session.workspace,
+            session.commits,
+            session.paths,
+            policy,
+            unscoped=session.unscoped,
+            session_id=sid,
+            merge_candidates=session.merge_candidates,
+            withdrawn=session.withdrawn,
+        )
+        if reason:
+            return _with_range(checks, sid, session, policy, Work("done", reason, "local"))
+
+    change = resolve_change(checks, sid, session, policy)
+    if requirement == "pr" and mode == "local":
+        return Projection(
+            Work("blocked", "Select PR review or change the PR completion target"), change
+        )
+    requires_pr = mode == "pullRequest" or requirement == "pr"
+    if requires_pr or (mode == "automatic" and github_project(checks)):
+        try:
+            work = GitHubDelivery().inspect(checks, change, policy)
+        except NoPullRequest:
+            if requires_pr:
+                return Projection(
+                    Work("blocked", f"No matching PR into {change.base}", "pullRequest"), change
+                )
+        except _Blocked as exc:
+            return Projection(Work("blocked", str(exc), "pullRequest"), change)
+        else:
+            return _gate(change, work, mode, accepted)
+    work = LocalDelivery().inspect(checks, change, policy)
+    return _gate(change, work, mode, accepted)
+
+
+def _with_range(
+    checks: _Checks, sid: str, session: Evidence, policy: dict[str, object], work: Work
+) -> Projection:
+    # An already verified target doesn't depend on being able to reconstruct
+    # the full review diff (e.g. a shared checkout with interleaved commits).
+    try:
+        return Projection(work, resolve_change(checks, sid, session, policy))
+    except _Blocked:
+        return Projection(work)
+
+
+def _gate(change: Change, work: Work, mode: object, accepted: bool) -> Projection:
+    if mode != "automatic" and not accepted and work.status == "done":
+        # Someone may have shipped externally. Never merge it a second time or
+        # represent an external delivery as the human's review.
+        return Projection(replace(work, status="review", can_merge=False), change, can_accept=True)
+    return Projection(work, change)
+
+
+def _policy(raw: dict[str, object], sid: str) -> dict[str, object]:
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", sid):
+        raise _Blocked("Invalid session")
+    policy = dict(raw, review=mode_for(raw, sid))
+    policy.pop("overrides", None)
+    if policy.get("requirement") not in ("committed", "pushed", "merged", "pr", "manual"):
+        raise _Blocked("Unknown completion policy")
+    if any(
+        not isinstance(policy.get(k, False), bool) for k in ("requirePush", "requireCI", "readOnly")
+    ):
+        raise _Blocked("Invalid completion policy")
+    return policy
+
+
+def inspect(
+    checks: _Checks, sid: str, policy: dict[str, object], *, accepted: bool = False
+) -> Projection:
+    session = evidence(checks.project, sid)
+    if session is None:
+        return Projection(Work("manual", "Session not ready or evidence unavailable"))
+    try:
+        return _inspect(checks, sid, session, policy, accepted=accepted)
+    except _Pending as exc:
+        return Projection(Work("waiting", str(exc)))
+    except _Blocked as exc:
+        return Projection(Work("blocked", str(exc)))
+
+
+def _detail(checks: _Checks, change: Change, since: str) -> dict[str, object]:
+    start = change.diff_base
+    if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", since) and since != change.head:
+        try:
+            if checks.contains(change.head, [since]) and checks.contains(since, [start]):
+                start = since
+        except _Blocked:
+            pass  # Checkpoint was rewritten or garbage collected: show the whole change.
+    patch = checks.git(
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-renames",
+        start,
+        change.head,
+        "--",
+    )
+    return {
+        "patch": patch[:_MAX_PATCH],
+        "truncated": len(patch) > _MAX_PATCH,
+        "since": since if start == since and start != change.diff_base else "",
+    }
+
+
+def perform(
+    project: Path,
+    raw: dict[str, object],
+    action: str,
+    sid: str,
+    expected: str = "",
+    since: str = "",
+) -> dict[str, object]:
+    policy = _policy(raw, sid)
+    checks = _Checks(project)
+    current = inspect(checks, sid, policy)
+    row = current.snapshot(sid, policy)
+    if action == "probe":
+        return row
+    if expected != row["revision"]:
+        raise _Blocked("This work changed. Refresh and review the latest revision.")
+    change, work = current.change, current.work
+    if action == "detail":
+        if change is None:
+            return {"patch": "", "truncated": False, "since": ""}
+        return _detail(checks, change, since)
+    if action != "finish" or change is None or work.status != "review":
+        raise _Blocked("This work is not ready to complete")
+    if current.can_accept:
+        return Projection(replace(work, status="done"), change).snapshot(sid, policy)
+    if not work.can_merge or work.source not in ("local", "pullRequest"):
+        raise _Blocked("This work is not ready to merge")
+    detail = _detail(checks, change, "")
+    if not detail["patch"] or detail["truncated"]:
+        raise _Blocked("The full change is unavailable. Review and merge outside Pcode.")
+    provider: Delivery = GitHubDelivery() if work.source == "pullRequest" else LocalDelivery()
+    provider.merge(checks, change, work)
+    # A zero exit code isn't a receipt. Re-read the session, refs and checks.
+    updated = inspect(_Checks(project), sid, policy, accepted=True)
+    if updated.change and (
+        updated.change.head != change.head
+        or updated.change.evidence.revision != change.evidence.revision
+    ):
+        raise _Blocked("Work changed during merge. Refresh to verify delivery.")
+    return updated.snapshot(sid, policy)
+
+
+def main(args: list[str]) -> int:
+    if len(args) < 4:
+        return 2
+    root, raw, action, *items = args
+    try:
+        policy = json.loads(raw)
+    except ValueError:
+        return 2
+    if not isinstance(policy, dict) or (action != "probe" and len(items) not in (2, 3)):
+        return 2
+    deadline = time.monotonic() + 20
+    for sid in items if action == "probe" else items[:1]:
+        try:
+            result = perform(
+                Path(root), policy, action, sid, *([] if action == "probe" else items[1:])
+            )
+        except _Blocked as exc:
+            result = {"error": str(exc)}
+        except OSError, ValueError, TypeError, subprocess.SubprocessError:
+            result = {"error": "Could not verify session work. Refresh to try again."}
+        print(json.dumps(result), flush=True)
+        if time.monotonic() >= deadline:
+            break
+    return 0

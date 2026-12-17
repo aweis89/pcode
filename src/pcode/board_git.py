@@ -14,6 +14,10 @@ class _Blocked(Exception):
     pass
 
 
+class _Pending(_Blocked):
+    """Checks are still running; there's no decision to make yet."""
+
+
 class _Checks:
     def __init__(self, project: Path):
         self.project = project
@@ -169,6 +173,32 @@ class _Checks:
             raise _Blocked("Invalid GitHub response")
         return data
 
+    def ci(self, tip: str, *, repo: str = "") -> None:
+        runs = self.gh(
+            "run",
+            "list",
+            *(["--repo", repo] if repo else []),
+            "--commit",
+            tip,
+            "--limit",
+            "100",
+            "--json",
+            "headSha,status,conclusion",
+        )
+        pending = False
+        message = f"CI not verified on {tip[:10]}"
+        if not runs or len(runs) >= 100:
+            raise _Blocked(message)
+        for run in runs:
+            if run.get("headSha") != tip:
+                raise _Blocked(message)
+            if run.get("status") in ("in_progress", "queued", "pending", "requested", "waiting"):
+                pending = True
+            elif run.get("status") != "completed" or run.get("conclusion") != "success":
+                raise _Blocked(message)
+        if pending:
+            raise _Pending(f"CI running on {tip[:10]}")
+
     def check(
         self,
         workspace: Path,
@@ -231,27 +261,7 @@ class _Checks:
             ):
                 raise _Blocked(f"No verified pull request into {branch} for {tip[:10]}")
         if policy.get("requireCI"):
-            runs = self.gh(
-                "run",
-                "list",
-                "--commit",
-                tip,
-                "--limit",
-                "100",
-                "--json",
-                "headSha,status,conclusion",
-            )
-            if (
-                not runs
-                or len(runs) >= 100
-                or not all(
-                    run.get("headSha") == tip
-                    and run.get("status") == "completed"
-                    and run.get("conclusion") == "success"
-                    for run in runs
-                )
-            ):
-                raise _Blocked(f"CI not verified on {tip[:10]}")
+            self.ci(tip)
         return {
             "merged": f"Merged into {branch}",
             "pr": f"PR opened into {branch}",

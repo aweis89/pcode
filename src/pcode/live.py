@@ -90,6 +90,7 @@ from pcode.profiling import activity as profiled_activity
 from pcode.prompt_images import attach
 from pcode.response_boundary import ResponseBoundary
 from pcode.retries import RequestCheckpoint
+from pcode.review_policy import review_instruction
 from pcode.runtime import (
     ChildPlan,
     ChildText,
@@ -2237,6 +2238,17 @@ class AgentRuntime:
         )
         continuation_ctx = ag_model.continuation() if ag_model is not None else nullcontext()
         history_for_run = context.history if provider_continuation else context.messages()
+        # Use the session ID, not a borrowed model's conversation ID. Keep this
+        # on the lead run only, not the reusable agent or the user's prompt.
+        review = None
+        if agent.name != "pcode-conductor":
+            workspace = _local_workspace(agent)
+            if workspace is None and self.session is not None:
+                workspace = Path(self.session.info.workspace)
+            if workspace is not None:
+                review = await asyncio.to_thread(
+                    review_instruction, workspace, self.conversation_id
+                )
         # Unlike run_stream(), this completes the tool loop even when the model
         # sends explanatory text alongside its tool calls.
         # Enter the agent too: a run alone does not own a statically supplied
@@ -2252,6 +2264,7 @@ class AgentRuntime:
                 async with agent.run_stream_events(
                     content,
                     message_history=_for_run(history_for_run),
+                    instructions=review,
                     workspace=self._run_workspace(agent),
                     toolsets=[self.mcp.live()],
                     conversation_id=chosen.conversation_id,

@@ -1,0 +1,247 @@
+"""GitHub.com delivery for session reviews. All requests are pinned to origin."""
+
+import json
+import re
+from dataclasses import replace
+from typing import Any
+
+from pcode.board_git import _Blocked, _Checks, _Pending
+from pcode.review_types import Change, Work
+
+
+class NoPullRequest(_Blocked):
+    """Only a successful, exhaustive lookup can permit local fallback."""
+
+
+def _origin(checks: _Checks) -> str:
+    if "origin" not in checks.git("remote").splitlines():
+        return ""
+    url = checks.git("remote", "get-url", "origin")
+    match = re.fullmatch(
+        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+        r"([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
+        url,
+    )
+    if not match or match[1].split("/")[1] in (".", ".."):
+        return ""
+    return match[1]
+
+
+def github_project(checks: _Checks) -> bool:
+    return bool(_origin(checks))
+
+
+# Look up both associations: a force-push may have removed our commit from
+# the branch, and a deleted checkout may no longer give us a branch name.
+_QUERY = """
+query($owner:String!, $name:String!, $head:String!,
+      $branch:String!, $known:Boolean!, $base:String!) {
+  repository(owner:$owner, name:$name) {
+    nameWithOwner
+    ref(qualifiedName:$base) { target { oid } }
+    pullRequests(headRefName:$branch, first:100) @include(if:$known) { ...Results }
+    object(expression:$head) {
+      ... on Commit {
+        oid
+        statusCheckRollup { state }
+        associatedPullRequests(first:100) { ...Results }
+      }
+    }
+  }
+}
+fragment Results on PullRequestConnection {
+  pageInfo { hasNextPage }
+  nodes {
+    number title repository { nameWithOwner viewerPermission }
+    headRefName headRefOid headRepository { nameWithOwner }
+    baseRefName baseRefOid state isDraft mergeable mergeStateStatus reviewDecision
+    mergeCommit { oid }
+  }
+}
+"""
+
+
+def _api(checks: _Checks, *args: str) -> dict[str, Any]:
+    data = json.loads(checks.run("gh", "api", "--hostname", "github.com", *args))
+    if not isinstance(data, dict) or "errors" in data:
+        raise _Blocked("Invalid GitHub response")
+    return data
+
+
+def _lookup(checks: _Checks, repo: str, change: Change) -> tuple[dict[str, Any], str, str]:
+    owner, name = repo.split("/")
+    result = _api(
+        checks,
+        "graphql",
+        "-f",
+        f"query={_QUERY}",
+        "-f",
+        f"owner={owner}",
+        "-f",
+        f"name={name}",
+        "-f",
+        f"head={change.head}",
+        "-f",
+        f"branch={change.branch}",
+        "-F",
+        f"known={str(bool(change.branch)).lower()}",
+        "-f",
+        f"base=refs/heads/{change.base}",
+    )["data"]["repository"]
+    if result["nameWithOwner"].lower() != repo.lower():
+        raise _Blocked("GitHub repository does not match origin")
+    base = result["ref"]["target"]["oid"]
+    if not re.fullmatch("[0-9a-f]{40}", base):
+        raise _Blocked("Invalid baseline on GitHub")
+    connections = [result["pullRequests"]] if change.branch else []
+    commit = result["object"]
+    if commit is not None:
+        if commit["oid"] != change.head:
+            raise _Blocked("GitHub returned a different revision")
+        connections.append(commit["associatedPullRequests"])
+    candidates = {}
+    for connection in connections:
+        if connection["pageInfo"]["hasNextPage"] is not False or not isinstance(
+            connection["nodes"], list
+        ):
+            raise _Blocked("Incomplete pull request results")
+        for pr in connection["nodes"]:
+            number = pr["number"]
+            if type(number) is not int or number <= 0 or candidates.setdefault(number, pr) != pr:
+                raise _Blocked("Inconsistent pull request results")
+    if not candidates:
+        raise NoPullRequest(f"No GitHub pull request for {change.head[:10]}")
+    if len(candidates) != 1:
+        raise _Blocked("Multiple GitHub pull requests for this work")
+    pr = next(iter(candidates.values()))
+    if (
+        commit is None
+        or pr["repository"]["nameWithOwner"].lower() != repo.lower()
+        or not isinstance(pr["headRefName"], str)
+        or not pr["headRefName"]
+        or pr["headRefOid"] != change.head
+        or pr["baseRefName"] != change.base
+        or (change.branch and pr["headRefName"] != change.branch)
+        or not pr["headRepository"]
+        or pr["headRepository"]["nameWithOwner"].lower() != repo.lower()
+    ):
+        raise _Blocked("Pull request repository, revision or branch does not match this review")
+    rollup = commit["statusCheckRollup"]
+    return pr, base, "NONE" if rollup is None else rollup["state"]
+
+
+class GitHubDelivery:
+    def inspect(self, checks: _Checks, change: Change, policy: dict[str, object]) -> Work:
+        work = Work("blocked", "Could not verify GitHub pull request", "pullRequest")
+        try:
+            if any(
+                not isinstance(policy.get(k, False), bool) for k in ("requirePush", "requireCI")
+            ):
+                raise _Blocked("Invalid completion policy")
+            repo = _origin(checks)
+            if not repo:
+                raise _Blocked("Expected a GitHub.com origin")
+            pr, base, status = _lookup(checks, repo, change)
+            number = pr["number"]
+            decision = pr["reviewDecision"]
+            if (
+                not isinstance(pr["title"], str)
+                or not isinstance(status, str)
+                or decision not in (None, "APPROVED", "REVIEW_REQUIRED", "CHANGES_REQUESTED")
+            ):
+                raise _Blocked("Invalid GitHub pull request details")
+            work = replace(
+                work,
+                number=number,
+                title=pr["title"],
+                url=f"https://github.com/{repo}/pull/{number}",
+                checks=status,
+                reviews=decision or "NONE",
+            )
+            merged = pr["state"] == "MERGED"
+            # For an automatic PR-opened target the PR is the deliverable, not
+            # a merge request for this user. Still honor explicit push/CI gates.
+            if policy.get("review") == "automatic" and policy.get("requirement") == "pr":
+                if not merged and pr["state"] != "OPEN":
+                    raise _Blocked("Pull request closed without merging")
+                if policy.get("requirePush"):
+                    checks.pushed([change.head], None)
+                if policy.get("requireCI"):
+                    checks.ci(change.head, repo=f"github.com/{repo}")
+                return replace(
+                    work, status="done", reason=f"PR #{number} opened into {change.base}"
+                )
+            if not merged:
+                if pr["state"] != "OPEN":
+                    raise _Blocked("Pull request closed without merging")
+                if base != change.base_oid or pr["baseRefOid"] != base:
+                    raise _Blocked("GitHub baseline changed; refresh the review")
+                if pr["isDraft"] is not False:
+                    raise _Blocked("Pull request is a draft")
+                if decision in ("REVIEW_REQUIRED", "CHANGES_REQUESTED"):
+                    raise _Blocked("Pull request needs review or changes")
+            if status not in ("NONE", "SUCCESS", "PENDING", "EXPECTED"):
+                raise _Blocked("GitHub checks did not pass")
+            oid = change.head
+            if merged:
+                # The merge commit, not necessarily the original head (squash),
+                # must be present on the live origin baseline. This also proves push.
+                oid = pr["mergeCommit"]["oid"]
+                if not re.fullmatch("[0-9a-f]{40}", oid) or (
+                    oid != base
+                    and _api(checks, f"repos/{repo}/compare/{oid}...{base}")["status"] != "ahead"
+                ):
+                    raise _Blocked("Merge not verified on the live GitHub baseline")
+            if policy.get("requireCI"):
+                checks.ci(oid, repo=f"github.com/{repo}")
+                work = replace(work, checks=f"{status} · Actions: SUCCESS")
+            if status in ("PENDING", "EXPECTED"):
+                return replace(work, status="waiting", reason="Waiting for GitHub checks")
+            if merged:
+                return replace(work, status="done", reason=f"Merged #{number} into {change.base}")
+            if pr["repository"]["viewerPermission"] not in ("WRITE", "MAINTAIN", "ADMIN"):
+                raise _Blocked("Write access required to merge this pull request")
+            # A same-repo open PR proves a pushed head; verify the actual ref too
+            # when project policy requires it (a branch may have been deleted).
+            if policy.get("requirePush") or policy.get("requirement") == "pushed":
+                checks.pushed([change.head], pr["headRefName"])
+            if pr["mergeable"] != "MERGEABLE" or pr["mergeStateStatus"] != "CLEAN":
+                raise _Blocked("GitHub does not report a clean, mergeable pull request")
+            return replace(work, status="review", reason=f"Review #{number}", can_merge=True)
+        except NoPullRequest:
+            raise
+        except _Pending as exc:
+            return replace(work, status="waiting", reason=str(exc), checks="Actions: PENDING")
+        except _Blocked as exc:
+            return replace(work, reason=str(exc))
+        except KeyError, TypeError, ValueError, AttributeError:
+            return work
+
+    def merge(self, checks: _Checks, change: Change, reviewed: Work) -> None:
+        # The caller rechecks project policy at click time. Recheck live PR
+        # identity and mergeability here, then pin the write itself to the head.
+        current = self.inspect(checks, change, {})
+        repo = _origin(checks)
+        if (
+            not reviewed.can_merge
+            or reviewed.status != "review"
+            or reviewed.source != "pullRequest"
+            or not current.can_merge
+            or reviewed.number != current.number
+            or reviewed.url != current.url
+            or current.url != f"https://github.com/{repo}/pull/{current.number}"
+        ):
+            raise _Blocked("Pull request changed; refresh before merging")
+        try:
+            result = _api(
+                checks,
+                "--method",
+                "PUT",
+                f"repos/{repo}/pulls/{current.number}/merge",
+                "-f",
+                f"sha={change.head}",
+            )
+            if result.get("merged") is not True:
+                raise _Blocked("GitHub did not confirm the merge")
+        except ValueError as exc:
+            raise _Blocked("Invalid GitHub merge response; refresh before retrying") from exc

@@ -78,6 +78,10 @@ def main() -> None:
         from pcode.profiles import run_profile_auth_cli
 
         sys.exit(run_profile_auth_cli(sys.argv[2:]))
+    if sys.argv[1:2] == ["--session-work"]:
+        from pcode.review import main as session_work
+
+        sys.exit(session_work(sys.argv[2:]))
     if sys.argv[1:2] == ["--board-completion"]:
         from pcode.board_completion import main as board_completion
 

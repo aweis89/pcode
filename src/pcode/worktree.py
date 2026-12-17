@@ -1224,6 +1224,14 @@ def leave_worktree(
         from pcode.preferences import load_preferences
 
         mode = load_preferences().get("worktree_exit", "ask")
+        if mode == "merge" and merge:
+            from pcode.review_policy import session_mode
+
+            # A stopped host may have only the creator ID, not a loaded session.
+            session_id = session.info.id if session is not None else owner
+            if session_mode(linked.main, session_id) != "automatic":
+                notify(f"worktree: kept {linked.path} for human review; {resume}")
+                return False
         mainline = mainline_branch(linked.main)
         if mode == "ask" and ask is not None:
             notify(f"worktree: {linked.branch} has {unmerged} commit(s) not in {mainline}.")

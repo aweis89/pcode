@@ -1,0 +1,201 @@
+"""Exercise GitHub delivery without contacting a remote or invoking gh."""
+
+import json
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pcode.board_evidence import Evidence
+from pcode.board_git import _Blocked, _Checks
+from pcode.review_github import GitHubDelivery, NoPullRequest, github_project
+from pcode.review_types import Change, Delivery
+
+HEAD, BASE, SQUASH = "a" * 40, "b" * 40, "c" * 40
+CHANGE = Change(
+    "session", Evidence(Path("."), [HEAD], [], False, HEAD), "topic", HEAD, "main", BASE, BASE
+)
+DELIVERY: Delivery = GitHubDelivery()
+
+
+class Fake(_Checks):
+    def __init__(self):
+        super().__init__(Path("."))
+        self.origin = "git@github.com:example/repo.git"
+        self.pr: dict[str, Any] = dict(
+            number=42,
+            title="Test",
+            state="OPEN",
+            headRefName="topic",
+            headRefOid=HEAD,
+            baseRefName="main",
+            baseRefOid=BASE,
+            repository={"nameWithOwner": "example/repo", "viewerPermission": "WRITE"},
+            headRepository={"nameWithOwner": "example/repo"},
+            isDraft=False,
+            mergeable="MERGEABLE",
+            reviewDecision=None,
+            mergeStateStatus="CLEAN",
+            mergeCommit=None,
+        )
+        self.results: dict[str, Any] = {"nodes": [self.pr], "pageInfo": {"hasNextPage": False}}
+        self.commit: dict[str, Any] = dict(
+            oid=HEAD, statusCheckRollup={"state": "SUCCESS"}, associatedPullRequests=self.results
+        )
+        self.repo: dict[str, Any] = dict(
+            nameWithOwner="example/repo",
+            ref={"target": {"oid": BASE}},
+            object=self.commit,
+            pullRequests=self.results,
+        )
+        self.response = {"data": {"repository": self.repo}}
+        self.runs = [dict(headSha=HEAD, status="completed", conclusion="success")]
+        self.compare = "ahead"
+        self.writes: list[tuple[str, ...]] = []
+        self.merged = True
+        self.pushed_head = HEAD
+
+    def run(self, *args: str, cwd: Path | None = None) -> str:
+        if args == ("git", "remote"):
+            return "origin" if self.origin else ""
+        if args == ("git", "remote", "get-url", "origin"):
+            return self.origin
+        if args[:3] == ("git", "ls-remote", "--heads"):
+            return f"{self.pushed_head}\trefs/heads/topic"
+        if args[:2] == ("git", "for-each-ref"):
+            return ""
+        if args[:2] == ("git", "rev-list"):
+            return ""
+        if args[:3] == ("gh", "run", "list"):
+            tip = SQUASH if self.pr["state"] == "MERGED" else HEAD
+            assert args[3:7] == ("--repo", "github.com/example/repo", "--commit", tip)
+            return json.dumps(self.runs)
+        assert args[:4] == ("gh", "api", "--hostname", "github.com")
+        if args[4] == "graphql":
+            assert {"owner=example", "name=repo", f"head={HEAD}", "base=refs/heads/main"} <= set(
+                args
+            )
+            return json.dumps(self.response)
+        if args[4] == f"repos/example/repo/compare/{SQUASH}...{BASE}":
+            return json.dumps({"status": self.compare})
+        assert args[4:6] == ("--method", "PUT")
+        self.writes.append(args[4:])
+        return json.dumps({"merged": self.merged})
+
+
+@pytest.mark.parametrize(
+    "origin, expected",
+    [
+        ("", False),
+        ("https://github.com/example/repo", True),
+        ("ssh://git@github.com/example/repo.git", True),
+        ("https://github.com@example.test/example/repo", False),
+        ("git@github.com:example/..", False),
+    ],
+)
+def test_origin(origin: str, expected: bool):
+    fake = Fake()
+    fake.origin = origin
+    assert github_project(fake) is expected
+
+
+def test_only_clean_miss_allows_fallback():
+    fake = Fake()
+    fake.results["nodes"] = []
+    with pytest.raises(NoPullRequest):
+        DELIVERY.inspect(fake, CHANGE, {})
+    fake.results["pageInfo"]["hasNextPage"] = True
+    assert DELIVERY.inspect(fake, CHANGE, {}).status == "blocked"
+    fake.results["pageInfo"]["hasNextPage"] = False
+    fake.response["errors"] = [{"message": "denied"}]
+    assert DELIVERY.inspect(fake, CHANGE, {}).status == "blocked"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        dict(headRefOid=BASE),
+        dict(baseRefOid=HEAD),
+        dict(baseRefName="other"),
+        dict(headRefName="other"),
+        dict(headRepository={"nameWithOwner": "fork/repo"}),
+        dict(repository={"nameWithOwner": "other/repo"}),
+        dict(repository={"nameWithOwner": "example/repo", "viewerPermission": "READ"}),
+        dict(isDraft=True),
+        dict(reviewDecision="CHANGES_REQUESTED"),
+        dict(reviewDecision="REVIEW_REQUIRED"),
+        dict(mergeable="CONFLICTING"),
+        dict(mergeStateStatus="BLOCKED"),
+        dict(state="CLOSED"),
+        dict(number=True),
+        dict(number="../../other"),
+    ],
+)
+def test_rejects_stale_or_unsafe_pr(fields: dict[str, Any]):
+    fake = Fake()
+    fake.pr.update(fields)
+    work = DELIVERY.inspect(fake, CHANGE, {"review": "pullRequest"})
+    assert work.status == "blocked" and not work.can_merge
+
+
+def test_ambiguous_or_changed_head_blocks_even_in_automatic_mode():
+    fake = Fake()
+    fake.results["nodes"].append(dict(fake.pr, number=3))
+    assert DELIVERY.inspect(fake, CHANGE, {}).status == "blocked"
+    fake.commit["associatedPullRequests"] = dict(fake.results, nodes=[])
+    fake.results["nodes"] = [dict(fake.pr, headRefOid=SQUASH)]
+    assert DELIVERY.inspect(fake, CHANGE, {}).status == "blocked"
+
+
+def test_gates():
+    fake = Fake()
+    fake.commit["statusCheckRollup"] = {"state": "PENDING"}
+    assert DELIVERY.inspect(fake, CHANGE, {}).status == "waiting"
+    fake.commit["statusCheckRollup"] = {"state": "FAILURE"}
+    assert DELIVERY.inspect(fake, CHANGE, {}).status == "blocked"
+    fake.commit["statusCheckRollup"] = None
+    policy: dict[str, object] = {"requireCI": True}
+    fake.runs[0]["status"] = "queued"
+    assert DELIVERY.inspect(fake, CHANGE, policy).status == "waiting"
+    fake.runs.clear()
+    assert DELIVERY.inspect(fake, CHANGE, policy).status == "blocked"
+    fake.pushed_head = BASE
+    assert DELIVERY.inspect(fake, CHANGE, {"requirePush": True}).status == "blocked"
+
+
+def test_squash_with_deleted_checkout_requires_live_baseline_and_ci():
+    fake = Fake()
+    fake.pr.update(state="MERGED", mergeCommit={"oid": SQUASH})
+    change = replace(CHANGE, branch="")
+    fake.runs[0]["headSha"] = SQUASH
+    policy: dict[str, object] = {"requirePush": True, "requireCI": True}
+    assert DELIVERY.inspect(fake, change, policy).status == "done"
+    fake.compare = "diverged"
+    assert DELIVERY.inspect(fake, change, policy).status == "blocked"
+    fake.compare = "ahead"
+    fake.runs[0]["conclusion"] = "failure"
+    assert DELIVERY.inspect(fake, change, policy).status == "blocked"
+
+
+def test_merge_rechecks_identity_and_pins_write_without_claiming_delivery():
+    fake = Fake()
+    reviewed = DELIVERY.inspect(fake, CHANGE, {"requirePush": True})
+    assert reviewed.status == "review" and reviewed.can_merge
+    assert reviewed.url == "https://github.com/example/repo/pull/42"
+    assert reviewed.title == "Test" and reviewed.checks == "SUCCESS"
+    with pytest.raises(_Blocked):
+        DELIVERY.merge(fake, CHANGE, replace(reviewed, url="https://example.org"))
+    fake.repo["ref"]["target"]["oid"] = SQUASH
+    with pytest.raises(_Blocked):
+        DELIVERY.merge(fake, CHANGE, reviewed)
+    assert not fake.writes
+    fake.repo["ref"]["target"]["oid"] = BASE
+    DELIVERY.merge(fake, CHANGE, reviewed)
+    assert fake.writes == [
+        ("--method", "PUT", "repos/example/repo/pulls/42/merge", "-f", f"sha={HEAD}")
+    ]
+    assert DELIVERY.inspect(fake, CHANGE, {}).status == "review"
+    fake.merged = False
+    with pytest.raises(_Blocked):
+        DELIVERY.merge(fake, CHANGE, reviewed)

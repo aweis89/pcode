@@ -1,0 +1,41 @@
+"""Session work shared by the native Inbox and delivery integrations."""
+
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+from pcode.board_evidence import Evidence
+from pcode.board_git import _Checks
+
+
+@dataclass(frozen=True)
+class Change:
+    """A settled session's verified range, never a client-supplied ref."""
+
+    session_id: str
+    evidence: Evidence
+    branch: str
+    head: str
+    base: str
+    base_oid: str
+    diff_base: str
+
+
+@dataclass(frozen=True)
+class Work:
+    """A point-in-time projection. Only review and blocked need a human."""
+
+    status: Literal["done", "waiting", "review", "blocked", "manual"]
+    reason: str
+    source: Literal["session", "local", "pullRequest"] = "session"
+    can_merge: bool = False
+    url: str = ""
+    number: int = 0
+    title: str = ""
+    checks: str = ""
+    reviews: str = ""
+
+
+class Delivery(Protocol):
+    def inspect(self, checks: _Checks, change: Change, policy: dict[str, object]) -> Work: ...
+
+    def merge(self, checks: _Checks, change: Change, reviewed: Work) -> None: ...
