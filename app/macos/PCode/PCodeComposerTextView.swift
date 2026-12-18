@@ -514,7 +514,11 @@ final class PCodeComposerEditorView: NSScrollView {
     private var lastAccent: NSColor?
 
     static let horizontalInset: CGFloat = 9
+    /// Total space above and below the text, split between a fixed clip inset (the clip view
+    /// stops short of the border, so scrolled text never runs flush against the focus ring)
+    /// and the text container's inset (which scrolls with the text).
     static let verticalInset: CGFloat = 12
+    static let clipInset: CGFloat = 6
 
     init() {
         textView = PCodeComposerTextView(usingTextLayoutManager: true)
@@ -536,7 +540,8 @@ final class PCodeComposerEditorView: NSScrollView {
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
-        textView.textContainerInset = NSSize(width: Self.horizontalInset, height: Self.verticalInset)
+        textView.textContainerInset = NSSize(
+            width: Self.horizontalInset, height: Self.verticalInset - Self.clipInset)
         textView.textContainer?.widthTracksTextView = true
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -546,6 +551,8 @@ final class PCodeComposerEditorView: NSScrollView {
         textView.setAccessibilityLabel("Message")
         textView.configureVi(.load())
         documentView = textView
+        // The clip bands (`tile()`) belong to the scroll view: let drops there reach the text.
+        registerForDraggedTypes(textView.readablePasteboardTypes)
         textView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(
             self, selector: #selector(textFrameChanged), name: NSView.frameDidChangeNotification, object: textView)
@@ -639,6 +646,58 @@ final class PCodeComposerEditorView: NSScrollView {
     override func layout() {
         super.layout()
         reportHeight()
+    }
+
+    override func tile() {
+        super.tile()
+        var frame = contentView.frame
+        let inset = min(Self.clipInset, max(0, frame.height / 2))
+        frame.origin.y += inset
+        frame.size.height -= 2 * inset
+        contentView.frame = frame
+        window?.invalidateCursorRects(for: self)
+    }
+
+    // The clip bands above and below the text still act as the text: clicks place the
+    // caret, the pointer is an I-beam and drops land in the draft.
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === self ? textView : hit
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        let clip = contentView.frame
+        let top = NSRect(x: clip.minX, y: clip.maxY, width: clip.width, height: max(0, bounds.maxY - clip.maxY))
+        let bottom = NSRect(x: clip.minX, y: bounds.minY, width: clip.width, height: max(0, clip.minY - bounds.minY))
+        for band in [top, bottom] where !band.isEmpty {
+            addCursorRect(band, cursor: .iBeam)
+        }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        textView.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        textView.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        textView.draggingExited(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        textView.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        textView.performDragOperation(sender)
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        textView.concludeDragOperation(sender)
     }
 }
 

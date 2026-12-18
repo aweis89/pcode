@@ -109,16 +109,44 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
         }
     }
 
-    /// First non-empty line of the body for compact card previews.
+    /// First non-empty line of the body, as plain text, for compact card previews.
     var bodyPreview: String? {
         let preview = body.isEmpty ? (jira?.description ?? "") : body
         for raw in preview.components(separatedBy: .newlines) {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                return trimmed
+            if let line = Self.plainPreviewLine(raw) {
+                return line
             }
         }
         return nil
+    }
+
+    /// One Markdown line reduced to plain text: block markers (`## `, `> `, `- `, `1. `,
+    /// `[ ] `) and inline syntax (`**`, `` ` ``, `[text](url)`) removed. Nil for lines with
+    /// nothing readable left, such as fences and horizontal rules.
+    static func plainPreviewLine(_ raw: String) -> String? {
+        var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if line.hasPrefix("```") || line.hasPrefix("~~~") { return nil }
+        let rules: [(String, String)] = [
+            (#"^(?:[-*_]\s*){3,}$"#, ""),             // horizontal rule
+            (#"^(?:>\s*)+"#, ""),                     // blockquote
+            (#"^#{1,6}(?:\s+|$)"#, ""),               // heading
+            (#"^(?:[-*+]|\d+[.)])\s+"#, ""),          // list item
+            (#"^\[[ xX]\]\s+"#, ""),                  // task box
+            (#"!?\[([^\]]*)\]\([^)]*\)"#, "$1"),      // link or image -> its text
+            // Emphasis markers must hug their text and sit outside words, so globs
+            // (`src/**/*.swift`), `**kwargs` and `my__var__x` survive.
+            (#"(?<![\w*])\*\*(?!\s)(.+?)(?<!\s)\*\*(?![\w*])"#, "$1"), // bold
+            (#"(?<![\w~])~~(?!\s)(.+?)(?<!\s)~~(?![\w~])"#, "$1"),     // strikethrough
+            // `__bold__` only around several words: a lone `__init__` is a dunder.
+            (#"(?<!\w)__(?!\s)([^_]*\s[^_]*?)(?<!\s)__(?!\w)"#, "$1"),
+            (#"(?<![\w*])\*(?!\s)([^*]+?)\*(?![\w*])"#, "$1"), // *italic*
+            (#"`+([^`]*)`+"#, "$1"),                  // inline code
+        ]
+        for (pattern, template) in rules {
+            line = line.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+        }
+        line = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        return line.isEmpty ? nil : line
     }
 }
 

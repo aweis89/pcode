@@ -86,6 +86,7 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                             workspace: workspace,
                             peekTarget: workspace.peekTargetMirror,
                             pendingSelection: workspace.pendingSelection,
+                            paneTitles: workspace.paneTitles,
                             group: group,
                             displayItems: displayItems,
                             orderKeys: orderKeys,
@@ -128,6 +129,7 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                         workspace: workspace,
                         peekTarget: workspace.peekTargetMirror,
                         pendingSelection: workspace.pendingSelection,
+                        paneTitles: workspace.paneTitles,
                         group: group,
                         displayItems: displayItems,
                         orderKeys: orderKeys,
@@ -341,6 +343,8 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
     @ObservedObject var peekTarget: PCodePeekTargetMirror
     /// Likewise: a click's highlight redraws the row it lands on and the one it leaves.
     @ObservedObject var pendingSelection: PCodePendingSelection
+    /// Re-resolves the short-id map when a pane is retitled (`PCodeSidebarTitleDetail`).
+    @ObservedObject var paneTitles: PCodePaneTitleSignal
     let group: PCodeProjectGroup
     let displayItems: [PCodeSidebarFolderItem]
     let orderKeys: [String]
@@ -352,9 +356,30 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
     /// Shared with the Backlog rows so a started task's row glides into its session row.
     @Namespace private var taskLaunchNamespace
 
+    /// Indexes of each session row's first copy (a fork can list a row twice).
+    private static func firstRowIndexes(
+        _ items: [PCodeSidebarFolderTransitionState.RenderItem]
+    ) -> Set<Int> {
+        var seen = Set<String>()
+        var first = Set<Int>()
+        for (index, item) in items.enumerated() {
+            if case .row(let entry, _) = item.item, seen.insert(entry.row.key).inserted {
+                first.insert(index)
+            }
+        }
+        return first
+    }
+
     var body: some View {
         let renderItems = transitionState.resolve(displayItems, reduceMotion: reduceMotion)
         let selected = workspace.selected
+        let titleDetails = PCodeSidebarTitleDetail.details(
+            renderItems.compactMap { renderItem -> PCodeSidebarRow? in
+                if case .row(let entry, _) = renderItem.item { return entry.row }
+                return nil
+            },
+            workspace: workspace, row: { $0 }, project: { _ in group.abbreviatedPath })
+        let scrollAnchors = Self.firstRowIndexes(renderItems)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(renderItems.enumerated()), id: \.element.id) { index, renderItem in
                 let prevEndsFamily: Bool = {
@@ -397,9 +422,12 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                             pendingRowKey: pendingSelection.rowKey,
                             now: now,
                             folderPath: group.abbreviatedPath,
-                            forkEntry: entry
+                            forkEntry: entry,
+                            titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] }
                         ),
                         onToggleForkCollapse: toggleAction,
+                        // Only the first copy of a duplicated row carries the scroll marker.
+                        isScrollAnchor: scrollAnchors.contains(index),
                         menu: rowMenu
                     )
                     .equatable()

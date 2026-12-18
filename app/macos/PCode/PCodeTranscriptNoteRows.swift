@@ -108,16 +108,20 @@ final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
 
         // Notes are plain text, not Markdown (paths and globs are full of `*` and `_`), but
         // `code` spans and links read better drawn than spelled out, as in an answer.
+        // An error or warning often says "visit <url>": show all of it, wrapped, so it can be
+        // read and copied; housekeeping notes keep the short `host/path…` label.
+        let shortensLinks = tone == .info
         let result = NSMutableAttributedString()
         let ns = text as NSString
         var cursor = 0
         for match in inlineCodeRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
             appendLinkifying(ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)),
-                             attributes: base, theme: theme, to: result)
+                             attributes: base, theme: theme, shortensLinks: shortensLinks, to: result)
             result.append(NSAttributedString(string: ns.substring(with: match.range(at: 1)), attributes: code))
             cursor = NSMaxRange(match.range)
         }
-        appendLinkifying(ns.substring(from: cursor), attributes: base, theme: theme, to: result)
+        appendLinkifying(ns.substring(from: cursor), attributes: base, theme: theme,
+                         shortensLinks: shortensLinks, to: result)
         return result
     }
 
@@ -125,6 +129,7 @@ final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
         _ text: String,
         attributes: [NSAttributedString.Key: Any],
         theme: PCodeTranscriptTheme,
+        shortensLinks: Bool,
         to result: NSMutableAttributedString
     ) {
         let ns = text as NSString
@@ -139,7 +144,8 @@ final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
             var link = attributes
             link[.link] = url
             link[.foregroundColor] = theme.linkColor
-            result.append(NSAttributedString(string: shortLinkLabel(for: raw, url: url), attributes: link))
+            let label = shortensLinks ? shortLinkLabel(for: raw, url: url) : raw
+            result.append(NSAttributedString(string: label, attributes: link))
             cursor = match.range.location + (raw as NSString).length
         }
         result.append(NSAttributedString(string: ns.substring(from: cursor), attributes: attributes))

@@ -743,7 +743,8 @@ class HostView:
         reply = getattr(self._host.controller.runtime, "reply", None)
         if reply is None:
             return
-        events = reply(text)
+        # Only transcript observers (Pcode.app) draw these; terminals answer from their own preview.
+        events = reply(text, app=True)
         for peer in list(self._host.transcript_observers):
             peer.notify("user", text)
             for event in events:

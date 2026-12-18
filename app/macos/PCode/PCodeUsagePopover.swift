@@ -635,6 +635,8 @@ struct PCodeUsagePopoverView: View {
                 Text(titleBarUsageDisplayMode == .inline ? "Compact bar" : "Expand bar")
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.secondary.opacity(0.75))
+                    .lineLimit(1)
+                    .fixedSize()
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(

@@ -499,7 +499,7 @@ struct PCodeTableMetrics: Equatable {
     }
 }
 
-private final class PCodeTableGridView: NSView {
+final class PCodeTableGridView: NSView {
     struct CellLayout {
         let attributed: NSAttributedString
         let alignment: PCodeMarkdownTable.Alignment
@@ -552,6 +552,40 @@ private final class PCodeTableGridView: NSView {
                 offset = NSMaxRange((storage.string as NSString).rangeOfComposedCharacterSequence(at: offset))
             }
             return plainStart + min(offset, plainLength)
+        }
+
+        /// Inline-code pills (relative to the text's origin), sized and placed like the ones
+        /// `PCodeTextLayoutFragment` draws in paragraphs, so `code` in a cell reads the same.
+        func inlineCodePills() -> [(rect: CGRect, fill: NSColor)] {
+            guard storage.length > 0 else { return [] }
+            layoutManager.ensureLayout(for: container)
+            let outset = PCodeTextLayoutFragment.inlineCodePillOutset
+            var pills: [(rect: CGRect, fill: NSColor)] = []
+            storage.enumerateAttribute(
+                .pcodeInlineCodeFill, in: NSRange(location: 0, length: storage.length)
+            ) { value, run, _ in
+                guard let fill = value as? NSColor, run.length > 0 else { return }
+                let font = storage.attribute(.font, at: run.location, effectiveRange: nil) as? NSFont
+                // The run's last character carries a trailing kern that spaces the next word.
+                let trailingKern = (storage.attribute(.kern, at: NSMaxRange(run) - 1, effectiveRange: nil) as? CGFloat) ?? 0
+                let glyphs = layoutManager.glyphRange(forCharacterRange: run, actualCharacterRange: nil)
+                layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { lineRect, _, _, lineGlyphs, _ in
+                    let piece = NSIntersectionRange(lineGlyphs, glyphs)
+                    guard piece.length > 0 else { return }
+                    let box = self.layoutManager.boundingRect(forGlyphRange: piece, in: self.container)
+                    let endsRun = NSMaxRange(piece) == NSMaxRange(glyphs)
+                    let maxX = box.maxX - (endsRun ? max(0, trailingKern) : 0)
+                    guard maxX > box.minX else { return }
+                    let baseline = lineRect.minY + self.layoutManager.location(forGlyphAt: piece.location).y
+                    let span = PCodeTextLayoutFragment.inlineCodePillSpan(
+                        font: font, baseline: baseline, lineBounds: lineRect)
+                    pills.append((
+                        CGRect(x: box.minX - outset, y: span.minY,
+                               width: maxX - box.minX + outset * 2, height: span.height),
+                        fill))
+                }
+            }
+            return pills
         }
 
         /// The allowed link strictly under `point` relative to the text's origin.
@@ -659,6 +693,14 @@ private final class PCodeTableGridView: NSView {
 
     private func draw(_ cell: CellText, at origin: CGPoint, in ctx: CGContext) {
         let layoutManager = cell.layoutManager
+        let radius = PCodeTextLayoutFragment.inlineCodePillCornerRadius
+        for pill in cell.inlineCodePills() {
+            ctx.setFillColor(pill.fill.cgColor)
+            ctx.addPath(CGPath(
+                roundedRect: pill.rect.offsetBy(dx: origin.x, dy: origin.y),
+                cornerWidth: radius, cornerHeight: radius, transform: nil))
+            ctx.fillPath()
+        }
         if let range = selectedRange, let local = cell.localRange(of: range) {
             ctx.setFillColor(NSColor.selectedTextBackgroundColor.cgColor)
             let glyphs = layoutManager.glyphRange(forCharacterRange: local, actualCharacterRange: nil)

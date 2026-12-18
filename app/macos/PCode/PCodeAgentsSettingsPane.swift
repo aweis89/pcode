@@ -284,7 +284,8 @@ struct PCodeAgentsSettingsPane: View {
                     Text(mode.label).tag(mode)
                 }
             } label: {
-                PCodeSettingLabel("Usage", detail: store.settings.usage.summary)
+                // Not "Usage" again: that's the section header right above.
+                PCodeSettingLabel("Delegation", detail: store.settings.usage.summary)
             }
             .pickerStyle(.segmented)
             .settingsAnchor("agents.usage")
@@ -456,30 +457,21 @@ struct PCodeAgentsSettingsPane: View {
             .settingsAnchor("agents.concurrency")
 
             LabeledContent {
-                HStack(spacing: 4) {
+                PCodeSettingsComboBox(help: "Choose a preset token budget") {
                     TextField("Token budget", text: $tokenBudgetDraft, prompt: Text("Unlimited"))
                         .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 110)
                         .focused($focusedField, equals: .tokenBudget)
                         .onSubmit { commitTokenBudgetDraft() }
-
-                    Menu {
-                        ForEach(Self.tokenBudgetPresets, id: \.tokens) { preset in
-                            Button(preset.label) {
-                                tokenBudgetError = nil
-                                tokenBudgetDraft = PCodeAgentSettings.formatTokenBudget(preset.tokens)
-                                store.setTokenBudget(preset.tokens)
-                            }
+                } choices: {
+                    ForEach(Self.tokenBudgetPresets, id: \.tokens) { preset in
+                        Button(preset.label) {
+                            tokenBudgetError = nil
+                            tokenBudgetDraft = PCodeAgentSettings.formatTokenBudget(preset.tokens)
+                            store.setTokenBudget(preset.tokens)
                         }
-                    } label: {
-                        Image(systemName: "chevron.up.chevron.down")
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("Choose a preset token budget")
                 }
             } label: {
                 PCodeSettingLabel(
@@ -608,16 +600,13 @@ struct PCodeAgentsSettingsPane: View {
 
     private var resetSection: some View {
         Section {
-            LabeledContent {
-                Button("Reset Defaults") {
-                    store.resetDefaults()
-                    syncDraftsFromStore()
-                }
-                .disabled(!store.settings.hasAnyExplicitSetting)
-            } label: {
-                PCodeSettingLabel(
-                    "Reset agent settings",
-                    detail: "Return every agent setting to its default.")
+            PCodeSettingsResetRow(
+                title: "Reset agent settings",
+                detail: "Return every agent setting to its default.",
+                disabled: !store.settings.hasAnyExplicitSetting
+            ) {
+                store.resetDefaults()
+                syncDraftsFromStore()
             }
         }
     }

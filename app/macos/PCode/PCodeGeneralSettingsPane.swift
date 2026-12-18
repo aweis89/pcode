@@ -36,16 +36,17 @@ struct PCodeGeneralSettingsPane: View {
 
             Section {
                 LabeledContent("Model") {
-                    HStack(spacing: 4) {
+                    PCodeSettingsComboBox(
+                        help: "Pick a Conductor model",
+                        showsMenu: !conductorModelChoices.isEmpty
+                    ) {
                         TextField("Model", text: $conductorModel, prompt: Text("Default session model"))
                             .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .frame(minWidth: 200, maxWidth: 280)
                             .onSubmit { saveConductorModel(conductorModel) }
-                        if !conductorModelChoices.isEmpty {
-                            conductorModelMenu
-                        }
+                    } choices: {
+                        conductorModelChoiceButtons
                     }
+                    .frame(minWidth: 200, maxWidth: 280)
                 }
                 .settingsAnchor("general.conductorModel")
                 Picker("Effort", selection: $conductorEffort) {
@@ -133,26 +134,18 @@ struct PCodeGeneralSettingsPane: View {
             })
     }
 
-    private var conductorModelMenu: some View {
-        Menu {
-            Button("Use Default Session Model") {
-                conductorModel = ""
-                saveConductorModel("")
-            }
-            Divider()
-            ForEach(conductorModelChoices, id: \.self) { choice in
-                Button(choice) {
-                    conductorModel = choice
-                    saveConductorModel(choice)
-                }
-            }
-        } label: {
-            Image(systemName: "chevron.up.chevron.down")
+    @ViewBuilder private var conductorModelChoiceButtons: some View {
+        Button("Use Default Session Model") {
+            conductorModel = ""
+            saveConductorModel("")
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Pick a Conductor model")
+        Divider()
+        ForEach(conductorModelChoices, id: \.self) { choice in
+            Button(choice) {
+                conductorModel = choice
+                saveConductorModel(choice)
+            }
+        }
     }
 
     private var modelAccessCaption: String {

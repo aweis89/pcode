@@ -20,6 +20,29 @@ struct PCodeNotificationsTests {
         #expect(inbox.requests.allSatisfy { $0.kind == "approval" && $0.workspace == "/repo" })
     }
 
+    @Test func cardNamesTheSessionByTitleNotWorktreeAndID() {
+        let event = PCodeSessionAttention(
+            id: "live:approval:d2a8557e99", sessionID: "d2a8557e99", kind: "approval",
+            message: "Waiting for your input.", workspace: "/src/.worktrees/pcode-d2a8557e")
+        // Before: "pcode-d2a8557e · d2a8557e".
+        #expect(event.cardSource() == "pcode-d2a8557e · d2a8557e")
+        #expect(event.cardSource(project: "pcode", sessionTitle: "Investigate rainbow spinner")
+            == "pcode · Investigate rainbow spinner")
+        // A placeholder title loses to the event's own title, then to the short id.
+        #expect(event.cardSource(project: "pcode", sessionTitle: PCodeSessionInfo.untitledLabel)
+            == "pcode · d2a8557e")
+        #expect(event.cardSource(project: "pcode", sessionTitle: "New session") == "pcode · d2a8557e")
+        let titled = PCodeSessionAttention(
+            id: "a", sessionID: "s", kind: "approval", message: "Approve?", workspace: "/repo", title: "Saved title")
+        #expect(titled.cardSource(sessionTitle: "") == "repo · Saved title")
+        #expect(titled.cardSource(project: "", sessionTitle: "Live title") == "repo · Live title")
+        // The event's own placeholder title doesn't beat the short id either.
+        let untitled = PCodeSessionAttention(
+            id: "u", sessionID: "abcdef123456", kind: "approval", message: "Approve?",
+            workspace: "/repo", title: PCodeSessionInfo.untitledLabel)
+        #expect(untitled.cardSource(sessionTitle: PCodeSessionInfo.newSessionLabel) == "repo · abcdef12")
+    }
+
     @Test func inboxApprovalsFollowCurrentWaitNotHistory() {
         let approval = PCodeSessionAttention(id: "a", sessionID: "s", kind: "approval", message: "Approve?")
         let failure = PCodeSessionAttention(id: "f", sessionID: "s", kind: "failed", message: "Earlier failure")

@@ -30,6 +30,21 @@ enum PCodeSidebarGroupMode: String, CaseIterable, Equatable {
     }
 }
 
+/// Brings the selected row into view when the list is rebuilt in another grouping.
+///
+/// Folder rows carry per-transition render ids (`PCodeSidebarTransitionPlanner`), so
+/// rather than scroll to a row's `ForEach` id, the selected row alone marks itself
+/// with `selectedRowID` on a background, leaving every row's identity alone.
+enum PCodeSidebarScrollTarget {
+    static let selectedRowID = "PCodeSidebarSelectedRow"
+
+    /// Whether a group-mode change should scroll: the unread filter keeps its own list
+    /// across groupings, and with nothing selected there is nothing to reveal.
+    static func shouldReveal(unreadFilterOn: Bool, hasSelection: Bool) -> Bool {
+        !unreadFilterOn && hasSelection
+    }
+}
+
 /// Logical sections in status grouping (`PCodeSidebarGroupMode.status`).
 enum PCodeSidebarFlatSectionKind: String, Equatable, Hashable, CaseIterable {
     case needsYou
@@ -1367,11 +1382,19 @@ struct PCodeSidebarSortControl: View {
 
 // MARK: - View menu item
 
-/// Adds "Sort Sessions by Status" to the View menu so the project folders' Sort Within Projects is
-/// also discoverable and toggleable from the menu bar.
+/// Adds "Sort Within Projects by Status" to the View menu so the project folders' Sort Within
+/// Projects is also discoverable and toggleable from the menu bar.
 final class PCodeSidebarSortMenu: NSObject, NSMenuItemValidation {
     static let shared = PCodeSidebarSortMenu()
-    static let title = "Sort Sessions by Status"
+    /// Names its scope: it is disabled outside Projects, where it does nothing.
+    static let title = "Sort Within Projects by Status"
+
+    /// Why the item is disabled, as a tooltip (nil while it is enabled).
+    static func toolTip(for groupMode: PCodeSidebarGroupMode) -> String? {
+        groupMode == .project
+            ? nil
+            : "Only applies to the Projects view. \(groupMode.title) sets its own order."
+    }
 
     func install(in viewMenu: NSMenu) {
         guard !viewMenu.items.contains(where: { $0.action == #selector(toggleGroupByStatus(_:)) }) else { return }
@@ -1398,6 +1421,7 @@ final class PCodeSidebarSortMenu: NSObject, NSMenuItemValidation {
         }
         menuItem.state = Self.menuState(for: workspace.sidebarSortMode)
         // Sort Within Projects applies only to project folders; Status and Recent set their own order.
+        menuItem.toolTip = Self.toolTip(for: workspace.sidebarGroupMode)
         return workspace.sidebarGroupMode == .project
     }
 }

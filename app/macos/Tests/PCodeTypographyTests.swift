@@ -245,6 +245,7 @@ struct PCodeTypographyTests {
         #expect(bundled.contains("font-style-bold = default"))
         #expect(bundled.contains("font-family = \"JetBrains Mono\""))
         #expect(bundled.contains("font-size = 15"))
+        #expect(bundled.contains("drag-handle = never\n"))
 
         let custom = PCodeTypography.ghosttyOverrideConfigText(codeFamily: "Menlo", codeFamilyAvailable: true)
         #expect(custom.contains("font-family = \"Menlo\""))

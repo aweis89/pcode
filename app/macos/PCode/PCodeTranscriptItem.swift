@@ -190,10 +190,13 @@ struct PCodeTranscriptItem: Identifiable {
 
     /// Whether the row may grow past the prose measure into the wide column when its
     /// content needs the room (code, tables, diffs). Everything else, tool cards
-    /// included, keeps the reading measure so the column's right edge stays even.
+    /// included, keeps the reading measure so the column's right edge stays even. A diff
+    /// listed inside an expanded tool group or sub-agent (depth > 0) is one of that group's
+    /// tool rows: it stays inside the group's frame like its shell siblings and scrolls.
     var usesWideMeasure: Bool {
         switch kind {
-        case .codeBlock, .table, .diff: return true
+        case .codeBlock, .table: return true
+        case .diff: return depth == 0
         case .prompt, .prose, .thinking, .note, .status, .continuation, .answerActions, .tool, .toolGroup, .narration: return false
         }
     }

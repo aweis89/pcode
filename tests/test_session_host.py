@@ -4150,7 +4150,10 @@ def test_host_starts_without_a_model_and_activates_one_later(tmp_path, host_dir,
                         seen.append(msg)
                 assert seen[0]["method"] == "user" and seen[0]["args"] == ["hello preview"]
                 assert seen[1]["method"] == "turn_event"
-                assert "local UI preview" in seen[1]["args"][0]["$event"]["fields"]["markdown"]
+                markdown = seen[1]["args"][0]["$event"]["fields"]["markdown"]
+                assert "local UI preview" in markdown
+                # Pcode.app blocks the terminal theme commands, so the app's copy skips them.
+                assert "/model" in markdown and "/theme" not in markdown
 
                 # `/show-thinking` reaches the app's transcript as `thinking_mode`
                 # and updates `HostEntry.show_thinking` on disk without bumping `updated`.

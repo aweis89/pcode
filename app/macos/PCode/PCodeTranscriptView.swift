@@ -7979,6 +7979,58 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return lines
     }
 
+    /// Characters of `scale`-sized prose that fit on one line of the reading column. The
+    /// measure is `typography.proseWidth` characters (114 by default) whenever the pane is
+    /// wide enough, fewer in a narrow one. Estimates used to assume 72, so every long
+    /// paragraph started up to ~1.6× too tall and the document shrank as rows were measured.
+    func estimatedCharsPerLine(scale: CGFloat = 1) -> CGFloat {
+        var chars = CGFloat(typography.proseWidth)
+        if bounds.width > 0 {
+            let measure = Self.readingMeasures(for: typography).prose
+            let column = columnMetrics(forAvailableWidth: bounds.width)
+            // A prose row's text sits inside `textInsetX` on both sides.
+            let textWidth = column.proseWidth - PCodeProseRowView.textInsetX * 2
+            if measure > 0 { chars *= min(1, textWidth / measure) }
+        }
+        return max(16, chars / max(0.5, scale))
+    }
+
+    /// Lines `text` wraps to at `charsPerLine`, line by line, so lists and short lines each
+    /// take a line of their own; a blank line (paragraph break) counts as half a line, about
+    /// what paragraph spacing adds. Counts Unicode scalars, with East Asian wide ones (CJK,
+    /// Hangul, fullwidth forms, emoji) as two columns. A trailing newline adds nothing.
+    static func estimatedLineCount(of text: String, charsPerLine: CGFloat, cap: Int) -> Int {
+        let perLine = max(1, Int(charsPerLine))
+        let capHalves = cap * 2
+        var halfLines = 0
+        var run = 0
+        func wrappedHalves() -> Int { 2 * ((run + perLine - 1) / perLine) }
+        for scalar in text.unicodeScalars {
+            if scalar.value == 0x0A {
+                halfLines += run == 0 ? 1 : wrappedHalves()
+                run = 0
+                if halfLines >= capHalves { return cap }
+            } else {
+                run += isWideScalar(scalar) ? 2 : 1
+                // A huge single line needn't be scanned to the end once it fills the cap.
+                if halfLines + wrappedHalves() >= capHalves { return cap }
+            }
+        }
+        if run > 0 { halfLines += wrappedHalves() }
+        return max(1, min(cap, (halfLines + 1) / 2))
+    }
+
+    /// Scalars that take two columns in prose fonts (East Asian wide and fullwidth, emoji).
+    private static func isWideScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x1100...0x115F, 0x2E80...0xA4CF, 0xAC00...0xD7A3, 0xF900...0xFAFF,
+             0xFE30...0xFE4F, 0xFF00...0xFF60, 0xFFE0...0xFFE6, 0x1F300...0x1FAFF, 0x20000...0x3FFFD:
+            return true
+        default:
+            return false
+        }
+    }
+
     private func estimatedHeight(for item: PCodeTranscriptItem) -> CGFloat {
         switch item.payload {
         case .tool: return PCodeToolRowHeader.height
@@ -7989,9 +8041,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case .note(_, let tone) where tone.isHeading:
             return PCodeToolRowHeader.height
         case .note(let text, _):
-            let newlineLines = Self.utf8LineCount(of: text, cap: 40)
-            let wrappedLines = text.utf8.count / 84 + 1
-            let lines = max(1, min(40, max(newlineLines, wrappedLines)))
+            let lines = Self.estimatedLineCount(
+                of: text, charsPerLine: estimatedCharsPerLine(scale: PCodeNoteRowView.fontScale), cap: 40)
             return 2 + CGFloat(lines) * typography.lineHeight(scale: PCodeNoteRowView.fontScale)
         case .status: return 24
         case .continuation: return PCodeContinuationRowView.estimatedHeight
@@ -8007,8 +8058,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 : 0
             return (label.isEmpty ? 20 : 28) + CGFloat(lines) * typography.lineHeight() + siblingExtra
         case .prose(let markdown, _, _, _, _, _):
-            let lines = max(1, min(40, markdown.utf8.count / 72 + 1))
-            return CGFloat(lines) * typography.lineHeight()
+            let lines = Self.estimatedLineCount(of: markdown, charsPerLine: estimatedCharsPerLine(), cap: 40)
+            // Plus the row's own `textInsetY` above and below its text, which every prose row has.
+            return CGFloat(lines) * typography.lineHeight() + PCodeProseRowView.textInsetY * 2
         case .codeBlock(_, let code, _, let showHeader, _, _):
             let lineCount = Self.utf8LineCount(of: code)
             return (showHeader ? PCodeCodeBlockView.headerHeight : 0) + 20 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)
@@ -8020,7 +8072,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return PCodeDiffCardView.headerHeight + 40 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)
         case .thinking(let thinking):
             // Always shown in full, so long thoughts need an honest estimate.
-            let lines = max(1, min(400, thinking.text.utf8.count / 80 + 1))
+            let lines = Self.estimatedLineCount(
+                of: thinking.text,
+                charsPerLine: estimatedCharsPerLine(scale: PCodeThinkingCardView.bodyScale),
+                cap: 400)
             return PCodeThinkingCardView.verticalPadding * 2
                 + CGFloat(lines) * typography.lineHeight(scale: PCodeThinkingCardView.bodyScale)
         }

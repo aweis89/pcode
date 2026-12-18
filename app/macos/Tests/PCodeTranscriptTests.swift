@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import Testing
 @testable import Ghostty
@@ -907,6 +908,75 @@ struct PCodeTranscriptTests {
         let separate = glyphs("-", plain) + glyphs(">", plain)
         #expect(glyphs("->", plain) == separate)
         #expect(glyphs("->", font) != separate)
+    }
+
+    @Test func codeFontNeverLigatesOperatorsInBlocksAndDiffs() {
+        // Diffs and code blocks use `codeNSFont`/`diffCodeNSFont` directly: `!=` must stay two glyphs.
+        guard NSFont(name: "JetBrainsMono-Regular", size: 13) != nil else { return }
+        let snap = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: true)
+        func glyphs(_ text: String, _ font: NSFont) -> [CGGlyph] {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+            return (CTLineGetGlyphRuns(line) as? [CTRun] ?? []).flatMap { run in
+                var out = [CGGlyph](repeating: 0, count: CTRunGetGlyphCount(run))
+                CTRunGetGlyphs(run, CFRange(), &out)
+                return out
+            }
+        }
+        for font in [snap.codeNSFont(scale: snap.codeBlockScale), snap.diffCodeNSFont()] {
+            #expect(glyphs("!=", font) == glyphs("!", font) + glyphs("=", font))
+            #expect(glyphs("->", font) == glyphs("-", font) + glyphs(">", font))
+        }
+        // Cached, so rows asking on every layout get the same font back.
+        #expect(snap.codeNSFont(scale: snap.codeBlockScale) === snap.codeNSFont(scale: snap.codeBlockScale))
+    }
+
+    @Test @MainActor func estimatedLineCountWrapsEachLineAndHalvesParagraphBreaks() {
+        let count = PCodeTranscriptDocumentView.estimatedLineCount
+        #expect(count("", 100, 40) == 1)
+        #expect(count(String(repeating: "a", count: 100), 100, 40) == 1)
+        #expect(count(String(repeating: "a", count: 101), 100, 40) == 2)
+        // Short list items each take a line; a blank line adds about half of one.
+        #expect(count("- one\n- two\n- three", 100, 40) == 3)
+        #expect(count("first\n\nsecond", 100, 40) == 3)
+        #expect(count(String(repeating: "line\n", count: 100), 100, 40) == 40)
+        // A trailing newline adds nothing.
+        #expect(count("x\n", 100, 40) == 1)
+        #expect(count("first\n\nsecond\n", 100, 40) == 3)
+        // Characters, not UTF-8 bytes: 100 Cyrillic letters fill one line, not two.
+        #expect(count(String(repeating: "ж", count: 100), 100, 40) == 1)
+        #expect(count(String(repeating: "ж", count: 101), 100, 40) == 2)
+        // East Asian wide characters take two columns each.
+        #expect(count(String(repeating: "漢", count: 50), 100, 40) == 1)
+        #expect(count(String(repeating: "漢", count: 51), 100, 40) == 2)
+        // One huge line stops at the cap.
+        #expect(count(String(repeating: "a", count: 1_000_000), 100, 40) == 40)
+    }
+
+    /// Prose estimates used to assume 72 characters a line against a 114-character measure,
+    /// so long sessions opened 3-10% too tall and the scroller drifted as rows measured.
+    @Test @MainActor func proseHeightEstimateCentresOnTheMeasuredHeight() {
+        let snap = PCodeTypography.shared.snapshot
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: snap, theme: theme)
+        doc.frame = CGRect(x: 0, y: 0, width: 1400, height: 600)
+        let column = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
+        let sentence = "When the cache misses, the loader reads the file from disk, parses each record, "
+            + "and stores the result so the next request returns quickly. "
+        for repeats in [3, 8, 16] {
+            let markdown = String(repeating: sentence, count: repeats).trimmingCharacters(in: .whitespaces)
+            let attr = PCodeTranscriptMarkdown.attributedString(forProse: markdown, typography: snap, theme: theme)
+            let view = PCodeTextKit2BlockView()
+            let height = view.configure(
+                attributedText: attr, width: column.proseWidth - PCodeProseRowView.textInsetX * 2)
+            let measured = Int((height / snap.lineHeight()).rounded())
+            let estimated = PCodeTranscriptDocumentView.estimatedLineCount(
+                of: markdown, charsPerLine: doc.estimatedCharsPerLine(), cap: 40)
+            #expect(abs(estimated - measured) <= max(1, measured / 7), "repeats \(repeats): \(estimated) vs \(measured)")
+        }
+        // A narrow pane fits fewer characters a line.
+        let narrow = PCodeTranscriptDocumentView(typography: snap, theme: theme)
+        narrow.frame = CGRect(x: 0, y: 0, width: 420, height: 600)
+        #expect(narrow.estimatedCharsPerLine() < doc.estimatedCharsPerLine())
     }
 
     @Test func orderedListNumbersRightAlignAcrossDigitCounts() {
@@ -8728,6 +8798,103 @@ extension PCodeTranscriptTests {
         #expect(plain.string == "See https://example.com/docs and a stray ` mark.")
     }
 
+    @Test @MainActor func errorNoteShowsTheWholeURLItTellsYouToVisit() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let url = "https://console.example.com/apis/api/platform.example.com/overview?project=sandbox-project"
+        let text = "HTTP 403: The API is disabled. Enable it by visiting \(url) then retry."
+        for tone in [PCodeNoteTone.error, .warning, .resolvedError] {
+            let attr = PCodeNoteRowView.attributedText(
+                for: text, tone: tone, typography: PCodeTypography.shared.snapshot, theme: theme)
+            #expect(attr.string == text)
+            let linkAt = (attr.string as NSString).range(of: url).location
+            #expect((attr.attribute(.link, at: linkAt, effectiveRange: nil) as? URL)?.absoluteString == url)
+        }
+        // The row wraps the URL rather than eliding it: every character is laid out.
+        let view = PCodeNoteRowView(frame: .zero)
+        let attr = PCodeNoteRowView.attributedText(
+            for: text, tone: .error, typography: PCodeTypography.shared.snapshot, theme: theme)
+        let narrow = view.configure(attributedText: attr, width: 260, selectedRange: nil, tone: .error)
+        let wide = view.configure(attributedText: attr, width: 2000, selectedRange: nil, tone: .error)
+        #expect(narrow > wide)
+        #expect(view.selectableTextLength == (text as NSString).length)
+    }
+
+    @Test @MainActor func inlineCodeInATableCellGetsTheSamePillAsInParagraphs() throws {
+        let snap = PCodeTypography.shared.snapshot
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let attr = PCodeTranscriptMarkdown.attributedString(
+            forInlineCell: "use `current` or `previous`", typography: snap, theme: theme)
+        let cell = PCodeTableGridView.CellText(attr, width: 600, plainStart: 0, plainLength: attr.length)
+        let pills = cell.inlineCodePills()
+        #expect(pills.count == 2)
+        let codeRange = (attr.string as NSString).range(of: "current")
+        let glyphs = cell.layoutManager.glyphRange(forCharacterRange: codeRange, actualCharacterRange: nil)
+        let box = cell.layoutManager.boundingRect(forGlyphRange: glyphs, in: cell.container)
+        let pill = try #require(pills.first)
+        // Wraps the code's glyphs with the paragraph pill's outset, inside its own line.
+        #expect(pill.rect.minX < box.minX)
+        #expect(pill.rect.maxX > box.midX)
+        #expect(pill.rect.minY <= box.midY && pill.rect.maxY >= box.midY)
+        #expect(pill.rect.height <= box.height + 0.5)
+        #expect(pill.fill == theme.inlineCodeFill)
+        // Code that ends the cell: its trailing kern (spacing for a next word that isn't
+        // there) is left out, and the pill still covers every glyph of the code.
+        let ending = PCodeTranscriptMarkdown.attributedString(forInlineCell: "see `previous`", typography: snap, theme: theme)
+        let endCell = PCodeTableGridView.CellText(ending, width: 600, plainStart: 0, plainLength: ending.length)
+        let endPill = try #require(endCell.inlineCodePills().first)
+        let endRange = (ending.string as NSString).range(of: "previous")
+        let kern = (ending.attribute(.kern, at: NSMaxRange(endRange) - 1, effectiveRange: nil) as? CGFloat) ?? 0
+        let endBox = endCell.layoutManager.boundingRect(
+            forGlyphRange: endCell.layoutManager.glyphRange(forCharacterRange: endRange, actualCharacterRange: nil),
+            in: endCell.container)
+        let outset = PCodeTextLayoutFragment.inlineCodePillOutset
+        #expect(endCell.inlineCodePills().count == 1)
+        #expect(endPill.rect.minX < endBox.minX)
+        #expect(abs(endPill.rect.maxX - (endBox.maxX - kern + outset)) < 0.5)
+        #expect(endPill.rect.maxX > endBox.maxX - kern)
+        // A cell without code draws no pill.
+        let plain = PCodeTranscriptMarkdown.attributedString(forInlineCell: "plain words", typography: snap, theme: theme)
+        #expect(PCodeTableGridView.CellText(plain, width: 600, plainStart: 0, plainLength: plain.length)
+            .inlineCodePills().isEmpty)
+    }
+
+    @Test @MainActor func jumpToBottomFadesTheTextUnderItAndStepsAsideForAToast() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 400)
+        scrollView.bottomContentInset = 80
+        scrollView.layoutSubtreeIfNeeded()
+        let notify = scrollView.transcriptDocumentView.onJumpToBottomVisibilityChanged
+        #expect(!scrollView.jumpToBottomScrim.isActive)
+
+        notify?(true)
+        #expect(scrollView.isJumpToBottomVisible)
+        // A scrim behind the pill fades the lines under it, so the pill never sits on legible text.
+        #expect(scrollView.jumpToBottomScrim.isActive)
+        let pill = scrollView.jumpToBottomButton.frame
+        let scrim = scrollView.jumpToBottomScrim.frame
+        #expect(scrim.width == scrollView.bounds.width)
+        #expect(scrim.minY <= pill.minY && scrim.maxY >= pill.maxY)
+        #expect(scrim.height > pill.height + PCodeTranscriptScrollView.jumpToBottomGap)
+
+        // The composer's toast shows in the pill's spot: the pill hides until it goes.
+        let toast = PassthroughSubject<String?, Never>()
+        scrollView.followComposerToast(toast.eraseToAnyPublisher())
+        toast.send("Thinking: off.")
+        #expect(!scrollView.isJumpToBottomVisible)
+        #expect(!scrollView.jumpToBottomScrim.isActive)
+        toast.send(nil)
+        #expect(scrollView.isJumpToBottomVisible)
+        #expect(scrollView.jumpToBottomScrim.isActive)
+
+        // A toast ending never brings back a pill the transcript no longer wants.
+        notify?(false)
+        toast.send("Copied.")
+        toast.send(nil)
+        #expect(!scrollView.isJumpToBottomVisible)
+        #expect(!scrollView.jumpToBottomScrim.isActive)
+    }
+
     /// Notes right after a failed turn (a sign-in, its outcome) join its block: the turn's
     /// closing gap moves below the newest note instead of opening between them. An error a
     /// fresh prompt (not a retry) followed stays an error.
@@ -9105,9 +9272,16 @@ extension PCodeTranscriptTests {
         // `withInsetAdjustmentSuppressed` leaves `stickyBottom.mode == .pinnedToBottom`.
         #expect(doc.stickyBottom.mode == .pinnedToBottom)
         let scrolledUpY = clip.bounds.origin.y
+        let anchorIdx = doc.layoutEngine.visibleRange(in: clip.bounds).lowerBound
+        let anchorID = doc.items[anchorIdx].id
+        let anchorScreenY = doc.layoutEngine.entries[anchorIdx].yOffset - scrolledUpY
         _ = doc.measureOffscreenRows(budget: 10)
         #expect(doc.stickyBottom.mode == .userScrolledUp)
-        #expect(abs(clip.bounds.origin.y - scrolledUpY) < 400)
+        // No snap-back: the rows on screen stay where they were. The clip origin itself may
+        // move by however much the rows measured above the viewport differ from their
+        // estimates (that shift is what keeps the visible rows still), so it is not the measure.
+        let anchorAfter = doc.indexOfItem(id: anchorID).map { doc.layoutEngine.entries[$0].yOffset - clip.bounds.origin.y }
+        #expect(anchorAfter.map { abs($0 - anchorScreenY) < 1 } == true)
         #expect(doc.contentDistanceFromBottom(in: scrollView) > doc.stickyBottom.bottomThreshold)
     }
 

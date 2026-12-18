@@ -616,6 +616,8 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         if PCodeToolGrouper.isDelegateTool(rawName) { return "Sub-agent" }
         let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
+        // One name for plan bookkeeping, whichever agent's tool did it (not a bare "update steps").
+        if PCodeToolGrouper.isPlanTool(lower) { return "plan" }
         switch lower {
         case "shell", "run_command", "bash", "wait_for_job": return "$"
         case "read_file", "read": return "read"
@@ -630,7 +632,6 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         case "grep_tool_result": return "search output"
         case "run_code": return "run code"
         case "run_workflow": return "workflow"
-        case "write_plan": return "plan"
         case "search_sessions": return "search sessions"
         case "read_session": return "read session"
         case "web_search": return "web search"

@@ -229,6 +229,7 @@ struct PCodePaneRow<Actions: View>: View {
     var scheduleTitle: String? = nil
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
     var flatSection: PCodeSidebarFlatSectionKind? = nil
+    var titleDetail: String? = nil
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
@@ -277,6 +278,7 @@ struct PCodePaneRow<Actions: View>: View {
                 scheduleTitle: scheduleTitle,
                 forkEntry: forkEntry,
                 flatSection: flatSection,
+                titleDetail: titleDetail,
                 browserPane: pane,
                 onSelect: onSelect,
                 onTogglePin: onTogglePin,
@@ -372,6 +374,9 @@ struct PCodeSessionRow<Actions: View>: View {
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
     /// A Status section, including Needs You. Recent has no section.
     var flatSection: PCodeSidebarFlatSectionKind? = nil
+    /// Short id telling apart an untitled row or one whose title another row shares
+    /// (`PCodeSidebarTitleDetail`): after the project in Status/Recent, else after the title.
+    var titleDetail: String? = nil
     var browserPane: PCodeSessionPane? = nil
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
@@ -507,6 +512,20 @@ struct PCodeSessionRow<Actions: View>: View {
         return "\(title)\n\(location)"
     }
 
+    /// VoiceOver label: the title, then the short id that tells it apart read as
+    /// "session a1b2c3d4" (a bare hex id sounds like noise), then the subtitle.
+    static func accessibilityTitle(title: String, titleDetail: String?, subtitle: String) -> String {
+        let detail = titleDetail.flatMap { $0.isEmpty ? nil : "session \($0)" } ?? ""
+        return [title, detail, subtitle].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    /// The fixed-width tail of the Status/Recent metadata line after the project: the
+    /// title detail, separated from a project name by a dot.
+    static func metadataDetail(folderName: String?, titleDetail: String?) -> String? {
+        guard let titleDetail, !titleDetail.isEmpty else { return nil }
+        return (folderName ?? "").isEmpty ? titleDetail : "· \(titleDetail)"
+    }
+
     /// What VoiceOver says of the row's state, e.g. "Unread, running".
     static func stateDescription(
         unread: Bool, activity: PCodeSessionPane.Activity?, attention: PCodeSessionAttention? = nil,
@@ -578,12 +597,21 @@ struct PCodeSessionRow<Actions: View>: View {
                                     .truncationMode(.tail)
                                 HStack(spacing: 5) {
                                     // Fits the row's 15pt metadata line, so no taller row.
-                                    Text(folderName ?? "")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(Color.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    HStack(spacing: 4) {
+                                        Text(folderName ?? "")
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        // Its own fixed Text, so the project truncates first.
+                                        if let detail = Self.metadataDetail(folderName: folderName, titleDetail: titleDetail) {
+                                            Text(detail)
+                                                .monospacedDigit()
+                                                .lineLimit(1)
+                                                .fixedSize()
+                                        }
+                                    }
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Color.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                     if !hovering {
                                         restingTrailingControls(compact: false)
                                             .accessibilityHidden(true)
@@ -592,11 +620,21 @@ struct PCodeSessionRow<Actions: View>: View {
                                 .frame(minHeight: 15)
                             }
                         } else {
-                            Text(title)
-                                .font(titleFont)
-                                .foregroundStyle(titleColor)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                            HStack(spacing: 4) {
+                                Text(title)
+                                    .font(titleFont)
+                                    .foregroundStyle(titleColor)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                // The title truncates first so the detail always shows.
+                                if let titleDetail {
+                                    Text(titleDetail)
+                                        .font(.system(size: isNested ? 10 : 11).monospacedDigit())
+                                        .foregroundStyle(Color.secondary)
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                }
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -682,7 +720,7 @@ struct PCodeSessionRow<Actions: View>: View {
         // A click opens the session; it must not pull the keyboard off the composer or add
         // every sidebar row to the Tab focus graph.
         .focusable(false)
-        .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
+        .accessibilityLabel(Self.accessibilityTitle(title: title, titleDetail: titleDetail, subtitle: subtitleText))
         .accessibilityValue(
             Self.stateDescription(
                 unread: unread, activity: activity, attention: attention,

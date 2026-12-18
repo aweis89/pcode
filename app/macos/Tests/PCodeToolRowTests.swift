@@ -96,6 +96,14 @@ extension PCodeTranscriptTests {
             ],
             isExpanded: false)
         #expect(bookkeeping.plainSummaryText == "4 tools · 2 plan updates · 1 worker step · 1 shell")
+        // Other agents' plan tools read the same way: never "1 update steps" or a bare "update steps".
+        let foreignPlan = PCodeToolGroupPayload(
+            entries: [Self.entry(205, "shell"), Self.entry(206, "update_steps")],
+            isExpanded: false)
+        #expect(foreignPlan.plainSummaryText == "2 tools · 1 shell · 1 plan update")
+        for name in ["update_steps", "update_plan", "TodoWrite", "update_task_status", "add_task"] {
+            #expect(PCodePeekToolCall.friendlyToolName(for: name) == "plan")
+        }
 
         // A group's summed tool time only shows once it is long enough to mean something.
         #expect(shortRun(seconds: 0.4).rowElapsedText == nil)
@@ -143,6 +151,34 @@ extension PCodeTranscriptTests {
             #expect(toolSpan.x + toolSpan.width == proseSpan.x + proseSpan.width)
             // Nested rows keep their relative indent.
             #expect(nestedSpan.x - toolSpan.x == 16)
+        }
+    }
+
+    @Test @MainActor func expandedDiffInsideAGroupIsNoWiderThanItsShellSiblings() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        let patch = "@@ -1 +1 @@\n-old\n+" + String(repeating: "wide_identifier ", count: 30) + "\n"
+        func diff(depth: Int) -> PCodeTranscriptItem {
+            PCodeTranscriptItem(
+                id: "edit-\(depth)",
+                payload: .diff(PCodeDiffPayload(
+                    callID: "e\(depth)", path: "a.swift", operation: "edit", patch: patch, added: 1, removed: 1,
+                    isPreview: false, truncated: false, depth: depth, toolName: "edit_file"), isExpanded: true),
+                spacingAfter: 4, depth: depth)
+        }
+        let call = PCodePeekToolCall(id: 2, name: "shell", detail: "ls", failed: false, elapsedSeconds: 0.2, command: "ls")
+        let shell = PCodeTranscriptItem(id: "call-2", payload: .tool(call, isExpanded: true), spacingAfter: 4, depth: 1)
+        let available: CGFloat = 1600
+        let column = doc.columnMetrics(forAvailableWidth: available)
+        let nestedDiff = doc.rowHorizontalSpan(for: diff(depth: 1), column: column, availableWidth: available)
+        let shellSpan = doc.rowHorizontalSpan(for: shell, column: column, availableWidth: available)
+        // A group's diff row ends where its shell rows (and the group header) end; it scrolls instead.
+        #expect(nestedDiff.x == shellSpan.x)
+        #expect(nestedDiff.width == shellSpan.width)
+        // A diff of its own still grows into the wide column when it needs the room.
+        if column.wideWidth > column.proseWidth {
+            let topDiff = doc.rowHorizontalSpan(for: diff(depth: 0), column: column, availableWidth: available)
+            #expect(topDiff.width > column.proseWidth)
         }
     }
 

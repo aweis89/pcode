@@ -378,6 +378,40 @@ struct PCodeAnimationLifecycleTests {
         view.teardown()
     }
 
+    @MainActor @Test func elapsedLabelRefreshesBeforeDrawingWhileItsClockIsPaused() {
+        // No window, so the shared clock never ticks it: a draw must still show the current time.
+        let view = PCodeElapsedLabelNSView()
+        let start = Date().addingTimeInterval(-125.5)
+        view.update(
+            startedAt: start,
+            minWidth: 0,
+            alignment: .left,
+            isLightOverride: false,
+            environmentOnScreen: false
+        ) { elapsed in
+            PCodeElapsedLabelStyle(
+                text: PCodeComposerStatus.formatElapsed(elapsed),
+                fontSize: 11,
+                weight: .regular,
+                color: .secondaryLabelColor
+            )
+        }
+        // Same width as the current "2m 5s" (monospaced digits): updated in place.
+        view.refreshText(at: start.addingTimeInterval(121))
+        #expect(view.displayedText == "2m 1s")
+        view.viewWillDraw()
+        #expect(view.displayedText?.hasPrefix("2m ") == true)
+        #expect(view.displayedText != "2m 1s")
+
+        // Wider ("5s" -> "2m 5s"): not resized from inside the draw pass.
+        view.refreshText(at: start.addingTimeInterval(5))
+        let narrow = view.intrinsicContentSize
+        view.viewWillDraw()
+        #expect(view.displayedText == "5s")
+        #expect(view.intrinsicContentSize == narrow)
+        view.teardown()
+    }
+
     @MainActor @Test func morphSpinnerSublayerInheritsFlippedCoordinatesWithoutDoubleFlip() {
         let view = PCodeMorphSpinnerNSView(frame: NSRect(x: 0, y: 0, width: 28, height: 22))
         let sublayer = view.layer?.sublayers?.first

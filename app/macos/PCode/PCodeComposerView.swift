@@ -1271,12 +1271,7 @@ struct PCodeDraftProjectControls: View {
     var body: some View {
         HStack(spacing: 12) {
             Button { workspace.openDirectoryPicker() } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "folder")
-                    Text(workspace.projectName(for: pane)).fontWeight(.medium)
-                    Image(systemName: "chevron.down").font(.system(size: 9))
-                }
-                .contentShape(Rectangle())
+                Self.pillLabel(workspace.projectName(for: pane), systemImage: "folder")
             }
             .buttonStyle(.plain)
             .help("\(workspace.projectPath(for: pane))\n" + PCodeShortcutAction.openProject.help("Choose project"))
@@ -1290,9 +1285,11 @@ struct PCodeDraftProjectControls: View {
                     }
                     .pickerStyle(.inline)
                 } label: {
-                    Label(choiceLabel, systemImage: "arrow.triangle.branch")
+                    // Drawn like the project button beside it: a borderless menu would draw
+                    // its own brighter title and an up/down indicator instead.
+                    Self.pillLabel(choiceLabel, systemImage: "arrow.triangle.branch")
                 }
-                .menuStyle(.borderlessButton)
+                .pcodeTitleBarLabelMenuStyle()
                 .frame(maxWidth: 200, alignment: .leading)
                 .help(checkout.isEmpty ? "Choose where this session will run" : "Last reported branch: \(checkout)")
             } else if !checkout.isEmpty {
@@ -1305,6 +1302,16 @@ struct PCodeDraftProjectControls: View {
         .foregroundStyle(.secondary)
         .lineLimit(1)
         .truncationMode(.middle)
+    }
+
+    /// The look both pickers share: icon, medium-weight title and a down chevron.
+    static func pillLabel(_ title: String, systemImage: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: systemImage)
+            Text(title).fontWeight(.medium)
+            Image(systemName: "chevron.down").font(.system(size: 9))
+        }
+        .contentShape(Rectangle())
     }
 
     private var choiceLabel: String {

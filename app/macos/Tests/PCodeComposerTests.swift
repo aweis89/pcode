@@ -67,6 +67,23 @@ struct PCodeComposerTests {
         }
     }
 
+    @Test @MainActor func scrolledComposerClipsTextShortOfTheBorder() {
+        let editor = PCodeComposerEditorView()
+        editor.setFrameSize(NSSize(width: 300, height: 120))
+        editor.tile()
+        let clip = editor.contentView.frame
+        #expect(clip.minY == PCodeComposerEditorView.clipInset)
+        #expect(clip.height == 120 - 2 * PCodeComposerEditorView.clipInset)
+        // Short drafts keep the same total padding as before.
+        #expect(editor.textView.textContainerInset.height + PCodeComposerEditorView.clipInset
+            == PCodeComposerEditorView.verticalInset)
+        // Clicks and drops in the bands outside the clip view still go to the text.
+        let inset = PCodeComposerEditorView.clipInset
+        #expect(editor.hitTest(NSPoint(x: 150, y: inset / 2)) === editor.textView)
+        #expect(editor.hitTest(NSPoint(x: 150, y: 120 - inset / 2)) === editor.textView)
+        #expect(editor.registeredDraggedTypes.contains(.fileURL))
+    }
+
     @Test @MainActor func composerLabelsKeepDetailsAvailableWithoutExtraChrome() {
         let editor = PCodeComposerEditorView()
         #expect(editor.textView.toolTip?.contains("⇧↩") == true)

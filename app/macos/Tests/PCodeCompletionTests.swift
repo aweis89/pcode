@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Ghostty
 
@@ -11,6 +12,11 @@ struct PCodeCompletionTests {
         let rows = (0..<items).map { #"{"text": "/c\#($0)", "meta": "about"}"# }.joined(separator: ",")
         let json = ##"{"seq": 4, "items": [\##(rows)], "selected": 1, "offset": 0, "total": \##(items), "dx": \##(dx), "dy": \##(dy), "style": {"dim": "#808080"}}"##
         return try JSONDecoder().decode(PCodeCompletion.Menu.self, from: Data(json.utf8))
+    }
+
+    @Test func longNamesKeepTheirFileNameVisible() {
+        // Tail truncation hid the file name of a deep `@` path; cut the middle instead.
+        #expect(PCodeCompletionList.nameTruncation == .middle)
     }
 
     @Test func decodesAMenu() throws {

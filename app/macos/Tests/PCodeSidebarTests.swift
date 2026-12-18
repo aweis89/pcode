@@ -128,6 +128,23 @@ struct PCodeSidebarTests {
         #expect(!PCodeSidebarLayout.isInsideRevealedZone(at: CGPoint(x: -1, y: 400), in: bounds, sidebarWidth: width))
     }
 
+    @Test func groupModeSwitchRevealsTheSelectionOnlyWhenTheListIsRebuilt() {
+        #expect(PCodeSidebarScrollTarget.shouldReveal(unreadFilterOn: false, hasSelection: true))
+        // The unread filter keeps its own list across groupings; nothing selected, nothing to reveal.
+        #expect(!PCodeSidebarScrollTarget.shouldReveal(unreadFilterOn: true, hasSelection: true))
+        #expect(!PCodeSidebarScrollTarget.shouldReveal(unreadFilterOn: false, hasSelection: false))
+    }
+
+    @Test func sortByStatusMenuNamesItsScopeAndSaysWhyItIsDisabled() {
+        #expect(PCodeSidebarSortMenu.title == "Sort Within Projects by Status")
+        #expect(PCodeSidebarSortMenu.toolTip(for: .project) == nil)
+        for mode in [PCodeSidebarGroupMode.status, .none] {
+            let tip = PCodeSidebarSortMenu.toolTip(for: mode)
+            #expect(tip?.contains("Projects view") == true)
+            #expect(tip?.contains(mode.title) == true)
+        }
+    }
+
     @Test func displayTitlePrefersLiveTitleOverSavedAndHandlesPlaceholders() {
         #expect(PCodeWorkspace.displayTitle(paneTitle: "", savedLabel: nil) == "New session")
         #expect(PCodeWorkspace.displayTitle(paneTitle: "👻", savedLabel: nil) == "New session")

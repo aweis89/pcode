@@ -17,6 +17,7 @@ final class PCodeWorkspace: ObservableObject {
                 browserRegistry.sync(workspace: self)
             }
             projectGroupsCache.observe(panes: panes)
+            paneTitles.observe(panes: panes)
             syncDetachedHostStatuses()
             publishHistory()
         }
@@ -302,6 +303,8 @@ final class PCodeWorkspace: ObservableObject {
     let peekTargetMirror: PCodePeekTargetMirror
     /// The sidebar row a click chose, highlighted ahead of its session being shown.
     let pendingSelection = PCodePendingSelection()
+    /// Pane title changes, for the sidebar's short-id map (`PCodeSidebarTitleDetail`).
+    let paneTitles = PCodePaneTitleSignal()
     /// Transient handoff when a peeked session is clicked/opened into the active scrollback.
     @Published private(set) var peekPromotion: PCodePeekPromotion?
     let usageStore = PCodeUsageStore(routing: { .shared })
@@ -743,6 +746,9 @@ final class PCodeWorkspace: ObservableObject {
             } else if let info = self.notificationInfo(sessionID: event.sessionID) {
                 self.peek.peekFromMenu(self.peekTarget(for: info))
             }
+        }
+        notificationWatcher.sessionLabel = { [weak self] sessionID in
+            self?.notificationCardLabel(sessionID: sessionID) ?? (nil, nil)
         }
         notificationWatcher.onSendReply = { [weak self] event, answer, inline in
             await self?.replyToSessionAttention(event, answer: answer, inline: inline) ?? false
@@ -3647,7 +3653,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             return normalizedLive
         }
-        return validSaved ?? "New session"
+        return validSaved ?? PCodeSessionInfo.newSessionLabel
     }
 
     func displayTitle(for pane: PCodeSessionPane) -> String {
@@ -3708,6 +3714,11 @@ final class PCodeWorkspace: ObservableObject {
             dismissDirectoryPicker()
         } else if peek.isShowing {
             peek.dismiss()
+        } else if usagePopoverShown && !focusIsTextInput {
+            // The Plan Usage panel never takes the keyboard, so Escape reaches it only here.
+            // Like session search it isn't modal: a focused terminal or text field keeps
+            // its own Escape and ⌘W.
+            usagePopoverShown = false
         } else if sessionSearchActive && !focusIsTextInput {
             // Session search isn't modal: while a terminal or text field has the
             // keyboard, Escape and ⌘W stay theirs.

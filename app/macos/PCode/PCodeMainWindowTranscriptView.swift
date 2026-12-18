@@ -119,6 +119,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.bottomContentInset = bottomContentInset
         scrollView.extraBottomScrollPadding = extraBottomScrollPadding
         scrollView.transcriptDocumentView.holdsAtAnswers = true
+        scrollView.followComposerToast(nativePane?.composer?.$toast.eraseToAnyPublisher())
         // So a live peek of this pane scrolls this transcript, not another pane's.
         composerSurface?.pcodeTranscriptScrollView = scrollView
         nativePane?.transcriptScrollView = scrollView

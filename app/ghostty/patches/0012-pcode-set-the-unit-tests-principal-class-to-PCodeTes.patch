@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Aaron Weisberg <aaronweisberg@gmail.com>
 Date: Tue, 15 Dec 2026 09:20:27 -0700
-Subject: [PATCH 12/12] pcode: set the unit tests' principal class to
+Subject: [PATCH 12/13] pcode: set the unit tests' principal class to
  PCodeTestBundle
 
 PCodeTestBundle (Tests/Features/PCode/PCodeTestDisplay.swift) hooks window

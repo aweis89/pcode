@@ -296,6 +296,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PCodeAddressAccessoryButtonStyle())
+                .disabled(!tab.canReloadOrStop)
                 .help(tab.isLoading ? "Stop loading" : "Reload")
                 .accessibilityLabel(tab.isLoading ? "Stop loading" : "Reload")
             }
