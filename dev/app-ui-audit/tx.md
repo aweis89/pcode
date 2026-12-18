@@ -51,7 +51,7 @@ main thread was blocked), so they are upper bounds for a Release build.
   same session blocked for at most 3.8 s. Not reproduced, cause unknown (could be host
   startup in the real workspace).
 
-### Scrolling up from the bottom snaps back to the bottom when rows above re-measure  [severity: medium] [confirmed]
+### Scrolling up from the bottom snaps back to the bottom when rows above re-measure  [severity: medium] [fixed 283f5e9d]
 - Where: freshly opened long sessions, at the bottom (1d190f1d, 0e2b07ea, 9e2a35e8, 6d74fdfe).
   Scroll to the bottom, wait 2 s, send one large wheel-up (`g scroll 700 350 --dy 700`).
 - Seen: the view moves up ~7000 pt (doc origin -45580 -> -38467), then within 0.5 s it is
@@ -92,7 +92,7 @@ main thread was blocked), so they are upper bounds for a Release build.
 - Expected: one of them moves or hides while the other shows.
 - Evidence: tmp/ui-audit/shots/tx-5.png (frames 2 and 3)
 
-### Thinking on hides the assistant's interim notes that Thinking off shows  [severity: medium] [confirmed]
+### Thinking on hides the assistant's interim notes that Thinking off shows  [severity: medium] [fixed 283f5e9d]
 - Where: feeb4cc5 ("Designing Native Swift Tree View"), ~1500 pt above the bottom.
 - Seen: with Thinking on, the stretch reads thinking paragraph, "6 shells · 3 notes",
   thinking paragraph, "update steps". With Thinking off the same stretch shows "4 shells",
@@ -138,7 +138,7 @@ main thread was blocked), so they are upper bounds for a Release build.
   there is room; the error text is also a size smaller than body text.
 - Evidence: tmp/ui-audit/shots/tx-8.png (left frame)
 
-### Inspector overlay covers the composer's controls and the trust banner buttons when the detail area is narrow  [severity: medium] [confirmed]
+### Inspector overlay covers the composer's controls and the trust banner buttons when the detail area is narrow  [severity: medium] [fixed 283f5e9d]
 - Where: feeb4cc5, sidebar widened to 500 (`g raw '{"cmd":"sidebar","width":520}'`) at a
   1200 pt window, inspector open (toolbar button at 1122,16). Same as a ~950 pt window with
   the default sidebar.
@@ -161,7 +161,7 @@ main thread was blocked), so they are upper bounds for a Release build.
   would look the same. `snap` wakes drawing, and the sidebar label did advance.
 - Evidence: tmp/ui-audit/shots/tx-10.png (two captures 20 s apart)
 
-### Sending a tall multi-line prompt lags composer shrink, blanks the transcript, and leaves "Jump to bottom" stuck on a 1-turn view  [severity: medium] [confirmed]
+### Sending a tall multi-line prompt lags composer shrink, blanks the transcript, and leaves "Jump to bottom" stuck on a 1-turn view  [severity: medium] [fixed 283f5e9d]
 - Where: fresh new session in `/tmp/pcode-audit/tx/proj` (reproduced twice in two separate new sessions). Enter 16-17 lines with Shift+Enter so the composer hits max height (273.5 pt), then press Enter while recording (`g record --seconds 3`).
 - Seen: (1) After Enter clears the draft, the empty composer stays at max height (273.5 pt) for ~0.5-1.0 s until after the reply arrives. (2) During that window the transcript area goes completely blank for 1-2 frames with `↓ Jump to bottom` floating in empty space. (3) Once the composer finally shrinks back to 44 pt, the entire 1-turn conversation fits inside the viewport with ~120 pt of spare space (`PCodeTranscriptDocumentView` height 630 == scroll view height 630, zero overflow), yet `↓ Jump to bottom` remains stuck visible indefinitely.
 - Expected: the composer collapses immediately on submit, the transcript never goes blank, and `Jump to bottom` hides whenever `distanceFromBottom <= 0` (content fits in the viewport).

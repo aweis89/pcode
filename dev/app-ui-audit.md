@@ -42,7 +42,7 @@ Status legend: `open` (seen, not fixed), `fixed <sha>`, `wontfix`, `unverified`
 
 ## Findings
 
-55 in total (14 fixed, 41 open). Full detail (steps, evidence file, likely source) is in
+55 in total (18 fixed, 37 open). Full detail (steps, evidence file, likely source) is in
 the per-area file named in brackets. Timings come from a Debug build.
 
 ### High
@@ -64,16 +64,16 @@ the per-area file named in brackets. Timings come from a Debug build.
 
 ### Medium
 
-6. [tx] Scrolling up from the bottom of a freshly opened long session snaps
+6. `fixed 283f5e9d` [tx] Scrolling up from the bottom of a freshly opened long session snaps
    back to the bottom within about 0.5 s as rows above re-measure.
-7. [tx] Sending a tall multi-line prompt leaves the empty composer tall for up
+7. `fixed 283f5e9d` [tx] Sending a tall multi-line prompt leaves the empty composer tall for up
    to 1 s, blanks the transcript for a frame or two, and leaves "Jump to
    bottom" stuck on a one-turn session with nothing to scroll.
-8. [tx] The inspector covers the composer's right-hand controls, the Side and
+8. `fixed 283f5e9d` [tx] The inspector covers the composer's right-hand controls, the Side and
    Thinking toggles and the trust banner buttons when the detail pane is narrow.
 9. `fixed 5cf4697f` [tx, sb] A session interrupted mid-turn (saved as `running`, host gone)
    shows as Running with a ticking timer and no interrupted row.
-10. [tx] Turning Thinking on folds the assistant's interim notes into an
+10. `fixed 283f5e9d` [tx] Turning Thinking on folds the assistant's interim notes into an
     "N notes" group, so it hides text that Thinking off shows.
 11. `fixed 5cf4697f` [sb] Opening an old session and answering "Not now" to the trust banner
     marks it Unread and resets its age to "now", so it sorts above sessions
