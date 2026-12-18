@@ -363,10 +363,20 @@ private struct PCodeFocusedReview: View {
     }
 }
 
-private struct PCodeReviewFiles: View {
+struct PCodeReviewFiles: View {
     let files: [PCodeFileDiff]
+    var selection: Binding<Int>? = nil
     let insertReference: @MainActor (String) -> Void
-    @State private var index = 0
+    @State private var localIndex = 0
+    private var index: Int {
+        get {
+            let selected = selection?.wrappedValue ?? localIndex
+            return files.indices.contains(selected) ? selected : 0
+        }
+        nonmutating set {
+            if let selection { selection.wrappedValue = newValue } else { localIndex = newValue }
+        }
+    }
     @State private var raw = false
     @StateObject private var inspector = PCodeInspectorState()
 
@@ -404,6 +414,7 @@ private struct PCodeReviewFiles: View {
                 .accessibilityLabel("\(file.path), \(file.added) additions, \(file.removed) deletions")
             }
             .listStyle(.sidebar).accessibilityLabel("Changed files")
+            .onAppear { if index > 0 { proxy.scrollTo(index) } }
             .onChange(of: index) { proxy.scrollTo(index) }
         }
     }
@@ -415,12 +426,14 @@ private struct PCodeReviewFiles: View {
                 if sidebar || files.count == 1 {
                     Text(file.path).lineLimit(1).truncationMode(.middle).help(file.path).textSelection(.enabled)
                 } else {
-                    Picker("Changed file", selection: $index) {
+                    Picker("Changed file", selection: selection ?? $localIndex) {
                         ForEach(files.indices, id: \.self) { i in
                             Text(files[i].path).tag(i)
                         }
                     }.labelsHidden().truncationMode(.middle).help(file.path)
                 }
+                if file.isStreaming { Text("Preview").foregroundStyle(.secondary) }
+                if file.truncated { Text("Truncated").foregroundStyle(.orange) }
                 PCodeDiffStatText(added: file.added, removed: file.removed)
                 Spacer(minLength: 0)
                 if files.count > 1 {
