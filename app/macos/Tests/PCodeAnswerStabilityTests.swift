@@ -1156,4 +1156,109 @@ extension PCodeTranscriptTests {
             #expect(card.elapsedLabel.stringValue == "12m34s")
         }
     }
+
+    /// Finalizing an unterminated trailing turn with `groupTools = true` must never mutate a
+    /// background job launched in an earlier completed turn or move that turn's answer upward,
+    /// must survive an interleaved `/btw` side turn, and must preserve `PCodePeekToolCall`
+    /// fields (`jobID`, `outputLineCount`, `streamsOutput`) on hanging main-turn tools.
+    @Test @MainActor func finalizeInterruptedTurnLeavesPriorBackgroundJobAndAnswerUnmoved() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        doc.groupTools = true
+        doc.demoteNotes = false
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        let longOutput = (1...120).map { "line \($0)" }.joined(separator: "\n")
+        let events: [PCodeHostEvent] = [
+            // Turn 1: launches a background job `j1`, outputs a completed answer, and finishes cleanly.
+            .turnStarted(prompt: "Start background server", isSide: false, runID: "r1"),
+            .toolStarted(
+                callID: "bg1", parentCallID: "", name: "shell",
+                detail: "serve → j1", command: "serve", purpose: "Start server", isBackgroundJob: true),
+            .toolSummary(
+                callID: "bg1", parentCallID: "", name: "shell",
+                detail: "serve → j1", command: "serve", failed: false, elapsedSeconds: 0.2,
+                error: "", result: "[j1] running", isBackgroundJob: true, toolKind: "shell"),
+            .message(markdown: "Server started in background."),
+            .turnEnded(status: .complete, error: nil),
+            // Turn 2: starts a hanging tool with streamed output + job metadata, then runs a
+            // completed `/btw` side turn before crashing without a main `.turnEnded`.
+            .turnStarted(prompt: "Run migration", isSide: false, runID: "r2"),
+            .toolStarted(
+                callID: "c2", parentCallID: "", name: "shell",
+                detail: "migrate → j2", command: "migrate", purpose: "Migrate DB", isBackgroundJob: true),
+            .commandOutput(callID: "c2", command: "migrate", output: longOutput),
+            .turnStarted(prompt: "Quick question", isSide: true, runID: "s1"),
+            .toolStarted(
+                callID: "side-1", parentCallID: "", name: "shell",
+                detail: "ls", command: "ls", purpose: "Check files"),
+            .toolSummary(
+                callID: "side-1", parentCallID: "", name: "shell",
+                detail: "ls", command: "ls", failed: false, elapsedSeconds: 0.1,
+                error: "", result: "ok", isBackgroundJob: false, toolKind: "shell"),
+            .message(markdown: "Side answer."),
+            .turnEnded(status: .complete, error: nil),
+        ]
+
+        let prepared = PCodeTranscriptEventReducer.prepareHistory(events, showThinking: false, preproject: false)
+        reducer.loadPreparedHistory(prepared, showThinking: false)
+        scrollView.layoutSubtreeIfNeeded()
+
+        #expect(reducer.hasOpenMainTurn)
+        let answerID = try #require(doc.items.first(where: { item in
+            if case .prose(let md, _, _, _, _, _) = item.payload {
+                return md.contains("Server started in background.")
+            }
+            return false
+        })?.id)
+        let answerIndex = try #require(doc.indexOfItem(id: answerID))
+        let answerYBefore = doc.layoutEngine.entries[answerIndex].yOffset
+        let bg1BeforeCall: PCodePeekToolCall
+        if case .tool(let call, _) = doc.rawItems.first(where: { $0.id == "call-bg1" })?.payload {
+            bg1BeforeCall = call
+        } else {
+            Issue.record("Expected Turn 1 background job call-bg1 before finalize")
+            return
+        }
+
+        reducer.finalizeInterruptedTurn(reveal: false)
+        scrollView.layoutSubtreeIfNeeded()
+
+        #expect(!reducer.hasOpenMainTurn)
+        // Turn 1's answer never moves upward (and stays at the exact same Y offset).
+        let answerIndexAfter = try #require(doc.indexOfItem(id: answerID))
+        #expect(doc.layoutEngine.entries[answerIndexAfter].yOffset == answerYBefore)
+
+        // Turn 1's background job row above Turn 1's answer is completely untouched (`failed == false`).
+        if case .tool(let bgCall, _) = doc.rawItems.first(where: { $0.id == "call-bg1" })?.payload {
+            #expect(bgCall == bg1BeforeCall)
+            #expect(!bgCall.failed)
+            #expect(bgCall.jobID == "j1")
+        } else {
+            Issue.record("Expected Turn 1 background job call-bg1")
+        }
+
+        // Turn 2's hanging tool was NOT wiped by the `/btw` side turn, is marked failed,
+        // and preserves `jobID` and `outputLineCount`.
+        if case .tool(let c2Call, _) = doc.rawItems.first(where: { $0.id == "call-c2" })?.payload {
+            #expect(!c2Call.isRunning && c2Call.failed)
+            #expect(c2Call.jobID == "j2")
+            #expect(c2Call.outputLineCount == 120)
+        } else {
+            Issue.record("Expected Turn 2 hanging tool call-c2")
+        }
+
+        // Side turn's completed tool stays non-failed.
+        if case .tool(let sideCall, _) = doc.rawItems.first(where: { $0.id == "call-side-1" })?.payload {
+            #expect(!sideCall.failed)
+        } else {
+            Issue.record("Expected side turn tool call-side-1")
+        }
+
+        let statuses = doc.items.compactMap { item -> PCodePeekTurn.Status? in
+            if case .status(let status) = item.payload { return status }
+            return nil
+        }
+        #expect(statuses == [.interrupted])
+    }
 }

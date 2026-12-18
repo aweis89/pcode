@@ -474,12 +474,16 @@ extension PCodeWorkspace {
     /// What the palette searches right now.
     @MainActor
     func commandPaletteSources() -> PCodeCommandPalette.Sources {
+        let profileNames = Dictionary(
+            uniqueKeysWithValues: PCodeProfileStore.shared.profiles.map { ($0.id, $0.name) }
+        )
+        let profileName: (UUID) -> String? = { profileNames[$0] }
         let open = openSessionIDs
         let sessions = allHistory.map { info in
             PCodeCommandPalette.Session(
                 id: info.id,
                 title: info.label,
-                project: info.directoryName,
+                project: PCodeProjectGroup.displayName(forPath: info.workspace, profileName: profileName),
                 detail: info.worktreeName ?? Self.relativeTime(info.updatedDate),
                 isOpen: open.contains(info.id))
         }
@@ -489,7 +493,7 @@ extension PCodeWorkspace {
         var tasks: [PCodeCommandPalette.TaskRow] = []
         if PCodeTaskBoardVisibility.shared.enabled {
             for (path, list) in tasksByProject.sorted(by: { $0.key < $1.key }) {
-                let project = (path as NSString).lastPathComponent
+                let project = PCodeProjectGroup.displayName(forPath: path, profileName: profileName)
                 tasks += list.filter { !$0.archived }.map {
                     PCodeCommandPalette.TaskRow(id: $0.id, projectPath: path, title: $0.title, project: project,
                                                 done: $0.done)

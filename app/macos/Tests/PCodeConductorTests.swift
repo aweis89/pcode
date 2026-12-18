@@ -1344,9 +1344,21 @@ struct PCodeConductorTests {
         #expect(PCodeConductor.displayName(forWorkspace: "/Users/test/repo", environment: env) == nil)
 
         // Hardened workspace and session detection covers canonical ~/.local/state/pcode/conductor,
-        // canonical .../pcode/conductor/profiles/<uuid>, and info.normalizedProjectPath.
+        // alternate-XDG_STATE_HOME default-profile .../pcode/conductor (including trailing slashes),
+        // canonical .../pcode/conductor/profiles/<uuid> (including uppercase UUIDs), and info.normalizedProjectPath.
+        let alternateDefaultConductor = "/var/tmp/alt-state/pcode/conductor"
+        let uppercaseUUIDProfile = "/var/tmp/alt-state/pcode/conductor/profiles/\(profileID.uuidString.uppercased())/"
         #expect(PCodeConductor.isConductorWorkspace(canonicalHomeConductor, environment: env))
+        #expect(PCodeConductor.isConductorWorkspace(alternateDefaultConductor, environment: env))
+        #expect(PCodeConductor.isConductorWorkspace(alternateDefaultConductor + "/", environment: env))
+        #expect(PCodeConductor.displayName(forWorkspace: alternateDefaultConductor + "/", environment: env) == "Conductor")
         #expect(PCodeConductor.isConductorWorkspace(canonicalOtherStateProfile, environment: env))
+        #expect(PCodeConductor.isConductorWorkspace(uppercaseUUIDProfile, environment: env))
+        #expect(PCodeConductor.profileID(forWorkspace: uppercaseUUIDProfile, environment: env) == profileID)
+        #expect(PCodeConductor.displayName(
+            forWorkspace: uppercaseUUIDProfile, environment: env,
+            profileName: { $0 == profileID ? "Work" : nil }
+        ) == "Conductor (Work)")
         #expect(!PCodeConductor.isConductorWorkspace(invalidUUIDPath, environment: env))
 
         let projectOnlyJSON = """
@@ -1354,6 +1366,23 @@ struct PCodeConductorTests {
         """
         let projectOnlyInfo = try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(projectOnlyJSON.utf8))
         #expect(PCodeConductor.isConductorSession(projectOnlyInfo, environment: env))
+
+        // Archived session subtitle and task peek target format Conductor profile workspaces cleanly.
+        let archivedConductorJSON = """
+        {"id":"s-cond-arch","workspace":"\(canonicalOtherStateProfile)","updated":"2026-12-01T00:00:00+00:00","turns":1}
+        """
+        let archivedConductorInfo = try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(archivedConductorJSON.utf8))
+        let archivedSubtitle = PCodeArchivedSessions.subtitle(
+            archivedConductorInfo,
+            profileName: { $0 == profileID ? "Work" : nil }
+        )
+        #expect(archivedSubtitle == "Conductor (Work)")
+        let taskPeek = PCodePeekTarget.task(
+            PCodeTask(id: "t1", title: "Review fleet", body: ""),
+            projectPath: canonicalOtherStateProfile,
+            profileName: { $0 == profileID ? "Work" : nil }
+        )
+        #expect(taskPeek.subtitle == "Conductor (Work)")
 
         // Centralized helpers across conductorProjectName and session search never show raw UUIDs.
         #expect(PCodeWorkspace.conductorProjectName(

@@ -1009,10 +1009,6 @@ private struct PCodeSidebarAgeClock<Content: View>: View {
 
     var body: some View {
         content(now)
-            .onAppear { now = Date() }
-            .onChange(of: onScreen) { visible in
-                if visible { now = Date() }
-            }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 if onScreen { now = Date() }
             }

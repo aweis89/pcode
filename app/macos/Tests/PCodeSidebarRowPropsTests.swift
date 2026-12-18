@@ -678,5 +678,53 @@ struct PCodeSidebarRowPropsTests {
                 folderName: ""
             ) == "A very long truncated session title"
         )
+        // Conductor profile workspace tooltips show the friendly display name instead of a raw UUID path.
+        let conductorProfilePath = "~/.local/state/pcode/conductor/profiles/12345678-1234-5678-9abc-123456789abc"
+        #expect(
+            PCodeSessionRow<EmptyView>.rowTooltip(
+                title: "Morning check-in",
+                folderPath: conductorProfilePath,
+                folderName: "Conductor (Work)"
+            ) == "Morning check-in\nConductor (Work)"
+        )
+        #expect(
+            PCodeSessionRow<EmptyView>.rowTooltip(
+                title: "Morning check-in",
+                folderPath: conductorProfilePath,
+                folderName: nil
+            ) == "Morning check-in\nConductor"
+        )
+    }
+
+    @Test func hostedRowAppliesEffectiveNowWhenActivitySincePredatesClock() throws {
+        let clockNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let startedAfterTick = clockNow.addingTimeInterval(15)
+        let realNow = clockNow.addingTimeInterval(95) // 80s elapsed -> "1m elapsed"
+
+        let info = try makeInfo("h-live", label: "Detached running")
+        let host = PCodeHostStatus(
+            hostID: "h-live", pid: 42, sessionID: "h-live", state: "working",
+            title: "Detached running", outcome: "", turns: 1, unseen: false,
+            updated: startedAfterTick.timeIntervalSince1970)
+        let hosted = PCodeHostedSession(info: info, host: host)
+        let source = FakeSource()
+        source.resolutions[PCodeSidebarRow.hosted(hosted).id] = .init(
+            activity: .running, hasUnderlyingFailure: false, isFailureAcknowledged: false, failureReason: nil)
+
+        let props = PCodeSidebarRowProps.make(
+            row: .hosted(hosted),
+            source: source,
+            isPeeked: { _, _ in false },
+            now: clockNow,
+            folderName: "pcode",
+            flatSection: .running,
+            currentDate: { realNow })
+
+        guard case .session(_, let subtitle, let ageText) = props.state.content else {
+            Issue.record("Expected hosted row to have .session content")
+            return
+        }
+        #expect(ageText == "1m elapsed")
+        #expect(subtitle == "pcode · 1m elapsed")
     }
 }

@@ -398,22 +398,36 @@ struct PCodePaneStateTests {
         var cycle = PCodePaneStateResolver.TurnCycle()
         #expect(!cycle.turnInProgress)
 
-        // Opening an untrusted folder shows `.waiting` (`.needsTrust`) without starting a turn;
-        // answering "Not now" returns to `.idle` (or `.failed` for an old failed session) without
-        // firing `started` or `finished` (Finding #11 / #12).
-        #expect(cycle.advance(to: .waiting) == .init(started: false, finished: false))
+        // Opening an untrusted folder shows `.waiting` (`.needsTrust`, `isTrustPrompt: true`)
+        // without starting a turn; answering "Not now" returns to `.idle` (or `.failed` for an
+        // old failed session) without firing `started` or `finished` (Finding #11 / #12).
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: true) == .init(started: false, finished: false))
         #expect(!cycle.turnInProgress)
         #expect(cycle.advance(to: .idle) == .init(started: false, finished: false))
         #expect(!cycle.turnInProgress)
-        #expect(cycle.advance(to: .waiting) == .init(started: false, finished: false))
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: true) == .init(started: false, finished: false))
         #expect(cycle.advance(to: .failed) == .init(started: false, finished: false))
         #expect(!cycle.turnInProgress)
 
-        // Real turn starts only when entering `.running`, stays in progress across mid-turn
+        // Attaching to a host already parked on a mid-turn approval (or hitting approval within
+        // the coalesce window) jumps `.idle -> .waiting` with `isTrustPrompt: false`, marking the
+        // turn in progress so settling directly to `.idle` or `.failed` finishes the turn.
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: false) == .init(started: true, finished: false))
+        #expect(cycle.turnInProgress)
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: false) == .init(started: false, finished: false))
+        #expect(cycle.advance(to: .idle) == .init(started: false, finished: true))
+        #expect(!cycle.turnInProgress)
+
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: false) == .init(started: true, finished: false))
+        #expect(cycle.turnInProgress)
+        #expect(cycle.advance(to: .failed) == .init(started: false, finished: true))
+        #expect(!cycle.turnInProgress)
+
+        // Real turn starts when entering `.running`, stays in progress across mid-turn
         // `.waiting` approvals, and finishes once on `.idle`.
         #expect(cycle.advance(to: .running) == .init(started: true, finished: false))
         #expect(cycle.turnInProgress)
-        #expect(cycle.advance(to: .waiting) == .init(started: false, finished: false))
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: false) == .init(started: false, finished: false))
         #expect(cycle.turnInProgress)
         #expect(cycle.advance(to: .running) == .init(started: false, finished: false))
         #expect(cycle.turnInProgress)
@@ -425,12 +439,12 @@ struct PCodePaneStateTests {
 
         // Mid-turn approval settling directly to `.failed` or `.idle` still completes the turn.
         #expect(cycle.advance(to: .running) == .init(started: true, finished: false))
-        #expect(cycle.advance(to: .waiting) == .init(started: false, finished: false))
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: false) == .init(started: false, finished: false))
         #expect(cycle.advance(to: .failed) == .init(started: false, finished: true))
         #expect(!cycle.turnInProgress)
 
         #expect(cycle.advance(to: .running) == .init(started: true, finished: false))
-        #expect(cycle.advance(to: .waiting) == .init(started: false, finished: false))
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: false) == .init(started: false, finished: false))
         #expect(cycle.advance(to: .idle) == .init(started: false, finished: true))
         #expect(!cycle.turnInProgress)
     }

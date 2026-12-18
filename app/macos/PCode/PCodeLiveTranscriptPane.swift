@@ -728,7 +728,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 // one): project its rows once rather than once per call.
                 let inspectorHistory = historyChanged ? welcome.history : self.deferredInspectorHistory
                 self.deferredInspectorHistory = nil
-                let finalizedInterrupted = !state.busy && welcome.catchUpCalls.isEmpty && reducer.hasOpenMainTurn
+                var finalizedInterrupted = false
                 self.replayInspectorEvents {
                     if let inspectorHistory { self.onHostEvent?(.history(inspectorHistory)) }
                     documentView.coalescingProjection {
@@ -738,7 +738,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
                             reducer.apply(event, reveal: false, isLive: true)
                             self.onHostEvent?(event)
                         }
-                        if finalizedInterrupted {
+                        if !state.busy && reducer.hasOpenMainTurn {
+                            finalizedInterrupted = true
                             reducer.finalizeInterruptedTurn(reveal: false)
                             self.onHostEvent?(.turnEnded(status: .interrupted, error: nil))
                         }
@@ -764,7 +765,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
                         sessionID: sid,
                         generation: generation,
                         history: hydrationHistory,
-                        catchUpCalls: welcome.catchUpCalls)
+                        catchUpCalls: welcome.catchUpCalls,
+                        finalizedInterrupted: finalizedInterrupted)
                 }
                 // Kept rows keep the reader's scroll position; catch-up on top of them
                 // follows the bottom only if they were already pinned there.
@@ -829,6 +831,14 @@ final class PCodeLiveTranscriptController: ObservableObject {
             bufferedInspectorLiveEvents.append(event)
         }
         onHostEvent?(event)
+        if case .history = event, !sessionState.busy, reducer.hasOpenMainTurn {
+            reducer.finalizeInterruptedTurn(reveal: false)
+            let ended = PCodeHostEvent.turnEnded(status: .interrupted, error: nil)
+            if isHydratingInspectorFromJournal {
+                bufferedInspectorLiveEvents.append(ended)
+            }
+            onHostEvent?(ended)
+        }
     }
 
     /// Whether a host's welcome must redraw the transcript. Not when it carries the
@@ -941,7 +951,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
         sessionID: String,
         generation: UInt64,
         history: [PCodeHostEvent],
-        catchUpCalls: [PCodeHostEvent]
+        catchUpCalls: [PCodeHostEvent],
+        finalizedInterrupted: Bool = false
     ) {
         let dir = sessionsRoot.appendingPathComponent(sessionID)
         let path = dir.appendingPathComponent("transcript.jsonl").path
@@ -961,10 +972,19 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 self.isHydratingInspectorFromJournal = false
                 self.bufferedInspectorLiveEvents.removeAll()
                 guard covered else { return }
+                let startedNewTurn = self.sessionState.busy || buffered.contains {
+                    switch $0 {
+                    case .turnStarted, .turnEnded, .conversationReset: return true
+                    default: return false
+                    }
+                }
                 self.replayInspectorEvents {
                     self.onHostEvent?(.history(settled))
                     for event in catchUpCalls { self.onHostEvent?(event) }
                     for event in buffered { self.onHostEvent?(event) }
+                    if finalizedInterrupted && !startedNewTurn {
+                        self.onHostEvent?(.turnEnded(status: .interrupted, error: nil))
+                    }
                 }
             }
         }

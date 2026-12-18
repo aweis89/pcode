@@ -348,6 +348,7 @@ final class PCodeWorkspace: ObservableObject {
     private static let hostUnseenDismissedKey = "PCodeWorkspaceHostUnseenDismissed"
     private static let acknowledgedFailuresKey = "PCodeWorkspaceAcknowledgedFailures"
     private static let failuresSeededKey = "PCodeWorkspaceFailuresSeeded"
+    private static let archivedFailuresSeededKey = "PCodeWorkspaceArchivedFailuresSeeded"
 
     /// Sessions whose latest response hasn't been looked at in this app.
     @Published private(set) var unseenIDs: Set<String> = Set(
@@ -390,6 +391,14 @@ final class PCodeWorkspace: ObservableObject {
         didSet {
             if failuresSeeded != oldValue {
                 UserDefaults.standard.set(failuresSeeded, forKey: Self.failuresSeededKey)
+            }
+        }
+    }
+
+    private var archivedFailuresSeeded: Bool = UserDefaults.standard.bool(forKey: PCodeWorkspace.archivedFailuresSeededKey) {
+        didSet {
+            if archivedFailuresSeeded != oldValue {
+                UserDefaults.standard.set(archivedFailuresSeeded, forKey: Self.archivedFailuresSeededKey)
             }
         }
     }
@@ -2637,18 +2646,25 @@ final class PCodeWorkspace: ObservableObject {
                         self.saveOpen()
                     }
                 }
-                // First launch with disk-derived failure indicators: acknowledge pre-existing
-                // old failures (both listed and archived) so historical sessions don't flood
+                // First launch with disk-derived failure indicators (and one-time upgrade for
+                // pre-existing installs that seeded listed sessions before archived ones):
+                // acknowledge pre-existing old failures so historical sessions don't flood
                 // the sidebar red or light up inconsistently on unarchive.
-                if !self.failuresSeeded {
-                    self.acknowledgedFailures = PCodeSidebarStatus.seedAcknowledgedFailures(
+                if !self.failuresSeeded || !self.archivedFailuresSeeded {
+                    let seeded = PCodeSidebarStatus.applyFailureSeeding(
                         listed: all,
                         archived: archived,
                         hosted: hosted,
                         hostStatuses: self.allHostStatuses,
                         lockedRunning: lockedRunning,
+                        failuresSeeded: self.failuresSeeded,
+                        archivedFailuresSeeded: self.archivedFailuresSeeded,
                         existing: self.acknowledgedFailures)
-                    self.failuresSeeded = true
+                    if seeded.acknowledged != self.acknowledgedFailures {
+                        self.acknowledgedFailures = seeded.acknowledged
+                    }
+                    self.failuresSeeded = seeded.failuresSeeded
+                    self.archivedFailuresSeeded = seeded.archivedFailuresSeeded
                 }
                 // Reconcile unread state from persisted turn counts and remembered stopped hosts.
                 let viewedID = self.selectedPane.flatMap { self.isViewed($0) ? $0.sessionID : nil }
@@ -5507,14 +5523,12 @@ final class PCodeWorkspace: ObservableObject {
                     if old == .waiting { self.resolveAlerts(sessionID: id, kinds: ["approval"]) }
                     if pane.activity == .waiting, old == .running {
                         self.announceTransition(sessionID: id, title: pane.title, kind: "approval")
-                    } else if old == .running || old == .waiting {
-                        if pane.activity == .failed {
-                            if self.announceTransition(sessionID: id, title: pane.title, kind: "failed") {
-                                pane.hasUnannouncedFailure = false
-                            }
-                        } else if pane.activity == .idle, old == .running, pane.hostStatus?.outcome != "cancelled" {
-                            self.announceTransition(sessionID: id, title: pane.title, kind: "completed")
+                    } else if pane.activity == .failed, pane.hasUnannouncedFailure {
+                        if self.announceTransition(sessionID: id, title: pane.title, kind: "failed") {
+                            pane.hasUnannouncedFailure = false
                         }
+                    } else if pane.activity == .idle, old == .running, pane.hostStatus?.outcome != "cancelled" {
+                        self.announceTransition(sessionID: id, title: pane.title, kind: "completed")
                     }
                 }
                 let key = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)

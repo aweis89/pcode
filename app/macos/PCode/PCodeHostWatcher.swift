@@ -306,7 +306,10 @@ struct PCodePaneStateResolver: Equatable {
         private(set) var turnInProgress = false
 
         /// Advance the turn cycle to `activity` and report whether a turn started or finished.
-        mutating func advance(to activity: PCodeSessionPane.Activity) -> Transition {
+        /// Pass `isTrustPrompt: true` for pre-turn trust waits (`.needsTrust`) so they never
+        /// fake a started/finished turn; real mid-turn waits (`isTrustPrompt: false`, e.g.
+        /// attaching to an already-waiting host or fast approval) mark `turnInProgress = true`.
+        mutating func advance(to activity: PCodeSessionPane.Activity, isTrustPrompt: Bool = false) -> Transition {
             switch activity {
             case .running:
                 if !turnInProgress {
@@ -315,8 +318,10 @@ struct PCodePaneStateResolver: Equatable {
                 }
                 return Transition(started: false, finished: false)
             case .waiting:
-                // Mid-turn waits keep `turnInProgress == true`; pre-turn waits (`.needsTrust`)
-                // stay `turnInProgress == false` so answering them never fakes a finished turn.
+                if !isTrustPrompt && !turnInProgress {
+                    turnInProgress = true
+                    return Transition(started: true, finished: false)
+                }
                 return Transition(started: false, finished: false)
             case .idle, .failed:
                 if turnInProgress {
@@ -593,6 +598,7 @@ enum PCodeSidebarStatus {
                 isHostWorking = false
                 isLockHeld = lockedRunning.contains(info.id)
             }
+            if isHostWorking { continue }
             let disk = diskActivity(
                 status: info.status,
                 isHostWorking: isHostWorking,
@@ -602,5 +608,43 @@ enum PCodeSidebarStatus {
             }
         }
         return seeded
+    }
+
+    struct FailureSeedState: Equatable {
+        var failuresSeeded: Bool
+        var archivedFailuresSeeded: Bool
+        var acknowledged: [String: String]
+    }
+
+    /// Apply one-time failure seeding separately for listed and archived sessions so upgrades
+    /// from builds that only seeded listed sessions still seed pre-existing archived failures
+    /// once without re-seeding newly failed listed sessions.
+    static func applyFailureSeeding(
+        listed: [PCodeSessionInfo],
+        archived: [PCodeSessionInfo],
+        hosted: Set<String> = [],
+        hostStatuses: [String: PCodeHostStatus] = [:],
+        lockedRunning: Set<String> = [],
+        failuresSeeded: Bool,
+        archivedFailuresSeeded: Bool,
+        existing: [String: String] = [:]
+    ) -> FailureSeedState {
+        guard !failuresSeeded || !archivedFailuresSeeded else {
+            return FailureSeedState(
+                failuresSeeded: true,
+                archivedFailuresSeeded: true,
+                acknowledged: existing)
+        }
+        let updated = seedAcknowledgedFailures(
+            listed: failuresSeeded ? [] : listed,
+            archived: archivedFailuresSeeded ? [] : archived,
+            hosted: hosted,
+            hostStatuses: hostStatuses,
+            lockedRunning: lockedRunning,
+            existing: existing)
+        return FailureSeedState(
+            failuresSeeded: true,
+            archivedFailuresSeeded: true,
+            acknowledged: updated)
     }
 }

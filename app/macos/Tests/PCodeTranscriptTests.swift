@@ -8894,4 +8894,135 @@ extension PCodeTranscriptTests {
         reducer.finalizeInterruptedTurn(reveal: false)
         #expect(doc.items.count == countBefore)
     }
+
+    @Test @MainActor func liveControllerFinalizesInterruptedTurnWithCatchUpCallsAndBootHistoryReplay() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-interrupted-live-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sid = "interrupted-live-\(UUID().uuidString.prefix(8))"
+        let sockPath = "/tmp/pcode-int-live-\(UUID().uuidString.prefix(8)).sock"
+
+        let welcomeHistory: [[String: Any]] = [
+            ["kind": "turn_started", "prompt": "Check build", "run_id": "run-1"],
+            ["kind": "ToolStarted", "call_id": "c1", "name": "shell", "detail": "make test", "command": "make test", "run_id": "run-1"],
+        ]
+        // Idle host with routine buffered non-turn catch-up calls (`state` + `note`).
+        let welcomeObj: [String: Any] = [
+            "type": "ready",
+            "version": 1,
+            "id": "deadbeef",
+            "session_id": sid,
+            "state": "idle",
+            "paced_scrollback": "rows",
+            "show_thinking": "off",
+            "history": welcomeHistory,
+            "calls": [
+                ["state", [["busy": false]], [String: Any]()],
+                ["note", ["Resumed session"], [String: Any]()],
+            ],
+        ]
+        let welcomeData = try JSONSerialization.data(withJSONObject: welcomeObj)
+        let welcomeLine = String(decoding: welcomeData, as: UTF8.self) + "\n"
+
+        unlink(sockPath)
+        let listenFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        #expect(listenFD >= 0)
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            raw.copyBytes(from: Array(sockPath.utf8))
+            raw[sockPath.utf8.count] = 0
+        }
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(listenFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        #expect(bound == 0)
+        #expect(listen(listenFD, 2) == 0)
+        var clientFDs: [Int32] = []
+        let fdLock = NSLock()
+        defer {
+            Darwin.close(listenFD)
+            fdLock.lock()
+            let fds = clientFDs
+            clientFDs.removeAll()
+            fdLock.unlock()
+            for fd in fds { Darwin.close(fd) }
+            unlink(sockPath)
+        }
+        let payload = Array(welcomeLine.utf8)
+        Thread {
+            let client = accept(listenFD, nil, nil)
+            guard client >= 0 else { return }
+            fdLock.lock()
+            clientFDs.append(client)
+            fdLock.unlock()
+            var noSigPipe: Int32 = 1
+            _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            var buf = [UInt8](repeating: 0, count: 4096)
+            _ = read(client, &buf, buf.count)
+            payload.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var offset = 0
+                while offset < raw.count {
+                    let n = Darwin.write(client, base.advanced(by: offset), raw.count - offset)
+                    if n > 0 { offset += n } else if n < 0 && errno == EINTR { continue } else { break }
+                }
+            }
+        }.start()
+
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.groupTools = false
+        doc.demoteNotes = false
+        let controller = PCodeLiveTranscriptController(
+            retryInterval: 60,
+            resolveSocketPath: { _, _ in sockPath },
+            resolveShowThinking: { _, _ in false },
+            sessionRoot: root)
+        defer { controller.detach() }
+
+        var interruptedHostEvents = 0
+        controller.onHostEvent = { event in
+            if case .turnEnded(let status, _) = event, status == .interrupted {
+                interruptedHostEvents += 1
+            }
+        }
+
+        controller.attach(sessionID: sid, hostID: "deadbeef", documentView: doc)
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if controller.connectionState == .connected && !doc.items.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(controller.connectionState == .connected)
+        #expect(interruptedHostEvents == 1)
+        let statusesAfterWelcome = doc.items.compactMap { item -> PCodePeekTurn.Status? in
+            if case .status(let status) = item.payload { return status }
+            return nil
+        }
+        #expect(statusesAfterWelcome == [.interrupted])
+        if case .tool(let call, _) = doc.item(withID: "call-c1")?.payload {
+            #expect(!call.isRunning && call.failed)
+        } else {
+            Issue.record("Expected hanging tool call-c1 to be marked failed after idle welcome")
+        }
+
+        // A later boot `.history` replay arriving while idle must re-finalize the interrupted
+        // turn rather than wiping out the `.interrupted` status row.
+        controller.receiveHostEvent(.history([
+            .turnStarted(prompt: "Check build", isSide: false, runID: "run-1"),
+            .toolStarted(callID: "c1", parentCallID: "", name: "shell", detail: "make test", command: "make test", purpose: ""),
+        ]))
+        let statusesAfterBootReplay = doc.items.compactMap { item -> PCodePeekTurn.Status? in
+            if case .status(let status) = item.payload { return status }
+            return nil
+        }
+        #expect(statusesAfterBootReplay == [.interrupted])
+        #expect(interruptedHostEvents == 2)
+    }
 }

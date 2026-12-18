@@ -28,11 +28,19 @@ struct PCodePeekTarget: Equatable {
         return false
     }
 
-    static func task(_ task: PCodeTask, projectPath: String) -> PCodePeekTarget {
-        PCodePeekTarget(
+    static func task(
+        _ task: PCodeTask,
+        projectPath: String,
+        profileName: ((UUID) -> String?)? = nil
+    ) -> PCodePeekTarget {
+        let lookup: (UUID) -> String? = profileName ?? { id in
+            guard Thread.isMainThread else { return nil }
+            return MainActor.assumeIsolated { PCodeProfileStore.shared.profile(id: id)?.name }
+        }
+        return PCodePeekTarget(
             sessionID: nil,
             title: task.title,
-            subtitle: (projectPath as NSString).lastPathComponent,
+            subtitle: PCodeProjectGroup.displayName(forPath: projectPath, profileName: lookup),
             directory: projectPath,
             turnsHint: nil,
             updatedDate: PCodeTaskDateFormatter.parse(task.updatedAt) ?? PCodeTaskDateFormatter.parse(task.createdAt),

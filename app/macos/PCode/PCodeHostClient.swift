@@ -1499,6 +1499,7 @@ final class PCodeTranscriptEventReducer {
         let hostTurnOutcome: String
         let currentTurnIsSide: Bool
         let hasOpenMainTurn: Bool
+        let mainTurnToolCallIDs: Set<String>
         let unsettledHistoryCallIDs: Set<String>
         let activeThinkingID: String?
         let activeThinkingText: String
@@ -1541,8 +1542,12 @@ final class PCodeTranscriptEventReducer {
     /// Preserved across `prepareHistory` / `loadPreparedHistory` so an idle host `welcome` can
     /// finalize a crashed/interrupted trailing turn without prematurely marking a live running turn.
     private(set) var hasOpenMainTurn = false
-    /// Call IDs force-settled as non-failed during history preload while `hasOpenMainTurn` was
-    /// true, so `finalizeInterruptedTurn` can mark them interrupted/failed once an idle host
+    /// Tool `call_id`s started during the currently open main (non-side) turn, so
+    /// `unsettledHistoryCallIDs` never captures background jobs from earlier completed turns
+    /// or tools from `/btw` side turns.
+    private var mainTurnToolCallIDs: Set<String> = []
+    /// Call IDs from the open main turn force-settled as non-failed during history preload,
+    /// so `finalizeInterruptedTurn` can mark them interrupted/failed once an idle host
     /// confirms the turn is no longer running.
     private var unsettledHistoryCallIDs: Set<String> = []
     private var activeThinkingID: String?
@@ -1612,6 +1617,7 @@ final class PCodeTranscriptEventReducer {
             hostTurnOutcome: hostTurnOutcome,
             currentTurnIsSide: currentTurnIsSide,
             hasOpenMainTurn: hasOpenMainTurn,
+            mainTurnToolCallIDs: mainTurnToolCallIDs,
             unsettledHistoryCallIDs: unsettledHistoryCallIDs,
             activeThinkingID: activeThinkingID,
             activeThinkingText: activeThinkingText,
@@ -1642,6 +1648,7 @@ final class PCodeTranscriptEventReducer {
         hostTurnOutcome = state.hostTurnOutcome
         currentTurnIsSide = state.currentTurnIsSide
         hasOpenMainTurn = state.hasOpenMainTurn
+        mainTurnToolCallIDs = state.mainTurnToolCallIDs
         unsettledHistoryCallIDs = state.unsettledHistoryCallIDs
         activeThinkingID = state.activeThinkingID
         activeThinkingText = state.activeThinkingText
@@ -1731,6 +1738,7 @@ final class PCodeTranscriptEventReducer {
         hostTurnOutcome = ""
         currentTurnIsSide = false
         hasOpenMainTurn = false
+        mainTurnToolCallIDs.removeAll()
         unsettledHistoryCallIDs.removeAll()
         activeThinkingID = nil
         activeThinkingText = ""
@@ -1793,6 +1801,10 @@ final class PCodeTranscriptEventReducer {
                 exitCode: existing.exitCode,
                 purpose: existing.purpose,
                 toolKind: existing.toolKind,
+                nestedSummary: existing.nestedSummary,
+                streamsOutput: existing.streamsOutput,
+                jobID: existing.jobID,
+                outputLineCount: existing.outputLineCount,
                 workerIdentity: existing.workerIdentity,
                 workerID: existing.workerID,
                 workerPrompt: existing.workerPrompt)
@@ -1806,6 +1818,7 @@ final class PCodeTranscriptEventReducer {
             doc.upsertItem(item, reveal: false)
         }
         unsettledHistoryCallIDs.removeAll()
+        mainTurnToolCallIDs.removeAll()
         currentTurnIsSide = false
         apply(.turnEnded(status: .interrupted, error: nil), reveal: reveal, isLive: false)
     }
@@ -1846,9 +1859,10 @@ final class PCodeTranscriptEventReducer {
             emittedErrorNoteInCurrentTurn = false
             hostTurnOutcome = ""
             currentTurnIsSide = isSide
-            unsettledHistoryCallIDs.removeAll()
             if !isSide {
                 hasOpenMainTurn = true
+                unsettledHistoryCallIDs.removeAll()
+                mainTurnToolCallIDs.removeAll()
                 retriedFailureNoteIDs = continuation?.retriesAFailure == true ? failureNoteIDs : []
                 failureNoteIDs.removeAll()
             }
@@ -2003,6 +2017,9 @@ final class PCodeTranscriptEventReducer {
                 workerID: existing?.workerID,
                 workerPrompt: workerPrompt)
             toolCallsByID[callID] = call
+            if hasOpenMainTurn && !currentTurnIsSide && !callID.isEmpty {
+                mainTurnToolCallIDs.insert(callID)
+            }
             if liveClock && call.isDelegate { liveDelegates.insert(callID) }
             let depth = parentCallID.isEmpty ? 0 : 1
             toolDepthByID[callID] = depth
@@ -2338,6 +2355,7 @@ final class PCodeTranscriptEventReducer {
             toolCounter += 1
             let key = callID.isEmpty ? "edit-\(toolCounter)" : callID
             unsettledHistoryCallIDs.remove(key)
+            mainTurnToolCallIDs.remove(key)
             if let previewID = handoffPreviewIDBySuccessor.removeValue(forKey: key) {
                 if !(parentCallID.isEmpty && adoptEditPreview(previewID, as: key, toolName: "", in: doc)) {
                     diffsByCallID.removeValue(forKey: previewID)
@@ -2423,9 +2441,10 @@ final class PCodeTranscriptEventReducer {
                 interrupted: status == .interrupted,
                 reveal: reveal,
                 in: doc)
-            unsettledHistoryCallIDs.removeAll()
             if !currentTurnIsSide {
                 hasOpenMainTurn = false
+                unsettledHistoryCallIDs.removeAll()
+                mainTurnToolCallIDs.removeAll()
             }
             if turnAlreadyTerminated && status == .complete {
                 // `cancelled` was already emitted right before `after_turn`; don't overwrite with `.complete`.
@@ -2706,7 +2725,7 @@ final class PCodeTranscriptEventReducer {
                 continue
             }
             activeBackgroundJobCallIDs.remove(callID)
-            if !failed && !cancelled && !interrupted && hasOpenMainTurn {
+            if !failed && !cancelled && !interrupted && hasOpenMainTurn && mainTurnToolCallIDs.contains(callID) {
                 unsettledHistoryCallIDs.insert(callID)
             }
             // The turn ending isn't evidence that an unfinished delegate succeeded.
@@ -2726,6 +2745,10 @@ final class PCodeTranscriptEventReducer {
                 exitCode: call.exitCode,
                 purpose: call.purpose,
                 toolKind: call.toolKind,
+                nestedSummary: call.nestedSummary,
+                streamsOutput: call.streamsOutput,
+                jobID: call.jobID,
+                outputLineCount: call.outputLineCount,
                 workerIdentity: call.workerIdentity,
                 workerID: call.workerID,
                 workerPrompt: call.workerPrompt)

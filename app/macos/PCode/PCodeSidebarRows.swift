@@ -483,11 +483,26 @@ struct PCodeSessionRow<Actions: View>: View {
     }
 
     /// Tooltip for a sidebar row's title/metadata area: full untruncated title,
-    /// plus the abbreviated project path (or folder name fallback) when present.
+    /// plus the abbreviated project path (or Conductor display name / folder name fallback) when present.
     static func rowTooltip(title: String, folderPath: String? = nil, folderName: String? = nil) -> String {
-        let location = [folderPath, folderName]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty }
+        let trimmedPath = folderPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = folderName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let location: String?
+        if let trimmedPath, !trimmedPath.isEmpty {
+            if PCodeConductor.isConductorWorkspace(trimmedPath) {
+                if let trimmedName, !trimmedName.isEmpty {
+                    location = trimmedName
+                } else {
+                    location = PCodeConductor.displayName(forWorkspace: trimmedPath) ?? "Conductor"
+                }
+            } else {
+                location = trimmedPath
+            }
+        } else if let trimmedName, !trimmedName.isEmpty {
+            location = trimmedName
+        } else {
+            location = nil
+        }
         guard let location, location != title else { return title }
         return "\(title)\n\(location)"
     }

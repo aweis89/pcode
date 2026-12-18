@@ -40,8 +40,12 @@ enum PCodeArchivedSessions {
     }
 
     /// "pcode · archived 3h ago": where it ran and when it was archived.
-    static func subtitle(_ info: PCodeSessionInfo, now: Date = Date()) -> String {
-        let folder = (info.projectPath as NSString).lastPathComponent
+    static func subtitle(
+        _ info: PCodeSessionInfo,
+        now: Date = Date(),
+        profileName: (UUID) -> String? = { _ in nil }
+    ) -> String {
+        let folder = PCodeProjectGroup.displayName(forPath: info.projectPath, profileName: profileName)
         let worktree = info.worktreeName.map { " (\($0))" } ?? ""
         let archived = info.archivedAt
             .flatMap(PCodeWorkspace.parseISO8601)
@@ -128,7 +132,10 @@ struct PCodeArchivedSessionsSheet: View {
                 Text(info.label)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Text(PCodeArchivedSessions.subtitle(info))
+                Text(PCodeArchivedSessions.subtitle(
+                    info,
+                    profileName: { PCodeProfileStore.shared.profile(id: $0)?.name }
+                ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

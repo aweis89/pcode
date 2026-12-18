@@ -126,7 +126,8 @@ enum PCodeConductor {
     }
 
     /// True when `path` belongs to any Conductor profile's state directory (the active
-    /// `baseDirectoryPath`, canonical `~/.local/state/pcode/conductor`, or any canonical
+    /// `baseDirectoryPath`, canonical `~/.local/state/pcode/conductor`, any alternate
+    /// `XDG_STATE_HOME` default-profile `.../pcode/conductor`, or any canonical
     /// `.../pcode/conductor/profiles/<uuid>` directory).
     static func isConductorWorkspace(
         _ path: String,
@@ -140,6 +141,9 @@ enum PCodeConductor {
         }
         let defaultDir = defaultBaseDirectoryPath()
         if normalized == defaultDir || normalized.hasPrefix(defaultDir + "/") {
+            return true
+        }
+        if normalized.hasSuffix("/pcode/conductor") {
             return true
         }
         return profileID(forWorkspace: normalized, environment: environment) != nil
@@ -172,9 +176,7 @@ enum PCodeConductor {
             }
             return "Conductor"
         }
-        if isConductorWorkspace(normalized, environment: environment)
-            || normalized.hasSuffix("/pcode/conductor")
-        {
+        if isConductorWorkspace(normalized, environment: environment) {
             return "Conductor"
         }
         return nil

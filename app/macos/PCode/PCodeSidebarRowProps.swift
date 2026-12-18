@@ -158,7 +158,8 @@ struct PCodeSidebarRowProps: Equatable {
         folderName: String? = nil,
         folderPath: String? = nil,
         forkEntry: PCodeSidebarForkTree.Entry? = nil,
-        flatSection: PCodeSidebarFlatSectionKind? = nil
+        flatSection: PCodeSidebarFlatSectionKind? = nil,
+        currentDate: () -> Date = Date.init
     ) -> PCodeSidebarRowProps {
         let resolution = source.statusResolution(for: row)
         let showsProject = flatSection != nil || folderName != nil
@@ -177,9 +178,14 @@ struct PCodeSidebarRowProps: Equatable {
             }
         }
         func session(_ title: String, updated: Date?) -> Content {
+            let rowNow = Self.effectiveNow(
+                clockNow: now,
+                responseDate: updated,
+                activitySince: activitySince,
+                currentDate: currentDate)
             let age = showsProject
-                ? timing(activity: resolution.activity, since: activitySince, updated: updated, now: now)
-                : PCodeWorkspace.relativeTime(updated, now: now)
+                ? timing(activity: resolution.activity, since: activitySince, updated: updated, now: rowNow)
+                : PCodeWorkspace.relativeTime(updated, now: rowNow)
             return .session(title: title, subtitle: subtitle(project: folderName, age: age), ageText: age)
         }
         let sessionID = row.sessionID

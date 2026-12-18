@@ -143,13 +143,18 @@ struct PCodeProjectGroupsCacheTests {
     }
 
     @Test func observingAdditionalPublisherInvalidatesCachedProfileFolderNames() throws {
+        final class PublishedProfileStore: ObservableObject {
+            @Published var name = "Work"
+        }
+
         let profileID = try #require(UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
         let conductorPath = PCodeWorkspace.normalizePath(
             "/tmp/pcode-cache-state/pcode/conductor/profiles/\(profileID.uuidString.lowercased())")
         let session = try info("cond-1", project: conductorPath)
-        let profileConfigSubject = CurrentValueSubject<String, Never>("Work")
+        let profileStore = PublishedProfileStore()
         let cache = PCodeProjectGroupsCache()
-        cache.observe(profileConfigSubject)
+        // Exercise a real `@Published` (`willSet`) publisher like `PCodeProfileStore.shared.$config`.
+        cache.observe(profileStore.$name)
 
         func buildGroups() -> [PCodeProjectGroup] {
             cache.groups {
@@ -160,7 +165,7 @@ struct PCodeProjectGroupsCacheTests {
                     detachedHostStatuses: [:],
                     pinnedFolders: [],
                     hiddenFolders: [],
-                    profileName: { $0 == profileID ? profileConfigSubject.value : nil }
+                    profileName: { $0 == profileID ? profileStore.name : nil }
                 )
             }
         }
@@ -169,8 +174,8 @@ struct PCodeProjectGroupsCacheTests {
         #expect(buildGroups().first?.name == "Conductor (Work)")
         #expect(cache.buildCount == 1)
 
-        // Renaming the profile publishes on the observed config publisher and invalidates the cache.
-        profileConfigSubject.send("Client")
+        // Renaming the profile publishes on the `@Published` (`willSet`) publisher and invalidates the cache.
+        profileStore.name = "Client"
         #expect(buildGroups().first?.name == "Conductor (Client)")
         #expect(cache.buildCount == 2)
     }
