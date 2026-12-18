@@ -6,7 +6,7 @@ main thread was blocked), so they are upper bounds for a Release build.
 
 ## Findings
 
-### Switching back to an already-open large session freezes the UI for ~5 s  [severity: high] [confirmed]
+### Switching back to an already-open large session freezes the UI for ~5 s  [severity: high] [fixed 43417c99]
 - Where: sessions 33bc883d (35 MB, "Benchmarking pcode app resource usage") and a4eb0b04
   (32 MB, "Redesigning /browser and attachment workflows"). Open both once, then click
   one sidebar row, then the other, back and forth.

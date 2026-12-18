@@ -42,12 +42,12 @@ Status legend: `open` (seen, not fixed), `fixed <sha>`, `wontfix`, `unverified`
 
 ## Findings
 
-55 in total (4 fixed, 51 open). Full detail (steps, evidence file, likely source) is in
+55 in total (5 fixed, 50 open). Full detail (steps, evidence file, likely source) is in
 the per-area file named in brackets. Timings come from a Debug build.
 
 ### High
 
-1. [tx] Switching back to an already-open 32-35 MB session blocks the main
+1. `fixed 43417c99` [tx] Switching back to an already-open 32-35 MB session blocks the main
    thread for about 5 s, 5 of 5 tries. `PCodeHostEvent.history(_:covers:)`
    (`PCodeHostClient.swift:212`) compares the whole shown history with the
    host's welcome history on the main queue.
