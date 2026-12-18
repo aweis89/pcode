@@ -7997,25 +7997,38 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Lines `text` wraps to at `charsPerLine`, line by line, so lists and short lines each
     /// take a line of their own; a blank line (paragraph break) counts as half a line, about
-    /// what paragraph spacing adds. Bytes stand in for characters (a little tall for non-ASCII).
+    /// what paragraph spacing adds. Counts Unicode scalars, with East Asian wide ones (CJK,
+    /// Hangul, fullwidth forms, emoji) as two columns. A trailing newline adds nothing.
     static func estimatedLineCount(of text: String, charsPerLine: CGFloat, cap: Int) -> Int {
         let perLine = max(1, Int(charsPerLine))
+        let capHalves = cap * 2
         var halfLines = 0
         var run = 0
-        func endLine() {
-            halfLines += run == 0 ? 1 : 2 * ((run + perLine - 1) / perLine)
-            run = 0
-        }
-        for byte in text.utf8 {
-            if byte == 0x0A {
-                endLine()
-                if halfLines >= cap * 2 { return cap }
+        func wrappedHalves() -> Int { 2 * ((run + perLine - 1) / perLine) }
+        for scalar in text.unicodeScalars {
+            if scalar.value == 0x0A {
+                halfLines += run == 0 ? 1 : wrappedHalves()
+                run = 0
+                if halfLines >= capHalves { return cap }
             } else {
-                run += 1
+                run += isWideScalar(scalar) ? 2 : 1
+                // A huge single line needn't be scanned to the end once it fills the cap.
+                if halfLines + wrappedHalves() >= capHalves { return cap }
             }
         }
-        endLine()
+        if run > 0 { halfLines += wrappedHalves() }
         return max(1, min(cap, (halfLines + 1) / 2))
+    }
+
+    /// Scalars that take two columns in prose fonts (East Asian wide and fullwidth, emoji).
+    private static func isWideScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x1100...0x115F, 0x2E80...0xA4CF, 0xAC00...0xD7A3, 0xF900...0xFAFF,
+             0xFE30...0xFE4F, 0xFF00...0xFF60, 0xFFE0...0xFFE6, 0x1F300...0x1FAFF, 0x20000...0x3FFFD:
+            return true
+        default:
+            return false
+        }
     }
 
     private func estimatedHeight(for item: PCodeTranscriptItem) -> CGFloat {

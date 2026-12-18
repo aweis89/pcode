@@ -939,6 +939,17 @@ struct PCodeTranscriptTests {
         #expect(count("- one\n- two\n- three", 100, 40) == 3)
         #expect(count("first\n\nsecond", 100, 40) == 3)
         #expect(count(String(repeating: "line\n", count: 100), 100, 40) == 40)
+        // A trailing newline adds nothing.
+        #expect(count("x\n", 100, 40) == 1)
+        #expect(count("first\n\nsecond\n", 100, 40) == 3)
+        // Characters, not UTF-8 bytes: 100 Cyrillic letters fill one line, not two.
+        #expect(count(String(repeating: "ж", count: 100), 100, 40) == 1)
+        #expect(count(String(repeating: "ж", count: 101), 100, 40) == 2)
+        // East Asian wide characters take two columns each.
+        #expect(count(String(repeating: "漢", count: 50), 100, 40) == 1)
+        #expect(count(String(repeating: "漢", count: 51), 100, 40) == 2)
+        // One huge line stops at the cap.
+        #expect(count(String(repeating: "a", count: 1_000_000), 100, 40) == 40)
     }
 
     /// Prose estimates used to assume 72 characters a line against a 114-character measure,
@@ -8826,6 +8837,21 @@ extension PCodeTranscriptTests {
         #expect(pill.rect.minY <= box.midY && pill.rect.maxY >= box.midY)
         #expect(pill.rect.height <= box.height + 0.5)
         #expect(pill.fill == theme.inlineCodeFill)
+        // Code that ends the cell: its trailing kern (spacing for a next word that isn't
+        // there) is left out, and the pill still covers every glyph of the code.
+        let ending = PCodeTranscriptMarkdown.attributedString(forInlineCell: "see `previous`", typography: snap, theme: theme)
+        let endCell = PCodeTableGridView.CellText(ending, width: 600, plainStart: 0, plainLength: ending.length)
+        let endPill = try #require(endCell.inlineCodePills().first)
+        let endRange = (ending.string as NSString).range(of: "previous")
+        let kern = (ending.attribute(.kern, at: NSMaxRange(endRange) - 1, effectiveRange: nil) as? CGFloat) ?? 0
+        let endBox = endCell.layoutManager.boundingRect(
+            forGlyphRange: endCell.layoutManager.glyphRange(forCharacterRange: endRange, actualCharacterRange: nil),
+            in: endCell.container)
+        let outset = PCodeTextLayoutFragment.inlineCodePillOutset
+        #expect(endCell.inlineCodePills().count == 1)
+        #expect(endPill.rect.minX < endBox.minX)
+        #expect(abs(endPill.rect.maxX - (endBox.maxX - kern + outset)) < 0.5)
+        #expect(endPill.rect.maxX > endBox.maxX - kern)
         // A cell without code draws no pill.
         let plain = PCodeTranscriptMarkdown.attributedString(forInlineCell: "plain words", typography: snap, theme: theme)
         #expect(PCodeTableGridView.CellText(plain, width: 600, plainStart: 0, plainLength: plain.length)
