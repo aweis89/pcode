@@ -690,7 +690,19 @@ extension PCodeTranscriptTests {
         #expect(matches)
         #expect(elapsed < 1.0, "bridged non-ASCII covers() regressed: took \(elapsed)s")
 
-        // A single trailing character change must still be detected as unequal.
+        // A single trailing character change in a same-length bridged `__NSCFString` must still
+        // be detected as unequal (exercises the full byte-comparison path, not a length mismatch).
+        var mutatedRecords = records
+        let lastMarkdown = try #require(mutatedRecords[mutatedRecords.count - 1]["markdown"] as? String)
+        let sameLengthMarkdown = String(lastMarkdown.dropLast()) + "!"
+        #expect(sameLengthMarkdown.utf16.count == lastMarkdown.utf16.count)
+        mutatedRecords[mutatedRecords.count - 1]["markdown"] = sameLengthMarkdown
+        let mutatedPayload = try JSONSerialization.data(withJSONObject: mutatedRecords)
+        let rawMutated = try #require(JSONSerialization.jsonObject(with: mutatedPayload) as? [[String: Any]])
+        let sameLengthMutated = rawMutated.compactMap { PCodeHostEventDecoder.decodeJournalRecord($0) }
+        #expect(sameLengthMutated.count == diskHistory.count)
+        #expect(!PCodeHostEvent.history(diskHistory, covers: sameLengthMutated))
+
         var mutated = welcomeHistory
         mutated[mutated.count - 1] = .message(markdown: "different tail — changed")
         #expect(!PCodeHostEvent.history(diskHistory, covers: mutated))

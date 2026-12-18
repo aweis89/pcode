@@ -2928,6 +2928,7 @@ final class PCodeHostSocketClient {
         func requestShutdown() {
             lock.lock()
             isClosed = true
+            expectedHistory = nil
             let current = fd
             lock.unlock()
             if current >= 0 {
@@ -3043,6 +3044,7 @@ final class PCodeHostSocketClient {
         switch PCodeHostLineSocket.connect(path: socketPath) {
         case .success(let fd): sock = fd
         case .failure(let error):
+            session.setExpectedHistory(nil)
             emitError(error.message)
             return
         }
@@ -3051,6 +3053,7 @@ final class PCodeHostSocketClient {
             session.lock.lock()
             session.fd = -1
             session.isClosed = true
+            session.expectedHistory = nil
             session.lock.unlock()
             Darwin.close(sock)
         }
@@ -3171,7 +3174,7 @@ final class PCodeHostSocketClient {
         let checkedToken: UInt64?
         let matchesExpected: Bool
         if historyUnchanged {
-            checkedToken = sentKnownHistoryToken ?? expectedHistory?.token
+            checkedToken = sentKnownHistoryToken
             matchesExpected = checkedToken != nil
         } else {
             checkedToken = expectedHistory?.token

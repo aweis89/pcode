@@ -657,6 +657,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
                             allowKnownHistory: false)
                         return
                     }
+                } else {
+                    self.retriedWithoutKnownHistoryGeneration = nil
                 }
                 self.isConnectingSocket = false
                 self.unavailableSince = nil
@@ -702,7 +704,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 }
                 let priorShownHistory = self.shownHistory
                 let catchUpDrawsRows = welcome.catchUpCalls.contains(where: Self.drawsRows)
-                if catchUpDrawsRows {
+                if catchUpDrawsRows || (welcome.historyUnchanged && historyChanged) {
                     self.setShownHistory(nil)
                 } else if historyChanged {
                     self.setShownHistory(welcome.history, stamp: welcome.historyStamp)

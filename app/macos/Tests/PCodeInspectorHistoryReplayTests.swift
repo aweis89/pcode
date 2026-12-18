@@ -886,6 +886,38 @@ struct PCodeParkedTranscriptTests {
         #expect(cold.checkedExpectedHistoryToken == nil)
         #expect(!cold.matchesExpectedHistory)
         #expect(cold.preparedHistory != nil)
+
+        // Spurious `history_unchanged: true` when `known_history` was never sent must NOT
+        // fall back to `expectedHistory.token` or report a match.
+        let spuriousUnchanged = PCodeHostSocketClient.decodeWelcome(
+            [
+                "type": "ready",
+                "version": 1,
+                "id": "deadbeef",
+                "history_unchanged": true,
+                "history": [],
+            ],
+            expectedHistory: .init(token: 7, events: branchA),
+            sentKnownHistoryToken: nil)
+        #expect(spuriousUnchanged.historyUnchanged)
+        #expect(spuriousUnchanged.checkedExpectedHistoryToken == nil)
+        #expect(!spuriousUnchanged.matchesExpectedHistory)
+        #expect(spuriousUnchanged.preparedHistory == nil)
+
+        // When `known_history` was actually sent, `checkedExpectedHistoryToken` records that token.
+        let verifiedUnchanged = PCodeHostSocketClient.decodeWelcome(
+            [
+                "type": "ready",
+                "version": 1,
+                "id": "deadbeef",
+                "history_unchanged": true,
+                "history": [],
+            ],
+            expectedHistory: .init(token: 9, events: branchA),
+            sentKnownHistoryToken: 7)
+        #expect(verifiedUnchanged.historyUnchanged)
+        #expect(verifiedUnchanged.checkedExpectedHistoryToken == 7)
+        #expect(verifiedUnchanged.matchesExpectedHistory)
     }
 
     @Test @MainActor func clearForConversationResetInvalidatesShownHistoryTokenAndStamp() async throws {
@@ -1083,6 +1115,268 @@ struct PCodeParkedTranscriptTests {
         #expect(allHellos[2]["known_history"] != nil)
         #expect(allHellos[3]["known_history"] == nil, "retry reconnect must omit known_history")
     }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func spuriousHistoryUnchangedOnRetryDoesNotLoopAndClearsStamp() async throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sid = "spurious-\(UUID().uuidString.prefix(8))"
+        try Self.writeJournal(root, sid, prompts: ["alpha"])
+        let journalPath = root.appendingPathComponent(sid).appendingPathComponent("transcript.jsonl").path
+        let cached = PCodeJournalCache.shared.loadSync(sessionID: sid, path: journalPath)
+        let stamp = try #require(cached.stamp)
+        let expectedKnown = PCodeHostSocketClient.KnownHistory(
+            sessionID: sid, stamp: stamp, activeNode: cached.activeNode)
+
+        let unchangedReady: [String: Any] = [
+            "type": "ready",
+            "version": 1,
+            "id": "deadbeef",
+            "session_id": sid,
+            "state": "idle",
+            "paced_scrollback": "rows",
+            "show_thinking": "off",
+            "history_unchanged": true,
+            "history_stamp": expectedKnown.jsonObject,
+            "history": [],
+            "calls": [["state", [["busy": false]], [String: Any]()]],
+        ]
+        let unchangedLine = String(decoding: try JSONSerialization.data(withJSONObject: unchangedReady), as: UTF8.self) + "\n"
+
+        let releaseFirstWelcome = DispatchSemaphore(value: 0)
+        let sockPath = "/tmp/pcode-spur-\(UUID().uuidString.prefix(8)).sock"
+        let server = try MockScriptedHostSocket(path: sockPath) { index, _ in
+            if index == 0 {
+                _ = releaseFirstWelcome.wait(timeout: .now() + 20)
+            }
+            // Both the initial connect AND the retry spuriously reply `history_unchanged: true`.
+            return unchangedLine
+        }
+        defer {
+            releaseFirstWelcome.signal()
+            server.close()
+        }
+
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: Self.theme)
+        let controller = PCodeLiveTranscriptController(
+            retryInterval: 60,
+            resolveSocketPath: { _, _ in sockPath },
+            resolveShowThinking: { _, _ in false },
+            sessionRoot: root)
+        defer { controller.detach() }
+
+        controller.attach(sessionID: sid, hostID: "deadbeef", documentView: doc)
+        try await Self.waitUntil { server.capturedHellos().count >= 1 }
+        controller.clearForConversationReset()
+        releaseFirstWelcome.signal()
+
+        try await Self.waitUntil {
+            controller.connectionState == .connected && server.capturedHellos().count >= 2
+        }
+        // Give any accidental retry loop a chance to fire, then confirm we stopped at 2 hellos.
+        try await Task.sleep(for: .milliseconds(100))
+        let hellos = server.capturedHellos()
+        #expect(hellos.count == 2, "spurious history_unchanged on retry must not loop")
+        #expect(hellos[0]["known_history"] != nil)
+        #expect(hellos[1]["known_history"] == nil)
+        #expect(controller.shownHistoryStamp == nil, "must not pair empty [] with welcome.historyStamp")
+        #expect(!controller.park(), "pane with cleared shownHistory must not park blank")
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func normalWelcomeResetsRetryGuardForLaterSameGenerationReconnect() async throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sid = "reset-retry-\(UUID().uuidString.prefix(8))"
+        try Self.writeJournal(root, sid, prompts: ["alpha"])
+        let journalPath = root.appendingPathComponent(sid).appendingPathComponent("transcript.jsonl").path
+        let cached = PCodeJournalCache.shared.loadSync(sessionID: sid, path: journalPath)
+        let stamp = try #require(cached.stamp)
+        let expectedKnown = PCodeHostSocketClient.KnownHistory(
+            sessionID: sid, stamp: stamp, activeNode: cached.activeNode)
+
+        let fullHistoryRecords: [[String: Any]] = [
+            ["kind": "turn_started", "prompt": "alpha", "run_id": "run-0"],
+            ["kind": "Message", "markdown": "answer 0", "run_id": "run-0"],
+            ["kind": "turn_completed", "run_id": "run-0"],
+        ]
+        let unchangedReady: [String: Any] = [
+            "type": "ready",
+            "version": 1,
+            "id": "deadbeef",
+            "session_id": sid,
+            "state": "idle",
+            "paced_scrollback": "rows",
+            "show_thinking": "off",
+            "history_unchanged": true,
+            "history_stamp": expectedKnown.jsonObject,
+            "history": [],
+            "calls": [["state", [["busy": false]], [String: Any]()]],
+        ]
+        let fullReady: [String: Any] = [
+            "type": "ready",
+            "version": 1,
+            "id": "deadbeef",
+            "session_id": sid,
+            "state": "idle",
+            "paced_scrollback": "rows",
+            "show_thinking": "off",
+            "history_stamp": expectedKnown.jsonObject,
+            "history": fullHistoryRecords,
+            "calls": [["state", [["busy": false]], [String: Any]()]],
+        ]
+        let unchangedLine = String(decoding: try JSONSerialization.data(withJSONObject: unchangedReady), as: UTF8.self) + "\n"
+        let fullLine = String(decoding: try JSONSerialization.data(withJSONObject: fullReady), as: UTF8.self) + "\n"
+
+        let releaseFirstWelcome = DispatchSemaphore(value: 0)
+        let releaseThirdWelcome = DispatchSemaphore(value: 0)
+        let sockPath = "/tmp/pcode-rretry-\(UUID().uuidString.prefix(8)).sock"
+        let server = try MockScriptedHostSocket(path: sockPath) { index, hello in
+            if index == 0 {
+                _ = releaseFirstWelcome.wait(timeout: .now() + 20)
+                return unchangedLine
+            }
+            if index == 2 {
+                _ = releaseThirdWelcome.wait(timeout: .now() + 20)
+                return unchangedLine
+            }
+            return hello["known_history"] != nil ? unchangedLine : fullLine
+        }
+        defer {
+            releaseFirstWelcome.signal()
+            releaseThirdWelcome.signal()
+            server.close()
+        }
+
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: Self.theme)
+        let controller = PCodeLiveTranscriptController(
+            retryInterval: 0.05,
+            resolveSocketPath: { _, _ in sockPath },
+            resolveShowThinking: { _, _ in false },
+            sessionRoot: root)
+        defer { controller.detach() }
+
+        // 1. First connect in generation G gets stale `history_unchanged: true` -> retries once ->
+        //    normal welcome succeeds and resets `retriedWithoutKnownHistoryGeneration`.
+        controller.attach(sessionID: sid, hostID: "deadbeef", documentView: doc)
+        try await Self.waitUntil { server.capturedHellos().count >= 1 }
+        controller.clearForConversationReset()
+        releaseFirstWelcome.signal()
+
+        try await Self.waitUntil {
+            controller.connectionState == .connected
+                && server.capturedHellos().count == 2
+                && !doc.items.isEmpty
+                && controller.shownHistoryStamp == expectedKnown
+        }
+
+        // 2. Host disconnects; reconnect timer reconnects in the SAME `attachGeneration` with `known_history`.
+        //    Another mid-connect reset must still be able to recover once without staying blank.
+        server.closeClients()
+        try await Self.waitUntil { server.capturedHellos().count >= 3 }
+        controller.clearForConversationReset()
+        #expect(doc.items.isEmpty)
+        releaseThirdWelcome.signal()
+
+        try await Self.waitUntil {
+            controller.connectionState == .connected
+                && server.capturedHellos().count == 4
+                && !doc.items.isEmpty
+        }
+        let allHellos = server.capturedHellos()
+        #expect(allHellos.count == 4)
+        #expect(allHellos[0]["known_history"] != nil)
+        #expect(allHellos[1]["known_history"] == nil)
+        #expect(allHellos[2]["known_history"] != nil)
+        #expect(allHellos[3]["known_history"] == nil)
+        #expect(doc.items.contains { $0.turnID == "run-0" })
+        #expect(controller.shownHistoryStamp == expectedKnown)
+    }
+
+    @Test func readSettledInitialJournalStampAndActiveNodeAcrossJournalFeatures() throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let journalURL = root.appendingPathComponent("transcript.jsonl")
+
+        // 1. 0-byte file: valid stamp with size 0 and empty activeNode.
+        try Data().write(to: journalURL)
+        let empty = PCodeLiveTranscriptController.readSettledInitialJournal(atPath: journalURL.path)
+        #expect(empty.stamp != nil)
+        #expect(empty.stamp?.size == 0)
+        #expect(empty.activeNode == "")
+        #expect(empty.events.isEmpty)
+
+        func writeRecords(_ records: [[String: Any]], trailingFragment: String? = nil) throws {
+            let lines = try records.map {
+                String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self)
+            }
+            var content = lines.joined(separator: "\n") + "\n"
+            if let trailingFragment { content += trailingFragment }
+            try Data(content.utf8).write(to: journalURL)
+        }
+
+        // 2. Main turn + `/btw` side_record: side turn must not change activeNode or leak into main branch.
+        let mainAndSide: [[String: Any]] = [
+            ["version": 1, "kind": "turn_started", "prompt": "main", "run_id": "r1"],
+            ["version": 1, "kind": "Message", "markdown": "answer 1", "run_id": "r1"],
+            ["version": 1, "kind": "turn_completed", "run_id": "r1"],
+            ["version": 1, "kind": "turn_started", "prompt": "aside?", "run_id": "s1",
+             "parent_id": "r1", "side": ["thread": "t1"]],
+            ["version": 1, "kind": "Message", "markdown": "aside answer", "run_id": "s1"],
+            ["version": 1, "kind": "turn_completed", "run_id": "s1"],
+        ]
+        try writeRecords(mainAndSide)
+        let withSide = PCodeLiveTranscriptController.readSettledInitialJournal(atPath: journalURL.path)
+        #expect(withSide.stamp != nil)
+        #expect(withSide.activeNode == "r1")
+        #expect(withSide.events.count == 3)
+
+        // 3. `compaction_checkpoint` advances activeNode to the checkpoint's node_id.
+        let withCompaction = mainAndSide + [[
+            "version": 1,
+            "kind": "compaction_checkpoint",
+            "node_id": "cmp-1",
+            "parent_id": "r1",
+            "before": 1000,
+            "after": 200,
+            "plan": [],
+            "messages": [],
+        ]]
+        try writeRecords(withCompaction)
+        let compacted = PCodeLiveTranscriptController.readSettledInitialJournal(atPath: journalURL.path)
+        #expect(compacted.stamp != nil)
+        #expect(compacted.activeNode == "cmp-1")
+
+        // 4. `tree_selected` to a specific node updates activeNode.
+        let selectedR1 = withCompaction + [[
+            "version": 1,
+            "kind": "tree_selected",
+            "node_id": "r1",
+        ]]
+        try writeRecords(selectedR1)
+        let afterTreeSelect = PCodeLiveTranscriptController.readSettledInitialJournal(atPath: journalURL.path)
+        #expect(afterTreeSelect.stamp != nil)
+        #expect(afterTreeSelect.activeNode == "r1")
+
+        // 5. `tree_selected` with `null` clears activeNode to `""` and selects no turns.
+        let selectedNull = selectedR1 + [[
+            "version": 1,
+            "kind": "tree_selected",
+            "node_id": NSNull(),
+        ]]
+        try writeRecords(selectedNull)
+        let afterNullSelect = PCodeLiveTranscriptController.readSettledInitialJournal(atPath: journalURL.path)
+        #expect(afterNullSelect.stamp != nil)
+        #expect(afterNullSelect.activeNode == "")
+        #expect(afterNullSelect.events.isEmpty)
+
+        // 6. Torn trailing line (no newline): stamp must be nil even though complete prefix parses.
+        try writeRecords(mainAndSide, trailingFragment: #"{"version":1,"kind":"turn_started","prompt":"half"#)
+        let torn = PCodeLiveTranscriptController.readSettledInitialJournal(atPath: journalURL.path)
+        #expect(torn.stamp == nil)
+        #expect(torn.activeNode == "r1")
+        #expect(torn.events.count == 3)
+    }
 }
 
 /// Minimal Unix socket server that reads each connection's newline-delimited hello JSON and
@@ -1177,6 +1471,17 @@ private final class MockScriptedHostSocket: @unchecked Sendable {
         thread.start()
     }
 
+    func closeClients() {
+        lock.lock()
+        let openClients = clients
+        clients.removeAll()
+        lock.unlock()
+        for c in openClients {
+            Darwin.shutdown(c, SHUT_RDWR)
+            Darwin.close(c)
+        }
+    }
+
     func close() {
         lock.lock()
         closed = true
@@ -1252,6 +1557,17 @@ private final class MockWelcomeHostSocket: @unchecked Sendable {
                 }
             }
         }.start()
+    }
+
+    func closeClients() {
+        lock.lock()
+        let openClients = clients
+        clients.removeAll()
+        lock.unlock()
+        for c in openClients {
+            Darwin.shutdown(c, SHUT_RDWR)
+            Darwin.close(c)
+        }
     }
 
     func close() {
