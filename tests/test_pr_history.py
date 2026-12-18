@@ -278,8 +278,26 @@ def test_unrelated_success_is_not_publication(command):
     assert not pr_history._receipt(receipt(command=command), "owner/repo")
 
 
+@pytest.mark.parametrize("suffix", ["tail -1", "grep -v already", "tail -2 | tail -1"])
+def test_existing_pr_diagnostic_cannot_be_filtered_away(suffix):
+    command = f"gh pr create --fill 2>&1 | {suffix}"
+    assert not pr_history._receipt(receipt(command=command), "owner/repo")
+
+
+def test_filtered_create_needs_same_turn_new_head(project, capsys):
+    push = receipt(command="git push -u origin topic", result=PUSH, run_id="a")
+    create = receipt(command="gh pr create --head topic 2>&1 | tail -1", run_id="a")
+    save(project, "match", push, create)
+    save(project, "different", push, create | {"run_id": "b"})
+    save(project, "other", push, create | {"command": "gh pr create --head other 2>&1 | tail -1"})
+    save(project, "failed", push | {"exit_code": 1}, create)
+    save(project, "late", create, push)
+    rows = history(capsys, "match", "different", "other", "failed", "late")
+    assert [r["sessionID"] for r in rows] == ["match"]
+
+
 def test_filtered_publication_is_not_a_later_pipeline():
-    for suffix in ["tail -2", "grep -v warning"]:
+    for suffix in ["tail -2", "grep -v direnv"]:
         command = f"gh pr create --fill 2>&1 | {suffix}"
         assert pr_history._receipt(receipt(command=command), "owner/repo") == 8
         error = f"a pull request for this branch already exists:\n{URL}"
