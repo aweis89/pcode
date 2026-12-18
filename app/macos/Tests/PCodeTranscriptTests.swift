@@ -9173,4 +9173,70 @@ extension PCodeTranscriptTests {
         #expect(!doc.hasUnreadStreamingContent)
         #expect(!scrollView.isJumpToBottomVisible)
     }
+
+    @Test @MainActor func pausedAwayClearsUnreadAndHidesJumpToBottomWhenComposerShrinksToZeroOverflow() {
+        var paused = PCodeStickyBottomState()
+        paused.didLeavePane()
+        #expect(paused.showsJumpToBottom(
+            hasUnread: true, distanceFromBottom: 0, viewportHeight: 500,
+            currentlyVisible: true, hasScrollableOverflow: true))
+        #expect(!paused.showsJumpToBottom(
+            hasUnread: true, distanceFromBottom: 0, viewportHeight: 500,
+            currentlyVisible: true, hasScrollableOverflow: false))
+
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 500)
+        // Tall composer leaves a short unobstructed viewport so a 1-turn reply overflows.
+        scrollView.bottomContentInset = 360
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.setPaneActive(false)
+        #expect(doc.stickyBottom.mode == .pausedAway)
+
+        doc.beginStreamingTurn(prompt: "Short question")
+        doc.beginStreamingMessage(id: "msg-paused-fit")
+        let reply = (1...6).map { "Paragraph \($0) of a concise reply." }.joined(separator: "\n\n") + "\n\n"
+        doc.appendStreamingDelta(reply)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.hasUnreadStreamingContent)
+        #expect(scrollView.isJumpToBottomVisible)
+
+        // Composer shrinks after submit so the entire 1-turn conversation fits on screen.
+        scrollView.bottomContentInset = 60
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.layoutEngine.totalHeight <= 440)
+        #expect(!doc.hasUnreadStreamingContent)
+        #expect(!scrollView.isJumpToBottomVisible)
+    }
+
+    @Test @MainActor func measureOffscreenRowsDuringPendingVerticalShrinkKeepsPinnedToBottom() {
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 420)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.loadHistory(Self.sampleHistory(turns: 25))
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.contentDistanceFromBottom(in: scrollView) <= 1)
+
+        // Shrink vertically (as happens when composer grows, trust banner opens, or window
+        // resizes) without running `layout()` yet: `scrollView.needsLayout` is true and the
+        // clip is temporarily above the new bottom until `layoutVirtualizedContent()` repins.
+        scrollView.frame.size.height = 220
+        #expect(scrollView.needsLayout)
+        #expect(doc.contentDistanceFromBottom(in: scrollView) > doc.stickyBottom.bottomThreshold)
+
+        _ = doc.measureOffscreenRows(budget: 10)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(doc.contentDistanceFromBottom(in: scrollView) <= 1)
+    }
 }

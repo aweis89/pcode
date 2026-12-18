@@ -1687,4 +1687,191 @@ extension PCodeTranscriptTests {
             Issue.record("Expected second split work group")
         }
     }
+
+    @Test @MainActor func thinkingOnExpandsAndCollapsesSplitWorkGroupsIndependently() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.autoExpand = []
+        doc.setShowThinking(true, animate: false)
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Inspect repo", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "First interim note."), reveal: false)
+        reducer.apply(
+            .toolSummary(
+                callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift",
+                command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "ok",
+                isBackgroundJob: false),
+            reveal: false)
+        reducer.apply(.thinking(text: "Thinking between reads.", elapsedSeconds: 0.3), reveal: false)
+        reducer.apply(.message(markdown: "Second interim note."), reveal: false)
+        reducer.apply(
+            .toolSummary(
+                callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift",
+                command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "ok",
+                isBackgroundJob: false),
+            reveal: false)
+        reducer.apply(.message(markdown: "Final answer."), reveal: false)
+        reducer.apply(.turnEnded(status: .complete), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+
+        func workGroupStates() -> [(id: String, isExpanded: Bool)] {
+            doc.items.compactMap { item in
+                if case .toolGroup(let payload) = item.payload, payload.isWorkGroup {
+                    return (item.id, payload.isExpanded)
+                }
+                return nil
+            }
+        }
+
+        let initial = workGroupStates()
+        #expect(initial.count == 2)
+        #expect(!initial[0].isExpanded && !initial[1].isExpanded)
+
+        // Expanding the first group must NOT expand the second group across `.thinking`.
+        doc.toggleExpansionForAccessibility(id: initial[0].id)
+        let afterFirstExpand = workGroupStates()
+        #expect(afterFirstExpand.count == 2)
+        #expect(afterFirstExpand[0].isExpanded)
+        #expect(!afterFirstExpand[1].isExpanded)
+
+        // Expand the second group independently, then collapse the first: the second must stay open.
+        doc.toggleExpansionForAccessibility(id: initial[1].id)
+        let afterBothExpanded = workGroupStates()
+        #expect(afterBothExpanded[0].isExpanded && afterBothExpanded[1].isExpanded)
+
+        doc.toggleExpansionForAccessibility(id: initial[0].id)
+        let afterFirstCollapse = workGroupStates()
+        #expect(!afterFirstCollapse[0].isExpanded)
+        #expect(afterFirstCollapse[1].isExpanded)
+    }
+
+    @Test @MainActor func sectionedStretchAcrossThinkingPreservesVisibilityOnToggleAndCollapsesIndependently() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 600)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.autoExpand = []
+        doc.setShowThinking(false, animate: false)
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        func emitHalf(prefix: String, note: String) {
+            reducer.apply(.message(markdown: note), reveal: false)
+            reducer.apply(
+                .toolSummary(
+                    callID: "\(prefix)-j1", parentCallID: "", name: "shell", detail: "make \(prefix)1",
+                    command: "make \(prefix)1", failed: false, elapsedSeconds: 1.0, error: "", result: "done",
+                    isBackgroundJob: true),
+                reveal: false)
+            reducer.apply(
+                .toolSummary(
+                    callID: "\(prefix)-r1", parentCallID: "", name: "read_file", detail: "\(prefix)1.swift",
+                    command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "ok",
+                    isBackgroundJob: false),
+                reveal: false)
+            reducer.apply(
+                .toolSummary(
+                    callID: "\(prefix)-j2", parentCallID: "", name: "shell", detail: "make \(prefix)2",
+                    command: "make \(prefix)2", failed: false, elapsedSeconds: 1.0, error: "", result: "done",
+                    isBackgroundJob: true),
+                reveal: false)
+            reducer.apply(
+                .toolSummary(
+                    callID: "\(prefix)-e1", parentCallID: "", name: "edit_file", detail: "\(prefix).swift",
+                    command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "edited",
+                    isBackgroundJob: false),
+                reveal: false)
+            reducer.apply(
+                .toolSummary(
+                    callID: "\(prefix)-j3", parentCallID: "", name: "shell", detail: "make \(prefix)3",
+                    command: "make \(prefix)3", failed: false, elapsedSeconds: 1.0, error: "", result: "done",
+                    isBackgroundJob: true),
+                reveal: false)
+            reducer.apply(
+                .toolSummary(
+                    callID: "\(prefix)-j4", parentCallID: "", name: "shell", detail: "make \(prefix)4",
+                    command: "make \(prefix)4", failed: false, elapsedSeconds: 1.0, error: "", result: "done",
+                    isBackgroundJob: true),
+                reveal: false)
+        }
+
+        reducer.apply(.turnStarted(prompt: "Build and fix", isSide: false, runID: "r-sec"), reveal: false)
+        emitHalf(prefix: "a", note: "First half note.")
+        reducer.apply(.thinking(text: "Pausing between phases.", elapsedSeconds: 0.4), reveal: false)
+        emitHalf(prefix: "b", note: "Second half note.")
+        reducer.apply(.message(markdown: "All finished."), reveal: false)
+        reducer.apply(.turnEnded(status: .complete), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+
+        func sections(where predicate: (PCodeToolGroupPayload) -> Bool) -> [(id: String, isExpanded: Bool)] {
+            doc.items.compactMap { item in
+                if case .toolGroup(let payload) = item.payload, predicate(payload) {
+                    return (item.id, payload.isExpanded)
+                }
+                return nil
+            }
+        }
+
+        // With Thinking off, the whole stretch is one command section, one edit section, and one digest.
+        let initialCommands = sections { $0.isCommandSection }
+        let initialEdits = sections { $0.isEditSection }
+        let initialDigests = sections { $0.isDigest }
+        #expect(initialCommands.count == 1)
+        #expect(initialEdits.count == 1)
+        #expect(initialDigests.count == 1)
+
+        // Manually expand all three before turning Thinking on.
+        doc.toggleExpansionForAccessibility(id: initialCommands[0].id)
+        doc.toggleExpansionForAccessibility(id: initialEdits[0].id)
+        doc.toggleExpansionForAccessibility(id: initialDigests[0].id)
+
+        // Turning Thinking on splits each section across `.thinking`; every newly split section
+        // must inherit open state under its own ID so nothing disappears.
+        doc.setShowThinking(true, animate: false)
+        let splitCommands = sections { $0.isCommandSection }
+        let splitEdits = sections { $0.isEditSection }
+        let splitDigests = sections { $0.isDigest }
+        #expect(splitCommands.count == 2)
+        #expect(splitEdits.count == 2)
+        #expect(splitDigests.count == 2)
+        #expect(splitCommands.allSatisfy { $0.isExpanded })
+        #expect(splitEdits.allSatisfy { $0.isExpanded })
+        #expect(splitDigests.allSatisfy { $0.isExpanded })
+        let excerptsOn = doc.items.compactMap { item -> String? in
+            if case .narration(let note) = item.payload { return note.excerpt }
+            return nil
+        }
+        #expect(excerptsOn == ["First half note.", "Second half note."])
+        let visibleIDs = Set(doc.items.map(\.id))
+        for expectedID in ["call-a-r1", "call-b-r1", "call-a-e1", "call-b-e1", "call-a-j1", "call-b-j1"] {
+            #expect(visibleIDs.contains(expectedID))
+        }
+
+        // Collapsing each leading section must NOT collapse the corresponding trailing section.
+        doc.toggleExpansionForAccessibility(id: splitCommands[0].id)
+        doc.toggleExpansionForAccessibility(id: splitEdits[0].id)
+        doc.toggleExpansionForAccessibility(id: splitDigests[0].id)
+        let commandsAfterFirstCollapse = sections { $0.isCommandSection }
+        let editsAfterFirstCollapse = sections { $0.isEditSection }
+        let digestsAfterFirstCollapse = sections { $0.isDigest }
+        #expect(!commandsAfterFirstCollapse[0].isExpanded && commandsAfterFirstCollapse[1].isExpanded)
+        #expect(!editsAfterFirstCollapse[0].isExpanded && editsAfterFirstCollapse[1].isExpanded)
+        #expect(!digestsAfterFirstCollapse[0].isExpanded && digestsAfterFirstCollapse[1].isExpanded)
+
+        // Collapsing the trailing digest persists across a Thinking off -> on round-trip.
+        doc.toggleExpansionForAccessibility(id: splitDigests[1].id)
+        doc.setShowThinking(false, animate: false)
+        doc.setShowThinking(true, animate: false)
+        let digestsAfterRetoggle = sections { $0.isDigest }
+        #expect(digestsAfterRetoggle.count == 2)
+        #expect(!digestsAfterRetoggle[1].isExpanded)
+    }
 }

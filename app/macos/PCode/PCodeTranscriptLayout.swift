@@ -457,14 +457,19 @@ struct PCodeStickyBottomState: Equatable {
         hasUnread: Bool,
         distanceFromBottom: CGFloat,
         viewportHeight: CGFloat,
-        currentlyVisible: Bool
+        currentlyVisible: Bool,
+        hasScrollableOverflow: Bool = true
     ) -> Bool {
         if hasUnread && showsJumpToBottomWhenUnread {
             // In `.pausedAway`, once unread content overflowed below the fold, keep the
-            // pill steady across tool collapses/folds until the reader returns or clicks it.
+            // pill steady across tool collapses/folds until the reader returns or clicks it,
+            // as long as the document still has scrollable overflow. When the whole
+            // conversation fits inside the viewport, hide the pill immediately.
             // Otherwise (`.userScrolledUp`, `.resumingDwell`), require content below the fold
             // so a transcript that fits on screen never sticks the pill.
-            if mode == .pausedAway || distanceFromBottom > unpinThreshold { return true }
+            if hasScrollableOverflow && (mode == .pausedAway || distanceFromBottom > unpinThreshold) {
+                return true
+            }
         }
         guard mode == .userScrolledUp else { return false }
         let threshold = Self.scrolledAwayThreshold(viewportHeight: viewportHeight)

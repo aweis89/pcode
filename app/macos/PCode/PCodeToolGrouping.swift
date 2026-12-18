@@ -1472,8 +1472,6 @@ enum PCodeToolGrouper {
                     unit.entries.contains { expansion.matches($0.toolName) }
                 }
             }
-            let leadingWorkGroupID = "\(workGroupIDPrefix)\(workGroupAnchorID(for: subStretches[0].units[0]))"
-            let stretchManuallyExpanded = expandedGroupIDs.contains(leadingWorkGroupID)
 
             for (subIdx, sub) in subStretches.enumerated() {
                 if subIdx > 0 {
@@ -1494,9 +1492,7 @@ enum PCodeToolGrouper {
                     }
 
                     let workGroupID = "\(workGroupIDPrefix)\(workGroupAnchorID(for: units[0]))"
-                    let inheritedManualExpand = stretchManuallyExpanded && !expansion.collapsed.contains(workGroupID)
                     let isExpanded = expandedGroupIDs.contains(workGroupID)
-                        || inheritedManualExpand
                         || expansion.opens(workGroupID, when: stretchAutoMatches)
 
                     var extractedHeldTrailing: [PCodeTranscriptItem] = []
@@ -1922,18 +1918,6 @@ extension PCodeToolGrouper {
             }
             index = cursor
 
-            let leadingAnchorID = subStretches[0].blocks
-                .first(where: { $0.role != .heading })
-                .map { stretchAnchorID(for: items[$0.rows.lowerBound]) }
-            let stretchDigestManuallyExpanded = leadingAnchorID.map {
-                expandedGroupIDs.contains(digestIDPrefix + $0)
-            } ?? false
-            let stretchCommandsManuallyExpanded = leadingAnchorID.map {
-                expandedGroupIDs.contains(commandSectionIDPrefix + $0)
-            } ?? false
-            let stretchEditsManuallyExpanded = leadingAnchorID.map {
-                expandedGroupIDs.contains("section-edits-" + $0)
-            } ?? false
             let stretchDigestAutoMatches = subStretches.contains { sub in
                 sub.blocks.contains { block in
                     guard block.role == .step else { return false }
@@ -1965,7 +1949,6 @@ extension PCodeToolGrouper {
                 }
                 let editIDs = Set(edits.map { $0.rows.lowerBound })
                 let isExpanded = expandedGroupIDs.contains(digestID)
-                    || (stretchDigestManuallyExpanded && !expansion.collapsed.contains(digestID))
                     || expansion.opens(digestID, when: stretchDigestAutoMatches)
                 let trailingSpacing = items[stretch.upperBound - 1].spacingAfter
 
@@ -2081,7 +2064,6 @@ extension PCodeToolGrouper {
                 }
                 let commandSectionID = commandSectionIDPrefix + anchorID
                 let commandsExpanded = expandedGroupIDs.contains(commandSectionID)
-                    || (stretchCommandsManuallyExpanded && !expansion.collapsed.contains(commandSectionID))
                     || expansion.opens(commandSectionID, when: expansion.automatic.contains(.shells))
                 if commands.count > sectionListLimit, commandsExpanded || !listedSectionIDs.contains(commandSectionID) {
                     // Too many to list: the heading becomes a row holding them.
@@ -2145,7 +2127,6 @@ extension PCodeToolGrouper {
                     }
                     let id = "section-edits-" + anchorID
                     let open = expandedGroupIDs.contains(id)
-                        || (stretchEditsManuallyExpanded && !expansion.collapsed.contains(id))
                         || expansion.opens(id, when: expansion.automatic.contains(.edits))
                     let changes = edits.compactMap { block -> PCodeToolGroupEntry? in
                         let head = items[block.rows.lowerBound]

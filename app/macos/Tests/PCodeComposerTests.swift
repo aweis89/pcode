@@ -1953,6 +1953,46 @@ struct PCodeComposerTests {
         #expect(reportedHeights.last == singleLineHeight)
     }
 
+    @Test @MainActor func clearDraftUndoableRestoresTallDraftAndHeightOnUndo() throws {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(
+            directory: dir,
+            resumeSessionID: nil,
+            launchHostID: "test-tall-clear-undo",
+            existingHostID: "test-tall-clear-undo")
+        defer { session.stop() }
+
+        let editor = session.editor
+        editor.frame = NSRect(x: 0, y: 0, width: 420, height: 120)
+        let window = NSWindow(contentRect: editor.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = editor
+        defer { window.contentView = nil }
+        editor.layoutSubtreeIfNeeded()
+        let singleLineHeight = editor.contentHeight
+
+        let tallPrompt = (1...24).map { "Line \($0) of a tall undoable prompt." }.joined(separator: "\n")
+        editor.textView.string = tallPrompt
+        editor.textView.didChangeText()
+        editor.textView.sizeToFit()
+        editor.layoutSubtreeIfNeeded()
+        let tallHeight = editor.contentHeight
+        #expect(tallHeight > singleLineHeight + 80)
+
+        let undoManager = try #require(editor.textView.undoManager)
+        undoManager.removeAllActions()
+
+        session.clearDraft(undoable: true)
+        #expect(editor.textView.string.isEmpty)
+        #expect(editor.contentHeight == singleLineHeight)
+        #expect(undoManager.canUndo)
+
+        undoManager.undo()
+        editor.textView.sizeToFit()
+        editor.layoutSubtreeIfNeeded()
+        #expect(editor.textView.string == tallPrompt)
+        #expect(abs(editor.contentHeight - tallHeight) <= 1)
+    }
+
     @Test @MainActor func composerHeightAnimationSnapsOnEmptyCollapseAndAnimatesWhileEditing() {
         #expect(PCodeNativeSessionPaneContent.editorHeightAnimation(hasDraft: true, reduceMotion: false) != nil)
         #expect(PCodeNativeSessionPaneContent.editorHeightAnimation(hasDraft: false, reduceMotion: false) == nil)

@@ -558,6 +558,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var appearanceGeneration: UInt64 = 0
     private var lastContentWidth: CGFloat = 0
     private var lastClipOriginY: CGFloat = 0
+    private var lastReconciledClipHeight: CGFloat = 0
     /// Blank space kept below the content so a pinned view never scrolls back up.
     ///
     /// When content at the bottom shrinks (a finished tool folding into its group, a new row
@@ -2766,6 +2767,78 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             // A peek whose row changed shape (expanded, regrouped, gone) is stale.
             validateRowPeek()
         }
+        // When toggling Thinking on (`false -> true`), a single expanded work group, digest,
+        // edit/command section, or tool group can split across `.thinking` separators into
+        // newly-ID'd trailing groups. Inherit open state onto each newly split group's own ID
+        // (unless the reader previously collapsed it) so visible rows don't vanish, while
+        // keeping every split group independent for later expand/collapse actions.
+        if groupTools && !items.isEmpty && inheritSplitWorkGroupOpenState {
+            var directlyVisibleUnderExpandedGroupIDs: Set<String> = []
+            var nestedEntriesUnderExpandedWorkGroupIDs: Set<String> = []
+            var expandedTopGroupIsWorkGroup: Bool? = nil
+            for oldItem in items {
+                if oldItem.depth == 0 {
+                    if case .toolGroup(let oldPayload) = oldItem.payload,
+                       oldPayload.isExpanded
+                    {
+                        expandedTopGroupIsWorkGroup = oldPayload.isWorkGroup
+                    } else {
+                        expandedTopGroupIsWorkGroup = nil
+                    }
+                } else if let isWorkGroup = expandedTopGroupIsWorkGroup {
+                    directlyVisibleUnderExpandedGroupIDs.insert(oldItem.id)
+                    if isWorkGroup, case .toolGroup(let inner) = oldItem.payload {
+                        for entry in inner.entries {
+                            nestedEntriesUnderExpandedWorkGroupIDs.insert(entry.id)
+                        }
+                    }
+                }
+            }
+            if !directlyVisibleUnderExpandedGroupIDs.isEmpty {
+                for _ in 0..<2 {
+                    let probe = projectRawItems()
+                    var inherited = false
+                    for projectedItem in probe.items {
+                        guard case .toolGroup(let payload) = projectedItem.payload,
+                              !payload.isExpanded,
+                              !collapsedGroupIDs.contains(projectedItem.id),
+                              itemIndexByID[projectedItem.id] == nil
+                        else { continue }
+                        let shouldInherit: Bool
+                        if payload.isWorkGroup {
+                            let stepMatch = payload.workSteps.contains { step in
+                                switch step {
+                                case .note(let id, _, _), .toolGroup(let id, _, _, _, _):
+                                    return directlyVisibleUnderExpandedGroupIDs.contains(id)
+                                case .entry(let entry):
+                                    return directlyVisibleUnderExpandedGroupIDs.contains(entry.id)
+                                        || nestedEntriesUnderExpandedWorkGroupIDs.contains(entry.id)
+                                case .marker:
+                                    return false
+                                }
+                            }
+                            let entryMatch = payload.entries.contains {
+                                directlyVisibleUnderExpandedGroupIDs.contains($0.id)
+                                    || nestedEntriesUnderExpandedWorkGroupIDs.contains($0.id)
+                            }
+                            shouldInherit = stepMatch || entryMatch
+                        } else {
+                            // Covers `isEditSection`, `isCommandSection`, and plain tool groups
+                            // whose entries were visibly mounted under an expanded group.
+                            shouldInherit = payload.entries.contains {
+                                directlyVisibleUnderExpandedGroupIDs.contains($0.id)
+                            }
+                        }
+                        if shouldInherit {
+                            expandedGroupIDs.insert(projectedItem.id)
+                            inherited = true
+                        }
+                    }
+                    if !inherited { break }
+                }
+            }
+        }
+
         // First projection to discover target group ID for any absorb pulse.
         var projection = projectRawItemsHoldingCommandSections(bypassCommandSectionHolds: bypassCommandSectionHolds)
 
@@ -2774,28 +2847,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // instead of shutting what they were reading. Once the work group already existed,
         // explicit collapses keep it collapsed.
         if groupTools && !items.isEmpty {
-            var visibleUnderExpandedWorkGroupIDs: Set<String> = []
-            if inheritSplitWorkGroupOpenState {
-                var inExpandedWorkGroup = false
-                for oldItem in items {
-                    if oldItem.depth == 0 {
-                        if case .toolGroup(let oldPayload) = oldItem.payload,
-                           oldPayload.isWorkGroup, oldPayload.isExpanded
-                        {
-                            inExpandedWorkGroup = true
-                        } else {
-                            inExpandedWorkGroup = false
-                        }
-                    } else if inExpandedWorkGroup {
-                        visibleUnderExpandedWorkGroupIDs.insert(oldItem.id)
-                        if case .toolGroup(let inner) = oldItem.payload {
-                            for entry in inner.entries {
-                                visibleUnderExpandedWorkGroupIDs.insert(entry.id)
-                            }
-                        }
-                    }
-                }
-            }
             func isRawItemExpanded(_ rawID: String) -> Bool {
                 guard let rawIdx = rawItemIndexByID[rawID], rawItems.indices.contains(rawIdx) else {
                     return false
@@ -2814,19 +2865,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 else { continue }
                 let hasExpandedChild = payload.workSteps.contains { step in
                     switch step {
-                    case .note(let id, _, _):
-                        return expandedNoteIDs.contains(id) || visibleUnderExpandedWorkGroupIDs.contains(id)
-                    case .toolGroup(let id, _, _, _, _):
-                        return expandedGroupIDs.contains(id) || visibleUnderExpandedWorkGroupIDs.contains(id)
-                    case .entry(let entry):
-                        return isRawItemExpanded(entry.id) || visibleUnderExpandedWorkGroupIDs.contains(entry.id)
+                    case .note(let id, _, _): return expandedNoteIDs.contains(id)
+                    case .toolGroup(let id, _, _, _, _): return expandedGroupIDs.contains(id)
+                    case .entry(let entry): return isRawItemExpanded(entry.id)
                     // Its row is in the `Commands` or `Sub-agents` section, not the rollup.
                     case .marker: return false
                     }
                 }
-                let inheritsPreviouslyVisibleEntry = !visibleUnderExpandedWorkGroupIDs.isEmpty
-                    && payload.entries.contains { visibleUnderExpandedWorkGroupIDs.contains($0.id) }
-                if hasExpandedChild || inheritsPreviouslyVisibleEntry {
+                if hasExpandedChild {
                     expandedGroupIDs.insert(projectedItem.id)
                     autoOpened = true
                 }
@@ -4367,6 +4413,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
             mountViews(in: pcodeClipViewportRect)
         }
+        if let clipHeight = enclosingScrollView?.contentView.bounds.height, clipHeight > 0 {
+            lastReconciledClipHeight = clipHeight
+        }
         if !revealQueue.isEmpty {
             ensureDisplayLinkRunning()
         }
@@ -4488,6 +4537,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Run a `revealLatestAnswer` that was waiting for layout; a no-op otherwise.
     func resolvePendingAnswerReveal() {
+        if let clipHeight = enclosingScrollView?.contentView.bounds.height, clipHeight > 0 {
+            lastReconciledClipHeight = clipHeight
+        }
         guard answerRevealPending, let scrollView = enclosingScrollView else { return }
         let viewport = unobstructedViewportHeight(in: scrollView)
         guard viewport > 0, bounds.width > 1 else { return }
@@ -5053,6 +5105,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Re-pin to bottom without smooth glide when the bottom dock inset changes.
     func repinToBottomForInsetChange() {
+        if let clipHeight = enclosingScrollView?.contentView.bounds.height, clipHeight > 0 {
+            lastReconciledClipHeight = clipHeight
+        }
         guard stickyBottom.shouldProgrammaticallyPin else { return }
         applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
         mountViews(in: pcodeClipViewportRect)
@@ -5083,19 +5138,23 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// only fires on a change, so call it after anything that moves the bottom or viewport.
     func refreshJumpToBottomVisibility() {
         let scrollView = enclosingScrollView
+        let viewportHeight = unobstructedViewportHeight(in: scrollView)
         let distance = scrollView.map { contentDistanceFromBottom(in: $0) } ?? 0
+        let hasScrollableOverflow = scrollView != nil
+            && layoutEngine.totalHeight > viewportHeight + stickyBottom.unpinThreshold
         if scrollView != nil,
-           stickyBottom.mode != .pausedAway,
            hasUnreadStreamingContent,
-           distance <= stickyBottom.unpinThreshold
+           !hasScrollableOverflow
+               || (stickyBottom.mode != .pausedAway && distance <= stickyBottom.unpinThreshold)
         {
             hasUnreadStreamingContent = false
         }
         let visible = stickyBottom.showsJumpToBottom(
             hasUnread: hasUnreadStreamingContent,
             distanceFromBottom: distance,
-            viewportHeight: unobstructedViewportHeight(in: scrollView),
-            currentlyVisible: lastNotifiedJumpToBottomVisible)
+            viewportHeight: viewportHeight,
+            currentlyVisible: lastNotifiedJumpToBottomVisible,
+            hasScrollableOverflow: hasScrollableOverflow)
         guard visible != lastNotifiedJumpToBottomVisible else { return }
         lastNotifiedJumpToBottomVisible = visible
         onJumpToBottomVisibilityChanged?(visible)
@@ -5689,6 +5748,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             // measured by mounting anyway.
             if self.stickyBottom.isLiveScrolling || self.inLiveResize || self.isWidthSettling || self.isReloadingHistory
                 || self.isSettlingBottom || self.smoothGlide.isActive || self.displayLink != nil
+                || self.enclosingScrollView?.needsLayout == true
+                || self.enclosingScrollView?.contentView.needsLayout == true
             {
                 self.scheduleOffscreenMeasuring(after: 0.15)
                 return
@@ -5735,6 +5796,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
+    private func hasUnreconciledClipHeight(in scrollView: NSScrollView) -> Bool {
+        let clipHeight = scrollView.contentView.bounds.height
+        return clipHeight > 0 && lastReconciledClipHeight > 0 && abs(clipHeight - lastReconciledClipHeight) > 0.5
+    }
+
     private func measureOffscreenRowsInternal(
         budget: TimeInterval,
         maxDistance: Int?
@@ -5751,7 +5817,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if stickyBottom.shouldProgrammaticallyPin,
            !smoothGlide.isActive,
            !isSettlingBottom,
+           !inLiveResize,
+           !isWidthSettling,
            let scrollView = enclosingScrollView,
+           !scrollView.needsLayout,
+           !scrollView.contentView.needsLayout,
+           !hasUnreconciledClipHeight(in: scrollView),
            distanceFromBottom(in: scrollView) > stickyBottom.bottomThreshold
         {
             stickyBottom.unpinForUserAction()

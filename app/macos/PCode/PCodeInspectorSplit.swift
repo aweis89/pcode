@@ -544,6 +544,9 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 trayHeight: overlayBottomInset,
                 containerHeight: totalHeight
             )
+            // Keep overlay bottom padding independent of `panelShown` so opening/closing the
+            // overlay slides horizontally without stretching vertically across the composer tray.
+            let overlayBottomPadding = (useOverlay && !inspectorState.isExpanded) ? effectiveBottomInset : 0
 
             // Keep `mainContent()` at a single invariant structural position across all states
             // so opening/closing/expanding or crossing the overlay width threshold never tears
@@ -642,7 +645,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                 .clipped()
                 .allowsHitTesting(panelShown)
-                .padding(.bottom, isOverlay ? effectiveBottomInset : 0)
+                .padding(.bottom, overlayBottomPadding)
                 .animation(panelAnimation, value: panelShown)
 
                 if (isSplit || isOverlay) && !btwCoversInspector {
@@ -653,7 +656,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     )
                     .frame(width: 11)
                     .overlay { PCodeResizeGrip(hovered: dividerHovered, dragging: dragStartFraction != nil) }
-                    .padding(.bottom, isOverlay ? effectiveBottomInset : 0)
+                    .padding(.bottom, overlayBottomPadding)
                     .offset(x: -(panelWidth + (isSplit ? PCodeChromeStyle.panelChannelWidth * 0.5 : 0) - 5.5))
                     .zIndex(5)
                 }

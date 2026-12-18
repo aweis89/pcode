@@ -826,7 +826,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
         if let documentView {
             documentView.coalescingProjection {
                 let matchedEcho = consumeEcho(event)
-                reducer.apply(event, reveal: !matchedEcho)
+                reducer.apply(event, reveal: !matchedEcho, isLive: true)
             }
         } else {
             _ = consumeEcho(event)
