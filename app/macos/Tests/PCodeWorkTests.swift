@@ -58,6 +58,18 @@ struct PCodeWorkTests {
         }
     }
 
+    @Test func runningEditsSupersedeReviewUntilTheSameSessionsNewDecision() {
+        for status in [PCodeWorkSnapshot.Status.waiting, .review, .blocked, .done] {
+            let row = PCodeWorkSnapshot(sessionID: "s", status: status, reason: "PR status", source: .pullRequest, number: 42)
+            let decision = PCodeBoardDecision(sessionID: "s", date: date, reason: row.reason, work: row)
+            #expect(decision.currentWork(for: session(.running)) == nil)
+            #expect(decision.currentWork(for: session(.waiting)) == nil)
+            #expect(decision.currentWork(for: session(later: true)) == nil)
+            #expect(decision.currentWork(for: session()) == row)
+            #expect(row.status.needsAction == (status == .review || status == .blocked))
+        }
+    }
+
     @Test func oneDecisionPerSessionIncludingPersistedQuestions() {
         let current = PCodeSessionAttention(id: "q", sessionID: "s", kind: "question", message: "Which?")
         let stale = PCodeSessionAttention(id: "old", sessionID: "s", kind: "failed", message: "Old turn")

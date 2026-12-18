@@ -286,6 +286,7 @@ final class PCodeWorkspace: ObservableObject {
     let workMonitor = PCodeWorkMonitor()
     @Published var reviewItems: [String: PCodeReviewItem] = [:]
     @Published var reviewTarget: PCodeReviewTarget?
+    @Published var inProgressTarget: PCodeInProgressTarget?
     @Published var showingQuickAddTask = false
     @Published var quickAddProjectPath: String?
     @Published var editingTask: PCodeTaskEditTarget?

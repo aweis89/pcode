@@ -54,6 +54,13 @@ struct PCodeCommandPaletteTests {
         #expect(palette.selection == 0)
     }
 
+    @Test func sessionWorkIsDiscoverableFromLiveEditTerms() {
+        for term in ["in progress", "edits"] {
+            let results = Palette(query: "> \(term)", sources: sources)
+            #expect(results.items.contains(.command(.shortcut(.reviewChanges))))
+        }
+    }
+
     @Test func prefixesNarrowTheScope() {
         #expect(Palette.Scope.parse("> board") == (.commands, "board"))
         #expect(Palette.Scope.parse("@") == (.sessions, ""))

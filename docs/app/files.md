@@ -7,6 +7,8 @@ Open the inspector's **Files** tab (`⌥⌘1`, `/diffs`, or the `+N −M` chip i
 
 *The Files tab in Session Diff mode tracks every edit the agent makes with line counts and syntax-highlighted unified diffs.*
 
+To inspect a running session without following every update, open [In progress](sessions.md#in-progress) in the Inbox. Its read-only snapshot uses the same Session edits as this tab.
+
 ## Live streaming diffs
 
 In the default **Session** scope, diffs appear as soon as the model starts generating a file-edit or file-write tool call, before anything hits disk:

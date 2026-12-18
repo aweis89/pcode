@@ -269,8 +269,30 @@ extension PCodeWorkspace {
     }
 }
 
+/// Hold onto the pane the reader opened, even when it finishes or leaves the sidebar.
+/// A running snapshot is never a Board decision or an actionable review.
+struct PCodeInProgressTarget: Identifiable {
+    let id: String
+    let pane: PCodeSessionPane
+}
+
 @MainActor
 extension PCodeWorkspace {
+    @discardableResult
+    func inspectInProgress(_ pane: PCodeSessionPane, sessionID: String) -> Bool {
+        guard inProgressPane(sessionID: sessionID) === pane, !pane.changesStore.sessionFiles.isEmpty else { return false }
+        inProgressTarget = PCodeInProgressTarget(id: sessionID, pane: pane)
+        return true
+    }
+
+    func currentReviewForInspection(sessionID: String) -> PCodeReviewItem? {
+        guard let item = reviewItems[sessionID], item.id == sessionID, item.snapshot.showsChange,
+              !hiddenFolders.contains(item.project), let pane = panes.first(where: { $0.sessionID == sessionID }),
+              projectPath(for: pane) == item.project, activity(for: .pane(pane)) == .idle,
+              (try? liveCard(item)) != nil else { return nil }
+        return item
+    }
+
     private func liveCard(_ item: PCodeReviewItem) throws -> PCodeBoardCard {
         guard reviewItems[item.id]?.snapshot == item.snapshot,
               reviewItems[item.id]?.project == item.project,

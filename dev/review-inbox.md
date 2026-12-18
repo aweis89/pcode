@@ -21,7 +21,7 @@ The useful loop is **inspect → send back to the originating session → inspec
 
 **Past pull requests** in Session work is a read-only index, separate from active reviews. A saved publication receipt identifies a link, not a patch or permission to act. Match a direct GitHub origin locally, collapse repeated receipts by repository and number, and prefer a live review of the same PR. Never replay commands from a transcript. Only a trusted project's own environment may look up current status. Neither a successful lookup nor a merged PR here is a Board decision.
 
-For running sessions, the next step is an **In progress** state for the same change, not a second review queue. Start from the Files inspector's Session scope for attributable edits. Keep the broader Branch diff available but separate, especially in shared checkouts. Let readers follow changes or hold their place and refresh; don't enable review actions until a stable revision is available. As the session publishes, show the PR on the work it delivers. A running edit is not a reason for attention.
+**In progress** uses the same session ID as the eventual review, but never creates a Board decision. Observe the open pane's Session edits while Session work is visible. Don't attribute the Branch diff to a session, especially in shared checkouts. The reader holds a value snapshot and can refresh explicitly. The Files inspector remains the live view. At settlement the usual completion monitor takes over: hand off to a current review for that same session, not a speculative PR match. A running edit is not a reason for attention.
 
 ## After the first loop
 

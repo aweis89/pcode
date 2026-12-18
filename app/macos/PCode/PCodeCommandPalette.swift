@@ -120,7 +120,7 @@ struct PCodeCommandPalette: Equatable {
                 var words = [action.title]
                 switch action {
                 case .toggleBoard, .quickAddTask: words += ["tasks", "kanban", "backlog"]
-                case .reviewChanges: words += ["merge", "pr", "pull request", "changes", "inbox"]
+                case .reviewChanges: words += ["merge", "pr", "pull request", "changes", "inbox", "in progress", "edits"]
                 case .findSession: words += ["history", "transcript", "find"]
                 case .openProject: words += ["folder", "directory", "workspace"]
                 case .conversationTree: words += ["tree", "branch", "rewind"]
@@ -431,6 +431,7 @@ extension PCodeWorkspace {
         case .forkSession: presentForkSheetForSelectedPane()
         case .quickAddTask: openQuickAddTask()
         case .reviewChanges:
+            if let pane = selectedPane, let id = pane.sessionID, inspectInProgress(pane, sessionID: id) { return }
             let current = selectedPane?.sessionID.flatMap { reviewItems[$0] }
             let next = reviewQueue.first { $0.snapshot.status == .review } ?? reviewQueue.first
             if let item = current?.snapshot.status.needsAction == true ? current : next {

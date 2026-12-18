@@ -68,7 +68,15 @@ Click the bell to see what's waiting across projects. **Unread** means you haven
 
 Click a work item or a sidebar work badge to inspect the reason and available actions. With manual completion or no verified commits, a card can stay in the Board’s Inbox without appearing in **Needs you**. Use the [Task Board](board.md#choose-when-work-moves-to-done) to set the project rule, or right-click a session and choose **Session Review** to override it.
 
-Press `⌃⌘R` (**Review session work**) to [review changes](board.md#review-and-merge-session-work) for the current session if it needs action, otherwise the next ready review or blocker. If there's no such work, the bell opens instead.
+Press `⌃⌘R` (**Review session work**) to inspect the current session's running edits or [review changes](board.md#review-and-merge-session-work) if it needs action. Otherwise it opens the next ready review or blocker, or the bell if there's none.
+
+### In progress
+
+Open the bell → **Session work** to see which open, running sessions are editing files. Search by file path, project or session title. Each card shows the file count and lines added and removed across the session’s edits. These are cumulative counts, not a net Git diff: changing the same line twice counts both edits. A streaming preview can appear before the file is written.
+
+Click a card to read a snapshot. If the session changes a file while you're reading, **New edits** appears. Choose **Refresh** to see the latest edits without losing your selected file. To watch edits as they happen or see broader changes from shell commands and other sessions, use [Files](files.md#live-streaming-diffs) and switch between Session and Branch.
+
+Running edits never require a decision. When the session finishes, the project's completion rules determine whether there's work to review. A verified PR can show its number, checks and GitHub review status under **Current work**. Use **Open Review** when available to inspect that revision before acting. The running snapshot itself never authorizes a merge.
 
 ### Past pull requests
 

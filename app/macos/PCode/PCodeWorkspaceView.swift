@@ -506,6 +506,10 @@ struct PCodeWorkspaceView: View {
                 onDismiss: { projectSettingsGroup = nil }
             )
         }
+        .sheet(item: $workspace.inProgressTarget) { target in
+            PCodeInProgressView(workspace: workspace, pane: target.pane, sessionID: target.id)
+                .environmentObject(ghostty)
+        }
         .sheet(item: $workspace.reviewTarget) { target in
             PCodeReviewView(workspace: workspace, sessionID: target.id)
                 .environmentObject(ghostty)

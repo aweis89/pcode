@@ -377,6 +377,10 @@ private struct PCodeInboxWorkCard: View {
                     Text(work.title.isEmpty ? item.title : work.title)
                         .font(.system(size: 13, weight: .semibold)).lineLimit(2)
                     Text(work.reason).foregroundStyle(.secondary).lineLimit(2)
+                    if work.source == .pullRequest, !work.checksLabel.isEmpty || !work.reviews.isEmpty {
+                        Text([work.checksLabel, work.githubReviewLabel].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
                     if !work.branch.isEmpty {
                         Text("\(work.branch) → \(work.base)").font(.caption.monospaced())
                             .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
@@ -420,9 +424,10 @@ private struct NotificationHistory: View {
         case .work:
             return workspace.reviewItems.values.filter { item in
                 let entry = item.snapshot
-                guard entry.showsChange else { return false }
+                guard entry.showsChange, workspace.inProgressPane(sessionID: item.id) == nil else { return false }
                 return query.isEmpty || [item.title, item.project, entry.title, entry.reason, entry.branch,
-                                          entry.status.label, "#\(entry.number)", PCodePastPR.liveID(entry) ?? ""]
+                                          entry.status.label, entry.checksLabel, entry.githubReviewLabel,
+                                          "#\(entry.number)", PCodePastPR.liveID(entry) ?? ""]
                     .contains { $0.localizedCaseInsensitiveContains(query) }
             }.sorted { $0.checkedAt > $1.checkedAt }
         }
@@ -450,7 +455,7 @@ private struct NotificationHistory: View {
                 ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.labelsHidden().pickerStyle(.segmented)
             if filter == .work {
-                TextField("Filter by project, branch, status or PR…", text: $query).textFieldStyle(.roundedBorder)
+                TextField("Filter by project, file, branch, status or PR…", text: $query).textFieldStyle(.roundedBorder)
             }
             let messages = events
             let items = work
@@ -462,6 +467,13 @@ private struct NotificationHistory: View {
                 }.foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
+                    if filter == .work {
+                        PCodeInProgressSection(workspace: workspace, query: query) { pane in
+                            guard let id = pane.sessionID else { return }
+                            watcher.showHistory = false
+                            DispatchQueue.main.async { workspace.inspectInProgress(pane, sessionID: id) }
+                        }
+                    }
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(messages) { event in
                             NotificationCard(watcher: watcher, event: event, toast: false)
