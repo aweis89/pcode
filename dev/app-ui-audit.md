@@ -42,7 +42,8 @@ Status legend: `open` (seen, not fixed), `fixed <sha>`, `wontfix`, `unverified`
 
 ## Findings
 
-55 in total (18 fixed, 37 open). Full detail (steps, evidence file, likely source) is in
+55 in total. All are fixed or closed except the two `unverified` items (#5,
+#20), which never reproduced. Full detail (steps, evidence file, likely source) is in
 the per-area file named in brackets. Timings come from a Debug build.
 
 ### High
@@ -100,7 +101,10 @@ the per-area file named in brackets. Timings come from a Debug build.
 
 ### Low
 
-Transcript and composer [tx]: "Jump to bottom" sits on answer text and under
+All Low items below are `fixed` unless marked otherwise.
+
+Transcript and composer [tx] (`fixed 44b137f0`, `711327dc`, `560598fa`,
+`8471a72b`): "Jump to bottom" sits on answer text and under
 the Thinking toast; estimated document height runs 3-10% tall so the scroller
 drifts; an expanded diff is wider than its tool group; code ligatures draw `!=`
 as `≠`; "1 update steps"; inline code in table cells has no pill; API error
@@ -112,27 +116,33 @@ repeats the worktree name in session subtitles; the Plan Usage popover wraps
 "Expand bar" and ignores Escape; the two pills above an empty composer use
 different chevrons and weights.
 
-Sidebar [sb]: runs of identical "Untitled session" rows, and same-title rows
+Sidebar [sb] (`fixed d30c6e98`, `7a07f11f`): runs of identical "Untitled session" rows, and same-title rows
 that can't be told apart; scroll offset survives a group-mode switch so the
 selected row ends up off screen; "Sort Sessions by Status" is disabled outside
 Projects grouping with no hint; the notification card names a session by
 worktree and id, not title; the search panel cuts transcript lines mid-word
-and hides the composer's controls. `unverified`: Conductor's unread count
-disagreeing with the sidebar's; one row with no age label.
+and hides the composer's controls (the overlay is intended when there's no room
+to push the session; only its dimming was strengthened, and snippets already
+break at words). `unverified`, closed as by design: Conductor's unread count
+counts unread rows in every section (it matches Unread Only); a 0-turn open
+session has no age because it never answered.
 
-Browser [bt]: dark favicons vanish in the dark sidebar and History; PDF tabs
+Browser [bt] (`fixed 154f1b94`, `49d61e15`): dark favicons vanish in the dark sidebar and History; PDF tabs
 are titled by host, not file name; the standalone and main browser toolbars
 differ in Reload placement.
 
-Board [bt]: inline code pill clipped on the right in Task Detail; card
+Board [bt] (`fixed 154f1b94`, `49d61e15`; the Task Detail pill in
+`560598fa`): inline code pill clipped on the right in Task Detail; card
 previews show raw Markdown; filtered-out empty columns show the empty-lane
 hint.
 
-Terminal [bt]: no left or bottom padding, and the drag handle overlaps row 0;
-`top` fails with "Error opening terminal: xterm-ghostty" (setuid drops the
-bundle's `TERMINFO`).
+Terminal [bt] (`fixed 154f1b94`, `49d61e15`): no left or bottom padding, and
+the drag handle overlaps row 0; `top` fails with "Error opening terminal:
+xterm-ghostty" (setuid drops the bundle's `TERMINFO`; macOS setuid binaries
+read only `/usr/share/terminfo`, so Ghostty patch 0013 wraps `top` in the shell
+integration with `TERM=xterm-256color`).
 
-Settings [bt]: reset sections differ in wording and layout between tabs;
+Settings [bt] (`fixed 154f1b94`, `49d61e15`): reset sections differ in wording and layout between tabs;
 Agents and Profiles repeat the section header on their first row; combo-box
 chevrons sit outside the border; disabled toggles look enabled.
 
