@@ -622,4 +622,89 @@ extension PCodeTranscriptTests {
         // Fast path only probed the named host's PID, never the unrelated host.
         #expect(probedPIDs == [pid])
     }
+
+    // MARK: - Bridged __NSCFString history covers() performance
+
+    @Test func historyCoversMultiMegabyteBridgedNonASCIIJSONStringsQuickly() throws {
+        // Build ~10 MB of JSON records rich in non-ASCII punctuation and emoji — the exact
+        // content that previously forced Swift's `_stringCompareSlow` + NFD/NFC normalization
+        // across bridged `__NSCFString` values decoded by `JSONSerialization`.
+        let nonASCIIChunk = String(
+            repeating: "Summary — step → “café” … check 🚀 result • line\n",
+            count: 200)
+        var records: [[String: Any]] = []
+        records.reserveCapacity(800)
+        for turn in 0..<200 {
+            let runID = "run-\(turn)"
+            records.append([
+                "version": 1,
+                "kind": "turn_started",
+                "prompt": "Investigate switch lag — pass \(turn) → résumé …",
+                "run_id": runID,
+            ])
+            records.append([
+                "version": 1,
+                "kind": "Thinking",
+                "text": "Thinking — turn \(turn) …\n" + nonASCIIChunk,
+                "elapsed_seconds": 0.4,
+                "run_id": runID,
+            ])
+            records.append([
+                "version": 1,
+                "kind": "ToolSummary",
+                "call_id": "call-\(turn)",
+                "name": "shell",
+                "detail": "rg — match → \(turn)",
+                "command": "rg 'café'",
+                "failed": false,
+                "result": nonASCIIChunk,
+                "run_id": runID,
+            ])
+            records.append([
+                "version": 1,
+                "kind": "Message",
+                "markdown": "## Turn \(turn) — Done ✅\n\n" + nonASCIIChunk,
+                "run_id": runID,
+            ])
+        }
+
+        let payload = try JSONSerialization.data(withJSONObject: records)
+        #expect(payload.count > 5_000_000, "expected multi-MB JSON payload")
+
+        func decodeFresh() throws -> [PCodeHostEvent] {
+            let raw = try #require(JSONSerialization.jsonObject(with: payload) as? [[String: Any]])
+            return raw.compactMap { PCodeHostEventDecoder.decodeJournalRecord($0) }
+        }
+
+        // Decode twice so both arrays hold independent foreign `__NSCFString` instances.
+        let diskHistory = try decodeFresh()
+        let welcomeHistory = try decodeFresh()
+        #expect(diskHistory.count == records.count)
+
+        let started = CFAbsoluteTimeGetCurrent()
+        let matches = PCodeHostEvent.history(diskHistory, covers: welcomeHistory)
+        let elapsed = CFAbsoluteTimeGetCurrent() - started
+        print(String(
+            format: "history(_:covers:) on %.1f MB bridged non-ASCII JSON: %.1f ms",
+            Double(payload.count) / 1_000_000, elapsed * 1000))
+        #expect(matches)
+        #expect(elapsed < 1.0, "bridged non-ASCII covers() regressed: took \(elapsed)s")
+
+        // A single trailing character change in a same-length bridged `__NSCFString` must still
+        // be detected as unequal (exercises the full byte-comparison path, not a length mismatch).
+        var mutatedRecords = records
+        let lastMarkdown = try #require(mutatedRecords[mutatedRecords.count - 1]["markdown"] as? String)
+        let sameLengthMarkdown = String(lastMarkdown.dropLast()) + "!"
+        #expect(sameLengthMarkdown.utf16.count == lastMarkdown.utf16.count)
+        mutatedRecords[mutatedRecords.count - 1]["markdown"] = sameLengthMarkdown
+        let mutatedPayload = try JSONSerialization.data(withJSONObject: mutatedRecords)
+        let rawMutated = try #require(JSONSerialization.jsonObject(with: mutatedPayload) as? [[String: Any]])
+        let sameLengthMutated = rawMutated.compactMap { PCodeHostEventDecoder.decodeJournalRecord($0) }
+        #expect(sameLengthMutated.count == diskHistory.count)
+        #expect(!PCodeHostEvent.history(diskHistory, covers: sameLengthMutated))
+
+        var mutated = welcomeHistory
+        mutated[mutated.count - 1] = .message(markdown: "different tail — changed")
+        #expect(!PCodeHostEvent.history(diskHistory, covers: mutated))
+    }
 }

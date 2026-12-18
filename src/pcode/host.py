@@ -208,18 +208,48 @@ def _client_kwargs(method: str, kwargs: dict, *, prompt_source: bool = False) ->
 _JOURNAL_KIND = re.compile(rb'"kind": "([^"]+)"')
 
 
-def observer_history(journal, limit: int | None = None) -> list[dict]:
-    """The selected branch of `journal` up to byte `limit`, as a transcript observer draws it.
+def _known_history_matches(known: object, stamp: dict | None) -> bool:
+    """Whether a client's `known_history` strictly matches the host's settled journal stamp."""
+    if stamp is None or not isinstance(known, dict):
+        return False
+    session_id = known.get("session_id")
+    active_node = known.get("active_node")
+    if not isinstance(session_id, str) or not session_id or session_id != stamp["session_id"]:
+        return False
+    if not isinstance(active_node, str) or active_node != stamp["active_node"]:
+        return False
+    for key in ("inode", "size", "mtime_sec", "mtime_nsec"):
+        value = known.get(key)
+        if type(value) is not int or value != stamp[key]:
+            return False
+    return True
 
-    Filters branches as `SessionJournal.active_records` does, so `/tree` changes it.
+
+def _stamp_matches_stat(stamp: dict, st: os.stat_result, bytes_read: int) -> bool:
+    """Whether `fstat` and byte count after reading still match a pre-read stamp."""
+    mtime_sec, mtime_nsec = divmod(st.st_mtime_ns, 1_000_000_000)
+    return (
+        st.st_ino == stamp["inode"]
+        and st.st_size == stamp["size"]
+        and mtime_sec == stamp["mtime_sec"]
+        and mtime_nsec == stamp["mtime_nsec"]
+        and bytes_read == stamp["size"]
+    )
+
+
+def _read_observer_history(
+    journal, limit: int | None = None
+) -> tuple[list[dict], os.stat_result, int]:
+    """Read the selected branch of `journal` up to byte `limit`, raising `OSError` on I/O failure.
+
+    Returns `(records, fstat_result, bytes_read)` so callers can verify the file did not
+    change between a prior `stat()` and the read.
     """
     from pcode.sessions import side_record
 
-    try:
-        with (journal.directory / "transcript.jsonl").open("rb") as fh:
-            raw = fh.read() if limit is None else fh.read(max(0, limit))
-    except OSError:
-        return []
+    with (journal.directory / "transcript.jsonl").open("rb") as fh:
+        raw = fh.read() if limit is None else fh.read(max(0, limit))
+        st = os.fstat(fh.fileno())
     tree = journal.tree
     selected = set(tree.path(tree.active)) if tree.nodes else None
     recording = None
@@ -256,6 +286,18 @@ def observer_history(journal, limit: int | None = None) -> list[dict]:
                 continue
             obj.pop(name, None)
         records.append(obj)
+    return records, st, len(raw)
+
+
+def observer_history(journal, limit: int | None = None) -> list[dict]:
+    """The selected branch of `journal` up to byte `limit`, as a transcript observer draws it.
+
+    Filters branches as `SessionJournal.active_records` does, so `/tree` changes it.
+    """
+    try:
+        records, _, _ = _read_observer_history(journal, limit)
+    except OSError:
+        return []
     return records
 
 
@@ -1245,21 +1287,84 @@ class SessionHost:
             self.observers.discard(peer)
             peer.close()
 
-    def _read_settled_history(self) -> list[dict]:
-        """The settled journal (up to `settled_end`) as a transcript observer draws it."""
-        session = getattr(self.controller.runtime, "session", None)
-        if session is not None:
-            if not self.settled_end:
-                return []
-            return observer_history(session, self.settled_end)
-        # Still booting: the conversation being resumed is on disk already. Without
-        # this, an observer that connects first is told the session is empty.
+    def _settled_history_stamp(self) -> tuple[dict | None, bool]:
+        """Complete-file stamp of `transcript.jsonl` when settled history covers the whole file."""
+        runtime = self.controller.runtime
+        is_booting = runtime is None
+        journal = (
+            getattr(self.controller, "_saved_session", None)
+            if is_booting
+            else getattr(runtime, "session", None)
+        )
+        session_id = self.entry.session_id
+        if journal is None or not session_id:
+            return None, is_booting
+        journal_id = getattr(getattr(journal, "info", None), "id", None)
+        if journal_id is not None and journal_id != session_id:
+            return None, is_booting
+        try:
+            st = (journal.directory / "transcript.jsonl").stat()
+        except OSError:
+            return None, is_booting
+        effective_end = st.st_size if is_booting else self.settled_end
+        if effective_end != st.st_size:
+            return None, is_booting
+        mtime_sec, mtime_nsec = divmod(st.st_mtime_ns, 1_000_000_000)
+        tree = getattr(journal, "tree", None)
+        active_node = (getattr(tree, "active", None) or "") if tree is not None else ""
+        return {
+            "session_id": session_id,
+            "inode": st.st_ino,
+            "size": st.st_size,
+            "mtime_sec": mtime_sec,
+            "mtime_nsec": mtime_nsec,
+            "active_node": active_node,
+        }, is_booting
+
+    def _read_settled_history_checked(
+        self, stamp: dict | None = None
+    ) -> tuple[list[dict], dict | None]:
+        """Read settled history and return `(records, verified_stamp)`.
+
+        Only falls back to `_saved_session` while booting (`runtime is None`). When a
+        `stamp` is supplied while booting, caps the read to `stamp["size"]`. Clears the
+        returned stamp if reading fails with `OSError` or the file changed since `stat()`.
+        """
+        runtime = self.controller.runtime
+        if runtime is not None:
+            session = getattr(runtime, "session", None)
+            if session is None or self.settled_end is None:
+                return [], None
+            try:
+                records, st, bytes_read = _read_observer_history(session, self.settled_end)
+            except OSError:
+                return [], None
+            verified = (
+                stamp
+                if (stamp is not None and _stamp_matches_stat(stamp, st, bytes_read))
+                else None
+            )
+            return records, verified
+        # Still booting (`runtime is None`): the conversation being resumed is on disk
+        # already. Without this, an observer that connects first is told the session is empty.
         saved = getattr(self.controller, "_saved_session", None)
         if saved is None:
-            return []
-        with contextlib.suppress(OSError):
-            self.boot_history_end = saved.journal_size()
-        return observer_history(saved)
+            return [], None
+        read_limit = stamp["size"] if stamp is not None else None
+        try:
+            records, st, bytes_read = _read_observer_history(saved, read_limit)
+        except OSError:
+            return [], None
+        self.boot_history_end = bytes_read
+        verified = (
+            stamp if (stamp is not None and _stamp_matches_stat(stamp, st, bytes_read)) else None
+        )
+        return records, verified
+
+    def _read_settled_history(self) -> list[dict]:
+        """The settled journal (up to `settled_end`) as a transcript observer draws it."""
+        history, _ = SessionHost._read_settled_history_checked(self)
+        return history
 
     def _replay_to_observers(self, method: str) -> None:
         """Send transcript observers the conversation a replay just redrew, as `history`."""
@@ -1298,7 +1403,14 @@ class SessionHost:
             writer.close()
             return
 
-        history = self._read_settled_history()
+        stamp, is_booting = self._settled_history_stamp()
+        history_unchanged = _known_history_matches(hello.get("known_history"), stamp)
+        if history_unchanged:
+            if is_booting and stamp is not None:
+                self.boot_history_end = stamp["size"]
+            history: list[dict] = []
+        else:
+            history, stamp = self._read_settled_history_checked(stamp)
         calls = [
             # A job's exit goes to terminals as `tool_result` and to observers as
             # a `turn_event` (`HostView.tool_result`); catch-up does the same.
@@ -1329,6 +1441,10 @@ class SessionHost:
             "history": history,
             "calls": calls,
         }
+        if history_unchanged:
+            welcome["history_unchanged"] = True
+        if stamp is not None:
+            welcome["history_stamp"] = stamp
         writer.write(dumps(welcome))
         peer = Peer(reader, writer, object(), allowed=frozenset())
         counted = False

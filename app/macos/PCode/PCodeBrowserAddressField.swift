@@ -231,10 +231,11 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         context.coordinator.onFocusChange = onFocusChange
         context.coordinator.commandLEnabled = commandLEnabled
         let hint = askAgent == nil ? nil : "Return opens · Shift-Return asks the browser assistant"
-        if !tab.currentURLString.isEmpty {
+        let displayedURL = tab.displayedURLString
+        if !displayedURL.isEmpty {
             // The full address stays one hover away even when a long URL is truncated.
-            field.toolTip = [tab.currentURLString, hint].compactMap { $0 }.joined(separator: "\n")
-            field.setAccessibilityValueDescription(compactAtRest ? tab.currentURLString : nil)
+            field.toolTip = [displayedURL, hint].compactMap { $0 }.joined(separator: "\n")
+            field.setAccessibilityValueDescription(compactAtRest ? displayedURL : nil)
         } else {
             field.toolTip = hint
             field.setAccessibilityValueDescription(nil)
@@ -250,6 +251,7 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
     /// only while editing, and tells the coordinator when it leaves its window.
     final class AddressTextField: NSTextField {
         var willLeaveWindow: (() -> Void)?
+        var didMoveToWindow: (() -> Void)?
         /// Editing focus arrived (`true`, before the field editor reads the text) or left.
         var focusChanged: ((Bool) -> Void)?
 
@@ -319,6 +321,11 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             if newWindow !== window { willLeaveWindow?() }
             super.viewWillMove(toWindow: newWindow)
         }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { didMoveToWindow?() }
+        }
     }
 
     /// Gives the field its own field editor, so Return's command can see the key event that
@@ -380,6 +387,9 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
 
         /// A tab whose edit a tab switch abandoned, until its text is reverted.
         private weak var abandonedTab: PCodeBrowserTab?
+        /// Observes `NSWindow.didEndSheetNotification` while waiting for a sheet to close before focusing.
+        private var sheetEndObserver: NSObjectProtocol?
+        private weak var sheetObservedWindow: NSWindow?
         /// Ancestors made to post frame changes while the dropdown is open, with their
         /// earlier setting.
         private var framePosters: [(view: NSView, posted: Bool)] = []
@@ -391,12 +401,14 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             nonisolated(unsafe) let monitor = mouseMonitor
             nonisolated(unsafe) let keyMonitor = commandLMonitor
             nonisolated(unsafe) let observers = observers
+            nonisolated(unsafe) let sheetEndObserver = sheetEndObserver
             let cleanUp: @Sendable () -> Void = {
                 MainActor.assumeIsolated {
                     panel?.dismiss()
                     if let monitor { NSEvent.removeMonitor(monitor) }
                     if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
                     for observer in observers { NotificationCenter.default.removeObserver(observer) }
+                    if let sheetEndObserver { NotificationCenter.default.removeObserver(sheetEndObserver) }
                 }
             }
             if Thread.isMainThread { cleanUp() } else { DispatchQueue.main.async(execute: cleanUp) }
@@ -407,13 +419,22 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             self.tab = tab
             field.delegate = self
             field.stringValue = idleText(tab)
-            (field as? AddressTextField)?.willLeaveWindow = { [weak self] in self?.closeDropdown() }
+            (field as? AddressTextField)?.willLeaveWindow = { [weak self] in
+                self?.closeDropdown()
+                self?.stopFocusRetryObservers()
+            }
+            (field as? AddressTextField)?.didMoveToWindow = { [weak self] in
+                self?.retryPendingFocus()
+            }
             (field as? AddressTextField)?.focusChanged = { [weak self] focused in self?.focusChanged(focused) }
+            focusIfRequested(for: tab)
         }
 
         func detach() {
             closeDropdown()
+            stopFocusRetryObservers()
             (field as? AddressTextField)?.willLeaveWindow = nil
+            (field as? AddressTextField)?.didMoveToWindow = nil
             (field as? AddressTextField)?.focusChanged = nil
             commandLEnabled = nil
         }
@@ -456,7 +477,7 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             guard focused != isEditing else { return }
             isEditing = focused
             if compactAtRest, let field, let tab {
-                let text = focused ? (tab === abandonedTab ? tab.currentURLString : tab.addressBarText) : idleText(tab)
+                let text = focused ? (tab === abandonedTab ? tab.displayedURLString : tab.addressBarText) : idleText(tab)
                 if field.stringValue != text { field.stringValue = text }
             }
             guard let onFocusChange else { return }
@@ -471,31 +492,107 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 let previous = self.tab
                 self.tab = tab
                 closeDropdown()
+                stopFocusRetryObservers()
                 if let editor = field.currentEditor() {
-                    // Drop the edit without the end-editing path writing it anywhere, then
-                    // take focus off the detached field editor, which abortEditing leaves as
-                    // the window's first responder (keys would vanish into it).
-                    field.abortEditing()
-                    if let window = field.window, window.firstResponder === editor {
-                        window.makeFirstResponder(nil)
+                    let keepEditing = tab.hasPendingAddressFocus
+                        && field.window != nil
+                        && field.window?.attachedSheet == nil
+                        && !field.isHiddenOrHasHiddenAncestor
+                    if keepEditing {
+                        // Switching directly to a new blank tab while already editing (e.g.
+                        // clicking `+` while `BrowserOmnibox` is open): keep editing alive so
+                        // `onFocusChange(false)` does not tear down the omnibox.
+                        if let previous { revertAbandonedText(of: previous) }
+                        let nextText = tab === abandonedTab ? tab.displayedURLString : tab.addressBarText
+                        field.stringValue = nextText
+                        editor.string = nextText
+                        editor.selectAll(nil)
+                    } else {
+                        // Drop the edit without the end-editing path writing it anywhere, then
+                        // take focus off the detached field editor, which abortEditing leaves as
+                        // the window's first responder (keys would vanish into it).
+                        field.abortEditing()
+                        if let window = field.window, window.firstResponder === editor {
+                            window.makeFirstResponder(nil)
+                        }
+                        if let previous { revertAbandonedText(of: previous) }
+                        field.stringValue = idleText(tab)
                     }
-                    if let previous { revertAbandonedText(of: previous) }
+                } else {
+                    field.stringValue = idleText(tab)
                 }
+            } else if field.currentEditor() == nil, field.stringValue != idleText(tab) {
+                // Don't overwrite what the user is typing; navigation updates land once they leave.
                 field.stringValue = idleText(tab)
+            }
+            focusIfRequested(for: tab)
+        }
+
+        /// Focuses the field for `tab`'s pending focus request once the field is mounted, visible,
+        /// and unobstructed by a sheet, consuming the request on the tab only after focus succeeds.
+        func focusIfRequested(for tab: PCodeBrowserTab) {
+            guard let token = tab.pendingAddressFocusToken else {
+                stopFocusRetryObservers()
                 return
             }
-            // Don't overwrite what the user is typing; navigation updates land once they leave.
-            if field.currentEditor() == nil, field.stringValue != idleText(tab) {
-                field.stringValue = idleText(tab)
+            DispatchQueue.main.async { [weak self, weak tab] in
+                guard let self, let tab, self.tab === tab,
+                      tab.pendingAddressFocusToken == token,
+                      let field = self.field
+                else { return }
+                guard let window = field.window else { return }
+                if window.attachedSheet != nil {
+                    self.observeSheetEnd(on: window)
+                    return
+                }
+                guard !field.isHiddenOrHasHiddenAncestor else { return }
+                let focused: Bool
+                if field.currentEditor() != nil {
+                    focused = true
+                } else {
+                    focused = window.makeFirstResponder(field) || field.currentEditor() != nil
+                }
+                guard focused else { return }
+                tab.consumeAddressFocusRequest(token)
+                self.stopFocusRetryObservers()
+                field.currentEditor()?.selectAll(nil)
             }
         }
 
-        /// What the idle field shows for `tab`: its address-bar text, or its URL while an
+        private func retryPendingFocus() {
+            guard let tab, tab.hasPendingAddressFocus else { return }
+            focusIfRequested(for: tab)
+        }
+
+        private func observeSheetEnd(on window: NSWindow) {
+            if sheetObservedWindow === window, sheetEndObserver != nil { return }
+            stopFocusRetryObservers()
+            sheetObservedWindow = window
+            sheetEndObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didEndSheetNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.stopFocusRetryObservers()
+                    self?.retryPendingFocus()
+                }
+            }
+        }
+
+        private func stopFocusRetryObservers() {
+            if let sheetEndObserver { NotificationCenter.default.removeObserver(sheetEndObserver) }
+            sheetEndObserver = nil
+            sheetObservedWindow = nil
+        }
+
+        /// What the idle field shows for `tab`: its address-bar text, or its displayed URL while an
         /// abandoned edit is still waiting to be reverted.
         private func idleText(_ tab: PCodeBrowserTab) -> String {
-            let text = tab === abandonedTab ? tab.currentURLString : tab.addressBarText
+            let displayed = tab.displayedURLString
+            let text = tab === abandonedTab ? displayed : tab.addressBarText
             return PCodeBrowserAddressDisplay.idleText(
-                addressBarText: text, currentURL: tab.currentURLString, compact: compactAtRest)
+                addressBarText: text, currentURL: displayed, compact: compactAtRest)
         }
 
         /// The tab forgets the text typed into it before a tab switch. Deferred: this runs
@@ -504,7 +601,7 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             abandonedTab = tab
             Task { @MainActor [weak self, weak tab] in
                 guard let tab else { return }
-                if !tab.isClosed { tab.addressBarText = tab.currentURLString }
+                if !tab.isClosed { tab.addressBarText = tab.displayedURLString }
                 if self?.abandonedTab === tab { self?.abandonedTab = nil }
             }
         }
@@ -590,12 +687,13 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             guard let tab, let askAgent,
                   let prompt = PCodeBrowserAddressSuggestions.agentPrompt(
                       text: field?.stringValue ?? tab.addressBarText,
-                      currentURL: tab.currentURLString
+                      currentURL: tab.displayedURLString
                   )
             else { return }
             closeDropdown()
-            tab.addressBarText = tab.currentURLString
-            field?.stringValue = tab.currentURLString
+            let displayed = tab.displayedURLString
+            tab.addressBarText = displayed
+            field?.stringValue = displayed
             // Leave the field before handing over, so focus can move to the assistant's prompt.
             field?.window?.makeFirstResponder(nil)
             askAgent(tab, prompt)
@@ -605,8 +703,9 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         private func leaveField(revert: Bool) {
             guard let field, let tab else { return }
             if revert {
-                tab.addressBarText = tab.currentURLString
-                field.stringValue = tab.currentURLString
+                let displayed = tab.displayedURLString
+                tab.addressBarText = displayed
+                field.stringValue = displayed
             }
             let target: NSResponder? = tab.isClosed ? nil : tab.webView
             field.window?.makeFirstResponder(target)
@@ -625,7 +724,7 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 return
             }
             let text = field.stringValue
-            guard PCodeBrowserAddressSuggestions.shows(text: text, currentURL: tab.currentURLString) else {
+            guard PCodeBrowserAddressSuggestions.shows(text: text, currentURL: tab.displayedURLString) else {
                 closeDropdown()
                 return
             }

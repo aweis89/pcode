@@ -395,7 +395,7 @@ final class PCodeBrowserRegistry: ObservableObject {
                 guard let info = metadata[tab.id] else { continue }
                 result.append(PCodeBrowserEntry(
                     id: tab.id, tab: tab, store: store, title: info.customTitle ?? tab.displayTitle,
-                    url: tab.currentURLString, profileName: store.profile(for: tab).name,
+                    url: tab.displayedURLString, profileName: store.profile(for: tab).name,
                     projectPath: sessionID != nil ? store.projectPath : nil,
                     sessionID: sessionID, sessionName: sessionName, pinned: info.pinned,
                     folder: info.folder, order: info.order, spaceID: info.spaceID, customTitle: info.customTitle,

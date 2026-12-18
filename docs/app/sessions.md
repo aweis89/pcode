@@ -68,6 +68,14 @@ Click a work item or a sidebar work badge to inspect the reason and available ac
 
 Press `⌃⌘R` (**Review session work**) to [review changes](board.md#review-and-merge-session-work) for the current session if it needs action, otherwise the next ready review or blocker. If there's no such work, the bell opens instead.
 
+### Past pull requests
+
+Open **Session work** and search for a project or `#42` to find PRs from older sessions, including ones no longer in the sidebar. Click the PR number to open GitHub or **Open session** to return to the conversation. One session can have several PRs.
+
+The first search through saved sessions can take a few seconds. Pcode looks for GitHub PR links returned by create or publish commands in completed sessions. It skips hidden projects, archived sessions and forks, and only shows links matching the project's GitHub.com `origin`. A PR mentioned in a reply or listed by a lookup alone won't appear.
+
+**Saved link** means Pcode found the link locally without running commands in that project. In a trusted folder, Pcode uses the project's `gh` account to check whether the PR is open, a draft, merged or closed. Use the refresh button to check again. If GitHub is unavailable, the link still works. These entries never reopen a task, add to **Needs you** or authorize a merge.
+
 ## Notifications and one-click replies
 
 Pcode.app tracks approvals, failures and completions. Agents can also raise four kinds of notifications:

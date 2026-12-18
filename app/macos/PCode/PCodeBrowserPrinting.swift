@@ -138,7 +138,7 @@ enum PCodeBrowserPrint {
 extension PCodeBrowserTab {
     /// Whether this tab currently has a document or web page that can be printed.
     var canPrint: Bool {
-        guard !isClosed else { return false }
+        guard !isClosed, navigationError == nil else { return false }
         if pdfDocument != nil { return true }
         guard let view = loadedWebView else { return false }
         if !currentURLString.isEmpty { return true }

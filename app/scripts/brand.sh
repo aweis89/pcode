@@ -95,6 +95,12 @@ location_usage="$name or a page in its browser would like to use your location."
 pb "Set :NSLocationUsageDescription $location_usage" 2>/dev/null || pb "Add :NSLocationUsageDescription string $location_usage"
 pb "Set :NSLocationWhenInUseUsageDescription $location_usage" 2>/dev/null || pb "Add :NSLocationWhenInUseUsageDescription string $location_usage"
 
+# Allow plain http:// pages inside WebKit browser tabs without weakening ATS
+# for the app's own URLSession traffic.
+pb "Add :NSAppTransportSecurity dict" 2>/dev/null || true
+pb "Set :NSAppTransportSecurity:NSAllowsArbitraryLoadsInWebContent true" 2>/dev/null \
+    || pb "Add :NSAppTransportSecurity:NSAllowsArbitraryLoadsInWebContent bool true"
+
 # Icon. CFBundleIconName selects Ghostty's Icon Composer asset in Assets.car,
 # which beats any .icns, so drop it. The dock tile plugin repaints Ghostty's
 # icon on pre-Tahoe macOS (and only serves the `macos-icon` option), so drop

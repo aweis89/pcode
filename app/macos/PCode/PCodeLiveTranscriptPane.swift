@@ -116,6 +116,29 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// welcome carrying the same history needs no redraw. Nil once anything else
     /// (a live event, a catch-up replay) has been drawn on top.
     private var shownHistory: [PCodeHostEvent]?
+    /// Monotonically incremented on every `shownHistory` write so `onReady` can validate
+    /// off-thread `decodeWelcome` checks and `history_unchanged` in O(1) on main.
+    private(set) var shownHistoryToken: UInt64 = 0
+    /// Complete-line stamp of `transcript.jsonl` corresponding to `shownHistory` (either
+    /// from disk preload or echoed as `history_stamp` in a previous welcome).
+    private(set) var shownHistoryStamp: PCodeHostSocketClient.KnownHistory?
+    /// Guards against retrying `connectToHost(allowKnownHistory: false)` more than once
+    /// for the same `attachGeneration` if a server spuriously replies `history_unchanged`.
+    private var retriedWithoutKnownHistoryGeneration: UInt64?
+
+    private func setShownHistory(
+        _ events: [PCodeHostEvent]?,
+        stamp: PCodeHostSocketClient.KnownHistory? = nil
+    ) {
+        shownHistory = events
+        shownHistoryStamp = events != nil ? stamp : nil
+        shownHistoryToken &+= 1
+        if isConnectingSocket {
+            socketClient.updateExpectedHistory(events.map {
+                PCodeHostSocketClient.ExpectedHistory(token: shownHistoryToken, events: $0)
+            })
+        }
+    }
     /// A host's history has been drawn for this attach: a slower disk preload must not replace it.
     private var hostHistoryDrawn = false
     /// Off screen with its rows kept (`park()`): showing the same view again only reconnects.
@@ -422,7 +445,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
         connectedHostID = nil
         connectedSocketPath = nil
         isConnectingSocket = false
-        shownHistory = nil
+        retriedWithoutKnownHistoryGeneration = nil
+        setShownHistory(nil)
         deferredInspectorHistory = nil
         hostHistoryDrawn = false
         isHydratingInspectorFromJournal = false
@@ -441,7 +465,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// Synchronously clear transcript rows when the composer receives `conversation_reset`
     /// so blank-state tracking can re-arm immediately without waiting on the observer socket.
     func clearForConversationReset() {
-        shownHistory = nil
+        setShownHistory(nil)
         reducer?.apply(.conversationReset, reveal: false)
         if reducer == nil {
             documentView?.setItems([], pinToBottom: true)
@@ -595,7 +619,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
         socketPath: String,
         generation: UInt64,
         documentView: PCodeTranscriptDocumentView,
-        reducer: PCodeTranscriptEventReducer
+        reducer: PCodeTranscriptEventReducer,
+        allowKnownHistory: Bool = true
     ) {
         hostRetryTimer?.invalidate()
         hostRetryTimer = nil
@@ -603,11 +628,38 @@ final class PCodeLiveTranscriptController: ObservableObject {
         // repeated connect/handshake errors still reach the relaunch timeout.
         connectedSocketPath = socketPath
         isConnectingSocket = true
+        let expectedHistory = shownHistory.map {
+            PCodeHostSocketClient.ExpectedHistory(token: shownHistoryToken, events: $0)
+        }
+        let knownHistory = (allowKnownHistory && expectedHistory != nil) ? shownHistoryStamp : nil
         socketClient.connect(
             socketPath: socketPath,
-            expectedHistoryCount: shownHistory?.count,
+            expectedHistory: expectedHistory,
+            knownHistory: knownHistory,
             onReady: { [weak self, weak documentView] welcome in
                 guard let self, let documentView, self.attachGeneration == generation else { return }
+                if welcome.historyUnchanged {
+                    let stillMatches = welcome.checkedExpectedHistoryToken == self.shownHistoryToken
+                        && self.shownHistory != nil
+                    if !stillMatches,
+                       allowKnownHistory,
+                       self.retriedWithoutKnownHistoryGeneration != generation {
+                        // `shownHistory` was cleared or replaced mid-connect (e.g.
+                        // `clearForConversationReset`), so the host omitted `history`
+                        // against a snapshot we no longer show. Reconnect once without
+                        // `known_history` so the pane never gets stuck blank.
+                        self.retriedWithoutKnownHistoryGeneration = generation
+                        self.connectToHost(
+                            socketPath: socketPath,
+                            generation: generation,
+                            documentView: documentView,
+                            reducer: reducer,
+                            allowKnownHistory: false)
+                        return
+                    }
+                } else {
+                    self.retriedWithoutKnownHistoryGeneration = nil
+                }
                 self.isConnectingSocket = false
                 self.unavailableSince = nil
                 self.waitStartedAt = nil
@@ -625,9 +677,18 @@ final class PCodeLiveTranscriptController: ObservableObject {
                         PCodeThinkingVisibility.remember(thinking, forHostID: welcome.hostID)
                     }
                 }
-                let historyChanged = self.shownHistory.map {
-                    !PCodeHostEvent.history($0, covers: welcome.history)
-                } ?? true
+                let historyChanged: Bool
+                if welcome.historyUnchanged {
+                    historyChanged = !(welcome.checkedExpectedHistoryToken == self.shownHistoryToken
+                        && self.shownHistory != nil)
+                } else if welcome.checkedExpectedHistoryToken == self.shownHistoryToken,
+                          self.shownHistory != nil {
+                    historyChanged = !welcome.matchesExpectedHistory
+                } else {
+                    historyChanged = self.shownHistory.map {
+                        !PCodeHostEvent.history($0, covers: welcome.history)
+                    } ?? true
+                }
                 let thinkingChanged = thinking != nil && thinking != documentView.showThinking
                 if historyChanged {
                     if let prepared = welcome.preparedHistory {
@@ -643,10 +704,12 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 }
                 let priorShownHistory = self.shownHistory
                 let catchUpDrawsRows = welcome.catchUpCalls.contains(where: Self.drawsRows)
-                if catchUpDrawsRows {
-                    self.shownHistory = nil
+                if catchUpDrawsRows || (welcome.historyUnchanged && historyChanged) {
+                    self.setShownHistory(nil)
                 } else if historyChanged {
-                    self.shownHistory = welcome.history
+                    self.setShownHistory(welcome.history, stamp: welcome.historyStamp)
+                } else if let welcomeStamp = welcome.historyStamp {
+                    self.shownHistoryStamp = welcomeStamp
                 }
                 if !welcome.model.isEmpty || !welcome.effort.isEmpty || !welcome.context.isEmpty
                     || !welcome.rateLimitFallbackFrom.isEmpty || welcome.team != nil {
@@ -687,16 +750,15 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 // from `observer_history`: hydrate the Inspector from the local journal when
                 // edit tool calls arrived without arguments and without `EditCompleted`, unless
                 // the disk preload already covered this history with full arguments.
-                let needsDiskHydration = historyChanged
-                    ? Self.historyNeedsDiskEditArguments(welcome.history)
-                    : (priorShownHistory.map(Self.historyNeedsDiskEditArguments) ?? false)
+                let hydrationHistory = historyChanged ? welcome.history : (priorShownHistory ?? welcome.history)
+                let needsDiskHydration = Self.historyNeedsDiskEditArguments(hydrationHistory)
                 if needsDiskHydration,
                    let sid = (state.sessionID.isEmpty ? self.attachedSessionID : state.sessionID),
                    !sid.isEmpty {
                     self.hydrateInspectorFromJournal(
                         sessionID: sid,
                         generation: generation,
-                        history: welcome.history,
+                        history: hydrationHistory,
                         catchUpCalls: welcome.catchUpCalls)
                 }
                 // Kept rows keep the reader's scroll position; catch-up on top of them
@@ -741,9 +803,9 @@ final class PCodeLiveTranscriptController: ObservableObject {
         guard let reducer else { return }
         if case .history(let events) = event {
             if let shownHistory, PCodeHostEvent.history(shownHistory, covers: events) { return }
-            shownHistory = events
+            setShownHistory(events)
         } else if Self.drawsRows(event) {
-            shownHistory = nil
+            setShownHistory(nil)
         }
         if case .thinkingMode(let mode) = event {
             PCodeThinkingVisibility.remember(
@@ -818,7 +880,10 @@ final class PCodeLiveTranscriptController: ObservableObject {
             } else {
                 reducer.loadHistory(cached.events)
             }
-            self.shownHistory = cached.events
+            let known = cached.stamp.map {
+                PCodeHostSocketClient.KnownHistory(sessionID: sessionID, stamp: $0, activeNode: cached.activeNode)
+            }
+            self.setShownHistory(cached.events, stamp: known)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.attachGeneration == generation, !self.hostHistoryDrawn else { return }
                 self.preloadInspector(cached.events)
@@ -836,7 +901,10 @@ final class PCodeLiveTranscriptController: ObservableObject {
             } else {
                 reducer.loadHistory(initial.events)
             }
-            self.shownHistory = initial.events
+            let known = initial.stamp.map {
+                PCodeHostSocketClient.KnownHistory(sessionID: sessionID, stamp: $0, activeNode: initial.activeNode)
+            }
+            self.setShownHistory(initial.events, stamp: known)
             self.preloadInspector(initial.events)
             if !initial.plan.isEmpty {
                 self.onPlanPreloaded?(initial.plan)
@@ -878,15 +946,16 @@ final class PCodeLiveTranscriptController: ObservableObject {
         bufferedInspectorLiveEvents.removeAll()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let initial = Self.readSettledInitialJournal(atPath: path)
+            // Disk may already contain the live turn. Settling that tail as history
+            // would make the following catch-up unable to restore a waiting worker.
+            let settled = Array(initial.events.prefix(history.count))
+            let covered = PCodeHostEvent.history(settled, covers: history)
             DispatchQueue.main.async {
                 guard let self, self.attachGeneration == generation else { return }
                 let buffered = self.bufferedInspectorLiveEvents
                 self.isHydratingInspectorFromJournal = false
                 self.bufferedInspectorLiveEvents.removeAll()
-                // Disk may already contain the live turn. Settling that tail as history
-                // would make the following catch-up unable to restore a waiting worker.
-                let settled = Array(initial.events.prefix(history.count))
-                guard PCodeHostEvent.history(settled, covers: history) else { return }
+                guard covered else { return }
                 self.replayInspectorEvents {
                     self.onHostEvent?(.history(settled))
                     for event in catchUpCalls { self.onHostEvent?(event) }
@@ -1001,20 +1070,29 @@ final class PCodeLiveTranscriptController: ObservableObject {
 
     static func readSettledInitialJournal(
         atPath path: String
-    ) -> (events: [PCodeHostEvent], plan: [PCodePlanItem], offset: UInt64, inode: UInt64, dev: Int32) {
-        guard isSafeOwnedRegularFile(path) else { return ([], [], 0, 0, 0) }
+    ) -> (
+        events: [PCodeHostEvent],
+        plan: [PCodePlanItem],
+        offset: UInt64,
+        inode: UInt64,
+        dev: Int32,
+        stamp: PCodeJournalStamp?,
+        activeNode: String
+    ) {
+        guard isSafeOwnedRegularFile(path) else { return ([], [], 0, 0, 0, nil, "") }
         let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { return ([], [], 0, 0, 0) }
+        guard fd >= 0 else { return ([], [], 0, 0, 0, nil, "") }
         defer { Darwin.close(fd) }
 
         var st = stat()
         guard Darwin.fstat(fd, &st) == 0,
               (st.st_mode & S_IFMT) == S_IFREG,
               st.st_uid == Darwin.getuid()
-        else { return ([], [], 0, 0, 0) }
+        else { return ([], [], 0, 0, 0, nil, "") }
 
+        let preStamp = PCodeJournalStamp(stat: st)
         let size = max(0, Int(st.st_size))
-        guard size > 0 else { return ([], [], 0, st.st_ino, st.st_dev) }
+        guard size > 0 else { return ([], [], 0, st.st_ino, st.st_dev, preStamp, "") }
 
         var data = Data(count: size)
         var totalRead = 0
@@ -1035,7 +1113,26 @@ final class PCodeLiveTranscriptController: ObservableObject {
         // Decode settled records only, skipping the deltas and status ticks that are most of a
         // long journal before parsing them (as the host's `observer_history` does).
         let settled = settledJournal(inJournal: data)
-        return (settled.events, settled.plan, UInt64(settled.end), st.st_ino, st.st_dev)
+        var afterStat = stat()
+        let completeStamp: PCodeJournalStamp?
+        if Darwin.fstat(fd, &afterStat) == 0,
+           PCodeJournalStamp(stat: afterStat) == preStamp,
+           totalRead == size,
+           settled.end == size
+        {
+            completeStamp = preStamp
+        } else {
+            completeStamp = nil
+        }
+        return (
+            settled.events,
+            settled.plan,
+            UInt64(settled.end),
+            st.st_ino,
+            st.st_dev,
+            completeStamp,
+            settled.activeNode
+        )
     }
 
     /// The selected branch's drawn events in `data` and the end of its last whole line,
@@ -1086,11 +1183,20 @@ final class PCodeLiveTranscriptController: ObservableObject {
             guard let event = PCodeHostEventDecoder.decodeJournalRecord(obj) else { continue }
             drawn.append((event, (obj["run_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? recording))
         }
+        let activeNode = branches.activeNode
         guard let selected = branches.selectedTurns() else {
-            return PCodeSettledJournal(events: drawn.map(\.event), plan: plans.last?.items ?? [], end: scan)
+            return PCodeSettledJournal(
+                events: drawn.map(\.event),
+                plan: plans.last?.items ?? [],
+                end: scan,
+                activeNode: activeNode)
         }
         let filteredEvents = drawn.filter { $0.turn.map(selected.contains) == true }.map(\.event)
         let filteredPlan = plans.last(where: { $0.turn.map(selected.contains) == true })?.items ?? []
-        return PCodeSettledJournal(events: filteredEvents, plan: filteredPlan, end: scan)
+        return PCodeSettledJournal(
+            events: filteredEvents,
+            plan: filteredPlan,
+            end: scan,
+            activeNode: activeNode)
     }
 }

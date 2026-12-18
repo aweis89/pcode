@@ -387,4 +387,35 @@ struct PCodeBrowserShortcutTests {
         #expect(list.items[0].state == .completed)
         #expect(list.items[1].state == .interrupted)
     }
+
+    @Test func copyableBrowserURLUsesFailedNavigationURLWhenShowingError() throws {
+        let store = PCodeBrowserTabTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+
+        #expect(PCodeWorkspace.copyableBrowserURL(of: tab) == nil)
+
+        let failedURL = try #require(URL(string: "http://unreachable.invalid/path"))
+        let error = NSError(
+            domain: NSURLErrorDomain,
+            code: NSURLErrorCannotFindHost,
+            userInfo: [
+                NSURLErrorFailingURLErrorKey: failedURL,
+                NSLocalizedDescriptionKey: "Host not found.",
+            ]
+        )
+        tab.webView(tab.webView, didFailProvisionalNavigation: nil, withError: error)
+        #expect(PCodeWorkspace.copyableBrowserURL(of: tab) == failedURL.absoluteString)
+
+        // ⌘F does not open web find or bump PDF find focus while a navigation error is showing.
+        let beforeFocus = tab.find.focusRequest
+        tab.showFind()
+        #expect(!tab.find.isVisible)
+        #expect(tab.find.focusRequest == beforeFocus)
+
+        tab.clearNavigationError()
+        tab.showFind()
+        #expect(tab.find.isVisible)
+        #expect(tab.find.focusRequest == beforeFocus + 1)
+    }
 }

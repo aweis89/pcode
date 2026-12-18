@@ -523,4 +523,61 @@ struct PCodeGlobalBrowserTests {
         #expect((result["ok"] as? Bool) == false)
         #expect(store.tab(withID: tab1.id) != nil)
     }
+
+    @Test func newBlankTabRequestsAddressFocusOnlyWhenNoURLIsProvided() throws {
+        let store = PCodeBrowserTabTests.makeStore()
+        defer { store.teardown() }
+
+        let blank = store.newTab()
+        #expect(blank.addressFocusRequest == 0)
+        PCodeWorkspace.configureNewBrowserTab(blank, url: nil)
+        #expect(blank.addressFocusRequest == 1)
+
+        let withURL = store.newTab()
+        let url = try #require(URL(string: "https://example.com/docs"))
+        PCodeWorkspace.configureNewBrowserTab(withURL, url: url)
+        #expect(withURL.addressFocusRequest == 0)
+        #expect(withURL.addressBarText == url.absoluteString)
+
+        let standaloneBlank = PCodeBrowserWindowController.openNewTab(in: store)
+        #expect(standaloneBlank.addressFocusRequest == 1)
+
+        let vaultResult = PCodeWorkspace.routeBrowserPalette(.all, poppedOut: false, vault: store)
+        #expect(vaultResult == nil)
+        #expect(store.activeTab.addressFocusRequest == 1)
+    }
+
+    @Test func windowTitleReflectsFailedNavigationHostAndHostlessURL() throws {
+        let store = PCodeBrowserTabTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        tab.pageTitle = "Loaded Page"
+
+        let failedURL = try #require(URL(string: "http://unreachable.invalid/page"))
+        let error = NSError(
+            domain: NSURLErrorDomain,
+            code: NSURLErrorCannotFindHost,
+            userInfo: [
+                NSURLErrorFailingURLErrorKey: failedURL,
+                NSLocalizedDescriptionKey: "A server with the specified hostname could not be found.",
+            ]
+        )
+        tab.webView(tab.webView, didFailProvisionalNavigation: nil, withError: error)
+        #expect(PCodeGlobalBrowserWindowController.windowTitle(for: store) == "unreachable.invalid — Browser")
+        #expect(PCodeGlobalBrowserTitleContent.title(for: store) == "unreachable.invalid")
+
+        // A hostless URL (e.g. file://) failing over a committed page must not fall back to the hidden pageTitle.
+        let missingFile = try #require(URL(string: "file:///tmp/missing.html"))
+        let fileError = NSError(
+            domain: NSURLErrorDomain,
+            code: NSURLErrorFileDoesNotExist,
+            userInfo: [
+                NSURLErrorFailingURLErrorKey: missingFile,
+                NSLocalizedDescriptionKey: "File not found.",
+            ]
+        )
+        tab.webView(tab.webView, didFailProvisionalNavigation: nil, withError: fileError)
+        #expect(PCodeGlobalBrowserWindowController.windowTitle(for: store) == "missing.html — Browser")
+        #expect(PCodeGlobalBrowserTitleContent.title(for: store) == "missing.html")
+    }
 }
