@@ -105,6 +105,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
     case findSession
     case forkSession
     case quickAddTask
+    case reviewChanges
     case openInEditor
     case quickOpenFile
     case navigateBack
@@ -159,7 +160,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
 
     var group: Group {
         switch self {
-        case .openProject, .findSession, .forkSession, .quickAddTask, .openInEditor, .quickOpenFile,
+        case .openProject, .findSession, .forkSession, .quickAddTask, .reviewChanges, .openInEditor, .quickOpenFile,
              .navigateBack, .navigateForward:
             .sessions
         case .modelPicker, .effortUp, .effortDown, .togglePlan, .insertFile:
@@ -182,6 +183,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .findSession: "Find session"
         case .forkSession: "Fork session"
         case .quickAddTask: "New task"
+        case .reviewChanges: "Review session work"
         case .openInEditor: "Open in external editor"
         case .quickOpenFile: "Open file by name"
         case .navigateBack: "Back"
@@ -229,6 +231,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .findSession: PCodeShortcut("o", [.command, .shift])
         case .forkSession: PCodeShortcut("b", [.command, .shift])
         case .quickAddTask: PCodeShortcut("t", [.command, .shift])
+        case .reviewChanges: PCodeShortcut("r", [.command, .control])
         case .openInEditor: PCodeShortcut("o", .command)
         case .quickOpenFile: PCodeShortcut("p", .command)
         case .navigateBack: PCodeShortcut("[", .command)

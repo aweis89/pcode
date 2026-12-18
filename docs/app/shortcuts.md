@@ -51,6 +51,10 @@ first use of the gesture.
 | `⇧⌘U` | Open or close **Plan Usage** |
 | `⌥⌘K` | Show or hide **Conductor** |
 | `⌥⌘B` | Show or hide the **Task Board** |
+| `⌃⌘R` | [Review session work](sessions.md#session-work-in-the-inbox) for the current session or the next one needing action. Opens the Inbox if none need action. |
+| `⌘[` / `⌘]` in review | Previous / next review |
+| `⌘R` in review | Refresh the reviewed changes and status |
+| `⌃⌘↩` in review | Merge & Complete, or mark an already delivered change reviewed, when enabled |
 | `⌥⌘G` | Show or hide **Browser** (all open tabs) |
 | `⌃⌘G` | Find an open browser tab |
 | `⌘W` | Close the focused overlay, picker, shell drawer, side thread, or session |

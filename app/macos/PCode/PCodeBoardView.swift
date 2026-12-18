@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -47,6 +46,21 @@ struct PCodeCompletionPolicy: Codable, Equatable, Sendable {
     var requirePush: Bool = false
     var requireCI: Bool = false
     var readOnly: Bool = true
+    // Optional so projects saved before review holds keep their existing gates.
+    var review: PCodeReviewMode?
+    var overrides: [String: PCodeReviewMode]?
+
+    func mode(for id: String) -> PCodeReviewMode {
+        overrides?[id] ?? review ?? .automatic
+    }
+
+    /// Only the project gates and this session's mode affect its reviewed work.
+    func effective(for id: String) -> Self {
+        var policy = self
+        policy.review = mode(for: id)
+        policy.overrides = nil
+        return policy
+    }
 
     private static func key(for project: String) -> String {
         "pcode.completionPolicy.\(project)"
@@ -58,17 +72,24 @@ struct PCodeCompletionPolicy: Codable, Equatable, Sendable {
         return policy
     }
 
-    func save(project: String) {
-        guard !project.isEmpty, let data = try? JSONEncoder().encode(self) else { return }
+    func save(project: String) throws {
+        guard !project.isEmpty else { throw CocoaError(.fileWriteInvalidFileName) }
+        let data = try JSONEncoder().encode(self)
+        // The host reads this projection on each turn and at automatic exit.
+        // Don't tell the UI a hold is active if it never reached the host.
+        let directory = PCodeTaskStore.projectDirectory(for: project)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: directory.appendingPathComponent(".review-policy.json"), options: .atomic)
         UserDefaults.standard.set(data, forKey: Self.key(for: project))
         NotificationCenter.default.post(name: .pcodeCompletionPolicyChanged, object: project)
     }
 }
 
-private struct PCodeCompletionSettings: View {
+struct PCodeCompletionSettings: View {
     let project: String
     @Environment(\.dismiss) private var dismiss
     @State private var policy: PCodeCompletionPolicy
+    @State private var saveError: String?
 
     init(project: String) {
         self.project = project
@@ -77,19 +98,36 @@ private struct PCodeCompletionSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Project completion").font(.headline)
-            Picker("Move to Done", selection: $policy.requirement) {
+            Text("Review & completion").font(.headline)
+            Picker("Delivery", selection: Binding(
+                get: { policy.review ?? .automatic }, set: { policy.review = $0 }
+            )) {
+                ForEach(PCodeReviewMode.allCases, id: \.self) { mode in Text(mode.title).tag(mode) }
+            }
+            switch policy.review ?? .automatic {
+            case .automatic:
+                Text("Let sessions finish. Verified results go straight to Done. This setting never merges on your behalf.")
+                    .font(.callout).foregroundStyle(.secondary)
+            case .local:
+                Text("Ask the session to stop after committing in its worktree. Review the diff before merging locally.")
+                    .font(.callout).foregroundStyle(.secondary)
+            case .pullRequest:
+                Text("Ask the session to stop at a GitHub PR. Merge only when the exact head and repository rules allow it.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Divider()
+            Picker("Automatic target", selection: $policy.requirement) {
                 Text("Committed").tag(PCodeCompletionPolicy.Requirement.committed)
                 Text("Pushed").tag(PCodeCompletionPolicy.Requirement.pushed)
                 Text("PR opened").tag(PCodeCompletionPolicy.Requirement.pr)
                 Text("Merged").tag(PCodeCompletionPolicy.Requirement.merged)
                 Text("Manual").tag(PCodeCompletionPolicy.Requirement.manual)
             }
-            if policy.requirement == .manual {
+            if policy.requirement == .manual && (policy.review ?? .automatic) == .automatic {
                 Text("Cards stay in Inbox until you mark them done or finish their worktree.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                if policy.requirement == .merged || policy.requirement == .pr {
+                if policy.requirement == .merged || policy.requirement == .pr || (policy.review ?? .automatic) != .automatic {
                     TextField("Baseline branch (auto-detect)", text: $policy.baseline)
                 }
                 if policy.requirement != .pushed {
@@ -98,21 +136,30 @@ private struct PCodeCompletionSettings: View {
                 Toggle("Require passing CI", isOn: $policy.requireCI)
                 Toggle("Auto-complete read-only sessions", isOn: $policy.readOnly)
             }
-            Text("Applies to existing and new Inbox cards in \((project as NSString).lastPathComponent).")
+            Text("Applies to open work in \((project as NSString).lastPathComponent). Session overrides take precedence. Agent instructions update on the next turn.")
                 .font(.caption).foregroundStyle(.secondary)
+            if policy.review == .local && policy.requirement == .pr {
+                Text("Local review cannot open a PR. Choose a different target or review GitHub PRs instead.")
+                    .font(.callout).foregroundStyle(.orange)
+            }
+            if let saveError { Text(saveError).font(.caption).foregroundStyle(.red) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Save") {
                     policy.baseline = policy.baseline.trimmingCharacters(in: .whitespacesAndNewlines)
-                    policy.save(project: project)
-                    dismiss()
+                    do {
+                        policy.overrides = PCodeCompletionPolicy.load(project: project).overrides
+                        try policy.save(project: project)
+                        dismiss()
+                    } catch { saveError = error.localizedDescription }
                 }
+                .disabled(policy.review == .local && policy.requirement == .pr)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(16)
-        .frame(width: 300)
+        .frame(width: 350)
     }
 }
 
@@ -129,7 +176,6 @@ struct PCodeBoardView: View {
 
     @State private var showingCompletionSettings = false
     @State private var showingJiraPicker = false
-    @State private var completionTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
     @State private var dropTargetColumn: PCodeTaskColumn?
     @State private var headerWidth: CGFloat = 0
     /// The lane shown when only one fits; nil follows `PCodeBoardLaneLayout.defaultLane`.
@@ -214,10 +260,6 @@ struct PCodeBoardView: View {
         }
         .onAppear { refreshCompletion() }
         .onChange(of: activeProjectPath) { refreshCompletion() }
-        .onReceive(NotificationCenter.default.publisher(for: .pcodeCompletionPolicyChanged)) { notification in
-            if notification.object as? String == activeProjectPath { refreshCompletion() }
-        }
-        .onReceive(completionTimer) { _ in refreshCompletion() }
     }
 
     private func refreshCompletion() {
@@ -805,6 +847,11 @@ private struct PCodeBoardCardView: View {
 
     @State private var hovered = false
 
+    private var work: PCodeWorkSnapshot? {
+        guard let sid = card.sessionID, card.session?.canAutoComplete == true, !card.isBlocked else { return nil }
+        return workspace.reviewItems[sid]?.snapshot
+    }
+
     var body: some View {
         let content = VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 6) {
@@ -818,7 +865,15 @@ private struct PCodeBoardCardView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if card.column == .done, let reason = card.completionReason, !reason.isEmpty {
+            if let work, work.showsChange {
+                Button {
+                    workspace.showReview(sessionID: work.sessionID)
+                } label: {
+                    Label(work.reason, systemImage: work.status.symbol)
+                        .font(.system(size: 11)).lineLimit(2)
+                        .foregroundStyle(work.status.tint)
+                }.buttonStyle(.plain).help("Inspect · \(work.reason)")
+            } else if card.column == .done, let reason = card.completionReason, !reason.isEmpty {
                 Text(reason)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -936,6 +991,7 @@ private struct PCodeBoardCardView: View {
     }
 
     private var needsYouColor: Color {
+        if work?.status == .blocked { return .orange }
         switch card.needsYouReason {
         case .waiting: return .orange
         case .attention(let kind, _): return PCodeSessionAttention.tintColor(forKind: kind)
@@ -949,7 +1005,7 @@ private struct PCodeBoardCardView: View {
     private var metadataRow: some View {
         let unreadDone = card.column == .done && card.session?.isUnread == true
         let jira = card.task?.jira
-        let hasChips = unreadDone || card.isBlocked
+        let hasChips = unreadDone || card.isBlocked || work?.status == .waiting
             || jira != nil
             || (card.task?.discoveredFrom.isEmpty == false)
             || card.worktreeName != nil
@@ -958,6 +1014,9 @@ private struct PCodeBoardCardView: View {
             HStack(spacing: 5) {
                 if unreadDone {
                     chip(text: "Unread", color: .accentColor)
+                } else if let work, work.status != .done {
+                    let suffix = work.number > 0 ? " · #\(work.number)" : ""
+                    chip(text: work.status.label + suffix, color: work.status == .waiting ? .secondary : needsYouColor)
                 } else if let reason = card.needsYouReason {
                     chip(text: reason.label, color: needsYouColor)
                 }
@@ -1055,20 +1114,11 @@ private struct PCodeBoardCardView: View {
                             : "Start in a new worktree session"
                     )
                 }
-            case .running:
-                Button("Open") {
-                    workspace.openBoardCard(card)
-                }
-                .controlSize(.small)
-                .buttonStyle(.bordered)
-            case .needsYou:
-                if card.canMerge {
-                    Button("Merge") {
-                        workspace.mergeBoardCard(card)
-                    }
-                    .controlSize(.small)
-                    .buttonStyle(.borderedProminent)
-                    .help("Open session and run /worktree finish")
+            case .running, .needsYou:
+                if let work {
+                    Button(work.status == .review ? "Review" : "Inspect") {
+                        workspace.showReview(sessionID: work.sessionID)
+                    }.controlSize(.small).buttonStyle(.borderedProminent)
                 }
                 Button("Open") {
                     workspace.openBoardCard(card)
@@ -1124,11 +1174,7 @@ private struct PCodeBoardCardView: View {
                     workspace.openBoardCard(card)
                 }
             }
-            if card.canMerge {
-                Button("Merge & Remove Worktree (/worktree finish)") {
-                    workspace.mergeBoardCard(card)
-                }
-            }
+            reviewMenu
             Divider()
             Button(task.done ? "Reopen Task" : "Mark Done") {
                 workspace.setTaskDone(!task.done, id: task.id, projectPath: projectPath)
@@ -1150,11 +1196,13 @@ private struct PCodeBoardCardView: View {
                 }
                 .disabled(card.column != .done && card.session?.canAutoComplete != true)
             }
-            if card.canMerge {
-                Button("Merge & Remove Worktree (/worktree finish)") {
-                    workspace.mergeBoardCard(card)
-                }
-            }
+            reviewMenu
+        }
+    }
+
+    @ViewBuilder private var reviewMenu: some View {
+        if let work, work.showsChange {
+            Button("Inspect Session Work…") { workspace.showReview(sessionID: work.sessionID) }
         }
     }
 }

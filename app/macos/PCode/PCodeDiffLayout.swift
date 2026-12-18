@@ -376,7 +376,8 @@ struct PCodeDiffLayoutSnapshot {
         charAdvance: CGFloat,
         bottomPadding: CGFloat,
         wrapCodeWidth: CGFloat? = nil,
-        codeFont: NSFont? = nil
+        codeFont: NSFont? = nil,
+        showsFileHeaders: Bool = true
     ) -> PCodeDiffLayoutSnapshot {
         guard !diffs.isEmpty else { return .empty }
 
@@ -452,21 +453,22 @@ struct PCodeDiffLayoutSnapshot {
             let hasUnseen = updatedUnseenFiles.contains(diff.path)
             let isCopied = (copiedPath == diff.path)
 
-            fileHeaderIndices.append(rows.count)
             anchorYByID[diff.id] = cursorY
             anchorYByPath[diff.path] = cursorY
-            appendRow(
-                .fileHeader(
-                    diff: diff,
-                    isCollapsed: isCollapsed,
-                    isFocused: isFocused,
-                    hasUnseenUpdate: hasUnseen,
-                    isCopied: isCopied
-                ),
-                height: fileHeaderHeight
-            )
-
-            if isCollapsed { continue }
+            if showsFileHeaders {
+                fileHeaderIndices.append(rows.count)
+                appendRow(
+                    .fileHeader(
+                        diff: diff,
+                        isCollapsed: isCollapsed,
+                        isFocused: isFocused,
+                        hasUnseenUpdate: hasUnseen,
+                        isCopied: isCopied
+                    ),
+                    height: fileHeaderHeight
+                )
+                if isCollapsed { continue }
+            }
 
             if diff.hunks.isEmpty {
                 let (symbol, message): (String?, String) = {

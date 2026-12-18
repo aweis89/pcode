@@ -5,6 +5,8 @@ import Foundation
 @MainActor
 protocol PCodeSidebarRowPropsSource: AnyObject {
     var selected: UUID? { get }
+    var reviewItems: [String: PCodeReviewItem] { get }
+    func reviewOverride(sessionID: String) -> PCodeReviewMode?
     var trafficCues: [String: PCodeSessionTraffic.Cue] { get }
     func statusResolution(for row: PCodeSidebarRow) -> PCodeSidebarStatus.Resolution
     func observedSince(_ activity: PCodeSessionPane.Activity, for pane: PCodeSessionPane) -> Date?
@@ -13,6 +15,11 @@ protocol PCodeSidebarRowPropsSource: AnyObject {
     func scheduleTitle(forSession sessionID: String?) -> String?
     func info(for pane: PCodeSessionPane) -> PCodeSessionInfo?
     func hostStatus(forSession sessionID: String) -> PCodeHostStatus?
+}
+
+extension PCodeSidebarRowPropsSource {
+    var reviewItems: [String: PCodeReviewItem] { [:] }
+    func reviewOverride(sessionID: String) -> PCodeReviewMode? { nil }
 }
 
 extension PCodeWorkspace: PCodeSidebarRowPropsSource {}
@@ -34,9 +41,35 @@ struct PCodeSidebarRowProps: Equatable {
         case session(title: String, subtitle: String?, ageText: String?)
     }
 
+    /// Keep polling timestamps and sheet-only details out of row equality.
+    struct ReviewBadge: Equatable {
+        let status: PCodeWorkSnapshot.Status
+        let number: Int?
+        let help: String
+
+        init?(_ work: PCodeWorkSnapshot, activity: PCodeSessionPane.Activity) {
+            let source: String
+            switch work.source {
+            case .session:
+                // No change to show for read-only turns, or for an ordinary
+                // failure/question already represented by the activity mark.
+                guard work.status != .done, work.status != .manual, activity == .idle else { return nil }
+                source = "Session"
+            case .local: source = "Local changes"
+            case .pullRequest: source = work.number > 0 ? "PR #\(work.number)" : "Pull request"
+            }
+            status = work.status
+            number = work.source == .pullRequest && work.number > 0 ? work.number : nil
+            help = ["\(source) · \(work.status.label)", work.title, work.reason]
+                .filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+    }
+
     struct State: Equatable {
         var sessionID: String?
         var traffic: PCodeSessionTraffic.Cue? = nil
+        var review: ReviewBadge? = nil
+        var reviewOverride: PCodeReviewMode? = nil
         var content: Content
         var folderName: String?
         /// The full resolution: the context menu reads the failure flags too.
@@ -154,6 +187,10 @@ struct PCodeSidebarRowProps: Equatable {
         let state = State(
             sessionID: sessionID,
             traffic: sessionID.flatMap { source.trafficCues[$0] },
+            review: sessionID.flatMap { source.reviewItems[$0] }.flatMap {
+                ReviewBadge($0.snapshot, activity: resolution.activity)
+            },
+            reviewOverride: sessionID.flatMap { source.reviewOverride(sessionID: $0) },
             content: content,
             folderName: folderName,
             resolution: resolution,

@@ -929,6 +929,7 @@ struct PCodeNativeDiffScrollView: NSViewRepresentable {
     let onOpenFocusedInEditor: () -> Bool
     let onUserScrolledAwayFromBottom: () -> Void
     var onToggleWrap: (() -> Void)? = nil
+    var showsFileHeaders = true
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -982,6 +983,7 @@ struct PCodeNativeDiffScrollView: NSViewRepresentable {
             layout: layout,
             wrapLines: wrapLines,
             wrapWidthPoints: wrapWidthPoints,
+            showsFileHeaders: showsFileHeaders,
             collapsedFiles: collapsedFiles,
             expandedGapCounts: expandedGaps.mapValues(\.count),
             focusedFilePath: focusedFilePath,
@@ -1018,7 +1020,8 @@ struct PCodeNativeDiffScrollView: NSViewRepresentable {
                     charAdvance: theme.charAdvance,
                     bottomPadding: bottomPadding,
                     wrapCodeWidth: wrapCodeWidth,
-                    codeFont: theme.codeFont
+                    codeFont: theme.codeFont,
+                    showsFileHeaders: showsFileHeaders
                 )
                 coord.lastSnapshotKey = inputKey
                 coord.cachedSnapshot = snapshot
@@ -1061,6 +1064,7 @@ struct PCodeNativeDiffScrollView: NSViewRepresentable {
             let layout: PCodeDiffLayout
             let wrapLines: Bool
             let wrapWidthPoints: Int
+            let showsFileHeaders: Bool
             let collapsedFiles: Set<String>
             let expandedGapCounts: [PCodeDiffExpandedGapKey: Int]
             let focusedFilePath: String?

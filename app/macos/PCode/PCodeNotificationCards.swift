@@ -255,17 +255,40 @@ private struct NotificationCard: View {
     }
 }
 
+/// Decisions, not a count of completed turns. A current question outranks a
+/// work result for the same session; reading history never resolves either.
+struct PCodeInboxProjection {
+    let requests: [PCodeSessionAttention]
+    let work: [PCodeReviewItem]
+    var count: Int { requests.count + work.count }
+
+    init(history: [PCodeSessionAttention], resolved: Set<String>,
+         persisted: [String: PCodeSessionAttention], queue: [PCodeReviewItem]) {
+        var seen = Set<String>()
+        let remaining = persisted.values.sorted { $0.createdAt > $1.createdAt }
+        requests = (history + remaining).filter { event in
+            guard event.isActionable, !resolved.contains(event.id),
+                  persisted[event.sessionID].map({ $0.id == event.id }) ?? true else { return false }
+            return seen.insert(event.sessionID).inserted
+        }
+        work = queue.filter { !seen.contains($0.id) && $0.snapshot.status.needsAction }
+    }
+}
+
 struct PCodeNotificationBell: View {
     @ObservedObject var watcher: PCodeNotificationWatcher
+    @ObservedObject var workspace: PCodeWorkspace
 
     var body: some View {
-        let unread = watcher.history.filter { !watcher.readIDs.contains($0.id) }.count
+        let inbox = PCodeInboxProjection(history: watcher.history, resolved: watcher.resolvedIDs,
+                                         persisted: workspace.sessionAttention, queue: workspace.reviewQueue)
+        let count = inbox.count
         Button { watcher.showHistory.toggle() } label: {
-            Image(systemName: unread > 0 ? "bell.fill" : "bell")
+            Image(systemName: count > 0 ? "bell.fill" : "bell")
                 .font(PCodeChromeStyle.titleBarIconFont)
                 .frame(width: PCodeChromeStyle.titleBarIconWidth, height: PCodeChromeStyle.titleBarControlHeight)
                 .overlay(alignment: .topTrailing) {
-                    if let label = PCodeUnread.badgeLabel(unread) {
+                    if let label = PCodeUnread.badgeLabel(count) {
                         Text(label).font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
                             .padding(.horizontal, 3).frame(minWidth: 13, minHeight: 13)
                             .background(Color.accentColor, in: Capsule())
@@ -274,30 +297,96 @@ struct PCodeNotificationBell: View {
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(PCodeTitleBarButtonStyle(active: watcher.showHistory, accented: unread > 0))
-        .help("Notifications (\(unread) unread)")
-        .accessibilityLabel("Notifications, \(unread) unread")
-        .popover(isPresented: $watcher.showHistory) { NotificationHistory(watcher: watcher) }
+        .buttonStyle(PCodeTitleBarButtonStyle(active: watcher.showHistory, accented: count > 0))
+        .help("Inbox · \(count) need attention")
+        .accessibilityLabel("Inbox, \(count) need attention")
+        .popover(isPresented: $watcher.showHistory) {
+            NotificationHistory(watcher: watcher, workspace: workspace)
+        }
+    }
+}
+
+private struct PCodeInboxWorkCard: View {
+    let item: PCodeReviewItem
+    let open: () -> Void
+
+    private var work: PCodeWorkSnapshot { item.snapshot }
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Label(work.status.label, systemImage: work.status.symbol).foregroundStyle(work.status.tint)
+                        Text((item.project as NSString).lastPathComponent).foregroundStyle(.secondary)
+                        if work.number > 0 { Text(verbatim: "#\(work.number)").monospacedDigit() }
+                        Spacer(minLength: 4)
+                        Text(item.checkedAt, style: .relative).foregroundStyle(.secondary)
+                            .help("Status changed \(item.checkedAt.formatted())")
+                    }.font(.caption.weight(.medium)).lineLimit(1)
+                    Text(work.title.isEmpty ? item.title : work.title)
+                        .font(.system(size: 13, weight: .semibold)).lineLimit(2)
+                    Text(work.reason).foregroundStyle(.secondary).lineLimit(2)
+                    if !work.branch.isEmpty {
+                        Text("\(work.branch) → \(work.base)").font(.caption.monospaced())
+                            .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                    }
+                }
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.12)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help("Inspect session work · \(item.title)")
     }
 }
 
 private struct NotificationHistory: View {
-    enum Filter: String, CaseIterable { case all = "All", needs = "Needs you", activity = "Activity" }
+    enum Filter: String, CaseIterable { case needs = "Needs you", work = "Session work", activity = "Activity" }
     @ObservedObject var watcher: PCodeNotificationWatcher
-    @State private var filter = Filter.all
+    @ObservedObject var workspace: PCodeWorkspace
+    @State private var filter = Filter.needs
+    @State private var query = ""
+    @State private var expanded = false
+
+    private var inbox: PCodeInboxProjection {
+        PCodeInboxProjection(history: watcher.history, resolved: watcher.resolvedIDs,
+                             persisted: workspace.sessionAttention, queue: workspace.reviewQueue)
+    }
 
     private var events: [PCodeSessionAttention] {
-        watcher.history.filter { event in
-            let needs = event.isActionable && !watcher.resolvedIDs.contains(event.id)
-            return filter == .all || (filter == .needs ? needs : !needs)
+        switch filter {
+        case .needs: return inbox.requests
+        case .work: return []
+        case .activity: return watcher.history.filter { !$0.isActionable || watcher.resolvedIDs.contains($0.id) }
+        }
+    }
+
+    private var work: [PCodeReviewItem] {
+        switch filter {
+        case .needs: return inbox.work
+        case .activity: return []
+        case .work:
+            return workspace.reviewItems.values.filter { item in
+                let entry = item.snapshot
+                guard entry.showsChange else { return false }
+                return query.isEmpty || [item.title, item.project, entry.title, entry.reason, entry.branch,
+                                          entry.status.label, "#\(entry.number)"].contains { $0.localizedCaseInsensitiveContains(query) }
+            }.sorted { $0.checkedAt > $1.checkedAt }
         }
     }
 
     var body: some View {
         VStack(spacing: 10) {
             HStack {
-                Text("Notifications").font(.headline)
+                Text("Inbox").font(.headline)
+                if inbox.count > 0 { Text("\(inbox.count)").font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
                 Spacer()
+                Button { expanded.toggle() } label: {
+                    Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                }.help("Resize Inbox").accessibilityLabel("Resize Inbox")
                 Button("Mark all read") { watcher.markAllRead() }
                     .disabled(watcher.history.allSatisfy { watcher.readIDs.contains($0.id) })
                 Button {
@@ -310,19 +399,34 @@ private struct NotificationHistory: View {
             Picker("Notifications", selection: $filter) {
                 ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.labelsHidden().pickerStyle(.segmented)
-            if events.isEmpty {
-                Text("No notifications").foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if filter == .work {
+                TextField("Filter by project, branch, status or PR…", text: $query).textFieldStyle(.roundedBorder)
+            }
+            let messages = events
+            let items = work
+            if messages.isEmpty && items.isEmpty {
+                VStack(spacing: 6) {
+                    Image(systemName: filter == .needs ? "checkmark.circle" : "tray").font(.title2)
+                    Text(filter == .needs ? "Nothing needs you right now" : "No matching items").font(.headline)
+                    if filter == .needs { Text("See Session work for checks and completed changes.").font(.callout) }
+                }.foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(events) { event in
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(messages) { event in
                             NotificationCard(watcher: watcher, event: event, toast: false)
+                        }
+                        ForEach(items) { item in
+                            PCodeInboxWorkCard(item: item) {
+                                watcher.showHistory = false
+                                DispatchQueue.main.async { workspace.showReview(sessionID: item.id) }
+                            }
                         }
                     }
                 }
             }
         }
-        .padding(14).frame(width: 418, height: 500)
+        .padding(14).frame(width: expanded ? 650 : 428, height: expanded ? 650 : 508)
+        .onAppear { workspace.refreshSessionWork() }
     }
 }

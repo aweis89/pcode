@@ -1,0 +1,147 @@
+import Foundation
+import Testing
+@testable import Ghostty
+
+@Suite
+struct PCodeWorkTests {
+    private let date = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func session(_ activity: PCodeSessionPane.Activity = .idle, unread: Bool = false,
+                         pending: Int = 0, attention: PCodeSessionAttention? = nil,
+                         later: Bool = false) -> PCodeBoardSessionSnapshot {
+        PCodeBoardSessionSnapshot(
+            sessionID: "s", paneID: nil, title: "Change", activity: activity,
+            failureReason: nil, isUnread: unread, isOpenPane: false, isHosted: false,
+            worktreeName: "topic", planCompleted: 0, planTotal: pending, planHeadline: nil,
+            updatedDate: later ? date.addingTimeInterval(1) : date, attention: attention
+        )
+    }
+
+    private func work(_ status: PCodeWorkSnapshot.Status, id: String = "s") -> PCodeWorkSnapshot {
+        PCodeWorkSnapshot(sessionID: id, status: status, reason: "Reason", source: .local, head: "123")
+    }
+
+    @Test func legacyPolicyAndOverrides() throws {
+        let legacy = #"{"requirement":"pushed","baseline":"stable","requirePush":false,"requireCI":true,"readOnly":false}"#
+        var policy = try JSONDecoder().decode(PCodeCompletionPolicy.self, from: Data(legacy.utf8))
+        #expect(policy.mode(for: "s") == .automatic)
+        #expect(policy.requirement == .pushed && policy.requireCI && !policy.readOnly)
+        policy.review = .pullRequest
+        policy.overrides = ["s": .automatic, "other": .local]
+        let data = try JSONEncoder().encode(policy)
+        let restored = try JSONDecoder().decode(PCodeCompletionPolicy.self, from: data)
+        #expect(restored.mode(for: "s") == .automatic)
+        #expect(restored.mode(for: "other") == .local)
+        #expect(restored.mode(for: "third") == .pullRequest)
+        policy.overrides?["other"] = .pullRequest
+        #expect(policy.effective(for: "s") == restored.effective(for: "s"))
+        #expect(policy.effective(for: "other") != restored.effective(for: "other"))
+    }
+
+    @Test func nativeWireSnapshotAndLinks() throws {
+        let json = #"{"sessionID":"s","status":"review","reason":"Ready","source":"pullRequest","branch":"patch","base":"main","head":"123","baseOID":"456","revision":"r","url":"https://github.com/example/project/pull/42","number":42,"title":"Update","checks":"SUCCESS","reviews":"APPROVED","canMerge":true,"canAccept":false}"#
+        var snapshot = try JSONDecoder().decode(PCodeWorkSnapshot.self, from: Data(json.utf8))
+        #expect(snapshot.status.needsAction && snapshot.canMerge && snapshot.prURL != nil)
+        for url in ["file:///tmp/change", "https://github.com@foo.test/", "https://example.test/path"] {
+            snapshot.url = url
+            #expect(snapshot.prURL == nil)
+        }
+    }
+
+    @Test func oneDecisionPerSessionIncludingPersistedQuestions() {
+        let current = PCodeSessionAttention(id: "q", sessionID: "s", kind: "question", message: "Which?")
+        let stale = PCodeSessionAttention(id: "old", sessionID: "s", kind: "failed", message: "Old turn")
+        let done = PCodeSessionAttention(id: "end", sessionID: "other", kind: "completed", message: "Done")
+        let queue = [work(.review), work(.blocked, id: "b"), work(.waiting, id: "w"), work(.done, id: "d")].map {
+            PCodeReviewItem(project: "/repo", title: "Run", snapshot: $0, checkedAt: date)
+        }
+        let inbox = PCodeInboxProjection(history: [stale, done], resolved: [], persisted: ["s": current], queue: queue)
+        #expect(inbox.count == 2)
+        #expect(inbox.requests == [current])
+        #expect(inbox.work.map(\.id) == ["b"])
+        let after = PCodeInboxProjection(history: [current, done], resolved: ["q"], persisted: [:], queue: queue)
+        #expect(after.requests.isEmpty)
+        #expect(after.work.map(\.id) == ["s", "b"])
+    }
+
+    @Test func waitingAndDoneDoNotRequireAHumanEvenWhenUnread() throws {
+        for linked in [true, false] {
+            for status in [PCodeWorkSnapshot.Status.waiting, .done, .blocked, .review] {
+                let key = linked ? "task:linked01" : "session:s"
+                let decision = PCodeBoardDecision(sessionID: "s", date: date, reason: status == .done ? "Merged" : "", work: work(status))
+                let persisted = try JSONDecoder().decode(PCodeBoardDecision.self, from: JSONEncoder().encode(decision))
+                let tasks = linked ? [PCodeTask(id: "linked01", title: "Task", done: status == .done, sessionID: "s")] : []
+                for unread in [true, false] {
+                    let board = PCodeTaskBoard.buildColumns(tasks: tasks, sessions: [session(unread: unread)], decisions: [key: persisted])
+                    let expected: PCodeTaskColumn = status == .done ? .done : (status == .waiting ? .running : .needsYou)
+                    #expect(board[expected]?.map(\.id) == [key])
+                    #expect(board[.needsYou]?.count == (status.needsAction ? 1 : 0))
+                }
+                let question = PCodeSessionAttention(id: "q", sessionID: "s", kind: "blocked", message: "Needs help")
+                for stale in [session(.failed), session(.waiting), session(pending: 1), session(attention: question), session(later: true)] {
+                    #expect(persisted.currentWork(for: stale) == nil)
+                    let board = PCodeTaskBoard.buildColumns(tasks: tasks, sessions: [stale], decisions: [key: persisted])
+                    #expect(board[.done]?.isEmpty == true)
+                    #expect(board[.running]?.isEmpty == true)
+                }
+            }
+        }
+    }
+
+    @Test func backgroundProbeIgnoresReadStateButNotNewWork() throws {
+        let linked = PCodeTask(id: "linked01", title: "Task", sessionID: "s")
+        func card(_ snapshot: PCodeBoardSessionSnapshot) throws -> PCodeBoardCard {
+            try #require(PCodeTaskBoard.buildColumns(tasks: [linked], sessions: [snapshot]).values.flatMap { $0 }.first)
+        }
+        let original = try card(session(unread: true))
+        #expect(try original.canApplyProbe(to: card(session())))
+        for next in [session(later: true), session(.running), session(.waiting), session(.failed), session(pending: 1)] {
+            #expect(try !original.canApplyProbe(to: card(next)))
+        }
+        let monitor = PCodeWorkMonitor()
+        monitor.checked["s"] = date
+        #expect(!monitor.due(session(), now: date, changed: false))
+        #expect(monitor.due(session(later: true), now: date, changed: false))
+        #expect(monitor.due(session(), now: date, changed: true))
+        monitor.processing.insert("s")
+        #expect(!monitor.due(session(), now: date, changed: true))
+    }
+
+    @Test func aPendingMergeOnlyClearsItsOwnVerifiedAcknowledgement() throws {
+        var waiting = work(.waiting)
+        waiting.deliveryID = "turn+range+policy"
+        let pending = PCodeBoardDecision.verified(waiting, at: date, previous: nil, finished: true)
+        let restored = try JSONDecoder().decode(PCodeBoardDecision.self, from: JSONEncoder().encode(pending))
+        #expect(restored.reviewedDelivery == waiting.deliveryID && restored.reason.isEmpty)
+        var blocked = waiting
+        blocked.status = .blocked
+        let blockedAgain = PCodeBoardDecision.verified(blocked, at: date, previous: restored, finished: false)
+        #expect(blockedAgain.work?.status == .blocked && blockedAgain.reviewedDelivery == waiting.deliveryID)
+        var delivered = waiting
+        delivered.status = .review
+        delivered.canAccept = true
+        let done = PCodeBoardDecision.verified(delivered, at: date, previous: blockedAgain, finished: false)
+        #expect(done.work?.status == .done && !done.reason.isEmpty && done.work?.canAccept == false)
+        #expect(PCodeBoardDecision.verified(delivered, at: date, previous: nil, finished: false).work == delivered)
+        var changed = delivered
+        changed.deliveryID = "another-policy"
+        #expect(PCodeBoardDecision.verified(changed, at: date, previous: restored, finished: false).work == changed)
+        var unmerged = delivered
+        unmerged.canAccept = false
+        unmerged.canMerge = true
+        let again = PCodeBoardDecision.verified(unmerged, at: date, previous: restored, finished: false)
+        #expect(again.work == unmerged && again.reviewedDelivery == nil)
+    }
+
+    @Test func sidebarKeepsUnreadSeparateFromReview() {
+        func row(_ id: String, _ status: PCodeWorkSnapshot.Status, unread: Bool) -> PCodeSidebarGrouping.Candidate<String> {
+            .init(id: id, key: id, isDraft: false, isStarred: false, activity: .idle,
+                  workStatus: status, isUnread: unread, waitingSince: nil, finishedAt: date,
+                  runningSince: nil, recencyDate: date)
+        }
+        let candidates = [row("a", .done, unread: true), row("b", .review, unread: false), row("c", .waiting, unread: true)]
+        let sections = PCodeSidebarGrouping.flatSections(candidates)
+        #expect(sections.first(where: { $0.kind == .needsYou })?.ids == ["b"])
+        #expect(sections.first(where: { $0.kind == .unread })?.ids == ["a", "c"])
+    }
+}

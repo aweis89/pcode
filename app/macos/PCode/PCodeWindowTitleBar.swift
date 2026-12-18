@@ -236,7 +236,7 @@ struct PCodeWindowTitleBar: View {
                 }
                 PCodeSpaceLayoutMenu(workspace: workspace, spaces: spaces)
                 // Keep Bell outside `if let pane` so its popover identity survives 0 <-> 1+ pane transitions.
-                PCodeNotificationBell(watcher: workspace.notificationWatcher)
+                PCodeNotificationBell(watcher: workspace.notificationWatcher, workspace: workspace)
                     .onChange(of: showBadge, initial: true) { workspace.updateDockBadge() }
             }
             .padding(.leading, windowInset)

@@ -877,6 +877,33 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
         }
     }
 
+    private var reviewButton: PCodeSidebarReviewButton? {
+        guard let badge = state.review, let id = state.sessionID else { return nil }
+        return PCodeSidebarReviewButton(badge: badge, compact: props.forkEntry?.isNested == true) {
+            workspace.showReview(sessionID: id)
+        }
+    }
+
+    @ViewBuilder private var rowActions: some View {
+        if let id = state.sessionID, !id.isEmpty {
+            if let reviewButton {
+                Button("Open Review…", action: reviewButton.action)
+            }
+            Picker("Session Review", selection: Binding(
+                get: { state.reviewOverride },
+                set: { workspace.setReviewOverride($0, sessionID: id) }
+            )) {
+                Text("Use Project Setting").tag(PCodeReviewMode?.none)
+                ForEach(PCodeReviewMode.allCases, id: \.self) { mode in
+                    Text(mode.title).tag(Optional(mode))
+                }
+            }
+            .pickerStyle(.menu)
+            Divider()
+        }
+        menu(row)
+    }
+
     private func clicked() {
         if NSEvent.modifierFlags.contains(.command) {
             workspace.openAlongside(row)
@@ -900,6 +927,7 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             failureHelp: state.resolution.failureReason,
             attention: state.resolution.attention,
             traffic: state.traffic,
+            reviewButton: reviewButton,
             now: now,
             activitySince: state.activitySince,
             folderName: state.folderName,
@@ -920,8 +948,8 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
                 guard pane.id != workspace.selected, pane.id != workspace.alongsideID else { return }
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: pane), hovering: hovering)
             }
-        ) { menu(row) }
-            .contextMenu { menu(row) }
+        ) { rowActions }
+            .contextMenu { rowActions }
     }
 
     /// A dormant (open, no pcode running yet: started in a pane when selected), hosted or
@@ -947,6 +975,7 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             failureHelp: state.resolution.failureReason,
             attention: state.resolution.attention,
             traffic: state.traffic,
+            reviewButton: reviewButton,
             unread: state.unread,
             isSelected: state.isSelected,
             isPeeked: state.isPeeked,
@@ -962,8 +991,8 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(peekTarget(), hovering: hovering)
             }
-        ) { menu(row) }
-            .contextMenu { menu(row) }
+        ) { rowActions }
+            .contextMenu { rowActions }
     }
 }
 

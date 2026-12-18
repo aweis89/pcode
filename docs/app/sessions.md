@@ -56,6 +56,18 @@ Hover over any sidebar row (or hold `⌥` while pointing to open immediately) to
 
 Clicking into the Peek composer pins the card open so you can steer a running agent, change its model or effort, and send a reply without leaving your current session. Press `Esc` when done to drop back to where you were. If you Peek an asleep or saved session, clicking the composer starts it in place so you can message it immediately.
 
+## Session work in the Inbox
+
+Click the bell to see what's waiting across projects. **Unread** means you haven't seen a result. **Needs you** means there's a decision to make, even after **Mark all read**.
+
+- **Needs you** shows unresolved requests, work ready for **Review** and **Blocked** work. If a session also has a question or approval request, you'll see that first.
+- **Session work** lets you search by project, session, branch or PR number. Check here for **Waiting** (for example, pending CI) and verified **Done** results without a decision to make.
+- **Activity** shows routine notifications since launch, including cards you've closed.
+
+Click a work item or a sidebar work badge to inspect the reason and available actions. With manual completion or no verified commits, a card can stay in the Board’s Inbox without appearing in **Needs you**. Use the [Task Board](board.md#choose-when-work-moves-to-done) to set the project rule, or right-click a session and choose **Session Review** to override it.
+
+Press `⌃⌘R` (**Review session work**) to [review changes](board.md#review-and-merge-session-work) for the current session if it needs action, otherwise the next ready review or blocker. If there's no such work, the bell opens instead.
+
 ## Notifications and one-click replies
 
 Pcode.app tracks approvals, failures and completions. Agents can also raise four kinds of notifications:
@@ -75,7 +87,7 @@ In **Settings → Notifications**, turn in-app cards and macOS alerts on or off 
 
 Informational alerts are off by default. You can filter alerts by kind, hide macOS previews, adjust the Dock badge, change the corner and duration of cards, or send a test alert to check macOS permissions. Filtering an alert doesn't clear the session's Inbox flag.
 
-Use the bell to review recent notifications since launch, including cards you closed. **Needs you** shows unresolved requests, even after **Mark all read**. **Activity** shows routine updates. Hover to expand a stack, peek at a session, snooze a reminder for 5, 15 or 60 minutes, or mute routine updates from that session. Snoozes and mutes last only while the app is running.
+Hover to expand a notification stack, peek at a session, snooze a reminder for 5, 15 or 60 minutes, or mute routine updates from that session. Snoozes and mutes last only while the app is running.
 
 Select a suggested answer or type a reply right on the card. macOS alerts for agent requests also offer **Reply**. For approvals, open the session to review the request. Closing a card only hides it; answering the agent or dismissing the inline banner clears the flag.
 

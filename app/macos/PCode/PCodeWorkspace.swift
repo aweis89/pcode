@@ -280,9 +280,9 @@ final class PCodeWorkspace: ObservableObject {
     }
     @Published var boardProjectPath: String?
     @Published var boardSearch = ""
-    private var boardProbes = Set<String>()
-    private var boardCheckedAt: [String: Date] = [:]
-    private var boardProbePolicies: [String: PCodeCompletionPolicy] = [:]
+    let workMonitor = PCodeWorkMonitor()
+    @Published var reviewItems: [String: PCodeReviewItem] = [:]
+    @Published var reviewTarget: PCodeReviewTarget?
     @Published var showingQuickAddTask = false
     @Published var quickAddProjectPath: String?
     @Published var editingTask: PCodeTaskEditTarget?
@@ -686,7 +686,10 @@ final class PCodeWorkspace: ObservableObject {
             .sink { [weak self] map in
                 self?.schedulesChanged(map)
             }
-        if Self.firesSchedules { scheduleTicker.start() }
+        if Self.firesSchedules {
+            scheduleTicker.start()
+            workMonitor.start(self)
+        }
         notificationWatcher.onTraffic = { [weak self] event in
             MainActor.assumeIsolated {
                 self?.showTraffic(event)
@@ -2150,6 +2153,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     private func announceTransition(sessionID: String, title: String, kind: String) {
+        if kind == "completed" { workMonitor.settled(sessionID, in: self) }
         guard !sessionID.isEmpty, notificationWatcher.isViewingSession?(sessionID) != true,
               sessionAttention[sessionID] == nil,
               Date().timeIntervalSince(liveAttentionReceivedAt[sessionID] ?? .distantPast) > 2.5,
@@ -4590,6 +4594,7 @@ final class PCodeWorkspace: ObservableObject {
         let normalized = Self.normalizePath(projectPath)
         guard let saved = try? PCodeTaskStore.setDone(done, id: id, projectPath: normalized) else { return }
         var decisions = PCodeBoardDecision.load(normalized)
+        forgetWork(saved.sessionID)
         decisions["task:\(id)"] = done || saved.sessionID.isEmpty ? nil : PCodeBoardDecision(sessionID: saved.sessionID, date: Date(), reason: "")
         saveBoardDecisions(decisions, project: normalized)
         taskWatcher.reload(projectPath: normalized)
@@ -4774,23 +4779,9 @@ final class PCodeWorkspace: ObservableObject {
         return nil
     }
 
-    func mergeBoardCard(_ card: PCodeBoardCard) {
-        guard let targetSessionID = card.sessionID, !targetSessionID.isEmpty,
-              let pane = openBoardCard(card),
-              pane.sessionID == targetSessionID
-        else {
-            selectedPane?.composer?.showToast("Could not open the session for this card to merge.")
-            return
-        }
-        // Use `sendSessionCommand` so an open `/btw` drawer never intercepts `/worktree finish`.
-        DispatchQueue.main.async {
-            pane.composer?.sendSessionCommand("/worktree finish")
-        }
-    }
-
     /// Re-lock dependent tasks when a session starts another turn, even off the board.
     private func reopenBoardTasks(sessionID: String) {
-        boardCheckedAt.removeValue(forKey: sessionID)
+        forgetWork(sessionID)
         for (project, tasks) in tasksByProject {
             let linked = tasks.filter { $0.sessionID == sessionID && !$0.archived && $0.done }
             guard !linked.isEmpty else { continue }
@@ -4805,7 +4796,7 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    private func saveBoardDecisions(_ decisions: [String: PCodeBoardDecision], project: String) {
+    func saveBoardDecisions(_ decisions: [String: PCodeBoardDecision], project: String) {
         guard let data = try? JSONEncoder().encode(decisions) else { return }
         UserDefaults.standard.set(data, forKey: PCodeBoardDecision.key(project))
         objectWillChange.send()
@@ -4814,68 +4805,12 @@ final class PCodeWorkspace: ObservableObject {
     func setSessionDone(_ done: Bool, card: PCodeBoardCard, project: String) {
         guard let sid = card.sessionID, card.task == nil else { return }
         var decisions = PCodeBoardDecision.load(project)
+        forgetWork(sid)
         decisions[card.id] = PCodeBoardDecision(sessionID: sid, date: Date(), reason: done ? "Marked done" : "")
         saveBoardDecisions(decisions, project: project)
     }
 
-    /// Called only while the board is visible. Rotate bounded batches, oldest probe first.
-    /// Never run Git or read transcripts during SwiftUI body evaluation.
-    func refreshBoardCompletion(project: String) {
-        guard !project.isEmpty, tasksByProject[project] != nil, !boardProbes.contains(project) else { return }
-        let columns = boardColumns(for: project)
-        let policy = PCodeCompletionPolicy.load(project: project)
-        let changed = boardProbePolicies[project] != policy
-        boardProbePolicies[project] = policy
-        var decisions = PCodeBoardDecision.load(project)
-        var candidates: [PCodeBoardCard] = []
-        let now = Date()
-        for card in (columns[.running] ?? []) + (columns[.needsYou] ?? []) {
-            guard let session = card.session else { continue }
-            if let previous = decisions[card.id] {
-                if previous.applies(to: session) && session.canAutoComplete { continue }
-                if let task = card.task, task.done, previous.sessionID == session.sessionID {
-                    guard updateBoardTask(task, done: false, project: project) else { continue }
-                }
-                decisions.removeValue(forKey: card.id)
-            }
-            guard policy.requirement != .manual, session.canAutoComplete, !card.isBlocked, card.task?.done != true else { continue }
-            let last = boardCheckedAt[session.sessionID] ?? .distantPast
-            if changed || last < (session.updatedDate ?? .distantPast) || now.timeIntervalSince(last) >= 60 {
-                candidates.append(card)
-            }
-        }
-        if decisions != PCodeBoardDecision.load(project) { saveBoardDecisions(decisions, project: project) }
-        guard !candidates.isEmpty, let data = try? JSONEncoder().encode(policy) else { return }
-        candidates.sort { (boardCheckedAt[$0.sessionID ?? ""] ?? .distantPast) < (boardCheckedAt[$1.sessionID ?? ""] ?? .distantPast) }
-        let batch = Array(candidates.prefix(24))
-        let ids = batch.compactMap(\.sessionID)
-        let args = ["--board-completion", project, String(decoding: data, as: UTF8.self)] + ids
-        boardProbes.insert(project)
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let result = PCodeNativeCommands.runPcode(args, directory: project, timeout: 45)
-            let rows = result.output.split(separator: "\n").compactMap {
-                try? JSONDecoder().decode([String: String].self, from: Data($0.utf8))
-            }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.boardProbes.remove(project)
-                guard result.status == 0, PCodeCompletionPolicy.load(project: project) == policy else { return }
-                var decisions = PCodeBoardDecision.load(project)
-                let current = self.boardColumns(for: project)[.needsYou] ?? []
-                for card in batch {
-                    guard let sid = card.sessionID, let reason = rows.lazy.compactMap({ $0[sid] }).first else { continue }
-                    self.boardCheckedAt[sid] = now
-                    // A turn, manual decision or edit while the probe ran invalidates its answer.
-                    guard !reason.isEmpty, decisions[card.id] == nil, current.contains(card) else { continue }
-                    if let task = card.task, !self.updateBoardTask(task, done: true, project: project) { continue }
-                    decisions[card.id] = PCodeBoardDecision(sessionID: sid, date: now, reason: reason)
-                }
-                if decisions != PCodeBoardDecision.load(project) { self.saveBoardDecisions(decisions, project: project) }
-            }
-        }
-    }
-
-    private func updateBoardTask(_ task: PCodeTask, done: Bool, project: String) -> Bool {
+    func updateBoardTask(_ task: PCodeTask, done: Bool, project: String) -> Bool {
         guard PCodeTaskStore.get(id: task.id, projectPath: project) == task,
               (try? PCodeTaskStore.setDone(done, id: task.id, projectPath: project)) != nil else { return false }
         taskWatcher.reload(projectPath: project)
@@ -5895,6 +5830,7 @@ final class PCodeWorkspace: ObservableObject {
                     isDraft: isDraft,
                     isStarred: isStarred,
                     activity: resolvedActivity,
+                    workStatus: row.sessionID.flatMap { reviewItems[$0]?.snapshot.status },
                     isUnread: isUnread(row),
                     waitingSince: activityTracker.waitingSince[row.key],
                     finishedAt: responseDate(for: row),
@@ -6022,6 +5958,7 @@ final class PCodeWorkspace: ObservableObject {
                 isDraft: isDraft,
                 isStarred: isStarred,
                 activity: resolvedActivity,
+                workStatus: row.sessionID.flatMap { reviewItems[$0]?.snapshot.status },
                 isUnread: isUnread(row),
                 waitingSince: activityTracker.waitingSince[row.key],
                 finishedAt: responseDate(for: row),

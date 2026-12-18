@@ -858,6 +858,7 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
 
 /// Optional per-project settings sheet (currently unified Profile override).
 struct PCodeProjectSettingsSheet: View {
+    @State private var showingReviewSettings = false
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     let projectName: String
     let projectPath: String
@@ -925,6 +926,9 @@ struct PCodeProjectSettingsSheet: View {
             Divider()
 
             HStack {
+                Button("Review & Completion…") { showingReviewSettings = true }
+                    .controlSize(.small)
+                    .popover(isPresented: $showingReviewSettings) { PCodeCompletionSettings(project: projectPath) }
                 Button("Manage Profiles…") {
                     onDismiss()
                     PCodeSettingsController.shared.show(tab: "profiles")

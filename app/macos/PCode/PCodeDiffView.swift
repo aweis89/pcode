@@ -198,6 +198,8 @@ struct PCodeDiffViewer: View {
     let codeFont: NSFont?
     let surfaceBackground: Color
     let foregroundColor: NSColor?
+    /// An immutable single-file review supplies its own navigation, not live checkout actions.
+    let showsFileHeaders: Bool
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -228,7 +230,8 @@ struct PCodeDiffViewer: View {
         highlighter: any PCodeSyntaxHighlighter = PCodePrismSyntaxHighlighter.shared,
         codeFont: NSFont? = nil,
         surfaceBackground: Color = Color(nsColor: .textBackgroundColor),
-        foregroundColor: NSColor? = nil
+        foregroundColor: NSColor? = nil,
+        showsFileHeaders: Bool = true
     ) {
         self.state = state
         self.diffs = diffs
@@ -241,6 +244,7 @@ struct PCodeDiffViewer: View {
         self.codeFont = codeFont
         self.surfaceBackground = surfaceBackground
         self.foregroundColor = foregroundColor
+        self.showsFileHeaders = showsFileHeaders
         self._syntaxStore = StateObject(wrappedValue: PCodeDiffSyntaxStore(highlighter: highlighter))
     }
 
@@ -361,7 +365,7 @@ struct PCodeDiffViewer: View {
                             return true
                         },
                         onOpenFocusedInEditor: {
-                            guard !diffs.isEmpty else { return false }
+                            guard showsFileHeaders, !diffs.isEmpty else { return false }
                             openFocusedOrSelectedInEditor()
                             return true
                         },
@@ -370,7 +374,8 @@ struct PCodeDiffViewer: View {
                                 state.followAgent = false
                             }
                         },
-                        onToggleWrap: { state.wrapDiffLines.toggle() }
+                        onToggleWrap: { state.wrapDiffLines.toggle() },
+                        showsFileHeaders: showsFileHeaders
                     )
                     .onAppear {
                         if let focused = state.focusedFilePath {
@@ -586,15 +591,17 @@ struct PCodeDiffViewer: View {
             }
             .buttonStyle(.plain)
 
-            Button {
-                openFocusedOrSelectedInEditor()
-            } label: {
-                Image(systemName: "arrow.up.forward.square")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+            if showsFileHeaders {
+                Button {
+                    openFocusedOrSelectedInEditor()
+                } label: {
+                    Image(systemName: "arrow.up.forward.square")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("Open selected line in Editor (⌘O)")
             }
-            .buttonStyle(.borderless)
-            .help("Open selected line in Editor (⌘O)")
 
             Button {
                 clearSelection()

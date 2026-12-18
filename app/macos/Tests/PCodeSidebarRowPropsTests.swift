@@ -10,6 +10,9 @@ import Testing
 struct PCodeSidebarRowPropsTests {
     final class FakeSource: PCodeSidebarRowPropsSource {
         var selected: UUID?
+        var reviewItems: [String: PCodeReviewItem] = [:]
+        var overrides: [String: PCodeReviewMode] = [:]
+        func reviewOverride(sessionID: String) -> PCodeReviewMode? { overrides[sessionID] }
         var trafficCues: [String: PCodeSessionTraffic.Cue] = [:]
         var resolutions: [String: PCodeSidebarStatus.Resolution] = [:]
         var unreadKeys: Set<String> = []
@@ -56,6 +59,45 @@ struct PCodeSidebarRowPropsTests {
             now: now,
             folderName: folderName,
             forkEntry: forkEntry)
+    }
+
+    @Test func reviewAndMenuInvalidateOnlyTheAffectedRowNotEveryPoll() throws {
+        let source = FakeSource()
+        let row = PCodeSidebarRow.dormant(try makeInfo("s"))
+        let other = PCodeSidebarRow.recent(try makeInfo("other"))
+        let before = make(row, source)
+        let unrelated = make(other, source)
+        source.overrides["s"] = .automatic
+        let explicit = make(row, source)
+        #expect(before != explicit)
+        #expect(explicit.state.reviewOverride == .automatic)
+        let snapshot = PCodeWorkSnapshot(
+            sessionID: "s", status: .waiting, reason: "CI pending", source: .pullRequest, number: 42)
+        source.reviewItems["s"] = .init(project: "p", title: "Session", snapshot: snapshot, checkedAt: now)
+        let waiting = make(row, source)
+        #expect(waiting != explicit)
+        #expect(waiting.state.review?.number == 42)
+        #expect(waiting.state.review?.help == "PR #42 · Waiting\nCI pending")
+        source.reviewItems["s"] = .init(
+            project: "p", title: "Session", snapshot: snapshot, checkedAt: now.addingTimeInterval(30))
+        #expect(make(row, source) == waiting)
+        #expect(make(other, source) == unrelated)
+    }
+
+    @Test func deliveryKeepsItsSourceWithoutReplacingFailureOrRepeatingSessionStatus() throws {
+        typealias Badge = PCodeSidebarRowProps.ReviewBadge
+        let done = PCodeWorkSnapshot(sessionID: "s", status: .done, reason: "Read only")
+        #expect(Badge(done, activity: .idle) == nil)
+        let blocked = PCodeWorkSnapshot(sessionID: "s", status: .blocked, reason: "Needs input")
+        #expect(Badge(blocked, activity: .waiting) == nil)
+        #expect(Badge(blocked, activity: .failed) == nil)
+        #expect(Badge(blocked, activity: .idle)?.status == .blocked)
+        let local = PCodeWorkSnapshot(sessionID: "s", status: .done, reason: "Merged", source: .local)
+        let badge = try #require(Badge(local, activity: .failed))
+        #expect(badge.help == "Local changes · Done\nMerged")
+        let value = PCodeSessionRow<EmptyView>.stateDescription(
+            unread: true, activity: .failed, reviewHelp: badge.help)
+        #expect(value == "Unread, Failed, Local changes · Done\nMerged")
     }
 
     @Test func trafficChangesOnlyTheTwoEndpointRowsAndExpires() throws {

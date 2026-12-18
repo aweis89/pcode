@@ -1,0 +1,376 @@
+import AppKit
+import Combine
+import Foundation
+
+struct PCodeReviewError: LocalizedError, Decodable {
+    let error: String
+    var errorDescription: String? { error }
+    static let changed = Self(error: "The session or its delivery policy changed.")
+}
+
+/// One JSON line per session. The host command is launched in the project's own
+/// environment, just like the Board probe (including project-specific gh auth).
+struct PCodeWorkClient: Sendable {
+    let project: String
+    let policy: PCodeCompletionPolicy
+
+    private func run<T: Decodable & Sendable>(
+        _ action: String, _ args: [String], as type: T.Type
+    ) async throws -> [T] {
+        try await Task.detached(priority: action == "probe" ? .utility : .userInitiated) {
+            guard PCodeFolderTrust.shared.isTrusted(project) else {
+                throw PCodeReviewError(error: "Trust this project before inspecting its work.")
+            }
+            let data = try JSONEncoder().encode(policy)
+            let command = ["--session-work", project, String(decoding: data, as: UTF8.self), action] + args
+            let result = PCodeNativeCommands.runPcode(command, directory: project, timeout: 55)
+            let decoder = JSONDecoder()
+            var rows: [T] = []
+            var failure: PCodeReviewError?
+            for line in result.output.split(separator: "\n") {
+                let data = Data(line.utf8)
+                if let value = try? decoder.decode(type, from: data) {
+                    rows.append(value)
+                } else if let error = try? decoder.decode(PCodeReviewError.self, from: data) {
+                    failure = error
+                }
+            }
+            guard result.status == 0, !rows.isEmpty else {
+                throw failure ?? PCodeReviewError(error: "Pcode could not verify this work. Check the project and try again.")
+            }
+            return rows
+        }.value
+    }
+
+    func probe(_ ids: [String]) async throws -> [PCodeWorkSnapshot] {
+        try await run("probe", ids, as: PCodeWorkSnapshot.self)
+    }
+
+    func detail(_ item: PCodeReviewItem, since: String?) async throws -> PCodeReviewDetail {
+        let receipt = item.snapshot.status == .done
+        let args = [item.id, receipt ? item.snapshot.head : item.snapshot.revision] + (since.map { [$0] } ?? [])
+        return try await run(receipt ? "receipt" : "detail", args, as: PCodeReviewDetail.self)[0]
+    }
+
+    func finish(_ item: PCodeReviewItem) async throws -> PCodeWorkSnapshot {
+        try await run("finish", [item.id, item.snapshot.revision], as: PCodeWorkSnapshot.self)[0]
+    }
+}
+
+/// Bounded, app-local scheduling only. Verified outcomes live in the existing
+/// Board decisions, not in a second issue database. No polling per row or view.
+final class PCodeWorkMonitor {
+    private var subscriptions = Set<AnyCancellable>()
+    var projects: Set<String> = []
+    var processing: Set<String> = []
+    var checked: [String: Date] = [:]
+    var policies: [String: PCodeCompletionPolicy] = [:]
+    var generation: [String: UInt64] = [:]
+    var lastProjectCheck: [String: Date] = [:]
+
+    func start(_ workspace: PCodeWorkspace) {
+        Timer.publish(every: 15, tolerance: 2, on: .main, in: .common).autoconnect()
+            .sink { [weak workspace] _ in workspace?.refreshSessionWork() }
+            .store(in: &subscriptions)
+        workspace.$tasksByProject.map { Set($0.keys) }.removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak workspace] _ in workspace?.refreshSessionWork() }
+            .store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: .pcodeCompletionPolicyChanged)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak workspace] note in
+                if let project = note.object as? String { workspace?.refreshBoardCompletion(project: project) }
+            }.store(in: &subscriptions)
+    }
+
+    func settled(_ id: String, in workspace: PCodeWorkspace) {
+        guard !subscriptions.isEmpty else { return }
+        // Let the host flush its final records before probing.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak workspace] in
+            guard let workspace, let project = workspace.reviewProject(id) else { return }
+            workspace.refreshBoardCompletion(project: project)
+        }
+    }
+
+    func due(_ session: PCodeBoardSessionSnapshot, now: Date, changed: Bool) -> Bool {
+        guard !processing.contains(session.sessionID) else { return false }
+        guard !changed, let last = checked[session.sessionID] else { return true }
+        return last < (session.updatedDate ?? .distantPast) || now.timeIntervalSince(last) >= 60
+    }
+}
+
+extension PCodeWorkspace {
+    var reviewQueue: [PCodeReviewItem] {
+        reviewItems.values.filter { $0.snapshot.status.needsAction }.sorted {
+            if $0.snapshot.status != $1.snapshot.status { return $0.snapshot.status == .blocked }
+            if $0.checkedAt != $1.checkedAt { return $0.checkedAt < $1.checkedAt }
+            return $0.id < $1.id
+        }
+    }
+
+    func showReview(sessionID: String) {
+        guard reviewItems[sessionID] != nil else { return }
+        reviewTarget = PCodeReviewTarget(id: sessionID)
+    }
+
+    fileprivate func reviewProject(_ id: String) -> String? {
+        if let pane = panes.first(where: { $0.sessionID == id }) { return projectPath(for: pane) }
+        return savedSessionInfo(id)?.normalizedProjectPath ?? reviewItems[id]?.project
+    }
+
+    func reviewOverride(sessionID: String) -> PCodeReviewMode? {
+        for policy in workMonitor.policies.values {
+            if let mode = policy.overrides?[sessionID] { return mode }
+        }
+        return nil
+    }
+
+    func setReviewOverride(_ mode: PCodeReviewMode?, sessionID: String) {
+        guard let project = reviewProject(sessionID), !project.isEmpty else { return }
+        var policy = PCodeCompletionPolicy.load(project: project)
+        var overrides = policy.overrides ?? [:]
+        overrides[sessionID] = mode
+        policy.overrides = overrides.isEmpty ? nil : overrides
+        do {
+            try policy.save(project: project)
+            forgetWork(sessionID)
+            refreshBoardCompletion(project: project)
+        } catch { selectedPane?.composer?.showToast("Could not save the review policy: \(error.localizedDescription)") }
+    }
+
+    func forgetWork(_ sid: String) {
+        guard !sid.isEmpty else { return }
+        workMonitor.generation[sid, default: 0] &+= 1
+        workMonitor.checked.removeValue(forKey: sid)
+        if reviewItems[sid] != nil { reviewItems.removeValue(forKey: sid) }
+    }
+
+    func refreshSessionWork() {
+        let projects = Set(tasksByProject.keys)
+        for item in reviewItems.values where !projects.contains(item.project) { forgetWork(item.id) }
+        let oldest = projects.sorted {
+            (workMonitor.lastProjectCheck[$0] ?? .distantPast) < (workMonitor.lastProjectCheck[$1] ?? .distantPast)
+        }
+        for project in oldest {
+            if workMonitor.projects.count >= 2 { break }
+            refreshBoardCompletion(project: project)
+        }
+    }
+
+    /// Refresh only settled sessions, prioritizing new turns. A manually reopened
+    /// card is intentionally pinned and never closed by a background probe.
+    func refreshBoardCompletion(project: String) {
+        let monitor = workMonitor
+        guard !project.isEmpty, tasksByProject[project] != nil, !monitor.projects.contains(project),
+              monitor.projects.count < 2 else { return }
+        let now = Date()
+        monitor.lastProjectCheck[project] = now
+        let policy = PCodeCompletionPolicy.load(project: project)
+        let priorPolicy = monitor.policies[project]
+        let changed = priorPolicy != policy
+        func monitorPolicyChanged(_ id: String) -> Bool {
+            guard changed, let previous = priorPolicy else { return false }
+            return previous.effective(for: id) != policy.effective(for: id)
+        }
+        if changed {
+            monitor.policies[project] = policy
+            objectWillChange.send()
+        }
+        let columns = boardColumns(for: project)
+        var decisions = PCodeBoardDecision.load(project)
+        let previous = decisions
+        var candidates: [PCodeBoardCard] = []
+        var visible = Set<String>()
+        for card in [.running, .needsYou, .done].flatMap({ columns[$0] ?? [] }) {
+            guard let session = card.session else { continue }
+            let sid = session.sessionID
+            let manual = policy.requirement == .manual && policy.mode(for: sid) == .automatic
+            if card.column != .done, let prior = decisions[card.id], prior.work != nil,
+               prior.reason.isEmpty, manual || monitorPolicyChanged(sid) {
+                decisions.removeValue(forKey: card.id)
+                forgetWork(sid)
+            }
+            let decision = decisions[card.id]
+            if let work = decision?.currentWork(for: session), !card.isBlocked,
+               (card.column == .done) == (work.status == .done) {
+                visible.insert(sid)
+                if reviewItems[sid]?.snapshot != work || reviewItems[sid]?.title != card.title {
+                    reviewItems[sid] = PCodeReviewItem(project: project, title: card.title, snapshot: work, checkedAt: decision?.date ?? now)
+                }
+            }
+            guard card.column != .done else { continue }
+            if let decision {
+                if decision.applies(to: session) && session.canAutoComplete {
+                    if decision.work == nil || !decision.reason.isEmpty { continue }
+                } else {
+                    if let task = card.task, task.done, decision.sessionID == sid {
+                        guard updateBoardTask(task, done: false, project: project) else { continue }
+                    }
+                    decisions.removeValue(forKey: card.id)
+                }
+            }
+            guard !manual, session.canAutoComplete, !card.isBlocked, card.task?.done != true,
+                  monitor.due(session, now: now, changed: changed) else { continue }
+            candidates.append(card)
+        }
+        for item in reviewItems.values where item.project == project && !visible.contains(item.id) {
+            forgetWork(item.id)
+        }
+        if decisions != previous { saveBoardDecisions(decisions, project: project) }
+        guard !candidates.isEmpty else { return }
+        candidates.sort { (monitor.checked[$0.sessionID ?? ""] ?? .distantPast) < (monitor.checked[$1.sessionID ?? ""] ?? .distantPast) }
+        let batch = Array(candidates.prefix(12))
+        let generation = monitor.generation
+        monitor.projects.insert(project)
+        Task { @MainActor [weak self] in
+            defer { monitor.projects.remove(project) }
+            let client = PCodeWorkClient(project: project, policy: policy)
+            guard let rows = try? await client.probe(batch.compactMap(\.sessionID)), let self,
+                  PCodeCompletionPolicy.load(project: project) == policy, self.tasksByProject[project] != nil else { return }
+            let current = self.boardColumns(for: project)
+            let eligible = (current[.running] ?? []) + (current[.needsYou] ?? [])
+            var latest = PCodeBoardDecision.load(project)
+            let original = latest
+            for card in batch {
+                guard let sid = card.sessionID, let row = rows.first(where: { $0.sessionID == sid }),
+                      generation[sid] == monitor.generation[sid], !monitor.processing.contains(sid),
+                      latest[card.id] == decisions[card.id],
+                      let live = eligible.first(where: { $0.id == card.id }), card.canApplyProbe(to: live) else { continue }
+                monitor.checked[sid] = now
+                self.record(row, card: live, project: project, date: now, decisions: &latest)
+            }
+            if original != latest { self.saveBoardDecisions(latest, project: project) }
+        }
+    }
+
+    @discardableResult
+    private func record(_ snapshot: PCodeWorkSnapshot, card: PCodeBoardCard, project: String, date: Date,
+                        finished: Bool = false, decisions: inout [String: PCodeBoardDecision]) -> Bool {
+        let previous = decisions[card.id]
+        let decision = PCodeBoardDecision.verified(snapshot, at: date, previous: previous, finished: finished)
+        guard let row = decision.work, row.status != .manual else {
+            // A host still flushing its transcript may not have evidence yet.
+            // Don't forget an existing request because one probe was inconclusive.
+            return false
+        }
+        if row.status == .done, let task = card.task, !task.done,
+           !updateBoardTask(task, done: true, project: project) { return false }
+        let sid = row.sessionID
+        if previous?.work != row || previous?.reviewedDelivery != decision.reviewedDelivery {
+            decisions[card.id] = decision
+        }
+        let item = PCodeReviewItem(project: project, title: card.title, snapshot: row, checkedAt: date)
+        if reviewItems[sid]?.snapshot != row || reviewItems[sid]?.title != card.title {
+            reviewItems[sid] = item
+        }
+        return true
+    }
+}
+
+@MainActor
+extension PCodeWorkspace {
+    private func liveCard(_ item: PCodeReviewItem) throws -> PCodeBoardCard {
+        guard reviewItems[item.id]?.snapshot == item.snapshot,
+              reviewItems[item.id]?.project == item.project,
+              PCodeFolderTrust.shared.isTrusted(item.project) else { throw PCodeReviewError.changed }
+        let columns = boardColumns(for: item.project)
+        let cards = [.needsYou, .running, .done].flatMap { columns[$0] ?? [] }
+        let decisions = PCodeBoardDecision.load(item.project)
+        guard let card = cards.first(where: { $0.sessionID == item.id && !$0.isBlocked }),
+              decisions[card.id]?.currentWork(for: card.session) == item.snapshot else {
+            throw PCodeReviewError.changed
+        }
+        return card
+    }
+
+    func loadReview(_ item: PCodeReviewItem, since: String?) async throws -> PCodeReviewDetail {
+        _ = try liveCard(item)
+        let client = PCodeWorkClient(project: item.project, policy: .load(project: item.project))
+        let detail = try await client.detail(item, since: since)
+        _ = try liveCard(item)
+        return detail
+    }
+
+    func refreshReview(_ item: PCodeReviewItem) async throws {
+        try await updateReview(item, finish: false)
+    }
+
+    func mergeAndComplete(_ item: PCodeReviewItem) async throws {
+        guard item.snapshot.status == .review, item.snapshot.canMerge || item.snapshot.canAccept else {
+            throw PCodeReviewError.changed
+        }
+        try await updateReview(item, finish: true)
+    }
+
+    private func updateReview(_ item: PCodeReviewItem, finish: Bool) async throws {
+        let card = try liveCard(item)
+        let id = item.id
+        guard workMonitor.processing.insert(id).inserted else { throw PCodeReviewError.changed }
+        defer { workMonitor.processing.remove(id) }
+        workMonitor.generation[id, default: 0] &+= 1
+        let now = Date()
+        let client = PCodeWorkClient(project: item.project, policy: .load(project: item.project))
+        let result: PCodeWorkSnapshot
+        if finish {
+            result = try await client.finish(item)
+        } else {
+            result = try await client.probe([id])[0]
+        }
+        guard result.sessionID == id,
+              PCodeCompletionPolicy.load(project: item.project).effective(for: id) == client.policy.effective(for: id),
+              card.canApplyProbe(to: try liveCard(item)) else { throw PCodeReviewError.changed }
+        // A past decision is a receipt, not permission to reopen a completed
+        // task just because a fresh probe would ask for review on a new card.
+        if card.column == .done { return }
+        var decisions = PCodeBoardDecision.load(item.project)
+        guard record(result, card: card, project: item.project, date: now, finished: finish, decisions: &decisions) else {
+            throw PCodeReviewError(error: "Could not confirm completion. Check the session and refresh.")
+        }
+        saveBoardDecisions(decisions, project: item.project)
+        workMonitor.checked[id] = now
+    }
+
+    func requestChanges(_ item: PCodeReviewItem, feedback: String) async throws {
+        let text = feedback.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = item.id
+        guard item.snapshot.status != .done, !text.isEmpty,
+              workMonitor.processing.insert(id).inserted else { throw PCodeReviewError.changed }
+        defer { workMonitor.processing.remove(id) }
+        workMonitor.generation[id, default: 0] &+= 1
+        _ = try liveCard(item)
+        let existing = panes.first { $0.sessionID == id }
+        guard existing != nil || PCodeNativeComposer.enabled,
+              let pane = existing ?? savedSessionInfo(id).flatMap({ open($0, select: false) }),
+              pane.sessionID == id, let composer = pane.composer else {
+            throw PCodeReviewError(error: "Open the original session to send feedback.")
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while composer.connection == .starting && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        _ = try liveCard(item)
+        guard pane.sessionID == id, pane.composer === composer, panes.contains(where: { $0 === pane }),
+              composer.connection == .attached, !composer.isBusy else {
+            throw PCodeReviewError(error: "The original session is not ready for feedback.")
+        }
+        let revision = item.snapshot.head.isEmpty ? "" : " on \(item.snapshot.head.prefix(10))"
+        let message = "Review feedback\(revision). Please revise the change and verify it:\n\n" + text
+        let accepted: Bool = await withCheckedContinuation { continuation in
+            composer.request("submit", [message, composer.sendMode]) { _, error in
+                continuation.resume(returning: error == nil)
+            }
+        }
+        guard accepted else { throw PCodeReviewError(error: "The session did not accept feedback.") }
+        composer.onUserSubmit?()
+        forgetWork(id)
+    }
+}
+
+extension PCodeBoardCard {
+    /// Reading the transcript while a probe runs is fine. A new turn, task edit,
+    /// question, failure, dependency or changed plan invalidates the result.
+    func canApplyProbe(to current: Self) -> Bool {
+        id == current.id && sessionID == current.sessionID && task == current.task && !current.isBlocked
+            && current.session?.canAutoComplete == true && session?.updatedDate == current.session?.updatedDate
+    }
+}

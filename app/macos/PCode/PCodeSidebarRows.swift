@@ -180,6 +180,37 @@ private struct PCodeRunningArc: NSViewRepresentable {
     }
 }
 
+/// Sits outside the hover overlay so it won't move or turn into Archive
+/// when the pointer reaches it. The leading activity mark stays independent.
+struct PCodeSidebarReviewButton: View {
+    let badge: PCodeSidebarRowProps.ReviewBadge
+    var compact = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: badge.status.symbol).foregroundStyle(badge.status.tint)
+                if let number = badge.number {
+                    Text(verbatim: "#\(number)").monospacedDigit()
+                } else if !compact {
+                    Text(badge.status.label)
+                }
+            }
+            .font(.system(size: compact ? 9 : 10, weight: .medium))
+            .foregroundStyle(.primary.opacity(0.8))
+            .lineLimit(1)
+            .padding(.horizontal, 4)
+            .frame(height: compact ? 14 : 16)
+            .background(badge.status.tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .help("\(badge.help)\nClick to open review")
+    }
+}
+
 struct PCodePaneRow<Actions: View>: View {
     @ObservedObject var pane: PCodeSessionPane
     var info: PCodeSessionInfo?
@@ -187,6 +218,7 @@ struct PCodePaneRow<Actions: View>: View {
     var failureHelp: String? = nil
     var attention: PCodeSessionAttention? = nil
     var traffic: PCodeSessionTraffic.Cue? = nil
+    var reviewButton: PCodeSidebarReviewButton? = nil
     var now: Date = Date()
     var activitySince: Date? = nil
     var folderName: String? = nil
@@ -231,6 +263,7 @@ struct PCodePaneRow<Actions: View>: View {
                 failureHelp: failureHelp,
                 attention: attention,
                 traffic: traffic,
+                reviewButton: reviewButton,
                 unread: pane.unseen,
                 isSelected: isSelected,
                 isPeeked: isPeeked,
@@ -314,6 +347,7 @@ struct PCodeSessionRow<Actions: View>: View {
     /// The `notify_user` flag a waiting row is waiting on: its kind picks the mark.
     var attention: PCodeSessionAttention? = nil
     var traffic: PCodeSessionTraffic.Cue? = nil
+    var reviewButton: PCodeSidebarReviewButton? = nil
     /// A finished response not yet read here.
     var unread = false
     var isSelected = false
@@ -394,6 +428,9 @@ struct PCodeSessionRow<Actions: View>: View {
     /// The hover controls as VoiceOver actions: the buttons themselves are only mounted
     /// under the pointer.
     @ViewBuilder private var accessibilityRowActions: some View {
+        if let reviewButton {
+            Button("Open Review", action: reviewButton.action)
+        }
         if let entry = forkEntry, let onToggleForkCollapse {
             switch entry.collapseControl {
             case .none:
@@ -438,7 +475,7 @@ struct PCodeSessionRow<Actions: View>: View {
     /// What VoiceOver says of the row's state, e.g. "Unread, running".
     static func stateDescription(
         unread: Bool, activity: PCodeSessionPane.Activity?, attention: PCodeSessionAttention? = nil,
-        trafficHelp: String? = nil
+        trafficHelp: String? = nil, reviewHelp: String? = nil
     ) -> String {
         var parts: [String] = []
         if unread { parts.append("Unread") }
@@ -449,6 +486,7 @@ struct PCodeSessionRow<Actions: View>: View {
         case .idle?, nil: break
         }
         if let trafficHelp, !trafficHelp.isEmpty { parts.append(trafficHelp) }
+        if let reviewHelp { parts.append(reviewHelp) }
         return parts.joined(separator: ", ")
     }
 
@@ -560,6 +598,9 @@ struct PCodeSessionRow<Actions: View>: View {
             }
             // Same height for every single-line row, whichever controls it shows.
             .frame(minHeight: isNested ? 15 : 18)
+            if let reviewButton {
+                reviewButton.padding(.leading, isNested && !hasNestedStatus ? 3.5 : 0)
+            }
         }
         .padding(.leading, isFlat ? 8 : (isNested ? PCodeSidebarForkTree.nestedPillLeadingPadding : PCodeSidebarLayout.rowPadding))
         .padding(.trailing, isFlat ? 8 : PCodeSidebarLayout.rowPadding)
@@ -608,7 +649,8 @@ struct PCodeSessionRow<Actions: View>: View {
         .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
         .accessibilityValue(
             Self.stateDescription(
-                unread: unread, activity: activity, attention: attention, trafficHelp: traffic?.help))
+                unread: unread, activity: activity, attention: attention,
+                trafficHelp: traffic?.help, reviewHelp: reviewButton?.badge.help))
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .accessibilityActions { accessibilityRowActions }
         .onHover { inside in

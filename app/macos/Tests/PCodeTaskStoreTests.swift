@@ -314,7 +314,7 @@ struct PCodeTaskStoreTests {
         // Inbox order: Waiting -> Failed (ad-hoc) -> Unread (reviewTask)
         #expect(columns[.needsYou]?.map(\.sessionID) == ["s-wait", "s-adhoc", "s-rev"])
         #expect(columns[.needsYou]?.first?.needsYouReason == .waiting)
-        #expect(columns[.needsYou]?.last?.canMerge == true)
+        #expect(columns[.needsYou]?.last?.worktreeName == "pcode-s-rev")
 
         #expect(columns[.done]?.map(\.task?.id) == ["don00001"])
 

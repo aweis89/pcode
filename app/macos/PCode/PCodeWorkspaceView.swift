@@ -213,7 +213,7 @@ private struct PCodeWorkspaceShortcutKeys: View {
     static let actions: [PCodeShortcutAction] = [
         .showSessions, .showBrowser, .showTerminal, .splitSessions, .splitBrowser, .splitTerminal,
         .toggleSpaceSplit, .focusLeftSpace, .focusRightSpace,
-        .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession,
+        .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession, .reviewChanges,
         .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .conversationTree,
         .inspectorBrowser, .findBrowserTab, .toggleGlobalBrowser, .toggleConductor, .quickOpenFile,
         .expandInspector, .modelPicker, .effortUp, .effortDown, .togglePlan, .usage, .toggleUnread,
@@ -505,6 +505,10 @@ struct PCodeWorkspaceView: View {
                 projectPath: group.path,
                 onDismiss: { projectSettingsGroup = nil }
             )
+        }
+        .sheet(item: $workspace.reviewTarget) { target in
+            PCodeReviewView(workspace: workspace, sessionID: target.id)
+                .environmentObject(ghostty)
         }
         .sheet(item: $workspace.editingTask) { target in
             PCodeTaskDetailSheet(

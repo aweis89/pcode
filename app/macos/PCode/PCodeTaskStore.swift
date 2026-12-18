@@ -1120,17 +1120,38 @@ struct PCodeBoardCard: Identifiable, Equatable, Sendable {
         if let t = task?.sessionID, !t.isEmpty { return t }
         return nil
     }
-    var canMerge: Bool {
-        column == .needsYou && worktreeName != nil && sessionID != nil
-    }
 }
 
-/// Local board decisions. An empty reason pins a manually reopened card in Inbox
-/// until the next turn. A manual task completion without a record stays authoritative.
+/// A progress snapshot keeps pending work discoverable even after the chat is read.
+/// An empty reason without a snapshot is a manual reopen: don't re-close that turn.
 struct PCodeBoardDecision: Codable, Equatable, Sendable {
     let sessionID: String
     let date: Date
     let reason: String
+    var work: PCodeWorkSnapshot? = nil
+    var reviewedDelivery: String? = nil
+
+    /// A confirmed merge may still need a push or CI. Only a later verified
+    /// delivery of the very same work can consume that human decision. Never
+    /// authorize another merge, or re-use feedback as a review receipt.
+    static func verified(_ snapshot: PCodeWorkSnapshot, at date: Date,
+                         previous: Self?, finished: Bool) -> Self {
+        var row = snapshot
+        let receipt = finished ? row.deliveryID : previous?.reviewedDelivery
+        let reviewed = receipt?.isEmpty == false && receipt == row.deliveryID && !row.canMerge
+        if reviewed && row.status == .review && row.canAccept {
+            row.status = .done
+            row.canAccept = false
+        }
+        let pending = reviewed && (row.status == .waiting || row.status == .blocked)
+        return Self(sessionID: row.sessionID, date: date, reason: row.status == .done ? row.reason : "",
+                    work: row, reviewedDelivery: pending ? receipt : nil)
+    }
+
+    func currentWork(for session: PCodeBoardSessionSnapshot?) -> PCodeWorkSnapshot? {
+        guard let session, applies(to: session), session.canAutoComplete, work?.sessionID == sessionID else { return nil }
+        return work
+    }
 
     func applies(to session: PCodeBoardSessionSnapshot) -> Bool {
         sessionID == session.sessionID && session.activity == .idle && (session.updatedDate ?? .distantPast) <= date
@@ -1215,7 +1236,7 @@ enum PCodeTaskBoard {
                 column = .done
                 reason = nil
             } else if !task.sessionID.isEmpty {
-                if linkedSession?.activity == .running {
+                if linkedSession?.activity == .running || (blockers.isEmpty && decision?.currentWork(for: linkedSession)?.status == .waiting) {
                     column = .running
                     reason = nil
                 } else {
@@ -1275,17 +1296,18 @@ enum PCodeTaskBoard {
             } else {
                 let decision = decisions["session:\(session.sessionID)"]
                 let done = session.canAutoComplete && decision?.applies(to: session) == true && decision?.reason.isEmpty == false
+                let checking = decision?.currentWork(for: session)?.status == .waiting
                 guard decision?.applies(to: session) == true || session.isOpenPane || session.isHosted || session.isUnread || session.activity == .waiting || session.activity == .failed || session.attention?.isActionable == true else { continue }
                 let card = PCodeBoardCard(
                     id: "session:\(session.sessionID)",
                     task: nil,
                     session: session,
-                    column: done ? .done : .needsYou,
+                    column: done ? .done : (checking ? .running : .needsYou),
                     title: session.title,
                     bodyPreview: nil,
                     blockerIDs: [],
                     blockerTitles: [],
-                    needsYouReason: done ? nil : needsYouReason(for: session),
+                    needsYouReason: done || checking ? nil : needsYouReason(for: session),
                     worktreeName: session.worktreeName,
                     planLabel: session.planLabel,
                     planHeadline: session.planHeadline,

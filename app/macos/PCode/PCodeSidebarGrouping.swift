@@ -216,6 +216,7 @@ enum PCodeSidebarGrouping {
         let isDraft: Bool
         let isStarred: Bool
         let activity: PCodeSessionPane.Activity
+        let workStatus: PCodeWorkSnapshot.Status?
         let isUnread: Bool
         /// When the row began waiting for user input/approval.
         let waitingSince: Date?
@@ -237,6 +238,7 @@ enum PCodeSidebarGrouping {
             isDraft: Bool,
             isStarred: Bool,
             activity: PCodeSessionPane.Activity,
+            workStatus: PCodeWorkSnapshot.Status? = nil,
             isUnread: Bool,
             waitingSince: Date?,
             finishedAt: Date?,
@@ -252,6 +254,7 @@ enum PCodeSidebarGrouping {
             self.isDraft = isDraft
             self.isStarred = isStarred
             self.activity = activity
+            self.workStatus = workStatus
             self.isUnread = isUnread
             self.waitingSince = waitingSince
             self.finishedAt = finishedAt
@@ -298,7 +301,7 @@ enum PCodeSidebarGrouping {
 
     /// Shared by Status and project folders. Missing dates sort last; ties keep input order.
     private struct Attention: Comparable {
-        enum Reason: Int { case waiting, failed, unread }
+        enum Reason: Int { case waiting, failed, review, unread }
         let reason: Reason
         let date: Date?
         let offset: Int
@@ -327,6 +330,9 @@ enum PCodeSidebarGrouping {
         if pin?.wasWaiting == true { return Attention(reason: .waiting, date: date, offset: offset) }
         if candidate.activity == .failed || pin != nil {
             return Attention(reason: .failed, date: date, offset: offset)
+        }
+        if candidate.workStatus?.needsAction == true {
+            return Attention(reason: .review, date: date, offset: offset)
         }
         guard candidate.isUnread else { return nil }
         return Attention(reason: .unread, date: date, offset: offset)
@@ -363,7 +369,10 @@ enum PCodeSidebarGrouping {
                     recencyDate: nil, memberTier: -1
                 )
             }
-            if let priority = attention(for: candidate, offset: offset, sticky: sticky) {
+            // Project folders mix unread and actionable items in one lane. Leave
+            // shipped work and running checks out of it without clearing unread.
+            if let priority = attention(for: candidate, offset: offset, sticky: sticky),
+               priority.reason != .unread || (candidate.workStatus != .done && candidate.workStatus != .waiting) {
                 return ClassifiedCandidate(
                     offset: offset, section: .needsYou, attention: priority,
                     runningDate: nil, isStarred: candidate.isStarred,

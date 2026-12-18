@@ -37,34 +37,51 @@ pcode task import jira --refresh abc123
 | Column | What is in it | How a card moves there |
 | --- | --- | --- |
 | **Backlog** | Unstarted tasks | Created by you or an agent, or reopened from Done |
-| **Running** | Active sessions working right now | A task started, or a session began a new turn |
+| **Running** | Active sessions and work waiting on checks | A task started, a session began a turn, or verification is still running |
 | **Inbox** | Sessions waiting for a look | The session finished a turn, asked a question, or failed |
 | **Done** | Finished work | Marked done, finished with `/worktree finish`, or met the project's completion rule |
 
 Only **Backlog** is yours to arrange. **Running**, **Inbox**, and **Done** track live sessions automatically, including sessions that never started from a task.
 
-Inbox cards carry a status chip and sort by urgency: **Waiting** (needs input), **Question** / **Blocked** / **Incomplete** (flagged for attention with the agent's message on the card), **Failed**, **Unread**, and **Review** (seen and idle, not yet marked or verified done).
+Work waiting on checks stays in Running. A failed check puts the card in Inbox. Click **Review** or **Inspect** on a card to see the changes and why the work hasn't moved to Done. For decisions across projects, open the [bell’s Needs you tab](sessions.md#session-work-in-the-inbox).
 
-- **Merge**: Any card whose session has a worktree gets a **Merge** button that opens the session and runs `/worktree finish`. When that succeeds, the task moves to **Done** automatically.
-- **Summarize Inbox**: Hands the project's Inbox column to [Conductor](conductor.md) scoped to that project, which checks transcripts and real git/PR state to separate sessions that need you from ones that aren't actually done or are ready to mark done.
+**Summarize Inbox** asks [Conductor](conductor.md) to check this project's transcripts, Git and PR state and report which sessions need attention.
 
 ## Choose when work moves to Done
 
-Open the sliders button in the board toolbar, choose **Move to Done**, and click **Save**. The setting is local to this project. While the board is open, it checks existing and new Inbox cards in batches. Changing the rule doesn't undo past completions.
+Choose a project on the Board (`⌥⌘B`), click the sliders in the toolbar and set **Delivery** under **Review & completion**. Click **Save**. This applies to open work in this project; the agent gets updated instructions on its next turn.
+
+- **Follow completion rules** (default): Pcode checks the **Automatic target** below and moves verified results to Done without asking for review. The background check never merges or pushes.
+- **Review changes before merge**: ask the agent to verify and commit in a dedicated worktree, then stop. You review and merge locally. Keep the main checkout clean and on the baseline branch. This mode isn't compatible with the **PR opened** target.
+- **Review GitHub PR before merge**: ask the agent to prepare a PR, pushing and opening or updating it only if authorized, then stop. You review before merging on GitHub.
+
+For one exception, right-click a session in the sidebar and choose **Session Review**. An explicit choice overrides the project, even **Follow completion rules**. Choose **Use Project Setting** to inherit again. Review instructions don't restrict shell access; use branch protection to enforce merge rules.
+
+### Automatic targets
 
 | Rule | What the board checks |
 | --- | --- |
 | **Committed** | The session's changes are committed and reachable in Git. |
 | **Pushed** | A branch on `origin` contains the session commits. |
 | **PR opened** | An open or merged GitHub PR targets the baseline and matches the session tip. |
-| **Merged** (default) | The local baseline contains the session commits, even if you merged outside the app. |
+| **Merged** (default) | The baseline contains the session commits, or GitHub confirms the matching PR landed on the target branch. |
 | **Manual** | Skip automatic checks. You can still mark cards done or finish a worktree. |
 
-Leave the baseline blank to use `origin/HEAD`'s branch name, falling back to `main` or `master`, or enter a local branch name. **Require push** adds a live `origin` check (on the baseline for Merged). **Require passing CI** checks GitHub Actions on the relevant commit, or the baseline tip for Merged. PR and CI checks need an authenticated `gh`. The board doesn't fetch or push. If your local refs are stale, update them before relying on the check.
+Leave the baseline blank to use `origin/HEAD`'s branch name, falling back to `main` or `master`, or enter a local branch name. **Require push to origin** checks the live remote. **Require passing CI** checks GitHub Actions. These requirements can keep work open after a merge. **Auto-complete read-only sessions** (on by default) lets successful investigations with no detected writes go straight to Done.
 
-A dedicated worktree must be clean. In a shared checkout, unrelated dirty files don't count against you. The board looks for evidence of the session's own commits and edits, not just a clean checkout. Missing evidence, rewritten commits such as squash merges, unresolved requests, and failures can leave a card in Inbox for review. **Auto-complete read-only sessions** separately covers successful questions and investigations with no detected write activity.
+Pcode checks trusted projects as sessions finish and periodically while the app runs, even with the Board closed. A clean checkout alone isn't proof of delivery. Unanswered requests, failures and incomplete plans can keep a card in Inbox.
 
 Done cards show why they moved and keep their unread badge. Starting a new turn reopens an automatically completed card. To keep a result in Inbox for review, right-click it and choose **Reopen** or **Reopen Task**.
+
+## Review and merge session work
+
+1. Press `⌃⌘R` or click the session's work badge. Check the branch, target and file diffs. For a PR, follow its link to inspect checks and required reviews.
+2. To send it back, type feedback and click **Request Changes**. This goes to the original session, not GitHub. When the revision comes back, compare **Since last review** when available or inspect **All changes**.
+3. Click **Merge & Complete**. Pcode rechecks the revision, target and requirements, then verifies delivery. It leaves the worktree in place. If someone already merged the change, use **Mark Reviewed** instead.
+
+If the revision changed, refresh with `⌘R` and inspect it again. Partial diffs, binary changes and submodule updates require review outside the app. If the merge succeeded but delivery isn't verified, check the reason before retrying. You may still need to push the baseline or wait for CI.
+
+PR and CI checks need an authenticated `gh` in the project's environment. For PR review, use a GitHub.com `origin` and one same-repository PR matching the exact session commit and baseline. Merging requires write access, an up-to-date local baseline and a clean, mergeable PR. Resolve drafts, failing checks and required approvals on GitHub. Check the GitHub account shown before merging. Pcode uses the project's configured identity, not a separate bot, and never submits a GitHub approval. GitHub can lock the merge to the reviewed head commit but [not the base](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request). Pcode checks the target again before merging. Use branch protection to enforce repository rules.
 
 ## Starting tasks, taking them here, or launching in batches
 
