@@ -42,7 +42,7 @@ Status legend: `open` (seen, not fixed), `fixed <sha>`, `wontfix`, `unverified`
 
 ## Findings
 
-55 in total (7 fixed, 48 open). Full detail (steps, evidence file, likely source) is in
+55 in total (12 fixed, 43 open). Full detail (steps, evidence file, likely source) is in
 the per-area file named in brackets. Timings come from a Debug build.
 
 ### High
@@ -71,19 +71,19 @@ the per-area file named in brackets. Timings come from a Debug build.
    bottom" stuck on a one-turn session with nothing to scroll.
 8. [tx] The inspector covers the composer's right-hand controls, the Side and
    Thinking toggles and the trust banner buttons when the detail pane is narrow.
-9. [tx, sb] A session interrupted mid-turn (saved as `running`, host gone)
+9. `fixed 5cf4697f` [tx, sb] A session interrupted mid-turn (saved as `running`, host gone)
    shows as Running with a ticking timer and no interrupted row.
 10. [tx] Turning Thinking on folds the assistant's interim notes into an
     "N notes" group, so it hides text that Thinking off shows.
-11. [sb] Opening an old session and answering "Not now" to the trust banner
+11. `fixed 5cf4697f` [sb] Opening an old session and answering "Not now" to the trust banner
     marks it Unread and resets its age to "now", so it sorts above sessions
     that really are recent. Open rows read "now" for as long as they stay open.
-12. [sb] Failed sessions are flagged inconsistently: one sits in Needs You with
+12. `fixed 5cf4697f` [sb] Failed sessions are flagged inconsistently: one sits in Needs You with
     a red dot, three look the same as completed ones in Idle. Possibly an
     intended rule (age, zero turns) with no visual cue.
-13. [sb] Truncated row titles have no tooltip (source only; snapshots don't
+13. `fixed 5cf4697f` [sb] Truncated row titles have no tooltip (source only; snapshots don't
     render tooltips). About half the rows are cut at the default width.
-14. [sb] Conductor-profile sessions show a raw UUID as the project, in the
+14. `fixed 5cf4697f` [sb] Conductor-profile sessions show a raw UUID as the project, in the
     row, the Projects group header and the project picker.
 15. `fixed 08b4ab21` [bt] The browser sidebar's `+` leaves focus on the window, not the address
     bar. File > New Browser Window does focus it.

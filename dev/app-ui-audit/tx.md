@@ -32,7 +32,7 @@ main thread was blocked), so they are upper bounds for a Release build.
 - Evidence: tmp/ui-audit/shots/tx-2.png
 - Likely source: `PCodeTranscriptScrollView.layoutJumpToBottomButton`
 
-### Session interrupted mid-turn shows as "Running" with a ticking timer and no interrupted marker  [severity: medium] [confirmed]
+### Session interrupted mid-turn shows as "Running" with a ticking timer and no interrupted marker  [severity: medium] [fixed 5cf4697f]
 - Where: f9922b86 ("PR status and approvals in pcode", `status: running` in session.json, host
   gone). Open it; seen on two separate opens.
 - Seen: the sidebar files it under "Running 1" with "3m elapsed" counting up from the moment
