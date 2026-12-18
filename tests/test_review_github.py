@@ -193,6 +193,16 @@ def test_rollup_pending_before_actions_are_indexed(state):
     assert DELIVERY.inspect(fake, CHANGE, policy).status == "waiting"
 
 
+@pytest.mark.parametrize("state", ["FAILURE", "ERROR"])
+def test_pr_opened_requires_passing_rollup_even_with_green_actions(state):
+    fake = Fake()
+    fake.commit["statusCheckRollup"] = {"state": state}
+    policy: dict[str, object] = {"review": "automatic", "requirement": "pr"}
+    assert DELIVERY.inspect(fake, CHANGE, policy).status == "done"
+    work = DELIVERY.inspect(fake, CHANGE, policy | {"requireCI": True})
+    assert work.status == "blocked" and "checks did not pass" in work.reason
+
+
 def test_gates():
     fake = Fake()
     fake.commit["statusCheckRollup"] = {"state": "PENDING"}

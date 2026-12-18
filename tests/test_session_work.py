@@ -100,6 +100,114 @@ def test_unverified_post_merge_does_not_complete(repo, sessions, gate):
     assert not result["canMerge"]
 
 
+@pytest.mark.parametrize(
+    "gate", [{"requirePush": True}, {"requirement": "pushed"}, {"requireCI": True}]
+)
+def test_local_receipt_cannot_transfer_to_another_origin(repo, sessions, monkeypatch, gate):
+    policy = LOCAL | gate
+    first = "https://github.com/example/first.git"
+    second = "https://github.com/example/second.git"
+    git(repo, "remote", "add", "origin", first)
+
+    def check(checks, *args):
+        if (repo / "change").exists() and git(repo, "remote", "get-url", "origin") == first:
+            raise _Blocked("Not delivered")
+
+    monkeypatch.setattr(_Checks, "pushed", check)
+    monkeypatch.setattr(_Checks, "ci", check)
+    card = review.perform(repo, policy, "probe", "session")
+    assert first not in json.dumps(card)
+    git(repo, "remote", "set-url", "origin", second)
+    with pytest.raises(_Blocked, match="changed"):
+        review.perform(repo, policy, "finish", "session", card["revision"])
+    git(repo, "remote", "set-url", "origin", first)
+    pending = review.perform(repo, policy, "finish", "session", card["revision"])
+    assert pending["status"] == "blocked" and pending["deliveryID"] == card["deliveryID"]
+    git(repo, "remote", "set-url", "origin", second)
+    other = review.perform(repo, policy, "probe", "session")
+    assert other["canAccept"] and other["deliveryID"] != pending["deliveryID"]
+
+
+def test_local_origin_revalidated_after_merge_preparation(repo, sessions, monkeypatch):
+    policy = LOCAL | {"requirePush": True}
+    card = review.perform(repo, policy, "probe", "session")
+
+    def race(checks, change):
+        git(repo, "remote", "add", "origin", "other")
+        return change.head
+
+    monkeypatch.setattr(review_local, "_target", race)
+    with pytest.raises(_Blocked, match="Origin changed"):
+        review.perform(repo, policy, "finish", "session", card["revision"])
+    assert git(repo, "rev-parse", "HEAD") == card["baseOID"]
+
+
+def test_origin_switch_during_post_merge_gate_cannot_authorize_delivery(
+    repo, sessions, monkeypatch
+):
+    policy = LOCAL | {"requirePush": True}
+    card = review.perform(repo, policy, "probe", "session")
+
+    def race(*args):
+        git(repo, "remote", "add", "origin", "other")
+
+    monkeypatch.setattr(_Checks, "pushed", race)
+    with pytest.raises(_Blocked, match="Merge submitted"):
+        review.perform(repo, policy, "finish", "session", card["revision"])
+    assert git(repo, "rev-parse", "HEAD") == card["head"]
+
+
+@pytest.mark.parametrize("status", ["done", "waiting", "blocked", "missing"])
+def test_automatic_pr_merge_rechecks_pr_even_when_baseline_advances(
+    repo, sessions, monkeypatch, status
+):
+    policy = AUTO | {"requireCI": True}
+    monkeypatch.setattr(review, "github_project", lambda checks: True)
+    monkeypatch.setattr(_Checks, "ci", lambda *args: None)
+    writes = []
+
+    class Provider:
+        def inspect(self, checks, change, policy):
+            assert policy["requireCI"]
+            if not writes:
+                return Work("review", "Ready", "pullRequest", can_merge=True, number=12)
+            assert change.base_oid == change.head
+            if status == "missing":
+                raise review.NoPullRequest()
+            return Work(status, "PR result", "pullRequest", number=12)
+
+        def merge(self, checks, change, reviewed, policy, validate):
+            validate()
+            writes.append(change.head)
+            git(repo, "merge", "--ff-only", change.head)
+
+    monkeypatch.setattr(review, "GitHubDelivery", Provider)
+    card = review.perform(repo, policy, "probe", "session")
+    if status == "missing":
+        with pytest.raises(_Blocked, match="Merge submitted"):
+            review.perform(repo, policy, "finish", "session", card["revision"])
+    else:
+        result = review.perform(repo, policy, "finish", "session", card["revision"])
+        assert result["source"] == "pullRequest" and result["status"] == status
+        assert result["deliveryID"] == card["deliveryID"] and not result["canMerge"]
+    assert writes == [card["head"]]
+
+
+def test_automatic_local_fallback_keeps_post_merge_push_gate(repo, sessions, monkeypatch):
+    policy = AUTO | {"requirePush": True}
+    monkeypatch.setattr(review, "github_project", lambda checks: True)
+
+    def missing(self, checks, change, policy):
+        assert change.base_oid != change.head  # No rerouting after the local merge.
+        raise review.NoPullRequest()
+
+    monkeypatch.setattr(review.GitHubDelivery, "inspect", missing)
+    card = review.perform(repo, policy, "probe", "session")
+    result = review.perform(repo, policy, "finish", "session", card["revision"])
+    assert result["source"] == "local" and result["status"] == "blocked"
+    assert result["deliveryID"] == card["deliveryID"] and not result["canMerge"]
+
+
 def test_pr_flow_cannot_fall_through_to_a_local_merge(repo, sessions, monkeypatch):
     policy = AUTO | {"review": "pullRequest"}
     missing = review.perform(repo, policy, "probe", "session")

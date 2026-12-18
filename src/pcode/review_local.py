@@ -1,8 +1,10 @@
 """Resolve a session's Git range and land an explicitly reviewed local change."""
 
+import hashlib
 import os
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from pcode import task_worktrees as tasks
@@ -134,8 +136,28 @@ def _ready(checks: _Checks, tree: worktree.Worktree, change: Change) -> None:
         raise _Blocked("Main checkout has uncommitted changes; commit them first")
 
 
+def origin_id(checks: _Checks, policy: dict[str, object]) -> str:
+    if not (
+        policy.get("requirePush")
+        or policy.get("requireCI")
+        or policy.get("requirement") == "pushed"
+    ):
+        return ""
+    # Resolve the same fetch URL as ls-remote (including insteadOf), without
+    # contacting the server. An unconfigured remote resolves to the literal name.
+    url = checks.git("ls-remote", "--get-url", "origin")
+    return hashlib.sha256(url.encode()).hexdigest()
+
+
 class LocalDelivery:
     def inspect(self, checks: _Checks, change: Change, policy: dict[str, object]) -> Work:
+        origin = origin_id(checks, policy)
+        work = self._inspect(checks, change, policy)
+        if work.status == "done" and origin != origin_id(checks, policy):
+            raise _Blocked("Origin changed while verifying delivery; refresh before completing")
+        return replace(work, origin_id=origin)
+
+    def _inspect(self, checks: _Checks, change: Change, policy: dict[str, object]) -> Work:
         landed = False
         try:
             landed = checks.contains(change.base_oid, [change.head])
@@ -144,7 +166,7 @@ class LocalDelivery:
                     checks.pushed([change.head], change.base)
                 except _Blocked as exc:
                     raise _Blocked(
-                        f"Push to origin/{change.base} not verified; fetch and retry"
+                        f"Push to origin/{change.base} not verified. Push or fetch, then refresh."
                     ) from exc
             if policy.get("requireCI"):
                 checks.ci(change.base_oid if landed else change.head)
@@ -192,6 +214,8 @@ class LocalDelivery:
                 ):
                     raise _Blocked("Branch changed; refresh the review before merging")
                 validate()
+                if reviewed.origin_id != origin_id(checks, policy):
+                    raise _Blocked("Origin changed; refresh before merging")
                 try:
                     checks.git(
                         "merge",

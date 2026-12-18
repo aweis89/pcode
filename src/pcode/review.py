@@ -15,7 +15,7 @@ from pathlib import Path
 from pcode.board_evidence import Evidence, evidence
 from pcode.board_git import _Blocked, _Checks, _Pending, completion_reason
 from pcode.review_github import GitHubDelivery, NoPullRequest, github_project
-from pcode.review_local import LocalDelivery, resolve_change
+from pcode.review_local import LocalDelivery, origin_id, resolve_change
 from pcode.review_policy import mode_for
 from pcode.review_types import Change, Delivery, Work
 from pcode.tasks import TaskStore
@@ -64,6 +64,8 @@ class Projection:
                 work.number,
                 work.viewer,
             ]
+            if work.origin_id:
+                identity.append(work.origin_id)
             row["deliveryID"] = hashlib.sha256(
                 json.dumps(identity, sort_keys=True).encode()
             ).hexdigest()
@@ -79,9 +81,7 @@ class Projection:
         return row
 
 
-def _inspect(
-    checks: _Checks, sid: str, session: Evidence, policy: dict[str, object], *, accepted: bool
-) -> Projection:
+def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, object]) -> Projection:
     requirement = policy.get("requirement")
     mode = policy["review"]
     if requirement == "manual" and mode == "automatic":
@@ -141,9 +141,9 @@ def _inspect(
         except _Blocked as exc:
             return Projection(Work("blocked", str(exc), "pullRequest"), change)
         else:
-            return _gate(change, work, mode, accepted)
+            return _gate(change, work, mode)
     work = LocalDelivery().inspect(checks, change, policy)
-    return _gate(change, work, mode, accepted)
+    return _gate(change, work, mode)
 
 
 def _with_range(
@@ -152,13 +152,14 @@ def _with_range(
     # An already verified target doesn't depend on being able to reconstruct
     # the full review diff (e.g. a shared checkout with interleaved commits).
     try:
-        return Projection(work, resolve_change(checks, sid, session, policy))
+        change = resolve_change(checks, sid, session, policy)
+        return Projection(replace(work, origin_id=origin_id(checks, policy)), change)
     except _Blocked:
         return Projection(work)
 
 
-def _gate(change: Change, work: Work, mode: object, accepted: bool) -> Projection:
-    if mode != "automatic" and not accepted and work.status == "done":
+def _gate(change: Change, work: Work, mode: object) -> Projection:
+    if mode != "automatic" and work.status == "done":
         # Someone may have shipped externally. Never merge it a second time or
         # represent an external delivery as the human's review.
         if change.diff_base == change.head:
@@ -205,14 +206,12 @@ def _check_policy(path: Path, sid: str, policy: dict[str, object], *, required: 
     return True
 
 
-def inspect(
-    checks: _Checks, sid: str, policy: dict[str, object], *, accepted: bool = False
-) -> Projection:
+def inspect(checks: _Checks, sid: str, policy: dict[str, object]) -> Projection:
     session = evidence(checks.project, sid)
     if session is None:
         return Projection(Work("manual", "Session not ready or evidence unavailable"))
     try:
-        return _inspect(checks, sid, session, policy, accepted=accepted)
+        return _inspect(checks, sid, session, policy)
     except _Pending as exc:
         return Projection(Work("waiting", str(exc)))
     except _Blocked as exc:
@@ -304,15 +303,30 @@ def perform(
         raise _Blocked("The full change is unavailable. Review outside Pcode.")
     if current.can_accept:
         validate()
+        if work.source == "local" and work.origin_id != origin_id(checks, policy):
+            raise _Blocked("Origin changed; refresh before completing")
         return Projection(replace(work, status="done"), change).snapshot(sid, policy)
     if not work.can_merge or work.source not in ("local", "pullRequest"):
         raise _Blocked("This work is not ready to merge")
     provider: Delivery = GitHubDelivery() if work.source == "pullRequest" else LocalDelivery()
     provider.merge(checks, change, work, policy, validate)
-    # A zero exit code isn't a receipt. Re-read the session, refs and checks.
-    updated = inspect(_Checks(project), sid, policy, accepted=True).snapshot(sid, policy)
-    if updated.get("deliveryID") != row["deliveryID"] or updated["canMerge"]:
-        raise _Blocked("Merge submitted. Refresh to verify delivery before taking another action.")
+    # Re-read the same provider, not automatic routing: a concurrent local
+    # fast-forward must not replace the PR receipt or skip its post-merge CI.
+    submitted = "Merge submitted. Refresh to verify delivery before taking another action."
+    try:
+        validate()
+        fresh = _Checks(project)
+        landed = resolve_change(fresh, sid, change.evidence, policy)
+        result = provider.inspect(fresh, landed, policy)
+        updated = Projection(result, landed).snapshot(sid, policy)
+    except _Blocked, OSError, ValueError, TypeError, subprocess.SubprocessError:
+        raise _Blocked(submitted) from None
+    if (
+        updated.get("deliveryID") != row["deliveryID"]
+        or result.can_merge
+        or result.status not in ("done", "waiting", "blocked")
+    ):
+        raise _Blocked(submitted)
     return updated
 
 

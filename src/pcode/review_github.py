@@ -184,7 +184,15 @@ class GitHubDelivery:
             merged = pr["state"] == "MERGED"
             # For an automatic PR-opened target the PR is the deliverable, not
             # a merge request for this user. Still honor explicit push/CI gates.
-            if policy.get("review") == "automatic" and policy.get("requirement") == "pr":
+            opened = policy.get("review") == "automatic" and policy.get("requirement") == "pr"
+            if (not opened or policy.get("requireCI")) and status not in (
+                "NONE",
+                "SUCCESS",
+                "PENDING",
+                "EXPECTED",
+            ):
+                raise _Blocked("GitHub checks did not pass")
+            if opened:
                 if not merged and pr["state"] != "OPEN":
                     raise _Blocked("Pull request closed without merging")
                 if policy.get("requirePush"):
@@ -205,8 +213,6 @@ class GitHubDelivery:
                     raise _Blocked("Pull request is a draft")
                 if decision in ("REVIEW_REQUIRED", "CHANGES_REQUESTED"):
                     raise _Blocked("Pull request needs review or changes")
-            if status not in ("NONE", "SUCCESS", "PENDING", "EXPECTED"):
-                raise _Blocked("GitHub checks did not pass")
             oid = change.head
             if merged:
                 # The merge commit, not necessarily the original head (squash),

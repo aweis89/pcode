@@ -35,6 +35,7 @@ class Work:
     checks: str = ""
     reviews: str = ""
     viewer: str = ""
+    origin_id: str = ""  # Local gates only; never expose the configured URL.
 
 
 class Delivery(Protocol):
