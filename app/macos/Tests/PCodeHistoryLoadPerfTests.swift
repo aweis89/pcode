@@ -213,11 +213,13 @@ extension PCodeTranscriptTests {
         }
     }
 
+    /// Every top-level tool start tries to finish streaming prose; with none streaming that
+    /// must not flush the batch, or catch-up re-groups the whole transcript per call.
     @Test @MainActor func topLevelCatchUpProjectsOnlyAtBatchEnd() {
         let doc = Self.makeDoc()
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         let count = 500
-        let start = CACurrentMediaTime()
+        let projectionsBefore = doc.projectionCount
         doc.coalescingProjection {
             for index in 0..<count {
                 reducer.apply(.toolStarted(
@@ -227,8 +229,8 @@ extension PCodeTranscriptTests {
             #expect(doc.rawItems.count == count)
             #expect(doc.items.isEmpty)
         }
-        print("Catch-up seconds: \(CACurrentMediaTime() - start)")
         #expect(doc.items.count == count)
+        #expect(doc.projectionCount - projectionsBefore == 1)
     }
 
     /// A connect's catch-up (the unsettled turn, applied live) projects once at the end

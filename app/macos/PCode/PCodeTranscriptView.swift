@@ -574,6 +574,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// `rawItems` changed under `coalescingProjection` without a projection; displayed
     /// `items` (and the maps derived from them) are stale until `flushPendingProjection`.
     private var projectionPending = false
+    /// Whole-transcript projections so far. Each one re-groups every row, so tests and
+    /// benchmarks count them to catch per-event projection creeping back into a batch.
+    private(set) var projectionCount = 0
     /// Set while `settlingAtTrueBottom` runs: shrinks then leave no slack.
     private var isSettlingBottom = false
     /// Content height (without slack) at the last `applyDocumentHeight`, to tell shrink from growth.
@@ -2761,6 +2764,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ) {
         // `reloadHistory` projects once, when it finishes.
         guard !isReloadingHistory else { return }
+        projectionCount &+= 1
         // Any projection (a presentation toggle too) covers batched upserts.
         projectionPending = false
         defer {
