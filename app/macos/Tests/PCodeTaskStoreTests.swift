@@ -1168,4 +1168,273 @@ extension PCodeTaskStoreTests {
         #expect(font(at: "post_init") == plain, "a dunder renders as plain prose, not bold")
         #expect(font(at: "Important") != plain, "deliberate __emphasis__ stays bold")
     }
+
+    @Test func failedLaunchingTaskMovesToInboxWithFailureReasonAndPaneID() throws {
+        let now = Date()
+        let paneID = UUID()
+        let task = PCodeTask(id: "fail0001", title: "Broken worktree task", done: false)
+        let reason = "git worktree failed: fatal: invalid reference: main"
+        let launchSession = PCodeBoardSessionSnapshot(
+            sessionID: "", paneID: paneID, title: task.title, activity: .failed,
+            failureReason: reason, isUnread: false, isOpenPane: true, isHosted: false,
+            worktreeName: nil, planCompleted: 0, planTotal: 0, planHeadline: nil, updatedDate: now
+        )
+
+        let columns = PCodeTaskBoard.buildColumns(
+            tasks: [task],
+            sessions: [],
+            launchingSessions: [task.id: launchSession]
+        )
+
+        #expect(columns[.backlog]?.isEmpty == true)
+        #expect(columns[.running]?.isEmpty == true)
+        let card = try #require(columns[.needsYou]?.first)
+        #expect(columns[.needsYou]?.count == 1)
+        #expect(card.task?.id == task.id)
+        #expect(card.needsYouReason == .failed(reason))
+        #expect(card.session?.paneID == paneID)
+        #expect(card.sessionID == nil)
+    }
+
+    @Test func waitingLaunchingTaskMovesToInboxWithWaitingReason() throws {
+        let now = Date()
+        let paneID = UUID()
+        let task = PCodeTask(id: "wait0001", title: "Needs trust task", done: false)
+        let launchSession = PCodeBoardSessionSnapshot(
+            sessionID: "", paneID: paneID, title: task.title, activity: .waiting,
+            failureReason: nil, isUnread: false, isOpenPane: true, isHosted: false,
+            worktreeName: nil, planCompleted: 0, planTotal: 0, planHeadline: nil, updatedDate: now
+        )
+
+        let columns = PCodeTaskBoard.buildColumns(
+            tasks: [task],
+            sessions: [],
+            launchingSessions: [task.id: launchSession]
+        )
+
+        #expect(columns[.backlog]?.isEmpty == true)
+        #expect(columns[.running]?.isEmpty == true)
+        let card = try #require(columns[.needsYou]?.first)
+        #expect(card.task?.id == task.id)
+        #expect(card.needsYouReason == .waiting)
+        #expect(card.session?.paneID == paneID)
+        #expect(card.sessionID == nil)
+    }
+
+    @Test func startingLaunchingTaskStaysInRunningWithPaneID() throws {
+        let now = Date()
+        let paneID = UUID()
+        let task = PCodeTask(id: "boot0001", title: "Booting task", done: false)
+        let launchSession = PCodeBoardSessionSnapshot(
+            sessionID: "", paneID: paneID, title: task.title, activity: .running,
+            failureReason: nil, isUnread: false, isOpenPane: true, isHosted: false,
+            worktreeName: nil, planCompleted: 0, planTotal: 0, planHeadline: nil, updatedDate: now
+        )
+
+        let columns = PCodeTaskBoard.buildColumns(
+            tasks: [task],
+            sessions: [],
+            launchingSessions: [task.id: launchSession]
+        )
+
+        #expect(columns[.backlog]?.isEmpty == true)
+        #expect(columns[.needsYou]?.isEmpty == true)
+        let card = try #require(columns[.running]?.first)
+        #expect(card.task?.id == task.id)
+        #expect(card.needsYouReason == nil)
+        #expect(card.session?.paneID == paneID)
+        #expect(card.sessionID == nil)
+    }
+
+    @Test func launchingActivityMatrixReconcilesSidebarStatusAndComposerConnection() {
+        func res(
+            _ activity: PCodeSessionPane.Activity,
+            underlyingFailure: Bool = false,
+            acknowledged: Bool = false,
+            reason: String? = nil
+        ) -> PCodeSidebarStatus.Resolution {
+            PCodeSidebarStatus.Resolution(
+                activity: activity,
+                hasUnderlyingFailure: underlyingFailure,
+                isFailureAcknowledged: acknowledged,
+                failureReason: reason
+            )
+        }
+
+        // Direct sidebar states win regardless of composer connection.
+        #expect(PCodeTaskBoard.launchingActivity(
+            resolution: res(.failed, underlyingFailure: true, reason: "boom"),
+            composerConnection: .failed("boom"),
+            composerIsBusy: true
+        ) == .failed)
+        #expect(PCodeTaskBoard.launchingActivity(
+            resolution: res(.waiting),
+            composerConnection: .needsTrust(key: "k", code: ["setup.py"]),
+            composerIsBusy: true
+        ) == .waiting)
+        #expect(PCodeTaskBoard.launchingActivity(
+            resolution: res(.running),
+            composerConnection: .attached,
+            composerIsBusy: false
+        ) == .running)
+
+        // Dismissed error stays idle (Inbox) and never bounces back to Running.
+        let dismissed = res(.idle, underlyingFailure: true, acknowledged: true, reason: "boom")
+        #expect(PCodeTaskBoard.launchingActivity(
+            resolution: dismissed, composerConnection: .failed("boom"), composerIsBusy: true
+        ) == .idle)
+        #expect(PCodeTaskBoard.launchingActivity(
+            resolution: dismissed, composerConnection: .starting, composerIsBusy: true
+        ) == .idle)
+        #expect(PCodeTaskBoard.launchingActivity(
+            resolution: dismissed, composerConnection: nil, composerIsBusy: false
+        ) == .idle)
+
+        // Clean idle sidebar status defers to the live composer connection (or terminal boot).
+        let cleanIdle = res(.idle)
+        #expect(PCodeTaskBoard.launchingActivity(
+            resolution: cleanIdle, composerConnection: .starting, composerIsBusy: false
+        ) == .running)
+        #expect(PCodeTaskBoard.launchingActivity(
+            resolution: cleanIdle, composerConnection: .reconnecting("Reconnecting…"), composerIsBusy: false
+        ) == .running)
+        #expect(PCodeTaskBoard.launchingActivity(
+            resolution: cleanIdle, composerConnection: .attached, composerIsBusy: true
+        ) == .running)
+        #expect(PCodeTaskBoard.launchingActivity(
+            resolution: cleanIdle, composerConnection: .attached, composerIsBusy: false
+        ) == .idle)
+        #expect(PCodeTaskBoard.launchingActivity(
+            resolution: cleanIdle, composerConnection: nil, composerIsBusy: false
+        ) == .running)
+        #expect(PCodeTaskBoard.launchingActivity(
+            resolution: cleanIdle, composerConnection: .needsTrust(key: "k", code: []), composerIsBusy: false
+        ) == .idle)
+        #expect(PCodeTaskBoard.launchingActivity(
+            resolution: cleanIdle, composerConnection: .failed("boom"), composerIsBusy: false
+        ) == .idle)
+    }
+
+    @Test func boundLaunchingSessionClaimsSessionIDAndPreventsDuplicateAdHocCard() throws {
+        let now = Date()
+        let paneID = UUID()
+        // Task file on disk hasn't reloaded its `session_id` yet, while the pane already bound one.
+        let task = PCodeTask(id: "bind0001", title: "Freshly bound task", done: false)
+        let boundSession = PCodeBoardSessionSnapshot(
+            sessionID: "sess-bound", paneID: paneID, title: task.title, activity: .running,
+            failureReason: nil, isUnread: false, isOpenPane: true, isHosted: true,
+            worktreeName: "pcode-bind", planCompleted: 0, planTotal: 0, planHeadline: nil, updatedDate: now
+        )
+
+        let columns = PCodeTaskBoard.buildColumns(
+            tasks: [task],
+            sessions: [boundSession],
+            launchingSessions: [task.id: boundSession]
+        )
+
+        let allCards = columns.values.flatMap { $0 }
+        #expect(allCards.count == 1)
+        let card = try #require(columns[.running]?.first)
+        #expect(card.id == "task:\(task.id)")
+        #expect(card.sessionID == "sess-bound")
+        #expect(card.session?.paneID == paneID)
+        #expect(columns[.needsYou]?.isEmpty == true)
+    }
+
+    @Test func closingFailedLaunchingPaneReturnsTaskToBacklog() throws {
+        let now = Date()
+        let paneID = UUID()
+        let task = PCodeTask(id: "rtry0001", title: "Retryable task", done: false)
+        let failedLaunch = PCodeBoardSessionSnapshot(
+            sessionID: "", paneID: paneID, title: task.title, activity: .failed,
+            failureReason: "git worktree failed", isUnread: false, isOpenPane: true, isHosted: false,
+            worktreeName: nil, planCompleted: 0, planTotal: 0, planHeadline: nil, updatedDate: now
+        )
+
+        let whileFailed = PCodeTaskBoard.buildColumns(
+            tasks: [task],
+            sessions: [],
+            launchingSessions: [task.id: failedLaunch]
+        )
+        #expect(whileFailed[.needsYou]?.first?.task?.id == task.id)
+        #expect(whileFailed[.backlog]?.isEmpty == true)
+
+        // Closing the unbound pre-session pane drops it from `launchingSessions`; the task returns to Backlog.
+        let afterClose = PCodeTaskBoard.buildColumns(
+            tasks: [task],
+            sessions: [],
+            launchingSessions: [:]
+        )
+        #expect(afterClose[.needsYou]?.isEmpty == true)
+        #expect(afterClose[.running]?.isEmpty == true)
+        let backlogCard = try #require(afterClose[.backlog]?.first)
+        #expect(backlogCard.task?.id == task.id)
+        #expect(backlogCard.session == nil)
+        #expect(backlogCard.needsYouReason == nil)
+    }
+
+    @Test @MainActor
+    func quickAddFooterDoesNotTruncateDefaultModelPill() {
+        final class Recorder {
+            var pillWidth: CGFloat = 0
+            var footerHeight: CGFloat = 0
+        }
+
+        func idealPillWidth(model: String) -> CGFloat {
+            let pill = PCodeTaskModelPill(
+                model: .constant(model),
+                projectPath: "/tmp/pcode-quick-add-test",
+                showsProvider: false,
+                loadDefaultModel: { "" }
+            )
+            return NSHostingController(rootView: pill)
+                .sizeThatFits(in: CGSize(width: 1000, height: 100)).width
+        }
+
+        func measureFooter(model: String) -> (pillWidth: CGFloat, footerHeight: CGFloat) {
+            let recorder = Recorder()
+            let view = PCodeQuickAddTaskFooter(
+                showNotes: .constant(false),
+                model: .constant(model),
+                projectPath: "/tmp/pcode-quick-add-test",
+                canSubmit: true,
+                loadDefaultModel: { "" },
+                onPillWidthChange: { recorder.pillWidth = $0 },
+                onToggleNotes: {},
+                onSubmit: {}
+            )
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { recorder.footerHeight = $0 }
+            .padding(16)
+            .frame(width: 480)
+
+            let controller = NSHostingController(rootView: view)
+            let size = controller.sizeThatFits(in: CGSize(width: 480, height: 200))
+            let window = NSWindow(
+                contentRect: NSRect(x: -20_000, y: -20_000, width: 480, height: max(size.height, 60)),
+                styleMask: [.borderless], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = controller.view
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            return (recorder.pillWidth, recorder.footerHeight)
+        }
+
+        let idealDefault = idealPillWidth(model: "")
+        let defaultFooter = measureFooter(model: "")
+        #expect(idealDefault > 150, "Default model pill naturally exceeds the old 150pt clamp")
+        #expect(
+            defaultFooter.pillWidth >= idealDefault - 0.5,
+            "Default model pill should not truncate: got \(defaultFooter.pillWidth), ideal \(idealDefault)"
+        )
+        #expect(defaultFooter.footerHeight > 0 && defaultFooter.footerHeight < 36)
+
+        let longModel = "anthropic:claude-opus-4-6-very-long-experimental-snapshot-identifier-20261217"
+        let idealLong = idealPillWidth(model: longModel)
+        let longFooter = measureFooter(model: longModel)
+        #expect(longFooter.pillWidth > 150, "Long model pill should use available row width beyond 150pt")
+        #expect(longFooter.pillWidth < idealLong - 1, "Very long model pill should still truncate inside 480pt")
+        #expect(longFooter.footerHeight > 0 && longFooter.footerHeight < 36)
+    }
 }

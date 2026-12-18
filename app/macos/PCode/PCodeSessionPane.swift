@@ -730,8 +730,12 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                     self.paneErrorDismissed = false
                 }
                 previousActivity = signal.activity
+                let activityBefore = self.activity
                 self.resolver.setOSCActivity(signal.activity)
                 self.resolve()
+                if reasonChanged && self.activity == activityBefore {
+                    self.onActivityChange?()
+                }
             }
     }
 

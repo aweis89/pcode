@@ -890,6 +890,13 @@ private struct PCodeBoardCardView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if case .failed(let message) = card.needsYouReason, let message, !message.isEmpty {
+                Text(message)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(message)
             }
 
             if let planLabel = card.planLabel {
@@ -953,7 +960,7 @@ private struct PCodeBoardCardView: View {
 
     @ViewBuilder
     private func draggable(_ content: some View) -> some View {
-        if let task = card.task, task.sessionID.isEmpty, card.column != .running {
+        if let task = card.task, task.sessionID.isEmpty, card.session == nil, card.column != .running {
             content.onDrag { NSItemProvider(object: "task:\(task.id)" as NSString) }
         } else {
             content
@@ -1018,7 +1025,12 @@ private struct PCodeBoardCardView: View {
                     let suffix = work.number > 0 ? " · #\(work.number)" : ""
                     chip(text: work.status.label + suffix, color: work.status.tint)
                 } else if let reason = card.needsYouReason {
-                    chip(text: reason.label, color: needsYouColor)
+                    if case .failed(let message) = reason, let message, !message.isEmpty {
+                        chip(text: reason.label, color: needsYouColor)
+                            .help(message)
+                    } else {
+                        chip(text: reason.label, color: needsYouColor)
+                    }
                 }
                 if let jira {
                     PCodeJiraChip(jira: jira)
@@ -1120,13 +1132,22 @@ private struct PCodeBoardCardView: View {
                         workspace.showReview(sessionID: work.sessionID)
                     }.controlSize(.small).buttonStyle(.borderedProminent)
                 }
+                if case .failed = card.needsYouReason, workspace.canRetryBoardCard(card) {
+                    Button("Retry") {
+                        workspace.retryBoardCard(card)
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .fixedSize()
+                }
                 Button("Open") {
                     workspace.openBoardCard(card)
                 }
                 .controlSize(.small)
                 .buttonStyle(.bordered)
+                .fixedSize()
             case .done:
-                if card.sessionID != nil {
+                if card.sessionID != nil || card.session?.paneID != nil {
                     Button("Open") {
                         workspace.openBoardCard(card)
                     }
@@ -1158,7 +1179,7 @@ private struct PCodeBoardCardView: View {
     private var cardMenu: some View {
         if let task = card.task {
             Button("Edit Task…") { editTask(task) }
-            if task.sessionID.isEmpty && !task.done {
+            if task.sessionID.isEmpty && !task.done && card.session == nil {
                 Button("Start in New Worktree Session") {
                     workspace.startTask(task, projectPath: projectPath)
                 }
@@ -1169,9 +1190,19 @@ private struct PCodeBoardCardView: View {
                 }
                 .disabled(card.isBlocked)
             }
-            if card.sessionID != nil {
+            if card.sessionID != nil || card.session?.paneID != nil {
                 Button("Open Session") {
                     workspace.openBoardCard(card)
+                }
+            }
+            if workspace.canRetryBoardCard(card) {
+                Button("Retry Session Host") {
+                    workspace.retryBoardCard(card)
+                }
+            }
+            if task.sessionID.isEmpty && card.session?.paneID != nil && card.column == .needsYou {
+                Button("Return to Backlog") {
+                    workspace.returnBoardCardToBacklog(card)
                 }
             }
             reviewMenu
@@ -1186,9 +1217,14 @@ private struct PCodeBoardCardView: View {
             Button("Delete Task", role: .destructive) {
                 workspace.deleteTask(id: task.id, projectPath: projectPath)
             }
-        } else if card.sessionID != nil {
+        } else if card.sessionID != nil || card.session?.paneID != nil {
             Button("Open Session") {
                 workspace.openBoardCard(card)
+            }
+            if workspace.canRetryBoardCard(card) {
+                Button("Retry Session Host") {
+                    workspace.retryBoardCard(card)
+                }
             }
             if card.column == .needsYou || card.column == .done {
                 Button(card.column == .done ? "Reopen" : "Mark Done") {

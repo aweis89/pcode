@@ -189,4 +189,18 @@ struct PCodeWorkTests {
         #expect(sections.first(where: { $0.kind == .needsYou })?.ids == ["b"])
         #expect(sections.first(where: { $0.kind == .unread })?.ids == ["a", "c"])
     }
+
+    @Test func preSessionSnapshotCannotAutoComplete() {
+        let preSession = PCodeBoardSessionSnapshot(
+            sessionID: "", paneID: UUID(), title: "Launching task", activity: .idle,
+            failureReason: nil, isUnread: false, isOpenPane: true, isHosted: false,
+            worktreeName: nil, planCompleted: 0, planTotal: 0, planHeadline: nil,
+            updatedDate: date
+        )
+        #expect(!preSession.canAutoComplete)
+        let decision = PCodeBoardDecision(sessionID: "", date: date, reason: "", work: work(.review, id: ""))
+        #expect(decision.currentWork(for: preSession) == nil)
+        #expect(!PCodeWorkMonitor().due(preSession, now: date, changed: true))
+        #expect(session().canAutoComplete)
+    }
 }

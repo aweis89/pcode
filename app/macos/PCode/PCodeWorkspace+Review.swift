@@ -95,7 +95,7 @@ final class PCodeWorkMonitor {
     }
 
     func due(_ session: PCodeBoardSessionSnapshot, now: Date, changed: Bool) -> Bool {
-        guard !processing.contains(session.sessionID) else { return false }
+        guard !session.sessionID.isEmpty, !processing.contains(session.sessionID) else { return false }
         guard !changed, let last = checked[session.sessionID] else { return true }
         return last < (session.updatedDate ?? .distantPast) || now.timeIntervalSince(last) >= 60
     }
@@ -184,7 +184,7 @@ extension PCodeWorkspace {
         var candidates: [PCodeBoardCard] = []
         var visible = Set<String>()
         for card in [.running, .needsYou, .done].flatMap({ columns[$0] ?? [] }) {
-            guard let session = card.session else { continue }
+            guard let session = card.session, !session.sessionID.isEmpty else { continue }
             let sid = session.sessionID
             let manual = policy.requirement == .manual && policy.mode(for: sid) == .automatic
             if card.column != .done, let prior = decisions[card.id], prior.reason.isEmpty,

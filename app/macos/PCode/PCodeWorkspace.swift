@@ -757,6 +757,7 @@ final class PCodeWorkspace: ObservableObject {
             pane.clearLastResponseDate()
             pane.openedLabel = nil
             pane.forkedFrom = nil
+            pane.launchedTaskID = nil
             if sessionID == nil { pane.resetSessionStartedAt() }
         }
         pane.hostID = hostID
@@ -4771,6 +4772,16 @@ final class PCodeWorkspace: ObservableObject {
         return nil
     }
 
+    private func pane(forBoardCard card: PCodeBoardCard) -> PCodeSessionPane? {
+        if let paneID = card.session?.paneID, let pane = panes.first(where: { $0.id == paneID }) {
+            return pane
+        }
+        if let sid = card.sessionID, let pane = panes.first(where: { $0.sessionID == sid }) {
+            return pane
+        }
+        return nil
+    }
+
     @discardableResult
     func openBoardCard(_ card: PCodeBoardCard) -> PCodeSessionPane? {
         if let paneID = card.session?.paneID, let pane = panes.first(where: { $0.id == paneID }) {
@@ -4781,6 +4792,30 @@ final class PCodeWorkspace: ObservableObject {
             return openSessionByID(sid)
         }
         return nil
+    }
+
+    func canRetryBoardCard(_ card: PCodeBoardCard) -> Bool {
+        guard let pane = pane(forBoardCard: card),
+              case .failed = pane.composer?.connection else { return false }
+        return true
+    }
+
+    func retryBoardCard(_ card: PCodeBoardCard) {
+        guard let pane = pane(forBoardCard: card),
+              case .failed = pane.composer?.connection else { return }
+        pane.composer?.triggerManualReopen()
+    }
+
+    func returnBoardCardToBacklog(_ card: PCodeBoardCard) {
+        guard let task = card.task, task.sessionID.isEmpty,
+              let paneID = card.session?.paneID,
+              let pane = panes.first(where: { $0.id == paneID }),
+              pane.sessionID?.isEmpty ?? true else { return }
+        let wasShowingBoard = showingBoard
+        close(pane)
+        if wasShowingBoard && !showingBoard {
+            spaceLayout.activate(.board)
+        }
     }
 
     /// Re-lock dependent tasks when a session starts another turn, even off the board.
@@ -4821,6 +4856,37 @@ final class PCodeWorkspace: ObservableObject {
         return true
     }
 
+    private func boardSessionSnapshot(
+        for pane: PCodeSessionPane,
+        sessionID: String,
+        activity: PCodeSessionPane.Activity,
+        resolution: PCodeSidebarStatus.Resolution
+    ) -> PCodeBoardSessionSnapshot {
+        let saved = info(for: pane)
+        let plan = pane.composer?.state.plan ?? []
+        let planCount = PCodePlanProgress.count(plan)
+        let headline = PCodePlanProgress.headline(plan)
+        let updated = sessionID.isEmpty
+            ? (pane.lastResponseDate(saved: saved) ?? pane.sessionStartedAt)
+            : pane.lastResponseDate(saved: saved)
+        return PCodeBoardSessionSnapshot(
+            sessionID: sessionID,
+            paneID: pane.id,
+            title: displayTitle(for: pane),
+            activity: activity,
+            failureReason: resolution.failureReason,
+            isUnread: isUnread(.pane(pane)),
+            isOpenPane: true,
+            isHosted: pane.hostStatus != nil,
+            worktreeName: saved?.worktreeName ?? pane.worktreeName,
+            planCompleted: planCount.completed,
+            planTotal: planCount.total,
+            planHeadline: headline,
+            updatedDate: updated,
+            attention: sessionID.isEmpty ? nil : attention(for: sessionID)
+        )
+    }
+
     func boardColumns(for projectPath: String) -> [PCodeTaskColumn: [PCodeBoardCard]] {
         let normalized = Self.normalizePath(projectPath)
         guard !normalized.isEmpty else {
@@ -4828,32 +4894,39 @@ final class PCodeWorkspace: ObservableObject {
         }
         let projectTasks = tasks(for: normalized)
         var snapshots: [PCodeBoardSessionSnapshot] = []
+        var launchingSessions: [String: PCodeBoardSessionSnapshot] = [:]
         var seenSessionIDs = Set<String>()
 
         for pane in panes where self.projectPath(for: pane) == normalized {
-            guard let sid = pane.sessionID, !sid.isEmpty else { continue }
-            seenSessionIDs.insert(sid)
-            let saved = info(for: pane)
             let resolution = statusResolution(for: .pane(pane))
-            let plan = pane.composer?.state.plan ?? []
-            let planCount = PCodePlanProgress.count(plan)
-            let headline = PCodePlanProgress.headline(plan)
-            snapshots.append(PCodeBoardSessionSnapshot(
-                sessionID: sid,
-                paneID: pane.id,
-                title: displayTitle(for: pane),
-                activity: resolution.activity,
-                failureReason: resolution.failureReason,
-                isUnread: isUnread(.pane(pane)),
-                isOpenPane: true,
-                isHosted: pane.hostStatus != nil,
-                worktreeName: saved?.worktreeName ?? pane.worktreeName,
-                planCompleted: planCount.completed,
-                planTotal: planCount.total,
-                planHeadline: headline,
-                updatedDate: pane.lastResponseDate(saved: saved),
-                attention: attention(for: sid)
-            ))
+            let taskID = [pane.launchedTaskID, pane.composer?.pendingTaskID]
+                .compactMap { $0 }
+                .first { !$0.isEmpty }
+            if let sid = pane.sessionID, !sid.isEmpty {
+                seenSessionIDs.insert(sid)
+                let snapshot = boardSessionSnapshot(
+                    for: pane,
+                    sessionID: sid,
+                    activity: resolution.activity,
+                    resolution: resolution
+                )
+                snapshots.append(snapshot)
+                if let taskID, launchingSessions[taskID] == nil {
+                    launchingSessions[taskID] = snapshot
+                }
+            } else if let taskID, launchingSessions[taskID] == nil {
+                let activity = PCodeTaskBoard.launchingActivity(
+                    resolution: resolution,
+                    composerConnection: pane.composer?.connection,
+                    composerIsBusy: pane.composer?.isBusy ?? false
+                )
+                launchingSessions[taskID] = boardSessionSnapshot(
+                    for: pane,
+                    sessionID: "",
+                    activity: activity,
+                    resolution: resolution
+                )
+            }
         }
 
         if let group = projectGroups.first(where: { $0.path == normalized }) {
@@ -4921,8 +4994,12 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
 
-        let startingIDs = startingTaskIDs(in: normalized)
-        return PCodeTaskBoard.buildColumns(tasks: projectTasks, sessions: snapshots, startingTaskIDs: startingIDs, decisions: decisions)
+        return PCodeTaskBoard.buildColumns(
+            tasks: projectTasks,
+            sessions: snapshots,
+            launchingSessions: launchingSessions,
+            decisions: decisions
+        )
     }
 
     // MARK: Path & time helpers
