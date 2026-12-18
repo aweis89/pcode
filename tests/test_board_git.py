@@ -30,7 +30,12 @@ def test_coverage_and_shared_status(repo):
     (repo / "unrelated").write_text("pending")
     git(repo, "add", "unrelated")
     assert completion_reason(repo, repo, [sha], ["a[1]"], {})
-    assert completion_reason(repo, repo, [sha], ["a[1]"], {}, unscoped=True) is None
+    assert completion_reason(repo, repo, [sha], ["a[1]"], {}, unscoped=True) == "Merged into main"
+    assert completion_reason(repo, repo, [sha], [], {}, unscoped=True) is None
+    assert (
+        completion_reason(repo, repo, [sha], ["a[1]"], {"requirement": "committed"}, unscoped=True)
+        is None
+    )
     assert completion_reason(repo, repo, [sha], [], {}) is None
     assert completion_reason(repo, repo, [sha], ["README"], {}) is None
     for invalid in ("HEAD", "deadbeef", "--help"):
@@ -39,6 +44,26 @@ def test_coverage_and_shared_status(repo):
     assert completion_reason(repo, repo, [sha], ["a[1]"], {}) is None
     git(repo, "add", "-u")
     assert completion_reason(repo, repo, [sha], ["a[1]"], {}) is None
+
+
+def test_merged_session_ignores_other_work_but_checks_all_its_files(repo, feature):
+    tree, commits = feature
+    (repo / "other-session").touch()
+
+    def reason(workspace):
+        # Only one file had an edit event; the other was written by a shell command.
+        return completion_reason(repo, workspace, commits, ["first"], {}, unscoped=True)
+
+    assert reason(repo) is None  # Not yet merged.
+    git(repo, "merge", "--ff-only", "feature")
+    assert reason(repo) == "Merged into main"
+    (tree / "extra").touch()
+    assert reason(tree) is None  # Dedicated worktrees still need to be clean.
+    (repo / "second").write_text("pending")
+    assert reason(repo) is None
+    git(repo, "restore", "second")
+    (repo / "first").unlink()
+    assert reason(repo) is None
 
 
 def test_workspace_relative_paths_and_abandoned_commit(repo):

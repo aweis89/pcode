@@ -236,7 +236,8 @@ def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
             if name not in _READ_TOOLS:
                 read_only = False
             # After committing, an arbitrary shell command may introduce new edits
-            # without EditCompleted events. Require a clean checkout in that case.
+            # without EditCompleted events. Check the whole checkout, not just recorded
+            # edits. For merged work, verify_workspace can exclude unrelated changes.
             if (commits or merge_candidates) and name in {"shell", "run_command", "start_command"}:
                 command = record.get("command")
                 if not isinstance(command, str) or not re.fullmatch(

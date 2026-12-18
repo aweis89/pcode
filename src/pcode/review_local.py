@@ -60,8 +60,7 @@ def resolve_change(
                 commits.extend(merges)
     if not commits:
         raise _Blocked("No session commit receipt; commit the change in the session first")
-    relative, dedicated = checks.clean(workspace, {str(Path(p)) for p in paths}, evidence.unscoped)
-    verified = checks.verify_commits(commits, relative)
+    verified, dedicated = checks.verify_workspace(workspace, commits, paths, evidence.unscoped)
     head = verified[-1]
     if dedicated and dedicated != head:
         raise _Blocked("Worktree HEAD differs from the last session commit; review it manually")
