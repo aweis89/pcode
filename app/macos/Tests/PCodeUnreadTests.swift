@@ -354,4 +354,99 @@ extension PCodeUnreadTests {
         #expect(changes == 2)
         #expect(model.unseen == ["b"])
     }
+
+    @Test func seedAcknowledgedFailuresCoversListedAndArchivedWithoutSuppressingActiveSessions() throws {
+        func makeInfo(_ id: String, status: String, turns: Int = 2, archived: Bool = false) throws -> PCodeSessionInfo {
+            let archivedPart = archived ? #","archived_at":"2026-12-01T00:00:00+00:00""# : ""
+            let json = """
+            {"id":"\(id)","workspace":"/tmp/p","updated":"2026-12-01T00:00:00+00:00","turns":\(turns),"status":"\(status)"\(archivedPart)}
+            """
+            return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
+        }
+
+        let listedFailed = try makeInfo("listed-failed", status: "failed", turns: 3)
+        let listedCrashed = try makeInfo("listed-crashed", status: "running", turns: 1)
+        let listedIdleHostCrashed = try makeInfo("idle-host-crashed", status: "running", turns: 4)
+        let listedWorkingHost = try makeInfo("working-host", status: "running", turns: 2)
+        let listedFailedWorkingHost = try makeInfo("failed-working-host", status: "failed", turns: 3)
+        let listedPendingHost = try makeInfo("pending-host", status: "running", turns: 2)
+        let listedCLIRunning = try makeInfo("cli-running", status: "running", turns: 2)
+        let listedOK = try makeInfo("listed-ok", status: "complete", turns: 5)
+        let archivedFailed = try makeInfo("archived-failed", status: "failed", turns: 2, archived: true)
+        let archivedInterrupted = try makeInfo("archived-interrupted", status: "interrupted", turns: 6, archived: true)
+        let archivedOK = try makeInfo("archived-ok", status: "complete", turns: 1, archived: true)
+
+        let idleHost = PCodeHostStatus(
+            hostID: "h1", pid: 10, sessionID: listedIdleHostCrashed.id, state: "idle",
+            title: "Idle", outcome: "", turns: 0, unseen: false, updated: 100)
+        let workingHost = PCodeHostStatus(
+            hostID: "h2", pid: 11, sessionID: listedWorkingHost.id, state: "working",
+            title: "Working", outcome: "", turns: 0, unseen: false, updated: 100)
+        let workingOverFailedHost = PCodeHostStatus(
+            hostID: "h3", pid: 12, sessionID: listedFailedWorkingHost.id, state: "working",
+            title: "Retrying", outcome: "", turns: 0, unseen: false, updated: 100)
+
+        let seeded = PCodeSidebarStatus.seedAcknowledgedFailures(
+            listed: [
+                listedFailed, listedCrashed, listedIdleHostCrashed,
+                listedWorkingHost, listedFailedWorkingHost, listedPendingHost, listedCLIRunning, listedOK,
+            ],
+            archived: [archivedFailed, archivedInterrupted, archivedOK],
+            hosted: [listedIdleHostCrashed.id, listedWorkingHost.id, listedFailedWorkingHost.id, listedPendingHost.id],
+            hostStatuses: [
+                listedIdleHostCrashed.id: idleHost,
+                listedWorkingHost.id: workingHost,
+                listedFailedWorkingHost.id: workingOverFailedHost,
+            ],
+            lockedRunning: [listedCLIRunning.id, listedIdleHostCrashed.id],
+            existing: ["prior": "1:failed"])
+
+        #expect(seeded["prior"] == "1:failed")
+        #expect(seeded[listedFailed.id] == "3:failed")
+        #expect(seeded[listedCrashed.id] == "1:running")
+        #expect(seeded[listedIdleHostCrashed.id] == "4:running")
+        #expect(seeded[archivedFailed.id] == "2:failed")
+        #expect(seeded[archivedInterrupted.id] == "6:interrupted")
+        // Active (including a working host whose disk status is still "failed") or healthy
+        // sessions are never pre-acknowledged.
+        #expect(seeded[listedWorkingHost.id] == nil)
+        #expect(seeded[listedFailedWorkingHost.id] == nil)
+        #expect(seeded[listedPendingHost.id] == nil)
+        #expect(seeded[listedCLIRunning.id] == nil)
+        #expect(seeded[listedOK.id] == nil)
+        #expect(seeded[archivedOK.id] == nil)
+
+        // Unarchiving an already-failed session resolves cleanly as acknowledged idle, not Needs You.
+        let afterUnarchive = PCodeSidebarStatus.resolve(
+            info: archivedFailed,
+            acknowledgedToken: seeded[archivedFailed.id])
+        #expect(afterUnarchive.activity == .idle)
+        #expect(afterUnarchive.hasUnderlyingFailure && afterUnarchive.isFailureAcknowledged)
+
+        // Upgrade path: existing installs with `failuresSeeded == true` and
+        // `archivedFailuresSeeded == false` seed pre-existing archived failures once without
+        // re-seeding newly failed listed sessions.
+        let upgrade = PCodeSidebarStatus.applyFailureSeeding(
+            listed: [listedFailed],
+            archived: [archivedFailed, archivedInterrupted, archivedOK],
+            failuresSeeded: true,
+            archivedFailuresSeeded: false,
+            existing: ["prior": "1:failed"])
+        #expect(upgrade.failuresSeeded)
+        #expect(upgrade.archivedFailuresSeeded)
+        #expect(upgrade.acknowledged["prior"] == "1:failed")
+        #expect(upgrade.acknowledged[listedFailed.id] == nil)
+        #expect(upgrade.acknowledged[archivedFailed.id] == "2:failed")
+        #expect(upgrade.acknowledged[archivedInterrupted.id] == "6:interrupted")
+        #expect(upgrade.acknowledged[archivedOK.id] == nil)
+
+        // Once both flags are true, subsequent loads are a no-op.
+        let afterUpgrade = PCodeSidebarStatus.applyFailureSeeding(
+            listed: [listedFailed],
+            archived: [try makeInfo("new-archived-failed", status: "failed", turns: 1, archived: true)],
+            failuresSeeded: upgrade.failuresSeeded,
+            archivedFailuresSeeded: upgrade.archivedFailuresSeeded,
+            existing: upgrade.acknowledged)
+        #expect(afterUpgrade == upgrade)
+    }
 }

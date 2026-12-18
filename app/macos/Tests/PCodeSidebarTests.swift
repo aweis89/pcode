@@ -2340,4 +2340,48 @@ extension PCodeSidebarTests {
             == "Sidebar View: Projects, Sort Within Projects: Recent")
         #expect(PCodeSidebarSortControl.help(groupMode: .status, sortMode: .classic) == "Sidebar View: Status")
     }
+
+    @Test func buildProjectGroupsResolvesConductorProfileDisplayNamesInsteadOfRawUUIDs() throws {
+        let profileID = try #require(UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
+        let deletedProfileID = try #require(UUID(uuidString: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"))
+        let workConductorPath = PCodeWorkspace.normalizePath(
+            "/tmp/pcode-state/pcode/conductor/profiles/\(profileID.uuidString.lowercased())")
+        let deletedConductorPath = PCodeWorkspace.normalizePath(
+            "/tmp/pcode-state/pcode/conductor/profiles/\(deletedProfileID.uuidString.lowercased())")
+        let defaultConductorPath = PCodeWorkspace.normalizePath("/tmp/pcode-state/pcode/conductor")
+        let repoPath = PCodeWorkspace.normalizePath("/tmp/work/pcode")
+
+        func makeInfo(_ id: String, workspace: String) throws -> PCodeSessionInfo {
+            let json = """
+            {"id":"\(id)","workspace":"\(workspace)","updated":"2026-12-01T00:00:00+00:00","title":"\(id)","turns":1}
+            """
+            return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
+        }
+
+        let groups = PCodeWorkspace.buildProjectGroups(
+            panes: [],
+            projectPathForPane: { $0.projectPath },
+            history: [
+                try makeInfo("s-work", workspace: workConductorPath),
+                try makeInfo("s-deleted", workspace: deletedConductorPath),
+                try makeInfo("s-default", workspace: defaultConductorPath),
+                try makeInfo("s-repo", workspace: repoPath),
+            ],
+            detachedHostStatuses: [:],
+            pinnedFolders: [],
+            hiddenFolders: [],
+            profileName: { $0 == profileID ? "Work" : nil }
+        )
+
+        let namesByPath = Dictionary(uniqueKeysWithValues: groups.map { ($0.path, $0.name) })
+        #expect(namesByPath[workConductorPath] == "Conductor (Work)")
+        #expect(namesByPath[deletedConductorPath] == "Conductor")
+        #expect(namesByPath[defaultConductorPath] == "Conductor")
+        #expect(namesByPath[repoPath] == "pcode")
+
+        // Even a directly constructed group without `displayName` never leaks a raw UUID.
+        let fallbackGroup = PCodeProjectGroup(path: deletedConductorPath, openPanes: [], recentSessions: [])
+        #expect(fallbackGroup.name == "Conductor")
+        #expect(PCodeProjectGroup.displayName(forPath: NSHomeDirectory()) == "~")
+    }
 }

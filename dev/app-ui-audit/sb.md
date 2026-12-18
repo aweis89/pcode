@@ -9,7 +9,7 @@ Driven on an isolated test build in the background (window never key). 18 findin
 - Evidence: tmp/ui-audit/shots/sb-1.png (left column = after the switch, middle = after scrolling back up)
 - Likely source: PCodeSidebarView.swift (list ScrollView), PCodeWorkspace.setSidebarGroupMode
 
-### Conductor-profile sessions show a raw UUID as the project  [severity: medium] [confirmed]
+### Conductor-profile sessions show a raw UUID as the project  [severity: medium] [fixed 5cf4697f]
 - Where: row "Find agent-triage planning flow…" (a541c8fa), Status and Projects grouping, and the project picker.
 - Seen: project label is `be58f95c-f70a-48fc-b857-823…` (basename of `~/.local/state/pcode/conductor/profiles/<uuid>`); in Projects grouping it is a whole folder header `be58f95c-f70a-48fc-b857-…`; the picker lists it as a project too.
 - Expected: a readable label (the conductor profile's name, or "conductor").
@@ -23,21 +23,21 @@ Driven on an isolated test build in the background (window never key). 18 findin
 - Evidence: tmp/ui-audit/shots/sb-3.png
 - Likely source: PCodeSidebarRowProps.swift / PCodeSessionInfo.label
 
-### Failed sessions are marked inconsistently  [severity: medium] [confirmed]
+### Failed sessions are marked inconsistently  [severity: medium] [fixed 5cf4697f]
 - Where: Status grouping. c3939f3d (status failed, 0 turns, 9d old, untitled) vs 2b477faf "Neon status in gcloud…" (failed, 1 turn, 2w), 356ed111 and 1d190f1d (failed).
 - Seen: c3939f3d sits in "Needs You" with a red dot; the other failed sessions sit in Idle with no mark at all, identical to completed ones. Cancelled sessions (8151e202, 969e6e60, 26037181) are also unmarked, which may be intended.
 - Expected: one rule. `PCodeSidebarStatus.diskActivity` maps every `failed` to `.failed`, so either all should be flagged or old failures should visibly age out.
 - Evidence: tmp/ui-audit/shots/sb-15.png (right column, Needs You), sb-16.png (Neon row plain), sb-3.png
 - Likely source: PCodeHostWatcher.swift:373 `diskActivity` / `resolveActivity`, PCodeSidebarGrouping.swift:298 (sticky rows)
 
-### A session saved as "running" shows as Running (spinner, elapsed timer) while open, though its host is idle  [severity: medium] [confirmed]
+### A session saved as "running" shows as Running (spinner, elapsed timer) while open, though its host is idle  [severity: medium] [fixed 5cf4697f]
 - Where: open f9922b86 "PR status and approvals in pcode" (session.json `status: running`, copied mid-turn).
 - Seen: the row moves into a "Running 1" section ("8m elapsed" counter ticking) and the title bar shows a spinner; the host file says `state: idle`, `turns: 0`, and the transcript is not growing. It stayed Running for 15+ minutes while its pane was open. Later, after other sessions were opened, it flipped to "Needs You" with a red dot ("Session ended mid-turn"), which is the right answer, just late.
 - Expected: a reattached session with no live turn is idle (or "interrupted"), not Running.
 - Evidence: tmp/ui-audit/shots/sb-10.png
 - Likely source: PCodeSessionPane.swift (activity from the restored transcript's last RunStatus "Waiting for model…"), PCodeSidebarGrouping.swift section `.running`
 
-### Opening an old session and answering "Not now" marks it Unread and resets its age to "now"  [severity: medium] [confirmed]
+### Opening an old session and answering "Not now" marks it Unread and resets its age to "now"  [severity: medium] [fixed 5cf4697f]
 - Where: d2a8557e (last updated 19m before) and 9cb35f94 (3h25m before); open, click "Not now" on the trust banner, select another session.
 - Seen: while open, the row's age reads "now"; after leaving, both sit in "Unread 2" with a blue dot and ages counting from the moment they were opened (3m), ahead of every really recent session. No new response arrived.
 - Expected: reading an old transcript does not make it unread or newer.
@@ -56,7 +56,7 @@ Driven on an isolated test build in the background (window never key). 18 findin
 - Expected: fine as an overlay, but the pane could shift or the scrim could be stronger; noted as a rough edge.
 - Evidence: tmp/ui-audit/shots/sb-8.png
 
-### Truncated row titles have no tooltip  [severity: medium] [confirmed in source; tooltips are not visible to the harness]
+### Truncated row titles have no tooltip  [severity: medium] [fixed 5cf4697f]
 - Where: any long title at the default 250pt width ("Investigate rainbow spinner in l…", "qe-pw-automation onboarding a…"). Roughly half the rows are cut.
 - Seen: the row is a `Button` with an accessibility label but no `.help(title)`; hovering only adds the hover fill and trailing action icons. The only ways to read a title are widening the sidebar (max 500pt, which fits most) or opening the session and reading the window title.
 - Expected: a tooltip with the full title (and full project path) on hover.
@@ -75,7 +75,7 @@ Driven on an isolated test build in the background (window never key). 18 findin
 - Expected: a title that says what it scopes to ("Sort Within Projects by Status"), or hide it.
 - Likely source: PCodeSidebarGrouping.swift:1372 `PCodeSidebarSortMenu.validateMenuItem`
 
-### Open rows read "now" for as long as they stay open  [severity: low] [confirmed]
+### Open rows read "now" for as long as they stay open  [severity: low] [fixed 5cf4697f]
 - Where: d2a8557e and 9cb35f94 in "Unread 2".
 - Seen: age label still "now" 15+ minutes after they were opened and left (no activity in either), next to rows with real ages. Related to the unread/age finding above.
 - Evidence: tmp/ui-audit/shots/sb-15.png, sb-17.png

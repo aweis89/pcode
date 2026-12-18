@@ -422,12 +422,17 @@ final class PCodeSessionSearchModel: ObservableObject {
         }
     }
 
-    func rows(sessions: [PCodeSessionInfo], tabs: [PCodeBrowserEntry]) -> Rows {
+    func rows(
+        sessions: [PCodeSessionInfo],
+        tabs: [PCodeBrowserEntry],
+        profileName: (UUID) -> String? = { _ in nil }
+    ) -> Rows {
         let path = scope == .project ? projectPath : nil
         let query = trimmedQuery
         let titles = Self.titleMatches(
             sessions, query: query, projectPath: path,
-            limit: query.isEmpty ? Self.recentLimit : Self.titleLimit)
+            limit: query.isEmpty ? Self.recentLimit : Self.titleLimit,
+            profileName: profileName)
         // Hits answer an earlier query while the next one runs, which keeps the list
         // steady as you type; they are dropped once the query is too short to search.
         let hits = query.count >= Self.minContentQuery ? hits : []
@@ -438,15 +443,36 @@ final class PCodeSessionSearchModel: ObservableObject {
         return Rows(titles: rows.titles, tabs: matches, content: rows.content)
     }
 
+    /// Friendly project/folder label for a search result row (never a raw Conductor profile UUID).
+    nonisolated static func folderDisplayName(
+        for row: PCodeSessionSearchRow,
+        profileName: (UUID) -> String? = { _ in nil }
+    ) -> String {
+        if let conductorName = PCodeConductor.displayName(forWorkspace: row.workspace, profileName: profileName) {
+            return conductorName
+        }
+        if let worktree = row.worktreeName, !worktree.isEmpty {
+            return worktree
+        }
+        return PCodeProjectGroup.displayName(forPath: row.workspace, profileName: profileName)
+    }
+
     /// Sessions in scope whose title, folder or ID holds every query word, newest first.
     nonisolated static func titleMatches(
-        _ sessions: [PCodeSessionInfo], query: String, projectPath: String?, limit: Int
+        _ sessions: [PCodeSessionInfo],
+        query: String,
+        projectPath: String?,
+        limit: Int,
+        profileName: (UUID) -> String? = { _ in nil }
     ) -> [PCodeSessionInfo] {
         let words = query.lowercased().split(whereSeparator: \.isWhitespace)
         var result: [PCodeSessionInfo] = []
         for info in sessions where result.count < limit {
             if let projectPath, info.normalizedProjectPath != projectPath { continue }
-            let haystack = [info.label, info.directoryName, info.worktreeName ?? "", info.id]
+            let folderName = PCodeProjectGroup.displayName(
+                forPath: info.normalizedProjectPath,
+                profileName: profileName)
+            let haystack = [info.label, folderName, info.directoryName, info.worktreeName ?? "", info.id]
                 .joined(separator: " ").lowercased()
             if words.allSatisfy({ haystack.contains($0) }) { result.append(info) }
         }
@@ -511,6 +537,7 @@ struct PCodeSessionSearchPanel: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var search: PCodeSessionSearchModel
     @ObservedObject private var registry: PCodeBrowserRegistry
+    @ObservedObject private var profileStore = PCodeProfileStore.shared
     @FocusState private var fieldFocused: Bool
     @StateObject private var keys = PCodePickerKeyMonitor()
 
@@ -521,7 +548,10 @@ struct PCodeSessionSearchPanel: View {
     }
 
     var body: some View {
-        let rows = search.rows(sessions: workspace.allHistory, tabs: registry.entries)
+        let rows = search.rows(
+            sessions: workspace.allHistory,
+            tabs: registry.entries,
+            profileName: { profileStore.profile(id: $0)?.name })
         let all = rows.targets
         let selected = search.selection
         let words = search.trimmedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -662,7 +692,9 @@ struct PCodeSessionSearchPanel: View {
             row: row,
             words: words,
             subtitle: PCodeWorkspace.sessionSubtitle(
-                folderName: row.worktreeName ?? (row.workspace as NSString).lastPathComponent,
+                folderName: PCodeSessionSearchModel.folderDisplayName(
+                    for: row,
+                    profileName: { profileStore.profile(id: $0)?.name }),
                 updatedDate: row.updatedDate),
             isSelected: selected,
             onOpen: { turnID in workspace.openSearchResult(sessionID: row.id, turnID: turnID) })
@@ -706,7 +738,10 @@ struct PCodeSessionSearchPanel: View {
             keyCode: event.keyCode, flags: flags,
             queryIsEmpty: search.query.isEmpty, peekIsShowing: workspace.peek.isShowing)
         guard action != .pass else { return event }
-        let all = search.rows(sessions: workspace.allHistory, tabs: workspace.browserRegistry.entries).targets
+        let all = search.rows(
+            sessions: workspace.allHistory,
+            tabs: workspace.browserRegistry.entries,
+            profileName: { PCodeProfileStore.shared.profile(id: $0)?.name }).targets
         let selected = all.indices.contains(search.selection) ? all[search.selection] : nil
         switch action {
         case .pass:

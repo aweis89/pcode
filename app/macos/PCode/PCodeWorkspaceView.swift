@@ -797,7 +797,9 @@ private struct PCodePaneStartupOverlay: View {
         let cell = surface.cellSize.height > 0 ? surface.cellSize.height : 18
         PCodeStartupOverlay(
             isReady: pane.isReady,
-            label: (pane.projectPath as NSString).lastPathComponent,
+            label: PCodeProjectGroup.displayName(
+                forPath: pane.projectPath,
+                profileName: { PCodeProfileStore.shared.profile(id: $0)?.name }),
             resuming: pane.resuming,
             compactCardHeight: pane.resuming ? PCodeDock.cardHeight(rows: dock.rows, cell: cell) : nil)
     }

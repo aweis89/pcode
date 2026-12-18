@@ -72,6 +72,8 @@ struct PCodeSidebarRowProps: Equatable {
         var reviewOverride: PCodeReviewMode? = nil
         var content: Content
         var folderName: String?
+        /// Abbreviated project path for tooltips (carried here so `.equatable()` invalidates on change).
+        var folderPath: String? = nil
         /// The full resolution: the context menu reads the failure flags too.
         var resolution: PCodeSidebarStatus.Resolution
         var unread: Bool
@@ -126,6 +128,24 @@ struct PCodeSidebarRowProps: Equatable {
         }
     }
 
+    /// Effective `now` for rendering an open pane row's age. When the sidebar age clock's
+    /// snapshot predates a newly recorded `responseDate` or `activitySince` (e.g. while paused
+    /// off-screen or between 30s ticks), advance to `currentDate()` so open rows do not stay
+    /// pinned at `"now"` or omit elapsed time.
+    static func effectiveNow(
+        clockNow: Date,
+        responseDate: Date?,
+        activitySince: Date? = nil,
+        currentDate: () -> Date = Date.init
+    ) -> Date {
+        let predatesResponse = responseDate.map { clockNow < $0 } ?? false
+        let predatesActivity = activitySince.map { clockNow < $0 } ?? false
+        if predatesResponse || predatesActivity {
+            return max(clockNow, currentDate())
+        }
+        return clockNow
+    }
+
     @MainActor
     static func make(
         row: PCodeSidebarRow,
@@ -136,8 +156,10 @@ struct PCodeSidebarRowProps: Equatable {
         pendingRowKey: String? = nil,
         now: Date,
         folderName: String? = nil,
+        folderPath: String? = nil,
         forkEntry: PCodeSidebarForkTree.Entry? = nil,
-        flatSection: PCodeSidebarFlatSectionKind? = nil
+        flatSection: PCodeSidebarFlatSectionKind? = nil,
+        currentDate: () -> Date = Date.init
     ) -> PCodeSidebarRowProps {
         let resolution = source.statusResolution(for: row)
         let showsProject = flatSection != nil || folderName != nil
@@ -156,9 +178,14 @@ struct PCodeSidebarRowProps: Equatable {
             }
         }
         func session(_ title: String, updated: Date?) -> Content {
+            let rowNow = Self.effectiveNow(
+                clockNow: now,
+                responseDate: updated,
+                activitySince: activitySince,
+                currentDate: currentDate)
             let age = showsProject
-                ? timing(activity: resolution.activity, since: activitySince, updated: updated, now: now)
-                : PCodeWorkspace.relativeTime(updated, now: now)
+                ? timing(activity: resolution.activity, since: activitySince, updated: updated, now: rowNow)
+                : PCodeWorkspace.relativeTime(updated, now: rowNow)
             return .session(title: title, subtitle: subtitle(project: folderName, age: age), ageText: age)
         }
         let sessionID = row.sessionID
@@ -193,6 +220,7 @@ struct PCodeSidebarRowProps: Equatable {
             reviewOverride: sessionID.flatMap { source.reviewOverride(sessionID: $0) },
             content: content,
             folderName: folderName,
+            folderPath: folderPath,
             resolution: resolution,
             unread: source.isUnread(row),
             isSelected: isSelected,

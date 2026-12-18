@@ -1303,4 +1303,109 @@ struct PCodeConductorTests {
         restarted.simulateHostUpdate([hostedStaleInfo.id: hostedStatusH2])
         #expect(restarted.unseenIDs == [hostedStaleInfo.id])
     }
+
+    @Test
+    func conductorProfileWorkspaceParsingDisplayNamesAndDetection() throws {
+        let profileID = try #require(UUID(uuidString: "12345678-1234-5678-9abc-123456789abc"))
+        let env = ["XDG_STATE_HOME": "/tmp/pcode-test-state"]
+        let profileDir = PCodeConductor.directoryPath(profileID: profileID, environment: env)
+        let defaultDir = PCodeConductor.directoryPath(profileID: PCodeProfile.defaultID, environment: env)
+        let canonicalOtherStateProfile = "/var/tmp/alt-state/pcode/conductor/profiles/\(profileID.uuidString.lowercased())"
+        let canonicalHomeConductor = (NSHomeDirectory() as NSString)
+            .appendingPathComponent(".local/state/pcode/conductor")
+        let invalidUUIDPath = "/var/tmp/alt-state/pcode/conductor/profiles/not-a-uuid"
+
+        // profileID extraction across active dir, nested subpath, and canonical alternate state root.
+        #expect(PCodeConductor.profileID(forWorkspace: profileDir, environment: env) == profileID)
+        #expect(PCodeConductor.profileID(forWorkspace: profileDir + "/drafts", environment: env) == profileID)
+        #expect(PCodeConductor.profileID(forWorkspace: canonicalOtherStateProfile, environment: env) == profileID)
+        #expect(PCodeConductor.profileID(forWorkspace: defaultDir, environment: env) == nil)
+        #expect(PCodeConductor.profileID(forWorkspace: invalidUUIDPath, environment: env) == nil)
+        #expect(PCodeConductor.profileID(forWorkspace: "/Users/test/repo", environment: env) == nil)
+
+        // Display names resolve to "Conductor (<name>)" or "Conductor", never a raw UUID.
+        #expect(PCodeConductor.displayName(
+            forWorkspace: profileDir, environment: env,
+            profileName: { $0 == profileID ? "Work" : nil }
+        ) == "Conductor (Work)")
+        #expect(PCodeConductor.displayName(
+            forWorkspace: canonicalOtherStateProfile, environment: env,
+            profileName: { $0 == profileID ? "Personal" : nil }
+        ) == "Conductor (Personal)")
+        #expect(PCodeConductor.displayName(
+            forWorkspace: profileDir, environment: env,
+            profileName: { _ in nil }
+        ) == "Conductor")
+        #expect(PCodeConductor.displayName(
+            forWorkspace: profileDir, environment: env,
+            profileName: { _ in "   " }
+        ) == "Conductor")
+        #expect(PCodeConductor.displayName(forWorkspace: defaultDir, environment: env) == "Conductor")
+        #expect(PCodeConductor.displayName(forWorkspace: "/Users/test/repo", environment: env) == nil)
+
+        // Hardened workspace and session detection covers canonical ~/.local/state/pcode/conductor,
+        // alternate-XDG_STATE_HOME default-profile .../pcode/conductor (including trailing slashes),
+        // canonical .../pcode/conductor/profiles/<uuid> (including uppercase UUIDs), and info.normalizedProjectPath.
+        let alternateDefaultConductor = "/var/tmp/alt-state/pcode/conductor"
+        let uppercaseUUIDProfile = "/var/tmp/alt-state/pcode/conductor/profiles/\(profileID.uuidString.uppercased())/"
+        #expect(PCodeConductor.isConductorWorkspace(canonicalHomeConductor, environment: env))
+        #expect(PCodeConductor.isConductorWorkspace(alternateDefaultConductor, environment: env))
+        #expect(PCodeConductor.isConductorWorkspace(alternateDefaultConductor + "/", environment: env))
+        #expect(PCodeConductor.displayName(forWorkspace: alternateDefaultConductor + "/", environment: env) == "Conductor")
+        #expect(PCodeConductor.isConductorWorkspace(canonicalOtherStateProfile, environment: env))
+        #expect(PCodeConductor.isConductorWorkspace(uppercaseUUIDProfile, environment: env))
+        #expect(PCodeConductor.profileID(forWorkspace: uppercaseUUIDProfile, environment: env) == profileID)
+        #expect(PCodeConductor.displayName(
+            forWorkspace: uppercaseUUIDProfile, environment: env,
+            profileName: { $0 == profileID ? "Work" : nil }
+        ) == "Conductor (Work)")
+        #expect(!PCodeConductor.isConductorWorkspace(invalidUUIDPath, environment: env))
+
+        let projectOnlyJSON = """
+        {"id":"s-cond-proj","workspace":"/tmp/worktree-x","project":"\(canonicalOtherStateProfile)","updated":"2026-12-01T00:00:00+00:00","turns":1}
+        """
+        let projectOnlyInfo = try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(projectOnlyJSON.utf8))
+        #expect(PCodeConductor.isConductorSession(projectOnlyInfo, environment: env))
+
+        // Archived session subtitle and task peek target format Conductor profile workspaces cleanly.
+        let archivedConductorJSON = """
+        {"id":"s-cond-arch","workspace":"\(canonicalOtherStateProfile)","updated":"2026-12-01T00:00:00+00:00","turns":1}
+        """
+        let archivedConductorInfo = try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(archivedConductorJSON.utf8))
+        let archivedSubtitle = PCodeArchivedSessions.subtitle(
+            archivedConductorInfo,
+            profileName: { $0 == profileID ? "Work" : nil }
+        )
+        #expect(archivedSubtitle == "Conductor (Work)")
+        let taskPeek = PCodePeekTarget.task(
+            PCodeTask(id: "t1", title: "Review fleet", body: ""),
+            projectPath: canonicalOtherStateProfile,
+            profileName: { $0 == profileID ? "Work" : nil }
+        )
+        #expect(taskPeek.subtitle == "Conductor (Work)")
+
+        // Centralized helpers across conductorProjectName and session search never show raw UUIDs.
+        #expect(PCodeWorkspace.conductorProjectName(
+            path: canonicalOtherStateProfile,
+            in: [],
+            profileName: { $0 == profileID ? "Work" : nil }
+        ) == "Conductor (Work)")
+        #expect(PCodeWorkspace.conductorProjectName(
+            path: canonicalOtherStateProfile,
+            in: [],
+            profileName: { _ in nil }
+        ) == "Conductor")
+
+        let searchRow = PCodeSessionSearchRow(
+            id: "s1", title: "Status check", workspace: canonicalOtherStateProfile,
+            worktreeName: nil, updatedDate: nil, turns: [])
+        #expect(PCodeSessionSearchModel.folderDisplayName(
+            for: searchRow,
+            profileName: { $0 == profileID ? "Work" : nil }
+        ) == "Conductor (Work)")
+        #expect(PCodeSessionSearchModel.folderDisplayName(
+            for: searchRow,
+            profileName: { _ in nil }
+        ) == "Conductor")
+    }
 }

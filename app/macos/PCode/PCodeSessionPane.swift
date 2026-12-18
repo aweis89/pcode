@@ -139,6 +139,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// The session host's entry while one holds this pane's session.
     @Published private(set) var hostStatus: PCodeHostStatus?
     private var resolver = PCodePaneStateResolver()
+    private var turnCycle = PCodePaneStateResolver.TurnCycle()
+    private var isWaitingForTrust = false
     static let surfaceKeyPressed = Notification.Name("PCodeSessionPaneSurfaceKeyPressed")
 
     private var titleSubscription: AnyCancellable?
@@ -687,6 +689,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             /// Pre-session board state (`launchingActivity` input); `nil` once a session ID
             /// is bound so steady-state post-session panes do not churn extra refreshes.
             let preSessionRunning: Bool?
+            let isTrustPrompt: Bool
         }
         var previousActivity: Activity? = nil
         var previousPreSessionRunning: Bool? = nil
@@ -718,28 +721,42 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                     preSessionRunning = nil
                 }
                 if pendingApproval != nil {
-                    return ComposerSignal(activity: .waiting, failureReason: nil, preSessionRunning: preSessionRunning)
+                    return ComposerSignal(
+                        activity: .waiting, failureReason: nil,
+                        preSessionRunning: preSessionRunning, isTrustPrompt: false)
                 }
                 if case .needsTrust = connection {
-                    return ComposerSignal(activity: .waiting, failureReason: nil, preSessionRunning: preSessionRunning)
+                    return ComposerSignal(
+                        activity: .waiting, failureReason: nil,
+                        preSessionRunning: preSessionRunning, isTrustPrompt: true)
                 }
                 if state.hasActiveTurn {
-                    return ComposerSignal(activity: .running, failureReason: nil, preSessionRunning: preSessionRunning)
+                    return ComposerSignal(
+                        activity: .running, failureReason: nil,
+                        preSessionRunning: preSessionRunning, isTrustPrompt: false)
                 }
                 if case .failed(let message) = connection {
                     let reason = message.isEmpty ? "Session host stopped" : message
-                    return ComposerSignal(activity: .failed, failureReason: reason, preSessionRunning: preSessionRunning)
+                    return ComposerSignal(
+                        activity: .failed, failureReason: reason,
+                        preSessionRunning: preSessionRunning, isTrustPrompt: false)
                 }
                 if !state.startupError.isEmpty {
-                    return ComposerSignal(activity: .failed, failureReason: "Agent startup failed", preSessionRunning: preSessionRunning)
+                    return ComposerSignal(
+                        activity: .failed, failureReason: "Agent startup failed",
+                        preSessionRunning: preSessionRunning, isTrustPrompt: false)
                 }
                 if state.turnOutcome == "failed" || state.turnOutcome == "interrupted" {
                     let reason = state.failedAuthProvider.isEmpty
                         ? nil
                         : PCodeAuthFailurePresentation.title(for: state.failedAuthProvider)
-                    return ComposerSignal(activity: .failed, failureReason: reason, preSessionRunning: preSessionRunning)
+                    return ComposerSignal(
+                        activity: .failed, failureReason: reason,
+                        preSessionRunning: preSessionRunning, isTrustPrompt: false)
                 }
-                return ComposerSignal(activity: .idle, failureReason: nil, preSessionRunning: preSessionRunning)
+                return ComposerSignal(
+                    activity: .idle, failureReason: nil,
+                    preSessionRunning: preSessionRunning, isTrustPrompt: false)
             }
             .removeDuplicates()
             .sink { [weak self] signal in
@@ -763,6 +780,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 previousActivity = signal.activity
                 previousPreSessionRunning = signal.preSessionRunning
                 let activityBefore = self.activity
+                self.isWaitingForTrust = signal.isTrustPrompt
                 self.resolver.setOSCActivity(signal.activity)
                 self.resolve()
                 if (reasonChanged || preSessionChanged) && self.activity == activityBefore {
@@ -894,17 +912,18 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         let title = resolver.title
         if title != self.title { self.title = title }
         let activity = resolver.activity
-        guard activity != self.activity else { return }
-        let wasActive = self.activity == .running || self.activity == .waiting
-        let started = !wasActive && (activity == .running || activity == .waiting)
-        let finished = wasActive && (activity == .idle || activity == .failed)
+        let isTrustPrompt = isWaitingForTrust && resolver.host?.waitingForUser != true
+        guard activity != self.activity
+            || (activity == .waiting && !isTrustPrompt && !turnCycle.turnInProgress)
+        else { return }
+        let transition = turnCycle.advance(to: activity, isTrustPrompt: isTrustPrompt)
         self.activity = activity
-        if started {
+        if transition.started {
             hasUnannouncedFailure = false
             paneErrorDismissed = false
             onTurnStarted?()
         }
-        if finished {
+        if transition.finished {
             hasUnannouncedFailure = activity == .failed
             self.lastResponseDate = Date()
             onTurnFinished?()

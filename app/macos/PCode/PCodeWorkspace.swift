@@ -348,6 +348,7 @@ final class PCodeWorkspace: ObservableObject {
     private static let hostUnseenDismissedKey = "PCodeWorkspaceHostUnseenDismissed"
     private static let acknowledgedFailuresKey = "PCodeWorkspaceAcknowledgedFailures"
     private static let failuresSeededKey = "PCodeWorkspaceFailuresSeeded"
+    private static let archivedFailuresSeededKey = "PCodeWorkspaceArchivedFailuresSeeded"
 
     /// Sessions whose latest response hasn't been looked at in this app.
     @Published private(set) var unseenIDs: Set<String> = Set(
@@ -390,6 +391,14 @@ final class PCodeWorkspace: ObservableObject {
         didSet {
             if failuresSeeded != oldValue {
                 UserDefaults.standard.set(failuresSeeded, forKey: Self.failuresSeededKey)
+            }
+        }
+    }
+
+    private var archivedFailuresSeeded: Bool = UserDefaults.standard.bool(forKey: PCodeWorkspace.archivedFailuresSeededKey) {
+        didSet {
+            if archivedFailuresSeeded != oldValue {
+                UserDefaults.standard.set(archivedFailuresSeeded, forKey: Self.archivedFailuresSeededKey)
             }
         }
     }
@@ -500,12 +509,23 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
     private var badgeSubscription: AnyCancellable?
+    private var profileConfigSubscription: AnyCancellable?
     private var pictureInPictureReturnSubscription: AnyCancellable?
 
     init(ghostty: Ghostty.App) {
         self.ghostty = ghostty
         self.peekTargetMirror = PCodePeekTargetMirror(peek: peek)
         projectGroupsCache.observe(objectWillChange)
+        MainActor.assumeIsolated {
+            projectGroupsCache.observe(PCodeProfileStore.shared.$config)
+            profileConfigSubscription = PCodeProfileStore.shared.$config
+                .dropFirst()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    self?.projectGroupsCache.invalidate()
+                    self?.objectWillChange.send()
+                }
+        }
         PCodeStartupTrace.mark("workspace init")
         sidebar.host = self
         PCodeWorkspaceMode.warmLoginShellCache()
@@ -1485,18 +1505,23 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     func conductorFocusedProjectName(profileStore: PCodeProfileStore = .shared) -> String? {
         let groups = conductorProjectGroups(profileStore: profileStore)
-        return Self.conductorProjectName(path: conductorFocusedProjectPath(in: groups), in: groups)
+        return Self.conductorProjectName(
+            path: conductorFocusedProjectPath(in: groups),
+            in: groups,
+            profileName: { profileStore.profile(id: $0)?.name })
     }
 
-    /// Display name for a Conductor project `path`: its group's name, else `~` or its last component.
-    static func conductorProjectName(path: String?, in groups: [PCodeProjectGroup]) -> String? {
+    /// Display name for a Conductor project `path`: its group's name, else centralized project display name.
+    static func conductorProjectName(
+        path: String?,
+        in groups: [PCodeProjectGroup],
+        profileName: (UUID) -> String? = { _ in nil }
+    ) -> String? {
         guard let path, !path.isEmpty else { return nil }
         if let group = groups.first(where: { $0.path == path }) {
             return group.name
         }
-        if path == normalizePath(NSHomeDirectory()) { return "~" }
-        let name = (path as NSString).lastPathComponent
-        return name.isEmpty ? path : name
+        return PCodeProjectGroup.displayName(forPath: path, profileName: profileName)
     }
 
     /// Conductor's projects, focused project and scoped fleet counts from a single
@@ -1509,7 +1534,10 @@ final class PCodeWorkspace: ObservableObject {
         return PCodeConductorScopeSnapshot(
             projects: groups,
             focusedProjectPath: path,
-            focusedProjectName: Self.conductorProjectName(path: path, in: groups),
+            focusedProjectName: Self.conductorProjectName(
+                path: path,
+                in: groups,
+                profileName: { profileStore.profile(id: $0)?.name }),
             isProjectScope: isProjectScope,
             fleet: .capture(from: self, groups: groups, projectPath: isProjectScope ? path : nil)
         )
@@ -2618,21 +2646,25 @@ final class PCodeWorkspace: ObservableObject {
                         self.saveOpen()
                     }
                 }
-                // First launch with disk-derived failure indicators: acknowledge pre-existing
-                // old failures so historical sessions don't flood the sidebar red.
-                if !self.failuresSeeded {
-                    var seeded = self.acknowledgedFailures
-                    for info in all {
-                        let disk = PCodeSidebarStatus.diskActivity(
-                            status: info.status,
-                            isHostAlive: hosted.contains(info.id) || self.allHostStatuses[info.id] != nil,
-                            isLockHeld: lockedRunning.contains(info.id))
-                        if disk == .failed {
-                            seeded[info.id] = PCodeSidebarStatus.failureToken(turns: info.turns, status: info.status)
-                        }
+                // First launch with disk-derived failure indicators (and one-time upgrade for
+                // pre-existing installs that seeded listed sessions before archived ones):
+                // acknowledge pre-existing old failures so historical sessions don't flood
+                // the sidebar red or light up inconsistently on unarchive.
+                if !self.failuresSeeded || !self.archivedFailuresSeeded {
+                    let seeded = PCodeSidebarStatus.applyFailureSeeding(
+                        listed: all,
+                        archived: archived,
+                        hosted: hosted,
+                        hostStatuses: self.allHostStatuses,
+                        lockedRunning: lockedRunning,
+                        failuresSeeded: self.failuresSeeded,
+                        archivedFailuresSeeded: self.archivedFailuresSeeded,
+                        existing: self.acknowledgedFailures)
+                    if seeded.acknowledged != self.acknowledgedFailures {
+                        self.acknowledgedFailures = seeded.acknowledged
                     }
-                    self.acknowledgedFailures = seeded
-                    self.failuresSeeded = true
+                    self.failuresSeeded = seeded.failuresSeeded
+                    self.archivedFailuresSeeded = seeded.archivedFailuresSeeded
                 }
                 // Reconcile unread state from persisted turn counts and remembered stopped hosts.
                 let viewedID = self.selectedPane.flatMap { self.isViewed($0) ? $0.sessionID : nil }
@@ -3238,7 +3270,8 @@ final class PCodeWorkspace: ObservableObject {
         isBlankPane: (PCodeSessionPane) -> Bool = { $0.isBlank },
         activityForRow: ((PCodeSidebarRow) -> PCodeSessionPane.Activity)? = nil,
         activeFolderOrder: [String] = [],
-        inactiveFolderOrder: [String] = []
+        inactiveFolderOrder: [String] = [],
+        profileName: ((UUID) -> String?)? = nil
     ) -> [PCodeProjectGroup] {
         let openIDs = Set(panes.compactMap(\.sessionID)).union(dormant.map(\.id))
 
@@ -3350,8 +3383,12 @@ final class PCodeWorkspace: ObservableObject {
                     rowActivities[row.key] = activityForRow(row)
                 }
             }
+            let resolvedDisplayName = profileName.map { lookup in
+                PCodeProjectGroup.displayName(forPath: path, profileName: lookup)
+            }
             return PCodeProjectGroup(
                 path: path,
+                displayName: resolvedDisplayName,
                 openPanes: sortedOpen,
                 dormantSessions: dormantByProject[path] ?? [],
                 openRows: sortedRows,
@@ -3372,8 +3409,16 @@ final class PCodeWorkspace: ObservableObject {
         return projectGroupsCache.groups(buildProjectGroupsNow)
     }
 
+    private static func currentProfileNames() -> [UUID: String] {
+        guard Thread.isMainThread else { return [:] }
+        return MainActor.assumeIsolated {
+            Dictionary(uniqueKeysWithValues: PCodeProfileStore.shared.profiles.map { ($0.id, $0.name) })
+        }
+    }
+
     private func buildProjectGroupsNow() -> [PCodeProjectGroup] {
-        Self.buildProjectGroups(
+        let profileNames = Self.currentProfileNames()
+        return Self.buildProjectGroups(
             panes: panes,
             projectPathForPane: { projectPath(for: $0) },
             history: history,
@@ -3386,7 +3431,8 @@ final class PCodeWorkspace: ObservableObject {
             dormant: dormant.map { historyByID[$0.id] ?? $0 },
             activityForRow: { [self] row in activity(for: row) },
             activeFolderOrder: activeFolderOrder,
-            inactiveFolderOrder: inactiveFolderOrder)
+            inactiveFolderOrder: inactiveFolderOrder,
+            profileName: { profileNames[$0] })
     }
 
     /// Projects offered by the Command Center: current project first, then all known projects.
@@ -3426,11 +3472,11 @@ final class PCodeWorkspace: ObservableObject {
             append(group, isCurrent: group.path == currentProject)
         }
         // Also offer projects hidden from the sidebar so ⌘⇧N can still find and reopen them.
+        let profileNames = Self.currentProfileNames()
         for path in recentOrder where seen.insert(path).inserted {
-            let last = (path as NSString).lastPathComponent
             result.append(PCodeDirectoryCandidate(
                 path: path,
-                name: path == Self.normalizePath(NSHomeDirectory()) ? "~" : (last.isEmpty ? path : last),
+                name: PCodeProjectGroup.displayName(forPath: path, profileName: { profileNames[$0] }),
                 abbreviatedPath: Self.abbreviatePath(path),
                 openCount: 0,
                 recentCount: recentCounts[path] ?? 0,
@@ -3610,9 +3656,8 @@ final class PCodeWorkspace: ObservableObject {
 
     func projectName(for pane: PCodeSessionPane) -> String {
         let path = projectPath(for: pane)
-        if path == Self.normalizePath(NSHomeDirectory()) { return "~" }
-        let last = (path as NSString).lastPathComponent
-        return last.isEmpty ? path : last
+        let profileNames = Self.currentProfileNames()
+        return PCodeProjectGroup.displayName(forPath: path, profileName: { profileNames[$0] })
     }
 
     func peekTarget(for pane: PCodeSessionPane) -> PCodePeekTarget {
@@ -5478,14 +5523,12 @@ final class PCodeWorkspace: ObservableObject {
                     if old == .waiting { self.resolveAlerts(sessionID: id, kinds: ["approval"]) }
                     if pane.activity == .waiting, old == .running {
                         self.announceTransition(sessionID: id, title: pane.title, kind: "approval")
-                    } else if old == .running || old == .waiting {
-                        if pane.activity == .failed {
-                            if self.announceTransition(sessionID: id, title: pane.title, kind: "failed") {
-                                pane.hasUnannouncedFailure = false
-                            }
-                        } else if pane.activity == .idle, old == .running, pane.hostStatus?.outcome != "cancelled" {
-                            self.announceTransition(sessionID: id, title: pane.title, kind: "completed")
+                    } else if pane.activity == .failed, pane.hasUnannouncedFailure {
+                        if self.announceTransition(sessionID: id, title: pane.title, kind: "failed") {
+                            pane.hasUnannouncedFailure = false
                         }
+                    } else if pane.activity == .idle, old == .running, pane.hostStatus?.outcome != "cancelled" {
+                        self.announceTransition(sessionID: id, title: pane.title, kind: "completed")
                     }
                 }
                 let key = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
@@ -5884,15 +5927,15 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     /// Group By None: every session across all folders, drafts first, then most recent first.
-    var ungroupedSidebarRows: [(row: PCodeSidebarRow, folder: String)] {
+    var ungroupedSidebarRows: [(row: PCodeSidebarRow, folder: String, folderPath: String)] {
         var seenKeys: Set<String> = []
-        var entries: [(row: PCodeSidebarRow, folder: String, isDraft: Bool, date: Date)] = []
+        var entries: [(row: PCodeSidebarRow, folder: String, folderPath: String, isDraft: Bool, date: Date)] = []
         for group in projectGroups {
             let drafts = group.draftPaneIDs
             for row in group.visualRows where seenKeys.insert(row.key).inserted {
                 var isDraft = false
                 if case .pane(let pane) = row { isDraft = drafts.contains(pane.id) }
-                entries.append((row, group.name, isDraft, recentActivityDate(for: row) ?? .distantPast))
+                entries.append((row, group.name, group.abbreviatedPath, isDraft, recentActivityDate(for: row) ?? .distantPast))
             }
         }
         // Stable: ties keep folder order.
@@ -5901,12 +5944,12 @@ final class PCodeWorkspace: ObservableObject {
             if a.element.date != b.element.date { return a.element.date > b.element.date }
             return a.offset < b.offset
         }
-        return ordered.map { (row: $0.element.row, folder: $0.element.folder) }
+        return ordered.map { (row: $0.element.row, folder: $0.element.folder, folderPath: $0.element.folderPath) }
     }
 
     /// Status sections across all projects, before disclosure and idle history limits.
-    func flatSidebarSections() -> [(kind: PCodeSidebarFlatSectionKind, entries: [(row: PCodeSidebarRow, folder: String)])] {
-        var entries: [(row: PCodeSidebarRow, folder: String)] = []
+    func flatSidebarSections() -> [(kind: PCodeSidebarFlatSectionKind, entries: [(row: PCodeSidebarRow, folder: String, folderPath: String)])] {
+        var entries: [(row: PCodeSidebarRow, folder: String, folderPath: String)] = []
         var candidates: [PCodeSidebarGrouping.Candidate<Int>] = []
         var seenKeys: Set<String> = []
         for group in projectGroups {
@@ -5915,7 +5958,7 @@ final class PCodeWorkspace: ObservableObject {
             for row in group.visualRows {
                 guard seenKeys.insert(row.key).inserted else { continue }
                 let idx = entries.count
-                entries.append((row: row, folder: group.name))
+                entries.append((row: row, folder: group.name, folderPath: group.abbreviatedPath))
                 let isDraft: Bool
                 if case .pane(let pane) = row {
                     isDraft = drafts.contains(pane.id)
@@ -6359,12 +6402,12 @@ final class PCodeWorkspace: ObservableObject {
 
     /// The unread filter's flat list: unread rows from every folder, oldest finished
     /// response first, with the folder each belongs to.
-    var unreadFilterRows: [(row: PCodeSidebarRow, folder: String)] {
-        var byKey: [String: (row: PCodeSidebarRow, folder: String)] = [:]
+    var unreadFilterRows: [(row: PCodeSidebarRow, folder: String, folderPath: String)] {
+        var byKey: [String: (row: PCodeSidebarRow, folder: String, folderPath: String)] = [:]
         var candidates: [PCodeUnreadCandidate] = []
         for group in projectGroups {
             for row in group.visualRows {
-                byKey[row.key] = (row, group.name)
+                byKey[row.key] = (row, group.name, group.abbreviatedPath)
                 candidates.append(PCodeUnreadCandidate(
                     key: row.key, finishedAt: responseDate(for: row), unread: isUnread(row)))
             }

@@ -85,7 +85,50 @@ enum PCodeConductor {
             .appendingPathComponent("drafts", isDirectory: true)
     }
 
-    /// True when `path` belongs to any Conductor profile's state directory.
+    /// Canonical default Conductor root (`~/.local/state/pcode/conductor`), independent of any
+    /// `XDG_STATE_HOME` override in the current process environment.
+    private static func defaultBaseDirectoryPath() -> String {
+        let raw = (NSHomeDirectory() as NSString).appendingPathComponent(".local/state/pcode/conductor")
+        return PCodeWorkspace.normalizePath(raw)
+    }
+
+    /// Extract the Conductor profile UUID from `path` when it points at (or inside)
+    /// `<conductorDir>/profiles/<uuid>` or canonical `.../pcode/conductor/profiles/<uuid>`.
+    static func profileID(
+        forWorkspace path: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> UUID? {
+        let normalized = PCodeWorkspace.normalizePath(path)
+        guard !normalized.isEmpty else { return nil }
+        let conductorDir = baseDirectoryPath(environment: environment)
+        let profilesPrefix = conductorDir + "/profiles/"
+        if normalized.hasPrefix(profilesPrefix) {
+            let rest = normalized.dropFirst(profilesPrefix.count)
+            if let first = rest.split(separator: "/", maxSplits: 1).first,
+               let uuid = UUID(uuidString: String(first))
+            {
+                return uuid
+            }
+        }
+        let parts = normalized.split(separator: "/")
+        if parts.count >= 4 {
+            for index in 0...(parts.count - 4) {
+                if parts[index] == "pcode",
+                   parts[index + 1] == "conductor",
+                   parts[index + 2] == "profiles",
+                   let uuid = UUID(uuidString: String(parts[index + 3]))
+                {
+                    return uuid
+                }
+            }
+        }
+        return nil
+    }
+
+    /// True when `path` belongs to any Conductor profile's state directory (the active
+    /// `baseDirectoryPath`, canonical `~/.local/state/pcode/conductor`, any alternate
+    /// `XDG_STATE_HOME` default-profile `.../pcode/conductor`, or any canonical
+    /// `.../pcode/conductor/profiles/<uuid>` directory).
     static func isConductorWorkspace(
         _ path: String,
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -93,7 +136,17 @@ enum PCodeConductor {
         let normalized = PCodeWorkspace.normalizePath(path)
         guard !normalized.isEmpty else { return false }
         let conductorDir = baseDirectoryPath(environment: environment)
-        return normalized == conductorDir || normalized.hasPrefix(conductorDir + "/")
+        if normalized == conductorDir || normalized.hasPrefix(conductorDir + "/") {
+            return true
+        }
+        let defaultDir = defaultBaseDirectoryPath()
+        if normalized == defaultDir || normalized.hasPrefix(defaultDir + "/") {
+            return true
+        }
+        if normalized.hasSuffix("/pcode/conductor") {
+            return true
+        }
+        return profileID(forWorkspace: normalized, environment: environment) != nil
     }
 
     static func isConductorSession(
@@ -101,6 +154,32 @@ enum PCodeConductor {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
         isConductorWorkspace(info.workspace, environment: environment)
+            || isConductorWorkspace(info.normalizedProjectPath, environment: environment)
+    }
+
+    /// Friendly display name for a Conductor workspace path (never a raw profile UUID):
+    /// `"Conductor (<profileName>)"` when a profile name resolves, else `"Conductor"`,
+    /// or `nil` for non-Conductor workspaces.
+    static func displayName(
+        forWorkspace path: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        profileName: (UUID) -> String? = { _ in nil }
+    ) -> String? {
+        let normalized = PCodeWorkspace.normalizePath(path)
+        guard !normalized.isEmpty else { return nil }
+        if let profileID = profileID(forWorkspace: normalized, environment: environment) {
+            if let rawName = profileName(profileID) {
+                let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return "Conductor (\(trimmed))"
+                }
+            }
+            return "Conductor"
+        }
+        if isConductorWorkspace(normalized, environment: environment) {
+            return "Conductor"
+        }
+        return nil
     }
 
     static func loadModel(

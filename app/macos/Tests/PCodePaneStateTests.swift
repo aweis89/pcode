@@ -225,14 +225,38 @@ struct PCodePaneStateTests {
             return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
         }
 
-        // Disk-only states: crashed "running" (no lock) -> failed; CLI-locked "running" -> running.
-        #expect(PCodeSidebarStatus.diskActivity(status: "complete", isHostAlive: false, isLockHeld: false) == .idle)
-        #expect(PCodeSidebarStatus.diskActivity(status: "cancelled", isHostAlive: false, isLockHeld: false) == .idle)
-        #expect(PCodeSidebarStatus.diskActivity(status: "failed", isHostAlive: false, isLockHeld: false) == .failed)
-        #expect(PCodeSidebarStatus.diskActivity(status: "interrupted", isHostAlive: false, isLockHeld: false) == .failed)
-        #expect(PCodeSidebarStatus.diskActivity(status: "running", isHostAlive: false, isLockHeld: false) == .failed)
-        #expect(PCodeSidebarStatus.diskActivity(status: "running", isHostAlive: false, isLockHeld: true) == .running)
-        #expect(PCodeSidebarStatus.diskActivity(status: "running", isHostAlive: true, isLockHeld: false) == .running)
+        // Disk-only states: crashed "running" (no working host / no lock) -> failed; CLI-locked "running" -> running.
+        #expect(PCodeSidebarStatus.diskActivity(status: "complete", isHostWorking: false, isLockHeld: false) == .idle)
+        #expect(PCodeSidebarStatus.diskActivity(status: "cancelled", isHostWorking: false, isLockHeld: false) == .idle)
+        #expect(PCodeSidebarStatus.diskActivity(status: "failed", isHostWorking: false, isLockHeld: false) == .failed)
+        #expect(PCodeSidebarStatus.diskActivity(status: "interrupted", isHostWorking: false, isLockHeld: false) == .failed)
+        #expect(PCodeSidebarStatus.diskActivity(status: "running", isHostWorking: false, isLockHeld: false) == .failed)
+        #expect(PCodeSidebarStatus.diskActivity(status: "running", isHostWorking: false, isLockHeld: true) == .running)
+        #expect(PCodeSidebarStatus.diskActivity(status: "running", isHostWorking: true, isLockHeld: false) == .running)
+
+        // Idle live host holding `.lock` over a crashed `status: "running"` session resolves to
+        // `.failed` ("Session ended mid-turn"), never `.running` (Finding #9).
+        let crashedRunningInfo = try makeInfo("running", turns: 2)
+        let idleHost = Self.status(state: "idle", outcome: "", turns: 0)
+        let idleResolved = PCodeSidebarStatus.resolve(host: idleHost, info: crashedRunningInfo, isLockHeld: true)
+        #expect(idleResolved.activity == .failed)
+        #expect(idleResolved.hasUnderlyingFailure && !idleResolved.isFailureAcknowledged)
+        #expect(idleResolved.failureReason == "Session ended mid-turn")
+
+        let startingHost = Self.status(state: "starting", outcome: "", turns: 0)
+        let startingResolved = PCodeSidebarStatus.resolve(host: startingHost, info: crashedRunningInfo, isLockHeld: true)
+        #expect(startingResolved.activity == .failed)
+        #expect(startingResolved.failureReason == "Session ended mid-turn")
+
+        // Working live host with `status: "running"` stays `.running`.
+        let workingHost = Self.status(state: "working", outcome: "", turns: 0)
+        #expect(PCodeSidebarStatus.resolve(host: workingHost, info: crashedRunningInfo, isLockHeld: true).activity == .running)
+
+        // Plain CLI session (`host == nil`) holding `.lock` with `status: "running"` stays `.running`.
+        let cliRunning = PCodeSidebarStatus.resolve(host: nil, info: crashedRunningInfo, isLockHeld: true)
+        #expect(cliRunning.activity == .running && !cliRunning.hasUnderlyingFailure)
+        let cliCrashed = PCodeSidebarStatus.resolve(host: nil, info: crashedRunningInfo, isLockHeld: false)
+        #expect(cliCrashed.activity == .failed && cliCrashed.failureReason == "Session ended mid-turn")
 
         // Persisted failure survives waking a fresh host (outcome == "").
         let failedInfo = try makeInfo("failed", turns: 3)
@@ -368,5 +392,60 @@ struct PCodePaneStateTests {
 
         let recents = PCodeBlankPane.recentSessions(infos, project: "/tmp/p", openIDs: [])
         #expect(recents.map(\.id) == ["cancelled-t1", "titled-t0", "completed"])
+    }
+
+    @Test func turnCycleIgnoresPreTurnTrustWaitAndTracksMidTurnApproval() {
+        var cycle = PCodePaneStateResolver.TurnCycle()
+        #expect(!cycle.turnInProgress)
+
+        // Opening an untrusted folder shows `.waiting` (`.needsTrust`, `isTrustPrompt: true`)
+        // without starting a turn; answering "Not now" returns to `.idle` (or `.failed` for an
+        // old failed session) without firing `started` or `finished` (Finding #11 / #12).
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: true) == .init(started: false, finished: false))
+        #expect(!cycle.turnInProgress)
+        #expect(cycle.advance(to: .idle) == .init(started: false, finished: false))
+        #expect(!cycle.turnInProgress)
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: true) == .init(started: false, finished: false))
+        #expect(cycle.advance(to: .failed) == .init(started: false, finished: false))
+        #expect(!cycle.turnInProgress)
+
+        // Attaching to a host already parked on a mid-turn approval (or hitting approval within
+        // the coalesce window) jumps `.idle -> .waiting` with `isTrustPrompt: false`, marking the
+        // turn in progress so settling directly to `.idle` or `.failed` finishes the turn.
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: false) == .init(started: true, finished: false))
+        #expect(cycle.turnInProgress)
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: false) == .init(started: false, finished: false))
+        #expect(cycle.advance(to: .idle) == .init(started: false, finished: true))
+        #expect(!cycle.turnInProgress)
+
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: false) == .init(started: true, finished: false))
+        #expect(cycle.turnInProgress)
+        #expect(cycle.advance(to: .failed) == .init(started: false, finished: true))
+        #expect(!cycle.turnInProgress)
+
+        // Real turn starts when entering `.running`, stays in progress across mid-turn
+        // `.waiting` approvals, and finishes once on `.idle`.
+        #expect(cycle.advance(to: .running) == .init(started: true, finished: false))
+        #expect(cycle.turnInProgress)
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: false) == .init(started: false, finished: false))
+        #expect(cycle.turnInProgress)
+        #expect(cycle.advance(to: .running) == .init(started: false, finished: false))
+        #expect(cycle.turnInProgress)
+        #expect(cycle.advance(to: .idle) == .init(started: false, finished: true))
+        #expect(!cycle.turnInProgress)
+        // Redundant `.idle` / `.failed` after finish does not re-fire `finished`.
+        #expect(cycle.advance(to: .idle) == .init(started: false, finished: false))
+        #expect(cycle.advance(to: .failed) == .init(started: false, finished: false))
+
+        // Mid-turn approval settling directly to `.failed` or `.idle` still completes the turn.
+        #expect(cycle.advance(to: .running) == .init(started: true, finished: false))
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: false) == .init(started: false, finished: false))
+        #expect(cycle.advance(to: .failed) == .init(started: false, finished: true))
+        #expect(!cycle.turnInProgress)
+
+        #expect(cycle.advance(to: .running) == .init(started: true, finished: false))
+        #expect(cycle.advance(to: .waiting, isTrustPrompt: false) == .init(started: false, finished: false))
+        #expect(cycle.advance(to: .idle) == .init(started: false, finished: true))
+        #expect(!cycle.turnInProgress)
     }
 }
