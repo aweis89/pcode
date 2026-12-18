@@ -120,7 +120,13 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     }
     /// True once pcode has painted its ready UI (dock ready, or fallback timeout).
     @Published private(set) var isReady = false
-    @Published private(set) var shell: Ghostty.SurfaceView?
+    /// The bottom shell's tabs, in order. Only `shell` (the active one) is mounted.
+    @Published private(set) var shells: [Ghostty.SurfaceView] = []
+    @Published private(set) var activeShellIndex = 0
+    /// The active shell tab.
+    var shell: Ghostty.SurfaceView? {
+        shells.indices.contains(activeShellIndex) ? shells[activeShellIndex] : nil
+    }
     @Published var shellVisible = false
     /// The session's title, for the sidebar: its host's while one holds the session,
     /// else the terminal's (`PCodePaneStateResolver`). Copied out so the sidebar does
@@ -957,9 +963,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
     }
 
-    /// Every terminal this pane shows: pcode's editor and the optional bottom shell.
+    /// Every terminal this pane owns: pcode's editor and the bottom shell's tabs.
     var surfaces: [Ghostty.SurfaceView] {
-        [surface, shell].compactMap { $0 }
+        [surface].compactMap { $0 } + shells
     }
 
     /// The surface keys should go to: pcode's editor terminal (none in a native pane).
@@ -1048,7 +1054,36 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         Self.sortDate(saved: saved, createdAt: sessionStartedAt)
     }
 
-    func setShell(_ view: Ghostty.SurfaceView?) { shell = view }
+    /// Append a shell tab and make it active.
+    func addShell(_ view: Ghostty.SurfaceView) {
+        shells.append(view)
+        activeShellIndex = shells.count - 1
+    }
+
+    func selectShell(at index: Int) {
+        guard shells.indices.contains(index) else { return }
+        activeShellIndex = index
+    }
+
+    /// Drop a shell tab. Closing the active tab activates its right neighbour, else its left.
+    func removeShell(_ view: Ghostty.SurfaceView) {
+        guard let index = shells.firstIndex(where: { $0 === view }) else { return }
+        shells.remove(at: index)
+        activeShellIndex = Self.activeShellIndex(afterRemoving: index, active: activeShellIndex, remaining: shells.count)
+    }
+
+    static func activeShellIndex(afterRemoving removed: Int, active: Int, remaining: Int) -> Int {
+        let next = removed < active || active >= remaining ? active - 1 : active
+        return max(0, next)
+    }
+
+    /// Hand every shell tab to another pane (a restarted session keeps its terminals).
+    func moveShells(to other: PCodeSessionPane) {
+        other.shells = shells
+        other.activeShellIndex = activeShellIndex
+        shells = []
+        activeShellIndex = 0
+    }
 }
 
 /// A detached session currently held by a live `pcode.host` process.

@@ -5396,8 +5396,11 @@ final class PCodeWorkspace: ObservableObject {
         let visibleShell = spaceLayout.visible.contains(.terminal) ? terminalPane?.shell : nil
         for pane in panes {
             let sessionVisible = pane.id == selected || pane.id == peekedPaneID
+            let activeShell = pane.shell
             for view in pane.surfaces {
-                let visible = isVisible && (sessionVisible || view === visibleShell)
+                // Background shell tabs aren't mounted, so keep them occluded.
+                let backgroundTab = view !== activeShell && pane.shells.contains { $0 === view }
+                let visible = isVisible && !backgroundTab && (sessionVisible || view === visibleShell)
                 // Always sent: a new surface's flag starts false while its
                 // renderer starts visible, so comparing would skip hiding it.
                 guard let surface = view.surface else { continue }
@@ -6813,10 +6816,9 @@ final class PCodeWorkspace: ObservableObject {
             fresh.inspectorState.collapsedFiles = pane.inspectorState.collapsedFiles
             fresh.inspectorState.followAgent = pane.inspectorState.followAgent
         }
-        if let shell = pane.shell {
-            fresh.setShell(shell)
+        if !pane.shells.isEmpty {
+            pane.moveShells(to: fresh)
             fresh.shellVisible = pane.shellVisible
-            pane.setShell(nil)
         }
         adopt(fresh)
         peek.clearHover(paneID: pane.id)
@@ -6894,7 +6896,7 @@ final class PCodeWorkspace: ObservableObject {
         let shouldStopHost = stopHost && !restarting
         let hostID = pane.hostID ?? pane.lastHostID ?? pane.hostStatus?.hostID ?? pane.launchHostID
         let sessionID = pane.sessionID
-        if let shell = pane.shell { PCode.retire(shell) }
+        for shell in pane.shells { PCode.retire(shell) }
         if let surface = pane.surface { PCode.retire(surface) }
         pane.detachAgentHandlers()
         pane.composer?.stop()
@@ -7112,43 +7114,70 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func ensureShell(for pane: PCodeSessionPane) {
-        if pane.shell == nil {
-            var config = Ghostty.SurfaceConfiguration()
-            config.workingDirectory = pane.directory
-            let profile = MainActor.assumeIsolated {
-                PCodeBrowserSettingsStore.shared.defaultProfile(forProject: pane.projectPath)
-            }
-            let enableShims = MainActor.assumeIsolated {
-                PCodeBrowserSettingsStore.shared.isTerminalOpenRoutingEnabled
-            }
-            var existingForShell = ProcessInfo.processInfo.environment
-            let profileBrowser = PCodeProfileStore.shellVisibleBrowser(forProfileID: profile.id)
-            if let profileBrowser,
-               (existingForShell["BROWSER"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
-                existingForShell["BROWSER"] = profileBrowser
-                config.environmentVariables["BROWSER"] = profileBrowser
-            }
-            let openURLEnv = PCodeOpenURLServer.terminalEnvironment(
-                projectPath: pane.projectPath,
-                profileID: profile.id,
-                profileName: profile.name,
-                paneID: pane.id,
-                hostID: pane.composer?.hostID ?? pane.launchHostID,
-                socketPath: PCodeOpenURLServer.shared.socketPath,
-                enableShims: enableShims,
-                pcodeBinaryPath: PCodeWorkspaceMode.cachedCommandPath,
-                existingEnv: existingForShell,
-                prependPath: false
-            )
-            for (key, value) in openURLEnv {
-                config.environmentVariables[key] = value
-            }
-            guard let app = ghostty.app else { return }
-            let shell = Ghostty.SurfaceView(app, baseConfig: config)
-            PCode.applyColorScheme(to: shell)
-            applyCurrentFontSize(to: shell)
-            pane.setShell(shell)
+        if pane.shells.isEmpty, let shell = makeShell(for: pane, directory: pane.directory) {
+            pane.addShell(shell)
         }
+    }
+
+    /// Open another shell tab in the active shell's directory and focus it.
+    func newShellTab(for pane: PCodeSessionPane) {
+        let directory = PCodeShellDrawerLayout.effectivePath(pwd: pane.shell?.pwd, fallback: pane.directory)
+        guard let shell = makeShell(for: pane, directory: directory) else { return }
+        pane.addShell(shell)
+        syncOcclusion()
+        DispatchQueue.main.async { Ghostty.moveFocus(to: shell) }
+    }
+
+    func selectShellTab(_ index: Int, for pane: PCodeSessionPane) {
+        pane.selectShell(at: index)
+        syncOcclusion()
+        if let shell = pane.shell {
+            DispatchQueue.main.async { Ghostty.moveFocus(to: shell) }
+        }
+    }
+
+    /// Close one shell tab, asking first if a process is still running in it.
+    func closeShellTab(_ shell: Ghostty.SurfaceView) {
+        guard let surface = shell.surface else { return }
+        ghostty.requestClose(surface: surface)
+    }
+
+    private func makeShell(for pane: PCodeSessionPane, directory: String) -> Ghostty.SurfaceView? {
+        var config = Ghostty.SurfaceConfiguration()
+        config.workingDirectory = directory
+        let profile = MainActor.assumeIsolated {
+            PCodeBrowserSettingsStore.shared.defaultProfile(forProject: pane.projectPath)
+        }
+        let enableShims = MainActor.assumeIsolated {
+            PCodeBrowserSettingsStore.shared.isTerminalOpenRoutingEnabled
+        }
+        var existingForShell = ProcessInfo.processInfo.environment
+        let profileBrowser = PCodeProfileStore.shellVisibleBrowser(forProfileID: profile.id)
+        if let profileBrowser,
+           (existingForShell["BROWSER"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+            existingForShell["BROWSER"] = profileBrowser
+            config.environmentVariables["BROWSER"] = profileBrowser
+        }
+        let openURLEnv = PCodeOpenURLServer.terminalEnvironment(
+            projectPath: pane.projectPath,
+            profileID: profile.id,
+            profileName: profile.name,
+            paneID: pane.id,
+            hostID: pane.composer?.hostID ?? pane.launchHostID,
+            socketPath: PCodeOpenURLServer.shared.socketPath,
+            enableShims: enableShims,
+            pcodeBinaryPath: PCodeWorkspaceMode.cachedCommandPath,
+            existingEnv: existingForShell,
+            prependPath: false
+        )
+        for (key, value) in openURLEnv {
+            config.environmentVariables[key] = value
+        }
+        guard let app = ghostty.app else { return nil }
+        let shell = Ghostty.SurfaceView(app, baseConfig: config)
+        PCode.applyColorScheme(to: shell)
+        applyCurrentFontSize(to: shell)
+        return shell
     }
 
     private func makePane(
@@ -7403,16 +7432,22 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     private func surfaceClosed(_ view: Ghostty.SurfaceView, processAlive: Bool) {
-        if let pane = panes.first(where: { $0.shell === view }) {
+        if let pane = panes.first(where: { $0.shells.contains { $0 === view } }) {
             let responder = view.window?.firstResponder as? NSView
             let hadFocus = responder === view || responder?.isDescendant(of: view) == true
+            pane.removeShell(view)
+            view.freeSurface()
+            if let next = pane.shell {
+                // Other tabs remain: show the neighbour and keep focus in the terminal.
+                syncOcclusion()
+                if hadFocus { DispatchQueue.main.async { Ghostty.moveFocus(to: next) } }
+                return
+            }
             if terminalPane === pane {
                 spaceLayout.remove(.terminal)
                 pinnedTerminalID = nil
             }
             pane.shellVisible = false
-            pane.setShell(nil)
-            view.freeSurface()
             if hadFocus && spaceLayout.focused == .sessions { selectedPane?.focusInput() }
             return
         }

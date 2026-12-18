@@ -812,9 +812,10 @@ private struct PCodeTerminalSpace: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(pane.title.isEmpty ? pane.directory : pane.title)
-                    .lineLimit(1).truncationMode(.middle).help(pane.directory)
-                Spacer()
+                PCodeShellTabStrip(pane: pane, workspace: workspace) {
+                    Text(pane.title.isEmpty ? pane.directory : pane.title)
+                        .lineLimit(1).truncationMode(.middle).help(pane.directory)
+                }
                 let pinned = workspace.pinnedTerminalID == pane.id
                 Button {
                     workspace.pinnedTerminalID = pinned ? nil : pane.id
@@ -886,6 +887,108 @@ enum PCodeShellDrawerLayout {
     }
 }
 
+/// The title area of a shell header. With one tab it shows `single` (the header's usual
+/// title); with more it becomes a row of compact tabs, so tabs cost no extra height.
+/// A trailing `+` opens another tab when `workspace` is set (interactive headers only).
+struct PCodeShellTabStrip<Single: View>: View {
+    @ObservedObject var pane: PCodeSessionPane
+    let workspace: PCodeWorkspace?
+    @ViewBuilder let single: () -> Single
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if pane.shells.count > 1 {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 2) {
+                            ForEach(Array(pane.shells.enumerated()), id: \.element.id) { index, shell in
+                                PCodeShellTab(
+                                    shell: shell,
+                                    fallback: pane.directory,
+                                    active: index == pane.activeShellIndex,
+                                    onSelect: { workspace?.selectShellTab(index, for: pane) },
+                                    onClose: workspace.map { workspace in { workspace.closeShellTab(shell) } }
+                                )
+                                .id(shell.id)
+                            }
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onChange(of: pane.activeShellIndex) { _ in
+                        guard let shell = pane.shell else { return }
+                        proxy.scrollTo(shell.id)
+                    }
+                }
+            } else {
+                single()
+            }
+            if let workspace {
+                Button {
+                    workspace.newShellTab(for: pane)
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .help("New terminal tab")
+                .accessibilityLabel("New terminal tab")
+            }
+            if pane.shells.count <= 1 { Spacer(minLength: 0) }
+        }
+    }
+}
+
+/// One shell tab: the terminal's title (else its directory's name) and, on hover or when
+/// active, a close button.
+struct PCodeShellTab: View {
+    @ObservedObject var shell: Ghostty.SurfaceView
+    let fallback: String
+    let active: Bool
+    let onSelect: () -> Void
+    let onClose: (() -> Void)?
+    @State private var hovering = false
+
+    static func label(title: String, pwd: String?, fallback: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        let path = PCodeShellDrawerLayout.effectivePath(pwd: pwd, fallback: fallback)
+        let name = (path as NSString).lastPathComponent
+        return name.isEmpty ? "Shell" : name
+    }
+
+    var body: some View {
+        let label = Self.label(title: shell.title, pwd: shell.pwd, fallback: fallback)
+        HStack(spacing: 3) {
+            Text(label)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .foregroundStyle(active ? .primary : .secondary)
+            if let onClose {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .frame(width: 12, height: 12)
+                        .contentShape(Rectangle())
+                }
+                .opacity(hovering || active ? 1 : 0)
+                .help("Close tab")
+                .accessibilityLabel("Close tab")
+            }
+        }
+        .padding(.leading, 7)
+        .padding(.trailing, onClose == nil ? 7 : 4)
+        .frame(height: 20)
+        .frame(maxWidth: 160)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(Color.primary.opacity(active ? 0.12 : (hovering ? 0.06 : 0)))
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onSelect)
+        .onHover { hovering = $0 }
+        .help(PCodeShellDrawerLayout.effectivePath(pwd: shell.pwd, fallback: fallback))
+        .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
 /// Isolated header for the bottom-docked terminal drawer so `shell.pwd`
 /// updates never re-render the parent session transcript or composer.
 private struct PCodeShellDrawerHeader: View {
@@ -898,15 +1001,16 @@ private struct PCodeShellDrawerHeader: View {
         let effectivePath = PCodeShellDrawerLayout.effectivePath(pwd: shell.pwd, fallback: pane.directory)
         let displayPath = PCodeWorkspace.abbreviatePath(effectivePath)
         HStack {
-            HStack(spacing: 6) {
-                Image(systemName: "terminal")
-                    .foregroundStyle(.secondary)
-                Text(displayPath)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            PCodeShellTabStrip(pane: pane, workspace: interactive ? workspace : nil) {
+                HStack(spacing: 6) {
+                    Image(systemName: "terminal")
+                        .foregroundStyle(.secondary)
+                    Text(displayPath)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .help(effectivePath)
             }
-            .help(effectivePath)
-            Spacer()
             if interactive {
                 if let workspace {
                     Button {
