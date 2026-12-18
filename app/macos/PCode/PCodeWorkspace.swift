@@ -7064,20 +7064,29 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func undockTerminal(from pane: PCodeSessionPane) {
+        guard panes.contains(where: { $0 === pane }) else { return }
         pane.shellVisible = false
+        ensureShell(for: pane)
         pinnedTerminalID = (pane === selectedPane ? nil : pane.id)
         spaceLayout.undockTerminal()
         syncOcclusion()
     }
 
-    func closeTerminalSpace() {
-        guard spaceLayout.left == .terminal || spaceLayout.right == .terminal else { return }
-        spaceLayout.remove(.terminal)
+    private func finishClosingTerminalSpace() {
         pinnedTerminalID = nil
         syncOcclusion()
         if spaceLayout.focused == .sessions {
-            DispatchQueue.main.async { [weak self] in self?.selectedPane?.focusInput() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.spaceLayout.focused == .sessions, !self.isConductorSplitOverlay else { return }
+                self.selectedPane?.focusInput()
+            }
         }
+    }
+
+    func closeTerminalSpace() {
+        guard spaceLayout.left == .terminal || spaceLayout.right == .terminal else { return }
+        spaceLayout.remove(.terminal)
+        finishClosingTerminalSpace()
     }
 
     @MainActor func toggleTerminalSpace() {
@@ -7089,10 +7098,16 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor func toggleTerminalSplit() {
-        if spaceLayout.isSplit && spaceLayout.visible.contains(.terminal) {
-            closeTerminalSpace()
-        } else {
-            splitWith(.terminal)
+        var next = spaceLayout
+        next.toggleSplit(with: .terminal)
+        guard next != spaceLayout else { return }
+        let removedTerminal = !next.visible.contains(.terminal)
+        if !removedTerminal && !spaceLayout.visible.contains(.terminal) {
+            activateSpace(.terminal)
+        }
+        spaceLayout = next
+        if removedTerminal {
+            finishClosingTerminalSpace()
         }
     }
 

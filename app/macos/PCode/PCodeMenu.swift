@@ -30,11 +30,11 @@ final class PCodeTerminalMenu: NSObject, NSMenuItemValidation {
     }
 
     @objc private func showTerminal(_ sender: Any?) {
-        MainActor.assumeIsolated { PCodeWorkspaceController.existing?.workspace.toggleTerminalSpace() }
+        MainActor.assumeIsolated { PCodeWorkspaceController.existing?.workspace.performShortcut(.showTerminal) }
     }
 
     @objc private func splitTerminal(_ sender: Any?) {
-        MainActor.assumeIsolated { PCodeWorkspaceController.existing?.workspace.perform(.splitTerminal) }
+        MainActor.assumeIsolated { PCodeWorkspaceController.existing?.workspace.performShortcut(.splitTerminal) }
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {

@@ -639,5 +639,50 @@ struct PCodeMenuTests {
         let maximizedSessionsValidation = PCodeTerminalMenu.splitTerminalValidation(for: maximizedSessions)
         #expect(maximizedSessionsValidation.enabled)
         #expect(maximizedSessionsValidation.state == .off)
+
+        var maximizedLeftTerminal = splitTerminalOnLeft
+        maximizedLeftTerminal.maximize()
+        #expect(PCodeTerminalMenu.showTerminalState(for: maximizedLeftTerminal) == .on)
+        let maximizedLeftTerminalValidation = PCodeTerminalMenu.splitTerminalValidation(for: maximizedLeftTerminal)
+        #expect(maximizedLeftTerminalValidation.enabled)
+        #expect(maximizedLeftTerminalValidation.state == .off)
+
+        var maximizedLeftTerminalSessionsFocused = splitTerminalOnLeft
+        maximizedLeftTerminalSessionsFocused.activate(.sessions)
+        maximizedLeftTerminalSessionsFocused.maximize()
+        #expect(PCodeTerminalMenu.showTerminalState(for: maximizedLeftTerminalSessionsFocused) == .off)
+        let maximizedLeftSessionsValidation = PCodeTerminalMenu.splitTerminalValidation(for: maximizedLeftTerminalSessionsFocused)
+        #expect(maximizedLeftSessionsValidation.enabled)
+        #expect(maximizedLeftSessionsValidation.state == .off)
+    }
+
+    @Test @MainActor
+    func terminalMenuValidateResetsStateWithoutWorkspace() throws {
+        #expect(PCodeWorkspaceController.existing == nil)
+        let viewMenu = NSMenu(title: "View")
+        PCodeTerminalMenu.shared.installInViewMenu(viewMenu)
+
+        let showItem = try #require(viewMenu.items.first {
+            $0.action.map(NSStringFromSelector) == "showTerminal:"
+        })
+        let splitItem = try #require(viewMenu.items.first {
+            $0.action.map(NSStringFromSelector) == "splitTerminal:"
+        })
+
+        showItem.state = .on
+        splitItem.state = .on
+
+        #expect(!PCodeTerminalMenu.shared.validateMenuItem(showItem))
+        #expect(showItem.state == .off)
+        #expect(!PCodeTerminalMenu.shared.validateMenuItem(splitItem))
+        #expect(splitItem.state == .off)
+    }
+
+    @Test @MainActor
+    func terminalMenuItemsOmittedWhenNotReplacingTerminalWindows() {
+        let menu = Self.makeMainMenu()
+        PCodeMenu.configureMainMenu(menu, replacesTerminalWindows: false)
+        #expect(Self.item(withAction: "showTerminal:", in: menu) == nil)
+        #expect(Self.item(withAction: "splitTerminal:", in: menu) == nil)
     }
 }

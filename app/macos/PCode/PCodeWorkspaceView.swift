@@ -230,7 +230,7 @@ private struct PCodeWorkspaceShortcutKeys: View {
     }
 
     private func key(_ action: PCodeShortcutAction) -> some View {
-        Button("") { MainActor.assumeIsolated { workspace.perform(action) } }
+        Button("") { MainActor.assumeIsolated { workspace.performShortcut(action) } }
             .pcodeShortcut(action, store: shortcuts)
             .opacity(0)
             .allowsHitTesting(false)
@@ -861,10 +861,14 @@ enum PCodeShellDrawerLayout {
     static let minSession: CGFloat = 200
 
     static func effectivePath(pwd: String?, fallback: String) -> String {
-        if let pwd, !pwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return pwd
+        if let pwd {
+            let trimmed = pwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return PCodeWorkspace.normalizePath(trimmed)
+            }
         }
-        return fallback
+        let trimmedFallback = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedFallback.isEmpty ? "" : PCodeWorkspace.normalizePath(trimmedFallback)
     }
 
     static func displayPath(pwd: String?, fallback: String) -> String {
@@ -892,7 +896,7 @@ private struct PCodeShellDrawerHeader: View {
 
     var body: some View {
         let effectivePath = PCodeShellDrawerLayout.effectivePath(pwd: shell.pwd, fallback: pane.directory)
-        let displayPath = PCodeShellDrawerLayout.displayPath(pwd: shell.pwd, fallback: pane.directory)
+        let displayPath = PCodeWorkspace.abbreviatePath(effectivePath)
         HStack {
             HStack(spacing: 6) {
                 Image(systemName: "terminal")
@@ -996,7 +1000,7 @@ struct PCodeSessionPaneView: View {
                         minShell: Self.minShell,
                         minSession: Self.minSession
                     )
-                    handle(totalHeight: geometry.size.height)
+                    handle(totalHeight: geometry.size.height, clampedHeight: clampedHeight)
                     VStack(spacing: 0) {
                         PCodeShellDrawerHeader(
                             pane: pane,
@@ -1018,7 +1022,7 @@ struct PCodeSessionPaneView: View {
     /// The shell's top edge: a hairline to see, a taller strip to drag.
     /// Aligned to the bottom so the hit strip extends upward above the hairline
     /// and never steals clicks from the drawer header buttons below.
-    private func handle(totalHeight: CGFloat) -> some View {
+    private func handle(totalHeight: CGFloat, clampedHeight: CGFloat) -> some View {
         Rectangle()
             .fill(ghostty.config.splitDividerColor)
             .frame(height: 1)
@@ -1034,14 +1038,16 @@ struct PCodeSessionPaneView: View {
                     .gesture(
                         DragGesture(coordinateSpace: .global)
                             .onChanged { gesture in
-                                let start = dragStart ?? shellHeight
-                                dragStart = start
-                                shellHeight = Double(PCodeShellDrawerLayout.clampedHeight(
+                                let start = dragStart ?? Double(clampedHeight)
+                                let next = PCodeShellDrawerLayout.clampedHeight(
                                     requested: CGFloat(start) - gesture.translation.height,
                                     totalHeight: totalHeight,
                                     minShell: Self.minShell,
                                     minSession: Self.minSession
-                                ))
+                                )
+                                if dragStart == nil, next == clampedHeight { return }
+                                dragStart = start
+                                shellHeight = Double(next)
                             }
                             .onEnded { _ in dragStart = nil }
                     )

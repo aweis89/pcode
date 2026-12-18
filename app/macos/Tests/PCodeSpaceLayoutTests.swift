@@ -86,6 +86,43 @@ struct PCodeSpaceLayoutTests {
         #expect(sessionsRight.visible == [.terminal, .sessions])
         #expect(sessionsRight.focused == .terminal)
         #expect(sessionsRight.isSplit)
+
+        // Maximized split with sessions on left unmaximizes and places terminal on right.
+        var maxSessionsLeft = PCodeSpaceLayout()
+        maxSessionsLeft.split(with: .browser)
+        maxSessionsLeft.activate(.sessions)
+        maxSessionsLeft.maximize()
+        #expect(maxSessionsLeft.maximized)
+        maxSessionsLeft.undockTerminal()
+        #expect(!maxSessionsLeft.maximized)
+        #expect(maxSessionsLeft.visible == [.sessions, .terminal])
+        #expect(maxSessionsLeft.focused == .terminal)
+        #expect(maxSessionsLeft.isSplit)
+
+        // Maximized split with sessions on right unmaximizes and places terminal on left.
+        var maxSessionsRight = PCodeSpaceLayout()
+        maxSessionsRight.split(with: .browser, onLeft: true)
+        maxSessionsRight.activate(.sessions)
+        maxSessionsRight.maximize()
+        #expect(maxSessionsRight.maximized)
+        maxSessionsRight.undockTerminal()
+        #expect(!maxSessionsRight.maximized)
+        #expect(maxSessionsRight.visible == [.terminal, .sessions])
+        #expect(maxSessionsRight.focused == .terminal)
+        #expect(maxSessionsRight.isSplit)
+    }
+
+    @Test func removingSoloTerminalReturnsToSessions() {
+        var soloTerminal = PCodeSpaceLayout()
+        soloTerminal.activate(.terminal)
+        #expect(soloTerminal.left == .terminal)
+        #expect(soloTerminal.right == nil)
+        #expect(soloTerminal.visible == [.terminal])
+
+        soloTerminal.remove(.terminal)
+        #expect(soloTerminal.visible == [.sessions])
+        #expect(soloTerminal.focused == .sessions)
+        #expect(!soloTerminal.isSplit)
     }
 
     @Test func togglingTerminalSplitOpensClosesAndUnmaximizes() {
@@ -156,13 +193,20 @@ struct PCodeSpaceLayoutTests {
     @Test func shellDrawerLayoutDisplayPathPrefersNonEmptyPwd() {
         let home = PCodeWorkspace.normalizePath(NSHomeDirectory())
         #expect(PCodeShellDrawerLayout.effectivePath(pwd: "/tmp/sub", fallback: "/tmp/root") == "/tmp/sub")
+        #expect(PCodeShellDrawerLayout.effectivePath(pwd: "  /tmp/sub/  ", fallback: "/tmp/root") == "/tmp/sub")
+        #expect(PCodeShellDrawerLayout.effectivePath(pwd: "/", fallback: "/tmp/root") == "/")
         #expect(PCodeShellDrawerLayout.effectivePath(pwd: nil, fallback: "/tmp/root") == "/tmp/root")
+        #expect(PCodeShellDrawerLayout.effectivePath(pwd: nil, fallback: "  /tmp/root/  ") == "/tmp/root")
         #expect(PCodeShellDrawerLayout.effectivePath(pwd: "", fallback: "/tmp/root") == "/tmp/root")
         #expect(PCodeShellDrawerLayout.effectivePath(pwd: "   ", fallback: "/tmp/root") == "/tmp/root")
 
         #expect(PCodeShellDrawerLayout.displayPath(pwd: home + "/p/pcode", fallback: "/tmp") == "~/p/pcode")
+        #expect(PCodeShellDrawerLayout.displayPath(pwd: home + "/p/pcode/", fallback: "/tmp") == "~/p/pcode")
+        #expect(PCodeShellDrawerLayout.displayPath(pwd: "  " + home + "/  ", fallback: "/tmp") == "~")
         #expect(PCodeShellDrawerLayout.displayPath(pwd: home, fallback: "/tmp") == "~")
-        #expect(PCodeShellDrawerLayout.displayPath(pwd: nil, fallback: home + "/fallback") == "~/fallback")
+        #expect(PCodeShellDrawerLayout.displayPath(pwd: home + "/", fallback: "/tmp") == "~")
+        #expect(PCodeShellDrawerLayout.displayPath(pwd: nil, fallback: home + "/fallback/") == "~/fallback")
+        #expect(PCodeShellDrawerLayout.displayPath(pwd: nil, fallback: home + "/") == "~")
         #expect(PCodeShellDrawerLayout.displayPath(pwd: "", fallback: "/tmp/other") == "/tmp/other")
     }
 }

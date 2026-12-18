@@ -414,7 +414,9 @@ extension PCodeWorkspace {
         }
     }
 
-    /// Runs an app action, as its shortcut or the command palette does.
+    /// Runs an app action, as its shortcut or URL handler does.
+    /// `.showTerminal` stays idempotent here so `pcode://space/terminal` always shows Terminal;
+    /// interactive menus, shortcuts, and the command palette call `performShortcut(_:)` to toggle it.
     @MainActor
     func perform(_ action: PCodeShortcutAction) {
         switch action {
@@ -468,6 +470,18 @@ extension PCodeWorkspace {
         case .nextUnread: selectUnread(forward: true)
         case .previousUnread: selectUnread(forward: false)
         case .toggleUnread: toggleSelectedUnread()
+        }
+    }
+
+    /// Runs a user-triggered shortcut (AppKit menu, keyboard shortcut, or command palette).
+    /// Toggles the Terminal space for `.showTerminal` while keeping `perform(.showTerminal)`
+    /// idempotent for `pcode://space/terminal`.
+    @MainActor
+    func performShortcut(_ action: PCodeShortcutAction) {
+        if action == .showTerminal {
+            toggleTerminalSpace()
+        } else {
+            perform(action)
         }
     }
 
@@ -547,7 +561,7 @@ extension PCodeWorkspace {
         case .switchToTab(let id, let beside):
             showBrowserTab(id, beside: beside ? selectedPane : nil)
         case .run(.shortcut(let shortcut)):
-            perform(shortcut)
+            performShortcut(shortcut)
         case .run(.newSession):
             newSession()
         case .run(.archivedSessions):
