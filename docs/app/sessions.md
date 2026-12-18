@@ -13,6 +13,8 @@ Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the s
 
 **Use the same shell below, beside, or instead of a session.** Press `⌘J` for the drawer below your session. Press `⌃⌥⌘4` to move the live shell beside it, or `⌃⌘4` from an unsplit session to give it the whole workspace. Use the maximize button if you're already split. With Terminal focused, press `⌘J` or click the dock button to move it back below its session. Moving the shell preserves running commands and scrollback.
 
+**Open more terminal tabs with the `+` in the shell's header.** Each session keeps its own tabs, and they sit in the header itself so they take no extra room. A new tab starts in the current tab's directory. Closing the last tab hides the shell.
+
 In a Sessions and Terminal split, selecting another session shows that session’s shell. Click the pin in Terminal to keep watching the same shell instead. Closing the space leaves the shell running; closing its owning session ends it.
 
 To jump to a space from any app, set a [global shortcut](shortcuts.md#global-shortcuts) for it, or open `pcode://space/sessions`, `pcode://space/browser`, `pcode://space/board`, or `pcode://space/terminal`. Pcode comes to the front on that space, launching first if it isn't running. Bind `open pcode://space/board` to a global hotkey in Hammerspoon, Raycast, or Shortcuts. For example, in Hammerspoon:

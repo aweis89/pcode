@@ -57,7 +57,7 @@ first use of the gesture.
 | `⌃⌘↩` in review | Merge & Complete, or mark an already delivered change reviewed, when enabled |
 | `⌥⌘G` | Show or hide **Browser** (all open tabs) |
 | `⌃⌘G` | Find an open browser tab |
-| `⌘W` | Close the focused overlay, picker, shell drawer, side thread, or session |
+| `⌘W` | Close the focused overlay, picker, terminal tab, side thread, or session |
 | `⇧⌘,` | Reload Ghostty configuration |
 
 ## Projects, sessions, Peek, and Unread

@@ -7128,7 +7128,8 @@ final class PCodeWorkspace: ObservableObject {
         DispatchQueue.main.async { Ghostty.moveFocus(to: shell) }
     }
 
-    func selectShellTab(_ index: Int, for pane: PCodeSessionPane) {
+    func selectShellTab(_ shell: Ghostty.SurfaceView, for pane: PCodeSessionPane) {
+        guard let index = pane.shells.firstIndex(where: { $0 === shell }) else { return }
         pane.selectShell(at: index)
         syncOcclusion()
         if let shell = pane.shell {
@@ -7433,22 +7434,21 @@ final class PCodeWorkspace: ObservableObject {
 
     private func surfaceClosed(_ view: Ghostty.SurfaceView, processAlive: Bool) {
         if let pane = panes.first(where: { $0.shells.contains { $0 === view } }) {
-            let responder = view.window?.firstResponder as? NSView
-            let hadFocus = responder === view || responder?.isDescendant(of: view) == true
-            pane.removeShell(view)
-            view.freeSurface()
-            if let next = pane.shell {
-                // Other tabs remain: show the neighbour and keep focus in the terminal.
-                syncOcclusion()
-                if hadFocus { DispatchQueue.main.async { Ghostty.moveFocus(to: next) } }
+            // A background tab has no window, so fall back to the key window for the sheet.
+            if processAlive, let window = view.window ?? pane.shell?.window ?? NSApp.keyWindow {
+                let alert = NSAlert()
+                alert.messageText = "Close this terminal tab?"
+                alert.informativeText = "A process is still running in it."
+                alert.addButton(withTitle: "Close")
+                alert.addButton(withTitle: "Cancel")
+                alert.beginSheetModal(for: window) { [weak self, weak pane] response in
+                    guard response == .alertFirstButtonReturn, let self, let pane,
+                          pane.shells.contains(where: { $0 === view }) else { return }
+                    self.removeShellTab(view, from: pane)
+                }
                 return
             }
-            if terminalPane === pane {
-                spaceLayout.remove(.terminal)
-                pinnedTerminalID = nil
-            }
-            pane.shellVisible = false
-            if hadFocus && spaceLayout.focused == .sessions { selectedPane?.focusInput() }
+            removeShellTab(view, from: pane)
             return
         }
         guard let pane = panes.first(where: { $0.surface === view }) else { return }
@@ -7462,6 +7462,25 @@ final class PCodeWorkspace: ObservableObject {
             guard response == .alertFirstButtonReturn, let self, let pane else { return }
             self.close(pane)
         }
+    }
+
+    private func removeShellTab(_ view: Ghostty.SurfaceView, from pane: PCodeSessionPane) {
+        let responder = view.window?.firstResponder as? NSView
+        let hadFocus = responder === view || responder?.isDescendant(of: view) == true
+        pane.removeShell(view)
+        view.freeSurface()
+        if let next = pane.shell {
+            // Other tabs remain: show the neighbour and keep focus in the terminal.
+            syncOcclusion()
+            if hadFocus { DispatchQueue.main.async { Ghostty.moveFocus(to: next) } }
+            return
+        }
+        if terminalPane === pane {
+            spaceLayout.remove(.terminal)
+            pinnedTerminalID = nil
+        }
+        pane.shellVisible = false
+        if hadFocus && spaceLayout.focused == .sessions { selectedPane?.focusInput() }
     }
 
     private func saveOpen() {

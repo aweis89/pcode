@@ -23,4 +23,11 @@ struct PCodeShellTabsTests {
         #expect(PCodeShellTab.label(title: "", pwd: "/tmp/proj", fallback: "/b") == "proj")
         #expect(PCodeShellTab.label(title: "", pwd: nil, fallback: "/Users/me/repo") == "repo")
     }
+
+    @Test func longLabelsLoseTheirMiddle() {
+        let long = String(repeating: "a", count: 20) + String(repeating: "b", count: 20)
+        let label = PCodeShellTab.label(title: long, pwd: nil, fallback: "/")
+        #expect(label.count == PCodeShellTab.maxLabelLength)
+        #expect(label.hasPrefix("aaaa") && label.hasSuffix("bbbb") && label.contains("…"))
+    }
 }
