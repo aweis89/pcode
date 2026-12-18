@@ -1373,11 +1373,102 @@ extension PCodeTaskStoreTests {
         #expect(backlogCard.needsYouReason == nil)
     }
 
+    @Test func doneTaskIgnoresUnboundLaunchSession() throws {
+        let now = Date()
+        let paneID = UUID()
+        let task = PCodeTask(id: "done0001", title: "Marked done after failure", done: true)
+        let unboundFailed = PCodeBoardSessionSnapshot(
+            sessionID: "", paneID: paneID, title: task.title, activity: .failed,
+            failureReason: "git worktree failed", isUnread: false, isOpenPane: true, isHosted: false,
+            worktreeName: nil, planCompleted: 0, planTotal: 0, planHeadline: nil, updatedDate: now
+        )
+
+        let columns = PCodeTaskBoard.buildColumns(
+            tasks: [task],
+            sessions: [],
+            launchingSessions: [task.id: unboundFailed]
+        )
+
+        #expect(columns[.backlog]?.isEmpty == true)
+        #expect(columns[.running]?.isEmpty == true)
+        #expect(columns[.needsYou]?.isEmpty == true)
+        let doneCard = try #require(columns[.done]?.first)
+        #expect(doneCard.task?.id == task.id)
+        #expect(doneCard.session == nil)
+        #expect(doneCard.sessionID == nil)
+        #expect(doneCard.needsYouReason == nil)
+
+        // A bound launchSession (sessionID already assigned before tasks.json reloads) still
+        // claims its sessionID so no duplicate ad-hoc card is emitted.
+        let boundSession = PCodeBoardSessionSnapshot(
+            sessionID: "sess-done-bound", paneID: paneID, title: task.title, activity: .idle,
+            failureReason: nil, isUnread: false, isOpenPane: true, isHosted: true,
+            worktreeName: "pcode-done", planCompleted: 0, planTotal: 0, planHeadline: nil, updatedDate: now
+        )
+        let boundColumns = PCodeTaskBoard.buildColumns(
+            tasks: [task],
+            sessions: [boundSession],
+            launchingSessions: [task.id: boundSession]
+        )
+        #expect(boundColumns.values.flatMap { $0 }.count == 1)
+        #expect(boundColumns[.done]?.first?.sessionID == "sess-done-bound")
+    }
+
+    @Test func canRetryBoardCardRejectsDoneCardsAndRequiresFailedConnection() {
+        let paneID = UUID()
+        let activeTask = PCodeTask(id: "actv0001", title: "Active failed task", done: false)
+        let doneTask = PCodeTask(id: "done0002", title: "Done task", done: true)
+        let failedSnap = PCodeBoardSessionSnapshot(
+            sessionID: "", paneID: paneID, title: activeTask.title, activity: .failed,
+            failureReason: "boom", isUnread: false, isOpenPane: true, isHosted: false,
+            worktreeName: nil, planCompleted: 0, planTotal: 0, planHeadline: nil, updatedDate: Date()
+        )
+
+        let inboxCard = PCodeBoardCard(
+            id: "task:\(activeTask.id)", task: activeTask, session: failedSnap, column: .needsYou,
+            title: activeTask.title, bodyPreview: "", blockerIDs: [], blockerTitles: [],
+            needsYouReason: .failed("boom"), worktreeName: nil, planLabel: nil,
+            planHeadline: nil, updatedDate: Date()
+        )
+        #expect(PCodeWorkspace.canRetryBoardCard(inboxCard, connection: .failed("boom")))
+        #expect(!PCodeWorkspace.canRetryBoardCard(inboxCard, connection: .starting))
+        #expect(!PCodeWorkspace.canRetryBoardCard(inboxCard, connection: .attached))
+        #expect(!PCodeWorkspace.canRetryBoardCard(inboxCard, connection: .reconnecting("Reconnecting…")))
+        #expect(!PCodeWorkspace.canRetryBoardCard(inboxCard, connection: .needsTrust(key: "k", code: [])))
+        #expect(!PCodeWorkspace.canRetryBoardCard(inboxCard, connection: nil))
+
+        let doneColumnCard = PCodeBoardCard(
+            id: "task:\(doneTask.id)", task: doneTask, session: failedSnap, column: .done,
+            title: doneTask.title, bodyPreview: "", blockerIDs: [], blockerTitles: [],
+            needsYouReason: nil, worktreeName: nil, planLabel: nil,
+            planHeadline: nil, updatedDate: Date()
+        )
+        #expect(!PCodeWorkspace.canRetryBoardCard(doneColumnCard, connection: .failed("boom")))
+
+        // Ad-hoc Done session card also disallows Retry even if its pane connection failed.
+        let doneSessionCard = PCodeBoardCard(
+            id: "session:sess-1", task: nil, session: failedSnap, column: .done,
+            title: "Finished session", bodyPreview: "", blockerIDs: [], blockerTitles: [],
+            needsYouReason: nil, worktreeName: nil, planLabel: nil,
+            planHeadline: nil, updatedDate: Date()
+        )
+        #expect(!PCodeWorkspace.canRetryBoardCard(doneSessionCard, connection: .failed("boom")))
+
+        // Defensive: a card whose task is marked done disallows Retry regardless of column.
+        let mismatchedDoneTaskCard = PCodeBoardCard(
+            id: "task:\(doneTask.id)", task: doneTask, session: failedSnap, column: .needsYou,
+            title: doneTask.title, bodyPreview: "", blockerIDs: [], blockerTitles: [],
+            needsYouReason: .failed("boom"), worktreeName: nil, planLabel: nil,
+            planHeadline: nil, updatedDate: Date()
+        )
+        #expect(!PCodeWorkspace.canRetryBoardCard(mismatchedDoneTaskCard, connection: .failed("boom")))
+    }
+
     @Test @MainActor
     func quickAddFooterDoesNotTruncateDefaultModelPill() {
         final class Recorder {
             var pillWidth: CGFloat = 0
-            var footerHeight: CGFloat = 0
+            var footerSize: CGSize = .zero
         }
 
         func idealPillWidth(model: String) -> CGFloat {
@@ -1391,10 +1482,10 @@ extension PCodeTaskStoreTests {
                 .sizeThatFits(in: CGSize(width: 1000, height: 100)).width
         }
 
-        func measureFooter(model: String) -> (pillWidth: CGFloat, footerHeight: CGFloat) {
+        func measureFooter(model: String, showNotes: Bool = false) -> (pillWidth: CGFloat, footerWidth: CGFloat, footerHeight: CGFloat) {
             let recorder = Recorder()
             let view = PCodeQuickAddTaskFooter(
-                showNotes: .constant(false),
+                showNotes: .constant(showNotes),
                 model: .constant(model),
                 projectPath: "/tmp/pcode-quick-add-test",
                 canSubmit: true,
@@ -1403,7 +1494,7 @@ extension PCodeTaskStoreTests {
                 onToggleNotes: {},
                 onSubmit: {}
             )
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { recorder.footerHeight = $0 }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { recorder.footerSize = $0 }
             .padding(16)
             .frame(width: 480)
 
@@ -1418,23 +1509,35 @@ extension PCodeTaskStoreTests {
             window.contentView = controller.view
             window.layoutIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            return (recorder.pillWidth, recorder.footerHeight)
+            return (recorder.pillWidth, recorder.footerSize.width, recorder.footerSize.height)
         }
 
         let idealDefault = idealPillWidth(model: "")
-        let defaultFooter = measureFooter(model: "")
         #expect(idealDefault > 150, "Default model pill naturally exceeds the old 150pt clamp")
-        #expect(
-            defaultFooter.pillWidth >= idealDefault - 0.5,
-            "Default model pill should not truncate: got \(defaultFooter.pillWidth), ideal \(idealDefault)"
-        )
-        #expect(defaultFooter.footerHeight > 0 && defaultFooter.footerHeight < 36)
+        for showNotes in [false, true] {
+            let defaultFooter = measureFooter(model: "", showNotes: showNotes)
+            #expect(
+                defaultFooter.pillWidth >= idealDefault - 0.5,
+                "Default model pill should not truncate (showNotes=\(showNotes)): got \(defaultFooter.pillWidth), ideal \(idealDefault)"
+            )
+            #expect(defaultFooter.footerWidth <= 448.5)
+            #expect(defaultFooter.footerHeight > 0 && defaultFooter.footerHeight < 36)
+        }
 
-        let longModel = "anthropic:claude-opus-4-6-very-long-experimental-snapshot-identifier-20261217"
-        let idealLong = idealPillWidth(model: longModel)
-        let longFooter = measureFooter(model: longModel)
-        #expect(longFooter.pillWidth > 150, "Long model pill should use available row width beyond 150pt")
-        #expect(longFooter.pillWidth < idealLong - 1, "Very long model pill should still truncate inside 480pt")
-        #expect(longFooter.footerHeight > 0 && longFooter.footerHeight < 36)
+        let shortModel = "o3"
+        let idealShort = idealPillWidth(model: shortModel)
+        let shortFooter = measureFooter(model: shortModel)
+        #expect(shortFooter.pillWidth >= idealShort - 0.5 && shortFooter.pillWidth <= idealShort + 1)
+        #expect(shortFooter.footerWidth <= 448.5)
+        #expect(shortFooter.footerHeight > 0 && shortFooter.footerHeight < 36)
+
+        let sixtyCharModel = "claude-opus-4-6-experimental-snapshot-identifier-20261217-01"
+        #expect(sixtyCharModel.count == 60)
+        let idealSixty = idealPillWidth(model: sixtyCharModel)
+        let sixtyFooter = measureFooter(model: sixtyCharModel)
+        #expect(sixtyFooter.pillWidth > 150, "Long model pill should use available row width beyond 150pt")
+        #expect(sixtyFooter.pillWidth < idealSixty - 1, "60-char model pill should still truncate inside 480pt")
+        #expect(sixtyFooter.footerWidth <= 448, "Footer must not overflow the 448pt content width (got \(sixtyFooter.footerWidth))")
+        #expect(sixtyFooter.footerHeight > 0 && sixtyFooter.footerHeight < 36)
     }
 }

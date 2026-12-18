@@ -1200,7 +1200,7 @@ private struct PCodeBoardCardView: View {
                     workspace.retryBoardCard(card)
                 }
             }
-            if task.sessionID.isEmpty && card.session?.paneID != nil && card.column == .needsYou {
+            if card.sessionID == nil && card.session?.paneID != nil && card.column == .needsYou {
                 Button("Return to Backlog") {
                     workspace.returnBoardCardToBacklog(card)
                 }

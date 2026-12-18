@@ -166,36 +166,41 @@ struct PCodeQuickAddTaskFooter: View {
     let onSubmit: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            Button(action: onToggleNotes) {
-                Label(showNotes ? "Hide notes" : "Add notes", systemImage: "text.alignleft")
-                    .font(.caption)
+        HStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button(action: onToggleNotes) {
+                    Label(showNotes ? "Hide notes" : "Add notes", systemImage: "text.alignleft")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+
+                PCodeTaskModelPill(
+                    model: $model,
+                    projectPath: projectPath,
+                    showsProvider: false,
+                    loadDefaultModel: loadDefaultModel
+                )
+                .id(projectPath)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { onPillWidthChange?($0) }
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+
+            Spacer(minLength: 10)
+
+            HStack(spacing: 10) {
+                Text("⏎ Add")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
+
+                Button("Add Task", action: onSubmit)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(!canSubmit)
+            }
             .fixedSize()
-
-            PCodeTaskModelPill(
-                model: $model,
-                projectPath: projectPath,
-                showsProvider: false,
-                loadDefaultModel: loadDefaultModel
-            )
-            .id(projectPath)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { onPillWidthChange?($0) }
-
-            Spacer(minLength: 0)
-
-            Text("⏎ Add")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .fixedSize()
-
-            Button("Add Task", action: onSubmit)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .fixedSize()
-                .disabled(!canSubmit)
         }
     }
 }

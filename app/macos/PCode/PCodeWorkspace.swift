@@ -4602,13 +4602,28 @@ final class PCodeWorkspace: ObservableObject {
         forgetWork(saved.sessionID)
         decisions["task:\(id)"] = done || saved.sessionID.isEmpty ? nil : PCodeBoardDecision(sessionID: saved.sessionID, date: Date(), reason: "")
         saveBoardDecisions(decisions, project: normalized)
+        if done {
+            closeUnboundLaunchPanes(forTaskID: id, projectPath: normalized)
+        }
         taskWatcher.reload(projectPath: normalized)
     }
 
     func deleteTask(id: String, projectPath: String) {
         let normalized = Self.normalizePath(projectPath)
         PCodeTaskStore.delete(id: id, projectPath: normalized)
+        closeUnboundLaunchPanes(forTaskID: id, projectPath: normalized)
         taskWatcher.reload(projectPath: normalized)
+    }
+
+    private func closeUnboundLaunchPanes(forTaskID id: String, projectPath normalized: String) {
+        let matching = panes.filter { pane in
+            self.projectPath(for: pane) == normalized
+                && (pane.sessionID?.isEmpty ?? true)
+                && (pane.launchedTaskID == id || pane.composer?.pendingTaskID == id)
+        }
+        for pane in matching {
+            close(pane, preserveLayout: true)
+        }
     }
 
     func moveTask(id: String, projectPath: String, to column: PCodeTaskColumn) {
@@ -4794,15 +4809,23 @@ final class PCodeWorkspace: ObservableObject {
         return nil
     }
 
-    func canRetryBoardCard(_ card: PCodeBoardCard) -> Bool {
-        guard let pane = pane(forBoardCard: card),
-              case .failed = pane.composer?.connection else { return false }
+    static func canRetryBoardCard(
+        _ card: PCodeBoardCard,
+        connection: PCodeComposerSession.Connection?
+    ) -> Bool {
+        guard card.column != .done, card.task?.done != true,
+              case .failed = connection else { return false }
         return true
     }
 
+    func canRetryBoardCard(_ card: PCodeBoardCard) -> Bool {
+        guard let pane = pane(forBoardCard: card) else { return false }
+        return Self.canRetryBoardCard(card, connection: pane.composer?.connection)
+    }
+
     func retryBoardCard(_ card: PCodeBoardCard) {
-        guard let pane = pane(forBoardCard: card),
-              case .failed = pane.composer?.connection else { return }
+        guard canRetryBoardCard(card),
+              let pane = pane(forBoardCard: card) else { return }
         pane.composer?.triggerManualReopen()
     }
 
@@ -4811,11 +4834,7 @@ final class PCodeWorkspace: ObservableObject {
               let paneID = card.session?.paneID,
               let pane = panes.first(where: { $0.id == paneID }),
               pane.sessionID?.isEmpty ?? true else { return }
-        let wasShowingBoard = showingBoard
-        close(pane)
-        if wasShowingBoard && !showingBoard {
-            spaceLayout.activate(.board)
-        }
+        close(pane, preserveLayout: true)
     }
 
     /// Re-lock dependent tasks when a session starts another turn, even off the board.
@@ -4911,7 +4930,7 @@ final class PCodeWorkspace: ObservableObject {
                     resolution: resolution
                 )
                 snapshots.append(snapshot)
-                if let taskID, launchingSessions[taskID] == nil {
+                if let taskID, launchingSessions[taskID]?.sessionID.isEmpty != false {
                     launchingSessions[taskID] = snapshot
                 }
             } else if let taskID, launchingSessions[taskID] == nil {
@@ -6808,10 +6827,14 @@ final class PCodeWorkspace: ObservableObject {
     /// Remove `pane` and end its terminals (and its session host, unless quitting to restart).
     /// Not from inside one of their callbacks.
     func close(_ pane: PCodeSessionPane) {
-        close(pane, stopHost: true)
+        close(pane, stopHost: true, preserveLayout: false)
     }
 
     func close(_ pane: PCodeSessionPane, stopHost: Bool) {
+        close(pane, stopHost: stopHost, preserveLayout: false)
+    }
+
+    func close(_ pane: PCodeSessionPane, stopHost: Bool = true, preserveLayout: Bool) {
         peek.clearHover(paneID: pane.id)
         pendingTakenTasks.removeValue(forKey: pane.id)
         if statusGroupSticky?.key == PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id) {
@@ -6846,13 +6869,27 @@ final class PCodeWorkspace: ObservableObject {
         reloadHistory()
         if selected == pane.id {
             navigationGeneration &+= 1
+            let preserveNonSessionLayout = preserveLayout && spaceLayout.focused != .sessions
             if panes.isEmpty {
                 selected = nil
                 showingDirectoryPicker = false
-                launcherFocusTrigger += 1
+                if !preserveNonSessionLayout {
+                    launcherFocusTrigger += 1
+                }
             } else {
                 let fallback = panes[min(index, panes.count - 1)]
-                select(fallback, recordHistory: false)
+                if preserveNonSessionLayout {
+                    // Keep split/maximized layout, space focus, and unread dwell untouched
+                    // while updating the background session selection to the fallback pane.
+                    selected = fallback.id
+                    pendingSelection.settle()
+                    conductorPreviousResponder = nil
+                    saveSelected()
+                    syncOcclusion()
+                    schedulePresize()
+                } else {
+                    select(fallback, recordHistory: false)
+                }
                 if !replayingNavigation { navigation.didFallBack(to: fallback.id) }
             }
         }

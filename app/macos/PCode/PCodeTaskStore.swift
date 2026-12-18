@@ -1275,7 +1275,14 @@ enum PCodeTaskBoard {
                 continue
             }
             let blockers = activeBlockers(for: task, in: tasksByID)
-            let launchSession = task.sessionID.isEmpty ? launchingSessions[task.id] : nil
+            let isDone = task.done && !stale(task)
+            let rawLaunchSession = task.sessionID.isEmpty ? launchingSessions[task.id] : nil
+            let launchSession: PCodeBoardSessionSnapshot?
+            if let rawLaunchSession, isDone && rawLaunchSession.sessionID.isEmpty {
+                launchSession = nil
+            } else {
+                launchSession = rawLaunchSession
+            }
             let linkedSession: PCodeBoardSessionSnapshot?
             if !task.sessionID.isEmpty {
                 linkedSession = sessionsByID[task.sessionID]
@@ -1293,7 +1300,7 @@ enum PCodeTaskBoard {
             let reason: PCodeNeedsYouReason?
             let decision = decisions["task:\(task.id)"]
             let automatic = decision?.sessionID == task.sessionID && decision?.reason.isEmpty == false
-            if task.done && !stale(task) {
+            if isDone {
                 column = .done
                 reason = nil
             } else if !task.sessionID.isEmpty {
