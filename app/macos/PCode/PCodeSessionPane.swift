@@ -182,6 +182,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     private(set) var sessionStartedAt: Date = Date()
     /// When the most recent turn finished in this pane during this app session.
     @Published private(set) var lastResponseDate: Date?
+    /// An observed turn failure stays here unless the notification watcher takes it.
+    /// A focused session doesn't get an alert, but still needs an Inbox entry.
+    var hasUnannouncedFailure = false
     /// Per-session right-hand Inspector state and live stores.
     let inspectorState: PCodeInspectorState
     let changesStore: PCodeSessionChangesStore
@@ -861,10 +864,12 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         let finished = wasActive && (activity == .idle || activity == .failed)
         self.activity = activity
         if started {
+            hasUnannouncedFailure = false
             paneErrorDismissed = false
             onTurnStarted?()
         }
         if finished {
+            hasUnannouncedFailure = activity == .failed
             self.lastResponseDate = Date()
             onTurnFinished?()
         }
@@ -955,7 +960,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         return dir != projectPath ? (dir as NSString).lastPathComponent : nil
     }
 
-    func clearLastResponseDate() { lastResponseDate = nil }
+    func clearLastResponseDate() {
+        lastResponseDate = nil
+        hasUnannouncedFailure = false
+    }
     func resetSessionStartedAt() { sessionStartedAt = Date() }
 
     /// The saved label to fall back on while the terminal has no title yet.

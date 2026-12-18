@@ -34,16 +34,40 @@ struct PCodeNotificationsTests {
         #expect(resumed.requests.isEmpty)
     }
 
-    @Test func inboxOnlyAddsCurrentUnacknowledgedPaneFailures() {
-        var live = PCodeInboxProjection.Live()
-        live.observe(id: "old", title: "Restored", workspace: "", activity: .failed)
-        live.observe(id: "s", title: "Focused", workspace: "", activity: .failed, currentFailure: true)
-        let inbox = PCodeInboxProjection(history: [], resolved: [], persisted: [:], queue: [], live: live)
-        #expect(inbox.requests.map(\.sessionID) == ["s"])
-        #expect(inbox.requests.first?.kind == "failed")
+    @Test @MainActor func inboxOnlyAddsCurrentUnacknowledgedPaneFailures() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,
+                                           launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        session.attachForTesting()
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: "s")
         let failure = PCodeSessionAttention(id: "f", sessionID: "s", kind: "failed", message: "Failed")
-        let resolved = PCodeInboxProjection(history: [failure], resolved: ["f"], persisted: [:], queue: [], live: live)
-        #expect(resolved.requests.isEmpty)
+        func requests(resolved: Set<String>) -> [PCodeSessionAttention] {
+            var live = PCodeInboxProjection.Live()
+            live.observe(id: "s", title: "Focused", workspace: "", activity: pane.activity,
+                         unannouncedFailure: pane.hasUnannouncedFailure)
+            return PCodeInboxProjection(history: [failure], resolved: resolved, persisted: [:], queue: [], live: live).requests
+        }
+        let start: [String: Any] = ["busy": true, "turn_outcome": ""]
+        let fail: [String: Any] = ["busy": false, "turn_outcome": "failed"]
+        session.receive("state", [fail], [:]) // Restoring a failed session is not a new failure.
+        #expect(requests(resolved: ["f"]).isEmpty)
+        session.receive("state", [start], [:])
+        session.receive("state", [fail], [:])
+        pane.hasUnannouncedFailure = false // The watcher took this turn's alert.
+        #expect(requests(resolved: []) == [failure])
+        #expect(requests(resolved: ["f"]).isEmpty)
+
+        // A subsequent failure while focused has no alert. The old one can't hide it.
+        session.receive("state", [start], [:])
+        session.receive("state", [fail], [:])
+        #expect(requests(resolved: ["f"]).map(\.id) == ["live:failed:s"])
+        #expect(requests(resolved: []).map(\.id) == ["live:failed:s"])
+        session.receive("state", [start], [:])
+        #expect(!pane.hasUnannouncedFailure)
+        session.receive("state", [fail], [:])
+        pane.clearLastResponseDate() // /resume changed the session in place.
+        #expect(requests(resolved: ["f"]).isEmpty)
     }
 
     @Test func attentionRoundTripAndClear() throws {

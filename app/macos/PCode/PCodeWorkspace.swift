@@ -2152,13 +2152,14 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    private func announceTransition(sessionID: String, title: String, kind: String) {
+    @discardableResult
+    private func announceTransition(sessionID: String, title: String, kind: String) -> Bool {
         if kind == "completed" { workMonitor.settled(sessionID, in: self) }
         guard !sessionID.isEmpty, notificationWatcher.isViewingSession?(sessionID) != true,
               sessionAttention[sessionID] == nil,
               Date().timeIntervalSince(liveAttentionReceivedAt[sessionID] ?? .distantPast) > 2.5,
               // The host writes attention.json before the watcher sees the explicit request.
-              PCodeSessionAttention.load(sessionID: sessionID) == nil else { return }
+              PCodeSessionAttention.load(sessionID: sessionID) == nil else { return false }
         let message: String
         switch kind {
         case "approval": message = "Waiting for your input."
@@ -2170,6 +2171,7 @@ final class PCodeWorkspace: ObservableObject {
             workspace: historyByID[sessionID]?.workspace ?? "", title: title,
             createdAt: ISO8601DateFormatter().string(from: Date()))
         MainActor.assumeIsolated { notificationWatcher.deliver(event) }
+        return true
     }
 
     func attention(for sessionID: String?) -> PCodeSessionAttention? {
@@ -5380,7 +5382,9 @@ final class PCodeWorkspace: ObservableObject {
                         self.announceTransition(sessionID: id, title: pane.title, kind: "approval")
                     } else if old == .running || old == .waiting {
                         if pane.activity == .failed {
-                            self.announceTransition(sessionID: id, title: pane.title, kind: "failed")
+                            if self.announceTransition(sessionID: id, title: pane.title, kind: "failed") {
+                                pane.hasUnannouncedFailure = false
+                            }
                         } else if pane.activity == .idle, old == .running, pane.hostStatus?.outcome != "cancelled" {
                             self.announceTransition(sessionID: id, title: pane.title, kind: "completed")
                         }

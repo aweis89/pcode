@@ -270,8 +270,8 @@ struct PCodeInboxProjection {
         private(set) var requests: [String: PCodeSessionAttention] = [:]
 
         mutating func observe(id: String, title: String, workspace: String,
-                              activity: PCodeSessionPane.Activity, currentFailure: Bool = false) {
-            guard !id.isEmpty, activity == .waiting || (activity == .failed && currentFailure) else { return }
+                              activity: PCodeSessionPane.Activity, unannouncedFailure: Bool = false) {
+            guard !id.isEmpty, activity == .waiting || (activity == .failed && unannouncedFailure) else { return }
             let approval = activity == .waiting
             let kind = approval ? "approval" : "failed"
             requests[id] = PCodeSessionAttention(
@@ -291,11 +291,10 @@ struct PCodeInboxProjection {
         var live = Live()
         for pane in workspace.panes {
             guard let id = pane.sessionID else { continue }
-            // Only a turn observed finishing in this pane, never a restored disk/host error.
-            let failed = pane.activity == .failed && pane.lastResponseDate != nil
-                && !pane.paneErrorDismissed && workspace.activity(for: .pane(pane)) == .failed
+            let failed = pane.hasUnannouncedFailure && !pane.paneErrorDismissed
+                && workspace.activity(for: .pane(pane)) == .failed
             live.observe(id: id, title: pane.title, workspace: workspace.info(for: pane)?.workspace ?? "",
-                         activity: pane.activity, currentFailure: failed)
+                         activity: pane.activity, unannouncedFailure: failed)
         }
         for host in workspace.detachedHostStatuses.values where host.waitingForUser {
             live.observe(host: host, workspace: workspace.savedSessionInfo(host.sessionID)?.workspace ?? "")
@@ -314,14 +313,12 @@ struct PCodeInboxProjection {
          persisted: [String: PCodeSessionAttention], queue: [PCodeReviewItem], live: Live = Live()) {
         var seen = Set<String>()
         let remaining = persisted.values.sorted { $0.createdAt > $1.createdAt }
-        var fallback = live.requests
-        // A real failure alert owns its lifecycle, including explicit resolution.
-        for event in history where event.kind == "failed" && fallback[event.sessionID]?.kind == "failed" {
-            fallback.removeValue(forKey: event.sessionID)
-        }
-        requests = (history + remaining + fallback.values.sorted { $0.id < $1.id }).filter { event in
-            let waiting = live.requests[event.sessionID]?.kind == "approval"
-            if event.kind == "approval" && !waiting || event.kind == "failed" && waiting { return false }
+        // A suppressed failure belongs to a new turn, not any earlier alert for this session.
+        let current = live.requests.values.sorted { $0.id < $1.id }
+        requests = (history + remaining + current).filter { event in
+            let request = live.requests[event.sessionID]
+            if event.kind == "approval" && request?.kind != "approval" { return false }
+            if event.kind == "failed", let request, request.id != event.id { return false }
             guard event.isActionable, !resolved.contains(event.id),
                   persisted[event.sessionID].map({ $0.id == event.id }) ?? true else { return false }
             return seen.insert(event.sessionID).inserted
