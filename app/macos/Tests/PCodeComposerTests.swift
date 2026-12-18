@@ -77,6 +77,11 @@ struct PCodeComposerTests {
         // Short drafts keep the same total padding as before.
         #expect(editor.textView.textContainerInset.height + PCodeComposerEditorView.clipInset
             == PCodeComposerEditorView.verticalInset)
+        // Clicks and drops in the bands outside the clip view still go to the text.
+        let inset = PCodeComposerEditorView.clipInset
+        #expect(editor.hitTest(NSPoint(x: 150, y: inset / 2)) === editor.textView)
+        #expect(editor.hitTest(NSPoint(x: 150, y: 120 - inset / 2)) === editor.textView)
+        #expect(editor.registeredDraggedTypes.contains(.fileURL))
     }
 
     @Test @MainActor func composerLabelsKeepDetailsAvailableWithoutExtraChrome() {

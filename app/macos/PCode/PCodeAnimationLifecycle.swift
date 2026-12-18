@@ -1587,8 +1587,10 @@ final class PCodeElapsedLabelNSView: NSView {
                 let wasVisible = self.windowVisible
                 self.windowVisible = state.isVisible
                 self.syncClockSubscription()
+                // The clock was paused while hidden: catch up and repaint as soon as the
+                // window shows again, before the next tick.
                 if state.isVisible && !wasVisible {
-                    self.refreshText(at: Date())
+                    self.refreshText(at: Date(), forceRedraw: true)
                 }
             }
         } else {
@@ -1602,12 +1604,19 @@ final class PCodeElapsedLabelNSView: NSView {
         needsDisplay = true
     }
 
-    /// The clock pauses while the window reports itself occluded, but AppKit can still draw
-    /// it (a snapshot, a covered window on another display, a backgrounded window the
-    /// occlusion state lags on). Recompute before every draw so it never shows a stale time.
+    /// The clock pauses while the window reports itself occluded; becoming visible again
+    /// refreshes it (see `viewDidMoveToWindow`). Any draw in between (a snapshot, a redraw
+    /// the occlusion state lags behind) catches up here too, when the new text fits the
+    /// current frame. A wider one waits a runloop turn: resizing from inside the draw
+    /// pass would draw it clipped into the old frame.
     override func viewWillDraw() {
         super.viewWillDraw()
-        refreshText(at: Date())
+        let now = Date()
+        if Self.sameSize(size(for: style(at: now)), cachedIntrinsicSize) {
+            refreshText(at: now)
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.refreshText(at: Date()) }
+        }
     }
 
     var displayedText: String? { currentStyle?.text }
@@ -1623,9 +1632,23 @@ final class PCodeElapsedLabelNSView: NSView {
         }
     }
 
+    private func style(at now: Date) -> PCodeElapsedLabelStyle? {
+        styleProvider?(max(0, now.timeIntervalSince(startedAt)))
+    }
+
+    private func size(for style: PCodeElapsedLabelStyle?) -> NSSize {
+        guard let style, !style.text.isEmpty else { return NSSize(width: minWidth, height: 0) }
+        let font = NSFont.monospacedDigitSystemFont(ofSize: style.fontSize, weight: style.weight)
+        let measured = (style.text as NSString).size(withAttributes: [.font: font])
+        return NSSize(width: max(minWidth, ceil(measured.width)), height: ceil(measured.height))
+    }
+
+    private static func sameSize(_ a: NSSize, _ b: NSSize) -> Bool {
+        abs(a.width - b.width) <= 0.5 && abs(a.height - b.height) <= 0.5
+    }
+
     func refreshText(at now: Date, forceRedraw: Bool = false) {
-        let elapsed = max(0, now.timeIntervalSince(startedAt))
-        let next = styleProvider?(elapsed)
+        let next = style(at: now)
         let prevText = currentStyle?.text
         let prevFont = currentStyle?.fontSize
         let prevWeight = currentStyle?.weight
@@ -1633,17 +1656,8 @@ final class PCodeElapsedLabelNSView: NSView {
         let prevAlpha = currentStyle?.alpha
         currentStyle = next
 
-        let nextSize: NSSize
-        if let style = next, !style.text.isEmpty {
-            let font = NSFont.monospacedDigitSystemFont(ofSize: style.fontSize, weight: style.weight)
-            let measured = (style.text as NSString).size(withAttributes: [.font: font])
-            nextSize = NSSize(width: max(minWidth, ceil(measured.width)), height: ceil(measured.height))
-        } else {
-            nextSize = NSSize(width: minWidth, height: 0)
-        }
-
-        if abs(nextSize.width - cachedIntrinsicSize.width) > 0.5
-            || abs(nextSize.height - cachedIntrinsicSize.height) > 0.5 {
+        let nextSize = size(for: next)
+        if !Self.sameSize(nextSize, cachedIntrinsicSize) {
             cachedIntrinsicSize = nextSize
             invalidateIntrinsicContentSize()
         }
