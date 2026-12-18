@@ -466,6 +466,95 @@ struct PCodeBrowserAddressBarTests {
         #expect(!coordinator.isDropdownOpen)
     }
 
+    @Test @MainActor
+    func escapeAndTabSwitchRevertPreserveFailedNavigationURL() async throws {
+        let store = PCodeBrowserTabTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let other = store.newTab()
+        store.selectTab(tab.id)
+
+        let failedURL = try #require(URL(string: "http://127.0.0.1:1/failed-page"))
+        let error = NSError(
+            domain: NSURLErrorDomain,
+            code: NSURLErrorCannotConnectToHost,
+            userInfo: [
+                NSURLErrorFailingURLErrorKey: failedURL,
+                NSLocalizedDescriptionKey: "Could not connect to the server.",
+            ]
+        )
+        tab.webView(tab.webView, didFailProvisionalNavigation: nil, withError: error)
+        try await settle()
+
+        let (window, _, field, coordinator) = makeField(tab)
+        defer { coordinator.detach(); window.close() }
+        coordinator.show(tab)
+        #expect(field.stringValue == failedURL.absoluteString)
+
+        // Esc reverts back to the failed URL rather than blanking the bar.
+        #expect(window.makeFirstResponder(field))
+        try type("edited-text", into: field)
+        try press(#selector(NSResponder.cancelOperation(_:)), field, coordinator)
+        try press(#selector(NSResponder.cancelOperation(_:)), field, coordinator)
+        #expect(field.currentEditor() == nil)
+        #expect(field.stringValue == failedURL.absoluteString)
+        #expect(tab.addressBarText == failedURL.absoluteString)
+
+        // Abandoning an edit via tab switch also reverts to the failed URL.
+        #expect(window.makeFirstResponder(field))
+        try type("abandoned-text", into: field)
+        coordinator.show(other)
+        try await settle()
+        #expect(tab.addressBarText == failedURL.absoluteString)
+        coordinator.show(tab)
+        #expect(field.stringValue == failedURL.absoluteString)
+    }
+
+    @Test @MainActor
+    func newBlankTabFocusesAddressFieldOnceWithoutStealingOnRerenders() async throws {
+        let store = PCodeBrowserTabTests.makeStore()
+        defer { store.teardown() }
+        let first = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(first, "<title>One</title>", base: "http://localhost/one")
+        try await settle()
+
+        let (window, _, field, coordinator) = makeField(first)
+        defer { coordinator.detach(); window.close() }
+        coordinator.show(first)
+        #expect(field.currentEditor() == nil)
+
+        // Creating a blank tab that requests focus moves focus into the field after tab-switch cleanup.
+        #expect(window.makeFirstResponder(field))
+        try type("unfinished", into: field)
+        let blank = store.newTab()
+        blank.requestAddressFocus()
+        coordinator.show(blank)
+        try await waitUntil { field.currentEditor() != nil }
+        #expect(coordinator.tab === blank)
+        #expect(field.stringValue.isEmpty)
+
+        // Moving focus elsewhere and re-rendering the same tab must not steal focus back.
+        #expect(window.makeFirstResponder(blank.webView))
+        #expect(field.currentEditor() == nil)
+        coordinator.show(blank)
+        try await settle()
+        #expect(field.currentEditor() == nil)
+
+        // Switching away and back does not replay the already-handled focus request.
+        coordinator.show(first)
+        try await settle()
+        #expect(field.currentEditor() == nil)
+        coordinator.show(blank)
+        try await settle()
+        #expect(field.currentEditor() == nil)
+
+        // Opening a tab with no focus request leaves focus alone.
+        let loaded = store.newTab()
+        coordinator.show(loaded)
+        try await settle()
+        #expect(field.currentEditor() == nil)
+    }
+
     // MARK: - Dropdown model
 
     private static func entry(_ url: String, _ title: String = "") -> PCodeBrowserHistoryEntry {

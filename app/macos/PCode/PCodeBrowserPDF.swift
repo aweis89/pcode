@@ -146,7 +146,11 @@ final class PCodeBrowserPDFKitView: PDFView {
 final class PCodeBrowserPDFControlsModel: ObservableObject {
     @Published private(set) var pageNumber = 0
     @Published private(set) var pageCount = 0
-    @Published var query = ""
+    @Published var query = "" {
+        didSet {
+            if query != oldValue { noMatch = false }
+        }
+    }
     @Published private(set) var noMatch = false
     private weak var view: PDFView?
     private var lastMatch: PDFSelection?
@@ -215,6 +219,7 @@ struct PCodeBrowserPDFView: View {
     let tab: PCodeBrowserTab
     @StateObject private var controls = PCodeBrowserPDFControlsModel()
     @FocusState private var findFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         PCodeBrowserPDFContainer(document: document, tab: tab, controls: controls)
@@ -228,7 +233,7 @@ struct PCodeBrowserPDFView: View {
             button("chevron.up", help: "Previous page", enabled: controls.canGoBack, controls.previousPage)
             Text(controls.pageCount > 0 ? "\(controls.pageNumber) / \(controls.pageCount)" : "–")
                 .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary.opacity(0.75))
                 .frame(minWidth: 44)
             button("chevron.down", help: "Next page", enabled: controls.canGoForward, controls.nextPage)
             Divider().frame(height: 14)
@@ -236,19 +241,46 @@ struct PCodeBrowserPDFView: View {
             button("plus.magnifyingglass", help: "Zoom in", enabled: true, controls.zoomIn)
             button("arrow.up.left.and.arrow.down.right", help: "Fit to width", enabled: true, controls.fit)
             Divider().frame(height: 14)
-            TextField("Find", text: $controls.query)
+            HStack(spacing: 4) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Color.primary.opacity(0.65))
+                TextField(
+                    "",
+                    text: $controls.query,
+                    prompt: Text("Find").foregroundStyle(Color.primary.opacity(0.6))
+                )
                 .textFieldStyle(.plain)
                 .font(.system(size: 11))
-                .frame(width: 110)
+                .frame(width: 108)
                 .focused($findFocused)
                 .foregroundStyle(controls.noMatch ? Color.red : Color.primary)
                 .onSubmit { controls.find(backwards: NSEvent.modifierFlags.contains(.shift)) }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08))
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    findFocused ? Color.accentColor.opacity(0.65) : Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.10),
+                    lineWidth: 1
+                )
+            )
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1)))
-        .shadow(color: .black.opacity(0.12), radius: 4, y: 1)
+        .background {
+            Capsule()
+                .fill(.thickMaterial)
+                .overlay(
+                    Capsule()
+                        .fill(Color(nsColor: .controlBackgroundColor).opacity(colorScheme == .dark ? 0.45 : 0.25))
+                )
+        }
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.12)))
+        .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
     }
 
     private func button(_ symbol: String, help: String, enabled: Bool, _ action: @escaping () -> Void) -> some View {

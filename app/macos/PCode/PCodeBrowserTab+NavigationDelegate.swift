@@ -271,6 +271,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     nonisolated func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         MainActor.assumeIsolated {
             if webView === self._webView {
+                self.clearNavigationError()
                 self.settings.reviewBoundary?.pauseReview()
                 self.pendingMainFrameResponse = nil
             }
@@ -307,6 +308,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             self.committedURL = webView.url
             self.documentCommittedAt = Date()
             if webView === self._webView {
+                self.clearNavigationError()
                 self.consoleEpoch &+= 1
                 if !self.consoleEntries.isEmpty {
                     self.consoleEntries.removeAll()
@@ -374,10 +376,15 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        MainActor.assumeIsolated { self.userLoadInFlight = false }
+        let nsError = error as NSError
+        MainActor.assumeIsolated {
+            if webView === self._webView && !self.isClosed {
+                self.recordNavigationError(nsError, in: webView)
+            }
+            self.userLoadInFlight = false
+        }
         Task { @MainActor in
             self.syncNavigationState()
-            let nsError = error as NSError
             if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
                 return
             }
@@ -386,17 +393,20 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsError = error as NSError
         MainActor.assumeIsolated {
             if webView === self._webView {
                 self.pendingMainFrameResponse = nil
                 self.syncContentBlocking(for: self.contentBlockingURL, reloadIfChanged: false)
                 self.syncExtensionPageBlock(for: webView.url)
+                if !self.isClosed {
+                    self.recordNavigationError(nsError, in: webView)
+                }
             }
             self.userLoadInFlight = false
         }
         Task { @MainActor in
             self.syncNavigationState()
-            let nsError = error as NSError
             if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
                 return
             }

@@ -40,6 +40,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private(set) var isPlaceholder: Bool
     func markUsed() { isPlaceholder = false }
 
+    /// Main-frame load failure shown inside the tab until the user retries, navigates away, or returns.
+    struct NavigationError: Equatable, Sendable {
+        let url: URL?
+        let message: String
+        let code: Int
+    }
+
     @Published var currentURLString: String = "" {
         didSet { if !currentURLString.isEmpty { markUsed() } }
     }
@@ -50,6 +57,69 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var isLoading: Bool = false
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
+    @Published private(set) var navigationError: NavigationError?
+    /// Incremented when a newly created blank tab asks to focus its address bar.
+    @Published private(set) var addressFocusRequest: Int = 0
+
+    func requestAddressFocus() {
+        guard !isClosed else { return }
+        addressFocusRequest += 1
+    }
+
+    /// The URL chrome should display for this tab: the attempted URL while showing a load error,
+    /// otherwise the live/current page URL.
+    var displayedURLString: String {
+        if let failedURL = navigationError?.url?.absoluteString, !failedURL.isEmpty {
+            return failedURL
+        }
+        return currentURLString
+    }
+
+    /// True when a committed non-about page is still loaded underneath `navigationError`.
+    var hasPriorCommittedPage: Bool {
+        guard !isClosed, navigationError != nil, let url = _webView?.url else { return false }
+        return !url.absoluteString.isEmpty && url.scheme?.lowercased() != "about"
+    }
+
+    func clearNavigationError() {
+        if navigationError != nil {
+            navigationError = nil
+        }
+    }
+
+    func dismissNavigationError() {
+        guard !isClosed, navigationError != nil else { return }
+        navigationError = nil
+        if let url = _webView?.url?.absoluteString {
+            currentURLString = url
+            addressBarText = url
+        }
+        syncNavigationState()
+    }
+
+    func recordNavigationError(_ nsError: NSError, in webView: WKWebView) {
+        guard webView === self._webView, !isClosed else { return }
+        // Cancelled loads and policy-interrupted loads (downloads, external app handoffs, swaps)
+        // aren't user-facing navigation errors.
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return
+        }
+        if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 {
+            return
+        }
+        let failingURL = (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL)
+            ?? (nsError.userInfo[NSURLErrorFailingURLStringErrorKey] as? String).flatMap(URL.init(string:))
+            ?? webView.url
+            ?? URL(string: addressBarText)
+        navigationError = NavigationError(
+            url: failingURL,
+            message: nsError.localizedDescription,
+            code: nsError.code
+        )
+        if let failingURL {
+            addressBarText = failingURL.absoluteString
+        }
+    }
     /// True while a video in this tab's main web view is playing in Picture-in-Picture.
     @Published var isPictureInPictureActive: Bool = false
     /// True while some frame has a started, visible video that could enter Picture-in-Picture
@@ -272,6 +342,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             && currentURLString.isEmpty
             && addressBarText.isEmpty
             && pageTitle.isEmpty
+            && navigationError == nil
             && !canGoBack
             && !canGoForward
             && consoleEntries.isEmpty
@@ -375,13 +446,14 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// Sidebar title: the page title, else the host, else "New Tab".
     var displayTitle: String {
+        if navigationError != nil, !displayHost.isEmpty { return displayHost }
         if !pageTitle.isEmpty { return pageTitle }
         if !displayHost.isEmpty { return displayHost }
         return "New Tab"
     }
 
     var displayHost: String {
-        URL(string: currentURLString)?.host ?? ""
+        URL(string: displayedURLString)?.host ?? ""
     }
 
     var _webView: WKWebView?
@@ -734,6 +806,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         guard !isClosed else { return }
         guard _webView == nil else { return open(url) }
         markUsed()
+        clearNavigationError()
         unloadedInteractionState = nil
         currentURLString = url.absoluteString
         addressBarText = url.absoluteString
@@ -776,6 +849,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
               Self.unloadableURL(liveURLString) != nil, !hasWindowOpenerLink
         else { return false }
         return !isLoading && !view.isLoading && !isPlayingAudio && !isPictureInPictureActive
+            && navigationError == nil
             && !agentActionLockHeld && !isAgentDriving && activeAgentActions == 0
             && !isPausedOrWaiting && !isWaitingForHuman && !isPausedByUser && handoff == nil
             && popups.isEmpty && !downloads.isActive && pendingUpload == nil
@@ -1215,6 +1289,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         onAskAgent = nil
         pendingMainFrameResponse = nil
         committedMainFrameResponse = nil
+        clearNavigationError()
         resetPageTools()
     }
 
@@ -1293,6 +1368,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         canGoBack = false
         canGoForward = false
         isLoading = false
+        clearNavigationError()
         resetPageTools()
         extensionPageContext = nil
         isExtensionPageWebView = false
@@ -1324,6 +1400,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     func open(_ url: URL) {
         guard !isClosed else { return }
         markUsed()
+        clearNavigationError()
         deferredURL = nil
         unloadedInteractionState = nil
         cancelExtensionWait()
@@ -1338,10 +1415,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// The page to hand to the macOS default browser: the loaded `http(s)` page, if any.
     var defaultBrowserURL: URL? {
-        guard !isClosed, let url = _webView?.url ?? URL(string: currentURLString),
-              PCodeBrowserLinkTarget.isWebLink(url)
-        else { return nil }
-        return url
+        guard !isClosed else { return nil }
+        let candidates: [URL?] = navigationError != nil
+            ? [navigationError?.url, _webView?.url, URL(string: currentURLString)]
+            : [_webView?.url, URL(string: currentURLString)]
+        for candidate in candidates {
+            if let url = candidate, PCodeBrowserLinkTarget.isWebLink(url) {
+                return url
+            }
+        }
+        return nil
     }
 
     /// Opens this tab's page in the macOS default browser (the toolbar's escape hatch).
@@ -1452,11 +1535,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         let url = webView.url?.absoluteString ?? ""
         if currentURLString != url {
             currentURLString = url
-            addressBarText = url
+            if navigationError == nil {
+                addressBarText = url
+            }
         }
         pageTitle = webView.title ?? ""
         isLoading = webView.isLoading
-        canGoBack = webView.canGoBack
+        canGoBack = webView.canGoBack || hasPriorCommittedPage
         canGoForward = webView.canGoForward
         dismissPasskeyFallbackIfRouteChanged()
     }

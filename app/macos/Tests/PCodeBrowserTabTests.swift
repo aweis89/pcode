@@ -1498,6 +1498,119 @@ struct PCodeBrowserTabTests {
         #expect(popup.window.frame.height <= (NSScreen.main?.visibleFrame.height ?? 1000) + 1)
     }
 
+    @Test @MainActor
+    func provisionalNavigationFailureRecordsErrorKeepsAddressAndRetries() async throws {
+        let store = Self.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+
+        let failedURL = try #require(URL(string: "http://127.0.0.1:1/unreachable"))
+        tab.open(failedURL)
+        for _ in 0..<200 where tab.navigationError == nil || tab.isLoading {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        let navError = try #require(tab.navigationError)
+        #expect(navError.url == failedURL)
+        #expect(!navError.message.isEmpty)
+        #expect(navError.code != 0)
+        #expect(tab.addressBarText == failedURL.absoluteString)
+        #expect(tab.displayedURLString == failedURL.absoluteString)
+        #expect(tab.displayHost == "127.0.0.1")
+        #expect(tab.displayTitle == "127.0.0.1")
+        #expect(tab.defaultBrowserURL == failedURL)
+        #expect(!tab.isPristineBlank)
+        #expect(!tab.canUnload)
+        #expect(!tab.hasPriorCommittedPage)
+
+        // Ignored errors (NSURLErrorCancelled -999 and WebKitErrorDomain 102) never overwrite or create an error.
+        tab.clearNavigationError()
+        #expect(tab.navigationError == nil)
+        let cancelled = NSError(
+            domain: NSURLErrorDomain,
+            code: NSURLErrorCancelled,
+            userInfo: [NSURLErrorFailingURLErrorKey: failedURL]
+        )
+        tab.webView(tab.webView, didFailProvisionalNavigation: nil, withError: cancelled)
+        #expect(tab.navigationError == nil)
+
+        let interrupted = NSError(
+            domain: "WebKitErrorDomain",
+            code: 102,
+            userInfo: [NSURLErrorFailingURLErrorKey: failedURL]
+        )
+        tab.webView(tab.webView, didFailProvisionalNavigation: nil, withError: interrupted)
+        #expect(tab.navigationError == nil)
+
+        // reloadOrStop() retries the failed URL when a navigation error is showing.
+        let server = try await LocalHTTPServer(pages: [
+            "/recovered": "<title>Recovered</title><h1>OK</h1>",
+        ])
+        defer { server.stop() }
+        let retryURL = try #require(URL(string: "http://127.0.0.1:\(server.port)/recovered"))
+        let syntheticFailure = NSError(
+            domain: NSURLErrorDomain,
+            code: NSURLErrorCannotConnectToHost,
+            userInfo: [
+                NSURLErrorFailingURLErrorKey: retryURL,
+                NSLocalizedDescriptionKey: "Could not connect to the server.",
+            ]
+        )
+        tab.webView(tab.webView, didFailProvisionalNavigation: nil, withError: syntheticFailure)
+        #expect(tab.navigationError?.url == retryURL)
+        #expect(tab.addressBarText == retryURL.absoluteString)
+
+        tab.reloadOrStop()
+        #expect(tab.navigationError == nil)
+        for _ in 0..<200 where tab.pageTitle != "Recovered" || tab.isLoading {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(tab.navigationError == nil)
+        #expect(tab.currentURLString == retryURL.absoluteString)
+        #expect(tab.pageTitle == "Recovered")
+    }
+
+    @Test @MainActor
+    func provisionalFailureOverCommittedPageCanGoBackToPriorPage() async throws {
+        let server = try await LocalHTTPServer(pages: [
+            "/home": "<title>Home</title><h1>Home</h1>",
+        ])
+        defer { server.stop() }
+        let store = Self.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+
+        let homeURL = try #require(URL(string: "http://127.0.0.1:\(server.port)/home"))
+        tab.open(homeURL)
+        for _ in 0..<200 where tab.pageTitle != "Home" || tab.isLoading {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(tab.currentURLString == homeURL.absoluteString)
+        #expect(!tab.canGoBack)
+
+        let badURL = try #require(URL(string: "http://127.0.0.1:1/down"))
+        tab.open(badURL)
+        for _ in 0..<200 where tab.navigationError == nil || tab.isLoading {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(tab.navigationError?.url == badURL)
+        #expect(tab.addressBarText == badURL.absoluteString)
+        #expect(tab.displayedURLString == badURL.absoluteString)
+        #expect(tab.hasPriorCommittedPage)
+        #expect(tab.canGoBack)
+        #expect(!tab.canUnload)
+
+        // Going back dismisses the error overlay and restores the prior committed page URL.
+        tab.goBack()
+        #expect(tab.navigationError == nil)
+        #expect(tab.currentURLString == homeURL.absoluteString)
+        #expect(tab.addressBarText == homeURL.absoluteString)
+        #expect(tab.displayedURLString == homeURL.absoluteString)
+        #expect(!tab.canGoBack)
+    }
+
     /// A store with its own settings (never the user's) and a prompt that blocks.
     @MainActor
     static func makeStore() -> PCodeInspectorBrowserStore {

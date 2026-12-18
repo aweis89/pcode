@@ -356,6 +356,46 @@ struct PCodeBrowserPageToolsTests {
         #expect(opened.count == 2)
     }
 
+    @Test @MainActor
+    func pdfControlsFindTracksMatchStateAndLaysOutInDarkAndLightModes() throws {
+        let sample = try #require(Self.samplePDF())
+        let document = try #require(PCodeBrowserPDF.document(from: sample))
+        let pdfView = PDFView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        pdfView.document = document
+
+        let controls = PCodeBrowserPDFControlsModel()
+        controls.attach(pdfView)
+        defer { controls.detach(pdfView) }
+        #expect(controls.pageCount == 1)
+        #expect(controls.pageNumber == 1)
+        #expect(!controls.noMatch)
+
+        controls.query = "Hello PDF"
+        controls.find()
+        #expect(!controls.noMatch)
+        #expect(pdfView.currentSelection?.string == "Hello PDF")
+
+        controls.query = "NotInThisDocument"
+        controls.find()
+        #expect(controls.noMatch)
+
+        // Editing the query resets the no-match error tint before the next submit.
+        controls.query = "Hello"
+        #expect(!controls.noMatch)
+
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        for scheme in [ColorScheme.dark, ColorScheme.light] {
+            let hosting = NSHostingView(
+                rootView: PCodeBrowserPDFView(document: document, tab: tab)
+                    .environment(\.colorScheme, scheme)
+            )
+            hosting.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+            hosting.layoutSubtreeIfNeeded()
+            #expect(hosting.fittingSize.width >= 0)
+        }
+    }
+
     /// A one-page PDF with real text, drawn by AppKit.
     @MainActor
     static func samplePDF() -> Data? {

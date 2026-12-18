@@ -83,13 +83,20 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
+    @discardableResult
+    static func openNewTab(in store: PCodeInspectorBrowserStore, profileID: UUID? = nil) -> PCodeBrowserTab {
+        let tab = store.newTab(profileID: profileID)
+        tab.requestAddressFocus()
+        return tab
+    }
+
     /// Tab shortcuts act on this window's own tabs, not the main Browser's.
     func handleShortcut(_ event: NSEvent) -> Bool {
         guard let window, window.attachedSheet == nil else { return false }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let key = event.charactersIgnoringModifiers?.lowercased()
         if flags == .command, key == "t" {
-            store.newTab()
+            Self.openNewTab(in: store)
             return true
         }
         if flags == .command, key == "w" {
@@ -185,7 +192,7 @@ struct PCodeBrowserWindowContent: View {
                         }
                     }
                 }
-                Button { store.newTab() } label: {
+                Button { PCodeBrowserWindowController.openNewTab(in: store) } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .medium))
                         .frame(width: 22, height: 22)
@@ -276,7 +283,7 @@ extension PCodeWorkspace {
         } else {
             // Swap the store's lazy placeholder for a tab in the current space's profile.
             let placeholder = store.activeTabID
-            store.newTab(profileID: emptySpaceProfileID)
+            PCodeBrowserWindowController.openNewTab(in: store, profileID: emptySpaceProfileID)
             store.closeTab(placeholder)
         }
         let controller = PCodeBrowserWindowController(store: store, ghostty: ghostty) { [weak self] closed in

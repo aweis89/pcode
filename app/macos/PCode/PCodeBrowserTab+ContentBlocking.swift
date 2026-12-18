@@ -225,25 +225,57 @@ extension PCodeBrowserTab {
     }
 
     func goBack() {
-        guard !isClosed, webView.canGoBack else { return }
+        guard !isClosed else { return }
+        if let error = navigationError {
+            // A provisional failure leaves the prior committed page intact in `_webView`:
+            // dismiss the error to reveal it instead of skipping a history entry.
+            if hasPriorCommittedPage, (_webView?.url != error.url || !webView.canGoBack) {
+                dismissNavigationError()
+                return
+            }
+            clearNavigationError()
+        }
+        guard webView.canGoBack else { return }
         pendingUserLoad = .backForward
         webView.goBack()
     }
 
     func goForward() {
         guard !isClosed, webView.canGoForward else { return }
+        clearNavigationError()
         pendingUserLoad = .backForward
         webView.goForward()
     }
 
+    /// Retries the failed navigation target (falling back to reloading the web view if no URL was captured).
+    @discardableResult
+    func retryFailedNavigation() -> Bool {
+        guard !isClosed, let error = navigationError else { return false }
+        if let failedURL = error.url {
+            open(failedURL)
+            return true
+        }
+        clearNavigationError()
+        pendingUserLoad = .reload
+        webView.reload()
+        return true
+    }
+
     func reloadOrStop() {
         guard !isClosed else { return }
-        if deferredURL != nil { return hydrate() }
+        if deferredURL != nil {
+            clearNavigationError()
+            return hydrate()
+        }
         if isLoading {
+            clearNavigationError()
             userLoadInFlight = false
             webView.stopLoading()
             resolveNavigation(.failure(BrowserError.cancelled))
+        } else if navigationError != nil {
+            _ = retryFailedNavigation()
         } else {
+            clearNavigationError()
             pendingUserLoad = .reload
             webView.reload()
         }

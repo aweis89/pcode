@@ -135,17 +135,26 @@ extension PCodeWorkspace {
         popOutGlobalBrowser()
     }
 
+    /// Opens `url` in a newly created tab, or asks its address bar to focus when creating a blank tab.
+    static func configureNewBrowserTab(_ tab: PCodeBrowserTab, url: URL?) {
+        if let url {
+            tab.open(url)
+        } else {
+            tab.requestAddressFocus()
+        }
+    }
+
     /// A new tab in the context's profile and folder, loading `url` as a user load.
     func newContextualBrowserTab(beside pane: PCodeSessionPane? = nil, url: URL? = nil) {
         if let pane {
             // A borrowed preview must not bring another session's profile into this pane.
             if isPoppedOutBrowserDisplaying(store: pane.browserStore) { dockGlobalBrowser() }
             let tab = browserRegistry.newTab(in: pane.browserStore, inheritingFrom: pane.browserStore)
-            if let url { tab.open(url) }
+            Self.configureNewBrowserTab(tab, url: url)
             openBrowser(for: pane)
         } else {
             let tab = browserRegistry.newTab(in: globalBrowserStore, inheritingFrom: displayedBrowserStore)
-            if let url { tab.open(url) }
+            Self.configureNewBrowserTab(tab, url: url)
             browserFocusStore = nil
             openGlobalBrowser()
         }
@@ -154,7 +163,7 @@ extension PCodeWorkspace {
     func newBrowserTab(forProject projectPath: String, url: URL?) {
         let profile = globalBrowserStore.settings.defaultProfile(forProject: projectPath).id
         let tab = globalBrowserStore.newTab(profileID: profile)
-        if let url { tab.open(url) }
+        Self.configureNewBrowserTab(tab, url: url)
         browserFocusStore = nil
         openGlobalBrowser()
     }
@@ -186,7 +195,7 @@ extension PCodeWorkspace {
     static func routeBrowserPalette(_ mode: PCodeBrowserPalette.Mode, poppedOut: Bool,
                                     vault: PCodeInspectorBrowserStore?) -> PCodeBrowserPaletteRequest? {
         if let vault {
-            if mode == .all { vault.newTab() }
+            if mode == .all { vault.newTab().requestAddressFocus() }
             return nil
         }
         return PCodeBrowserPaletteRequest(mode: mode, poppedOut: poppedOut)

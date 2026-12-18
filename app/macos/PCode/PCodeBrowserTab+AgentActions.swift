@@ -132,6 +132,7 @@ extension PCodeBrowserTab {
             default: navigation = nil
             }
             guard navigation != nil else { return ["ok": false, "error": "No such history entry."] }
+            clearNavigationError()
             return ["ok": true, "message": "History navigation requested."]
 
         case "click":
@@ -297,6 +298,7 @@ extension PCodeBrowserTab {
 
     func navigate(to url: URL) async -> [String: Any] {
         markUsed()
+        clearNavigationError()
         // A restored tab's saved page is replaced, not loaded first; kept if this load fails.
         let replacedURL = deferredURL
         deferredURL = nil
