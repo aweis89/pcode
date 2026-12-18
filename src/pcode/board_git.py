@@ -66,35 +66,51 @@ class _Checks:
     def git(self, *args: str, cwd: Path | None = None) -> str:
         return self.run("git", *args, cwd=cwd)
 
-    def clean(
-        self, workspace: Path, paths: set[str], unscoped: bool
-    ) -> tuple[set[str], str | None]:
+    def verify_workspace(
+        self,
+        workspace: Path,
+        commits: list[str],
+        paths: set[str],
+        unscoped: bool,
+        *,
+        merged: bool = False,
+    ) -> tuple[list[str], str | None]:
+        paths = {str(Path(p)) for p in paths}
         try:
             workspace.stat()
         except FileNotFoundError:
             # Removed worktrees can still be verified against the project's history.
-            return paths, None
+            return self.verify_commits(commits, paths), None
         common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
         if self.git(*common, cwd=workspace) != self.git(*common):
             raise _Blocked("Workspace is not in this repository")
         top = ("rev-parse", "--show-toplevel")
-        shared = self.git(*top, cwd=workspace) == self.git(*top)
+        root = self.git(*top, cwd=workspace)
+        shared = root == self.git(*top)
+        prefix = self.git("rev-parse", "--show-prefix", cwd=workspace)
+        relative = {prefix + path for path in paths}
         scope = sorted(paths) if shared and not unscoped else []
-        if self.git(
+        status = self.git(
             "--literal-pathspecs",
             "status",
             "--porcelain",
+            "--no-renames",
             "-z",
             "--untracked-files=all",
             "--ignore-submodules=none",
             "--",
             *scope,
             cwd=workspace,
-        ):
-            raise _Blocked("Uncommitted changes remain in the workspace")
-        prefix = self.git("rev-parse", "--show-prefix", cwd=workspace)
+        )
+        dirty = set()
+        if status:
+            if not (merged and shared and unscoped and paths):
+                raise _Blocked("Uncommitted changes remain in the workspace")
+            # Once merged, other sessions can already be working in this checkout.
+            # Match both sides of renames as separate repo-relative paths (XY path\0).
+            dirty = {entry[3:] for entry in status.split("\0") if entry}
         head = None if shared else self.git("rev-parse", "HEAD", cwd=workspace)
-        return {prefix + path for path in paths}, head
+        return self.verify_commits(commits, relative, dirty), head
 
     def session_merges(self, session_id: str, candidates: tuple[str, ...]) -> list[str]:
         """Confirm actual merges of this session's branch, not unrelated log output."""
@@ -119,7 +135,9 @@ class _Checks:
                 merges.append(parts[0])
         return merges
 
-    def verify_commits(self, commits: list[str], paths: set[str]) -> list[str]:
+    def verify_commits(
+        self, commits: list[str], paths: set[str], dirty: set[str] | None = None
+    ) -> list[str]:
         missing = paths.copy()
         verified = []
         for sha in dict.fromkeys(commits):
@@ -129,7 +147,7 @@ class _Checks:
             if not oid.startswith(sha.lower()):
                 raise _Blocked("Invalid session commit ID")
             verified.append(oid)
-            if missing:
+            if missing or dirty:
                 changed = self.git(
                     "diff-tree",
                     "--root",
@@ -141,7 +159,11 @@ class _Checks:
                     "-z",
                     oid,
                 )
-                missing.difference_update(changed.split("\0"))
+                touched = changed.split("\0")
+                # Include files changed only through shell commands, not just edit events.
+                if dirty and not dirty.isdisjoint(touched):
+                    raise _Blocked("Uncommitted changes remain in the workspace")
+                missing.difference_update(touched)
         if missing:
             raise _Blocked(f"Session commits do not cover {min(missing)}")
         return verified
@@ -239,8 +261,9 @@ class _Checks:
             raise _Blocked("Invalid completion policy")
         if any(not p or Path(p).is_absolute() or ".." in Path(p).parts for p in paths):
             raise _Blocked("Invalid session path")
-        relative, head = self.clean(workspace, {str(Path(p)) for p in paths}, unscoped)
-        verified = self.verify_commits(commits, relative)
+        verified, head = self.verify_workspace(
+            workspace, commits, paths, unscoped, merged=mode == "merged"
+        )
         # A later commit may lack a recorded receipt. In a dedicated worktree,
         # don't call the session merged or pushed while its tip is still outstanding.
         if head and head != verified[-1]:
