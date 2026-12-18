@@ -50,6 +50,7 @@ When the agent delegates work, the **Sub-agent Overview** opens below the conver
 - **Reopen the grid:** click the agent count in the composer (`2 agents`). It appears only while workers run and turns orange when one needs an answer.
 - **Resize or collapse:** drag the divider, or click **Sub-agents** or its chevron to hide or show the cards. Pcode remembers the collapsed state for this session.
 - **Focus one worker:** double-click its title or click **Focus worker** to fill the pane. Double-click again or click the grid icon to see all workers. The inspect button on a delegation in the transcript also focuses its worker.
+- **Scroll a large team:** cards keep a readable size instead of shrinking to fit, so a big team runs past the bottom of the pane. Scrolling then moves the whole grid, wherever the pointer is. Focus a worker to scroll inside its card.
 - **Find a question:** click the orange waiting count to focus the worker that needs an answer, even when its card is offscreen.
 - **Expand the grid:** click the two arrows at the top right to use the conversation space. Click again to restore the conversation. When you're not editing, `Escape` leaves a focused card first, then restores the conversation.
 

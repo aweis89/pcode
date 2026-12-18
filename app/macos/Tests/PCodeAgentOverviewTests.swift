@@ -214,6 +214,15 @@ struct PCodeAgentOverviewTests {
         // the last row directly: macOS can discard wheel events for offscreen windows.
         #expect(first.scrollView.forwardsEdgeScrollToOuter)
         #expect(first.scrollView.superview?.enclosingScrollView === scroll)
+        // With a row out of view, a gesture over a card's own scroller moves the grid.
+        func router(_ view: NSView) -> PCodeOverviewScrollRouter.RouterView? {
+            (view as? PCodeOverviewScrollRouter.RouterView) ?? view.subviews.lazy.compactMap(router).first
+        }
+        let wheel = try #require(router(host))
+        func overCard(_ child: NSView) -> NSPoint {
+            child.convert(NSPoint(x: child.bounds.midX, y: child.bounds.midY), to: nil)
+        }
+        #expect(wheel.gridScrollView(at: overCard(first)) === scroll)
         document.scrollToVisible(document.convert(third.bounds, from: third))
         try await layout { visible(third) }
         #expect(visible(third))
@@ -223,6 +232,8 @@ struct PCodeAgentOverviewTests {
         #expect(transcripts(host).contains { $0 === third })
         #expect(third.bounds.height == 267)
         #expect(visible(third))
+        // A zoomed card fills the grid, so it scrolls its own transcript again.
+        #expect(wheel.gridScrollView(at: overCard(third)) == nil)
         host.rootView = grid(focus: nil)
         try await layout { third.bounds.height < 267 && visible(third) }
         #expect(third.bounds.height < 267)
@@ -249,15 +260,27 @@ struct PCodeAgentOverviewTests {
         #expect(narrow.cardSize.height >= 224)
         #expect(narrow.frame(at: 1).minY < narrow.viewport.height)
         #expect(narrow.contentSize.height > narrow.viewport.height)
-        let two = PCodeOverviewLayout(viewport: CGSize(width: 800, height: 600), count: 4)
+        let two = PCodeOverviewLayout(viewport: CGSize(width: 1100, height: 600), count: 4)
         #expect(two.columns == 2)
         #expect(two.rows == 2)
-        #expect(two.frame(at: 3).maxX == 800)
+        #expect(two.frame(at: 3).maxX == 1100)
         #expect(two.frame(at: 3).maxY == 600)
         #expect(!two.frame(at: 1).intersects(two.frame(at: 3)))
+        // A big team doesn't shrink its cards to fit: a laptop-width pane stays two across
+        // at a readable height and the rest scrolls.
+        let many = PCodeOverviewLayout(viewport: CGSize(width: 1400, height: 900), count: 9)
+        #expect(many.columns == 2)
+        #expect(many.cardSize.height >= PCodeOverviewLayout.comfortableHeight)
+        #expect(many.contentSize.height > many.viewport.height)
+        #expect(many.frame(at: 6).maxY > many.viewport.height)
+        // The odd card out takes the whole last row.
+        #expect(many.frame(at: 8) == CGRect(x: 0, y: many.frame(at: 6).maxY + 10, width: 1400, height: many.cardSize.height))
+        #expect(PCodeOverviewLayout(viewport: CGSize(width: 1700, height: 900), count: 9).columns == 3)
+        #expect(PCodeOverviewLayout(viewport: CGSize(width: 800, height: 600), count: 4).columns == 1)
         let wide = PCodeOverviewLayout(viewport: CGSize(width: 1180, height: 300), count: 5)
-        #expect(wide.columns == 3)
-        #expect(wide.frame(at: 3).minX == 0)
+        #expect(wide.columns == 2)
+        #expect(wide.frame(at: 3).minX != 0)
+        #expect(wide.frame(at: 2).minX == 0)
         let zoom = PCodeOverviewLayout(viewport: wide.viewport, count: 5, focus: 4)
         #expect(zoom.frame(at: 4) == CGRect(origin: .zero, size: wide.viewport))
         #expect(zoom.contentSize == wide.viewport)
