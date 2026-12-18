@@ -233,6 +233,8 @@ struct PCodeAgentOverviewTests {
         #expect(third.bounds.height == 267)
         #expect(visible(third))
         // A zoomed card fills the grid, so it scrolls its own transcript again.
+        let focusedHit = window.contentView?.superview?.hitTest(overCard(third)) ?? window.contentView?.hitTest(overCard(third))
+        #expect(focusedHit?.isDescendant(of: third) == true)
         #expect(wheel.gridScrollView(at: overCard(third)) == nil)
         host.rootView = grid(focus: nil)
         try await layout { third.bounds.height < 267 && visible(third) }
@@ -284,6 +286,48 @@ struct PCodeAgentOverviewTests {
         let zoom = PCodeOverviewLayout(viewport: wide.viewport, count: 5, focus: 4)
         #expect(zoom.frame(at: 4) == CGRect(origin: .zero, size: wide.viewport))
         #expect(zoom.contentSize == wide.viewport)
+    }
+
+    @Test func scrollRouterHoldsUndecidedGesturesAndRoutesCleanly() {
+        var router = PCodeOverviewScrollRouter.State()
+
+        // Zero-delta `.mayBegin` + `.began` stay held until movement decides, so the card
+        // never receives an unclosed live-scroll begin before the grid takes over.
+        #expect(router.step(phase: .mayBegin, momentumPhase: [], dx: 0, dy: 0, overGrid: true, canScrollHorizontally: false) == .hold)
+        #expect(router.step(phase: .began, momentumPhase: [], dx: 0, dy: 0, overGrid: true, canScrollHorizontally: false) == .hold)
+        #expect(router.step(phase: .changed, momentumPhase: [], dx: 0.2, dy: 0.05, overGrid: true, canScrollHorizontally: false) == .hold)
+        #expect(router.step(phase: .changed, momentumPhase: [], dx: 0.1, dy: 3.0, overGrid: true, canScrollHorizontally: false) == .flushToGridAndRoute)
+        #expect(router.step(phase: .changed, momentumPhase: [], dx: 0, dy: 5.0, overGrid: true, canScrollHorizontally: false) == .routeToGrid)
+        #expect(router.step(phase: .ended, momentumPhase: [], dx: 0, dy: 0, overGrid: true, canScrollHorizontally: false) == .routeToGrid)
+        #expect(router.step(phase: [], momentumPhase: .began, dx: 0, dy: 4.0, overGrid: false, canScrollHorizontally: false) == .routeToGrid)
+        #expect(router.step(phase: [], momentumPhase: .ended, dx: 0, dy: 0, overGrid: false, canScrollHorizontally: false) == .routeToGrid)
+        #expect(router.mode == .idle)
+
+        // Horizontal scroll over a wide code block flushes held events to the card and passes.
+        #expect(router.step(phase: .mayBegin, momentumPhase: [], dx: 0, dy: 0, overGrid: true, canScrollHorizontally: true) == .hold)
+        #expect(router.step(phase: .began, momentumPhase: [], dx: 0, dy: 0, overGrid: true, canScrollHorizontally: true) == .hold)
+        #expect(router.step(phase: .changed, momentumPhase: [], dx: 4.0, dy: 1.0, overGrid: true, canScrollHorizontally: true) == .flushToCardAndPass)
+        #expect(router.step(phase: .changed, momentumPhase: [], dx: 0, dy: 4.0, overGrid: true, canScrollHorizontally: true) == .pass)
+        #expect(router.step(phase: .ended, momentumPhase: [], dx: 0, dy: 0, overGrid: true, canScrollHorizontally: true) == .pass)
+        #expect(router.step(phase: [], momentumPhase: .ended, dx: 0, dy: 0, overGrid: true, canScrollHorizontally: true) == .pass)
+        #expect(router.mode == .idle)
+
+        // Two-finger rest and lift without moving swallows the orphan end cleanly.
+        #expect(router.step(phase: .mayBegin, momentumPhase: [], dx: 0, dy: 0, overGrid: true, canScrollHorizontally: false) == .hold)
+        #expect(router.step(phase: .cancelled, momentumPhase: [], dx: 0, dy: 0, overGrid: true, canScrollHorizontally: false) == .swallow)
+        #expect(router.mode == .idle)
+
+        // A gesture ending without momentum doesn't leak its target if another monitor eats the next `.began`.
+        #expect(router.step(phase: .began, momentumPhase: [], dx: 0, dy: 3.0, overGrid: true, canScrollHorizontally: false) == .routeToGrid)
+        #expect(router.step(phase: .ended, momentumPhase: [], dx: 0, dy: 0, overGrid: true, canScrollHorizontally: false) == .routeToGrid)
+        #expect(router.step(phase: .changed, momentumPhase: [], dx: 0, dy: 3.0, overGrid: false, canScrollHorizontally: false) == .pass)
+        #expect(router.step(phase: .ended, momentumPhase: [], dx: 0, dy: 0, overGrid: false, canScrollHorizontally: false) == .pass)
+
+        // Legacy mouse wheel decides per event; Shift+wheel sideways passes through.
+        #expect(router.step(phase: [], momentumPhase: [], dx: 0, dy: -3.0, overGrid: true, canScrollHorizontally: false) == .routeToGrid)
+        #expect(router.mode == .idle)
+        #expect(router.step(phase: [], momentumPhase: [], dx: 3.0, dy: 0, overGrid: true, canScrollHorizontally: false) == .pass)
+        #expect(router.step(phase: [], momentumPhase: [], dx: 0, dy: -3.0, overGrid: false, canScrollHorizontally: false) == .pass)
     }
 
     @Test func dividerClampsAndKeepsRoomForConversationAndShell() {

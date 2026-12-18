@@ -83,7 +83,7 @@ final class PCodeAgentOverviewState: ObservableObject {
 
 struct PCodeAgentOverviewSize {
     static let bar: CGFloat = 36
-    static let minimum: CGFloat = bar + 224 + 10
+    static let minimum: CGFloat = bar + PCodeOverviewLayout.minimumCard.height + PCodeOverviewLayout.gap
     let height: CGFloat
     let maximum: CGFloat
     let docked: CGFloat
