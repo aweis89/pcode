@@ -261,6 +261,38 @@ def test_not_a_single_link(result):
     assert not pr_history._receipt(receipt(result=result), "owner/repo")
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api repos/owner/repo/pulls/8 --jq .html_url || gh pr create --fill",
+        "./lookup ||\n direnv exec . gh pr create --fill",
+        "gh pr create --fill; true",
+        "gh pr create --fill\ngh api repos/owner/repo/pulls/8 --jq .html_url",
+        "gh pr create --fill | cat saved-url",
+        "gh pr create --fill | tail -1; cat saved-url",
+        "gh pr create --fill 2>&1 | grep -v warning saved-url",
+        "gh pr create --fill | tail -2 || true",
+    ],
+)
+def test_unrelated_success_is_not_publication(command):
+    assert not pr_history._receipt(receipt(command=command), "owner/repo")
+
+
+def test_filtered_publication_is_not_a_later_pipeline():
+    for suffix in ["tail -2", "grep -v warning"]:
+        command = f"gh pr create --fill 2>&1 | {suffix}"
+        assert pr_history._receipt(receipt(command=command), "owner/repo") == 8
+        error = f"a pull request for this branch already exists:\n{URL}"
+        assert not pr_history._receipt(receipt(command=command, result=error), "owner/repo")
+    command = "\"$PR\" publish title | tail -2; git status | awk '{print $1}'"
+    assert pr_history._receipt(receipt(command=command, result=PUSH + URL), "owner/repo") == 8
+    command = '"$PR" publish title 2>&1 | tail -1\ncat > job <<EOF\ntrue\nEOF\nsh job'
+    assert (
+        pr_history._receipt(receipt(command=command, result=URL + "\njob output"), "owner/repo")
+        == 8
+    )
+
+
 def test_publish_then_lookup_needs_distinct_matching_receipts():
     publish = '"$P" publish title'
     lookup = "gh pr list --head topic --json number,url"

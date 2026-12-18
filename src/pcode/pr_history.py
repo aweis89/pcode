@@ -109,7 +109,9 @@ def _publishes(words: list[str], endpoints: set[str], pushed: bool) -> bool:
     return "/" in helper and (pushed or bool(re.search(r"(?:^|[-_/])pr(?:$|[-_./])", helper)))
 
 
-def _publication(command: str, repo: str, pushed: bool, *, confirmed: bool) -> bool:
+def _publication(
+    command: str, repo: str, pushed: bool, *, confirmed: bool, first_line: bool
+) -> bool:
     # Don't mistake heredoc bodies or quoted prose for commands. Parse only
     # simple command boundaries, including a captured result like pr=$(gh ...).
     lines = iter(command.replace("\\\n", "").splitlines())
@@ -119,12 +121,18 @@ def _publication(command: str, repo: str, pushed: bool, *, confirmed: bool) -> b
         if match := _HEREDOC.search(line):
             if not any(body.lstrip("\t") == match[2] for body in lines):
                 return False
-    lexer = shlex.shlex("\n".join(script), posix=True, punctuation_chars=";&|()\n")
+    # A stderr merge is not a background job or a separate command.
+    source = re.sub(r"(?<!\S)2>&1(?=\s|\||$)", " ", "\n".join(script))
+    lexer = shlex.shlex(source, posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace_split = True
     lexer.whitespace = " \t\r"
     endpoints = {f"repos/{repo.lower()}/pulls"}
     words = []
     published = False
+    previous = ""
+    filtering = False
+    isolated_line = False
+    separate_script = False
     try:
         for token in chain(lexer, ["\n"]):
             if token == "(" and len(words) == 1 and re.fullmatch(r"\w+=\$", words[0]):
@@ -133,6 +141,11 @@ def _publication(command: str, repo: str, pushed: bool, *, confirmed: bool) -> b
             if not re.fullmatch(r"[;&|)\n]+", token):
                 words.append(token)
                 continue
+            if not words:
+                if published and "||" in token:
+                    return False
+                continue
+            before, previous = previous, token.strip("\n)")
             # Recognize only an earlier, unique, literal R=repos/owner/name.
             # Variable names are case-sensitive even though repo names aren't.
             if len(words) == 1:
@@ -151,13 +164,44 @@ def _publication(command: str, repo: str, pushed: bool, *, confirmed: bool) -> b
                 if not (published and confirmed and "--json" in words):
                     return False
             if _publishes(words, endpoints, pushed):
-                if "||" in token or any(w.startswith((">", "1>")) for w in words):
+                # `lookup || create` can succeed without ever running create.
+                if (
+                    published
+                    or before in ("||", "|")
+                    or previous not in ("", ";", "&&", "|")
+                    or any(w.startswith((">", "1>")) for w in words)
+                ):
                     return False
                 published = True
+                filtering = previous == "|"
+            elif words[:2] == ["gh", "api"] and any(
+                "/pulls" in w or ".html_url" in w for w in words[2:]
+            ):
+                return False  # Another possible source of the URL.
+            elif filtering:
+                # Only filters that can print lines from the publisher's stdout,
+                # not an arbitrary pipeline that can succeed and print its own URL.
+                tail = len(words) == 2 and words[0] == "tail" and re.fullmatch(r"-\d+", words[1])
+                exclude = len(words) == 3 and words[:2] == ["grep", "-v"]
+                if not (tail or exclude) or previous in ("||", "&"):
+                    return False
+                filtering = previous == "|"
+                isolated_line = first_line and words == ["tail", "-1"] and not filtering
+            elif published and not (pushed or separate_script):
+                # A later job can mask a failure. Keep a single leading receipt
+                # followed by a redirected heredoc setting up a separate script.
+                if (
+                    isolated_line
+                    and words[:2] == ["cat", ">"]
+                    and any(w.startswith("<<") for w in words)
+                ):
+                    separate_script = True
+                else:
+                    return False
             words = []
     except ValueError:
         return False
-    return published
+    return published and not filtering
 
 
 def _confirmed(result: str, link: re.Match[str]) -> bool:
@@ -212,7 +256,15 @@ def _receipt(record: dict, repo: str) -> int | None:
     pushed = _PUSH.fullmatch(preceding) is not None
     if type(code) is not int or (code != 0 and not pushed):
         return None
-    if _publication(command, repo, pushed, confirmed=pushed and _confirmed(result, match)):
+    if re.search(r"^.*pull request .*already exists", result, re.M | re.I):
+        return None
+    if _publication(
+        command,
+        repo,
+        pushed,
+        confirmed=pushed and _confirmed(result, match),
+        first_line=match.start() == 0,
+    ):
         return int(match[2])
     return None
 

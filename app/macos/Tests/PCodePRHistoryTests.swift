@@ -6,9 +6,9 @@ import Testing
 @MainActor
 struct PCodePRHistoryTests {
     private func session(_ id: String, updated: String = "1", status: String = "complete",
-                         extra: String = "") throws -> PCodeSessionInfo {
+                         extra: String = "", project: String = "/demo") throws -> PCodeSessionInfo {
         let json = """
-        {"id":"\(id)","workspace":"/demo","updated":"\(updated)","turns":2,"status":"\(status)"\(extra)}
+        {"id":"\(id)","workspace":"\(project)","updated":"\(updated)","turns":2,"status":"\(status)"\(extra)}
         """
         return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
     }
@@ -78,6 +78,29 @@ struct PCodePRHistoryTests {
         counts = []
         await loader.scan([history[1]], hidden: [], excluded: []) { counts.append($0.remaining) }
         #expect(counts == [1, 0])
+    }
+
+    @Test func unchangedSessionTracksRestoredCheckoutAndChangedOrigin() async throws {
+        let project = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: project) }
+        let config = project.appendingPathComponent(".git/config")
+        let history = try [session("a", project: project.path)]
+        let loader = PCodePRHistory(run: { _, _ in
+            guard (try? String(contentsOf: config, encoding: .utf8)) == "demo" else { return (0, "") }
+            return (0, """
+            {"sessionID":"a","project":"\(project.path)","repo":"Org/demo","number":7,"recordedAt":"2025-01-02T00:00:00Z"}
+            """)
+        })
+        var rows: [PCodePastPR] = []
+        await loader.scan(history, hidden: [], excluded: []) { rows = $0.rows }
+        #expect(rows.isEmpty)
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("demo".utf8).write(to: config)
+        await loader.scan(history, hidden: [], excluded: []) { rows = $0.rows }
+        #expect(rows.map(\.number) == [7])
+        try Data("different".utf8).write(to: config, options: .atomic)
+        await loader.scan(history, hidden: [], excluded: []) { rows = $0.rows }
+        #expect(rows.isEmpty)
     }
 
     @Test func checksAreBoundedAndCancellationDropsInFlightResults() async throws {

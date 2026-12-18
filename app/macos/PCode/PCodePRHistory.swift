@@ -81,6 +81,7 @@ actor PCodePRHistory {
     private struct Entry {
         let updated: String
         let project: String
+        let config: PCodeJournalStamp?
         var receipts: [PCodePastPR.Receipt] = []
     }
     private var cache: [String: Entry] = [:]
@@ -105,6 +106,17 @@ actor PCodePRHistory {
                 !hidden.contains($0.normalizedProjectPath) && !excluded.contains($0.id) &&
                 !$0.id.hasPrefix("-") && PCode.valid($0.id, length: 1...64)
         }
+        // Local discovery also depends on the current origin. Check each checkout
+        // once per scan, so restoring it or changing origin invalidates both hits
+        // and misses without rereading every transcript on a status refresh.
+        var configs: [String: PCodeJournalStamp] = [:]
+        for project in Set(sessions.map(\.normalizedProjectPath)) where project.hasPrefix("/") {
+            var info = stat()
+            let git = project + "/.git"
+            if lstat(git, &info) == 0, info.st_mode & S_IFMT == S_IFDIR {
+                configs[project] = PCodeJournalStamp(path: git + "/config")
+            }
+        }
         let ids = Set(sessions.map(\.id))
         cache = cache.filter { ids.contains($0.key) }
         var found: [String: PCodePastPR] = [:]
@@ -117,7 +129,7 @@ actor PCodePRHistory {
         }
         var pending = sessions.filter { session in
             guard let entry = cache[session.id], entry.updated == session.updated,
-                  entry.project == session.normalizedProjectPath else { return true }
+                  entry.project == session.normalizedProjectPath, entry.config == configs[entry.project] else { return true }
             collect(session, entry)
             return false
         }[...]
@@ -131,7 +143,7 @@ actor PCodePRHistory {
             let result = run(["--pr-history"] + batch.map(\.id), NSHomeDirectory())
             guard result.status == 0 else { failed = true; continue }
             var entries = Dictionary(uniqueKeysWithValues: batch.map {
-                ($0.id, Entry(updated: $0.updated, project: $0.normalizedProjectPath))
+                ($0.id, Entry(updated: $0.updated, project: $0.normalizedProjectPath, config: configs[$0.normalizedProjectPath]))
             })
             let decoder = JSONDecoder()
             for line in result.output.split(separator: "\n") {
