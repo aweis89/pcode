@@ -15,8 +15,7 @@ struct PCodeAgentThreads: View {
     var body: some View {
         let agents = store.agents.sorted { $0.createdSequence > $1.createdSequence }
         let threads = agents.filter { store.conversationAgents(for: $0).last?.id == $0.id }
-        let selection = agents.first { $0.id == selected }
-        if let current = selection.flatMap({ store.conversationAgents(for: $0).last }) ?? threads.first {
+        if let current = store.currentConversationAgent(selected) ?? threads.first {
             GeometryReader { geometry in
                 let narrow = geometry.size.width < 580
                 HStack(spacing: 0) {
@@ -84,12 +83,13 @@ struct PCodeAgentThreads: View {
     private func conversation(_ current: Agent) -> some View {
         let messages = store.conversation(for: current)
         let runs = store.conversationAgents(for: current)
+        let byRun = Dictionary(grouping: messages, by: \.agentID)
         return VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(runs) { run in
-                            ForEach(messages.filter { $0.agentID == run.id }) { message in
+                            ForEach(byRun[run.id] ?? []) { message in
                                 entry(message, run: run).id(message.id)
                             }
                             if let error = run.error, !error.isEmpty, error != run.reportMarkdown {

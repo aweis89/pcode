@@ -318,7 +318,8 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                 PCodeInspectorIconButton(systemImage: "list.bullet.rectangle", label: "Inspect in Activity") {
                     if expanded { state.toggleExpanded() }
                     pane.inspectorState.activityFilter = .agents
-                    pane.inspectorState.openAgent(callID: state.threadID ?? state.focusedID)
+                    let target = state.threadID.flatMap { store.currentConversationAgent($0)?.id }
+                    pane.inspectorState.openAgent(callID: target ?? state.focusedID)
                 }
             }
             PCodeInspectorIconButton(

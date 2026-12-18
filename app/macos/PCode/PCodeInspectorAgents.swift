@@ -144,6 +144,19 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         return [current.makeItem()]
     }
 
+    func currentConversationAgent(_ id: String) -> PCodeInspectorAgentItem? {
+        agent(for: id).flatMap { conversationAgents(for: $0).last }
+    }
+
+    // WorkerHub accepts a bare number relative to the issuing worker's namespace.
+    private func resolveWorkerID(_ id: String, parent: String) -> String? {
+        let key = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return nil }
+        guard key.allSatisfy(\.isNumber) else { return key }
+        if parent.isEmpty { return "w" + key }
+        return recordsByID[parent]?.workerID.map { "\($0).\(key)" }
+    }
+
     func conversation(for agent: PCodeInspectorAgentItem) -> [PCodeAgentMessage] {
         var messages: [PCodeAgentMessage] = []
         for run in conversationAgents(for: agent) {
@@ -478,7 +491,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 if name == "ask_parent" {
                     recordQuestion(body, agentID: parentCallID, id: "tool:\(callID)")
                 } else {
-                    exchanges.append(Exchange(id: "tool:\(callID)", agentID: nil, workerID: String(prompt.text[..<newline]),
+                    let target = resolveWorkerID(String(prompt.text[..<newline]), parent: parentCallID)
+                    exchanges.append(Exchange(id: "tool:\(callID)", agentID: nil, workerID: target,
                                               sequence: sequence, author: "Parent", text: body))
                 }
                 changed = true
@@ -775,7 +789,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         let trimmedTask = task.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedActivity = activity.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsedArgs = Self.parseDelegateArguments(arguments)
-        let incomingWorkerID = parsedArgs.continueWorker ?? Self.extractWorkerID(from: trimmedDetail)
+        let incomingWorkerID = parsedArgs.continueWorker.flatMap { resolveWorkerID($0, parent: trimmedParent) }
+            ?? Self.extractWorkerID(from: trimmedDetail)
             ?? Self.extractWorkerID(from: trimmedPurpose)
 
         let incomingTaskPrompt: String = {

@@ -35,9 +35,9 @@ struct PCodeInspectorTabsTests {
             .toolSummary(callID: "first", parentCallID: "", name: "delegate_task", detail: "", command: "",
                          failed: false, elapsedSeconds: 2, error: "", result: "One typo", isBackgroundJob: false),
             .toolStarted(callID: "second", parentCallID: "", name: "delegate_task", detail: "", command: "", purpose: "",
-                         arguments: #"{"continue_worker":"w1","task":"Fix it"}"#),
+                         arguments: #"{"continue_worker":"1","task":"Fix it"}"#),
             .toolStarted(callID: "message", parentCallID: "", name: "manage_worker", detail: "", command: "", purpose: "",
-                         arguments: #"{"worker_id":"w1","action":"message","text":"Keep formatting"}"#),
+                         arguments: #"{"worker_id":"1","action":"message","text":"Keep formatting"}"#),
             .toolSummary(callID: "second", parentCallID: "", name: "delegate_task", detail: "", command: "",
                          failed: false, elapsedSeconds: 3, error: "", result: "Fixed", isBackgroundJob: false),
         ]
@@ -45,6 +45,7 @@ struct PCodeInspectorTabsTests {
         let first = try #require(store.agent(for: "first"))
         let second = try #require(store.agent(for: "second"))
         #expect(store.conversationAgents(for: second).map(\.id) == ["first", "second"])
+        #expect(store.currentConversationAgent(first.id)?.id == second.id)
         let messages = store.conversation(for: first)
         #expect(messages.map(\.text) == ["Audit docs", "Which file?", "README", "One typo", "Fix it", "Keep formatting", "Fixed"])
         #expect(messages.map(\.author) == ["Parent", "Worker", "Parent", "Worker", "Parent", "Parent", "Worker"])
