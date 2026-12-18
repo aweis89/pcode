@@ -5692,7 +5692,7 @@ class SessionController:
             return [
                 ("Model", "none · tools: none · network: none"),
                 ("Preview turns", str(self.runtime.turns)),
-                ("Mode", "Canned replies only. Start with -m PROVIDER:MODEL for a real agent."),
+                ("Mode", "Canned replies only. Pick a model with /model for a real agent."),
             ]
         totals = self.runtime.totals
         saved = self.runtime.session

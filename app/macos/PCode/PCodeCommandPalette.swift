@@ -137,11 +137,17 @@ struct PCodeCommandPalette: Equatable {
     struct Session: Equatable {
         let id: String
         let title: String
-        /// The project's folder name.
+        /// The project's folder name (the main checkout's, for a worktree session).
         let project: String
-        /// Worktree or relative time.
+        /// Worktree and relative time.
         let detail: String?
         var isOpen = false
+
+        /// `worktree · age`, either part left out when missing.
+        static func detail(worktreeName: String?, updated: Date?, now: Date = Date()) -> String? {
+            let parts = [worktreeName, PCodeWorkspace.relativeTime(updated, now: now)].compactMap { $0 }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }
     }
 
     struct Project: Equatable {
@@ -497,8 +503,11 @@ extension PCodeWorkspace {
             PCodeCommandPalette.Session(
                 id: info.id,
                 title: info.label,
-                project: PCodeProjectGroup.displayName(forPath: info.workspace, profileName: profileName),
-                detail: info.worktreeName ?? Self.relativeTime(info.updatedDate),
+                // `projectPath` is the main checkout for a worktree session; its workspace's
+                // name would just repeat the worktree name in the detail.
+                project: PCodeProjectGroup.displayName(forPath: info.projectPath, profileName: profileName),
+                detail: PCodeCommandPalette.Session.detail(
+                    worktreeName: info.worktreeName, updated: info.updatedDate),
                 isOpen: open.contains(info.id))
         }
         let projects = pickerCandidates.map {

@@ -171,6 +171,16 @@ def test_preview_prompt_is_still_echoed():
     assert "hello" in stream.getvalue()
 
 
+def test_preview_reply_copy_suits_terminal_and_app():
+    from pcode.runtime import PreviewRuntime
+
+    (terminal,) = PreviewRuntime().reply("hi")
+    (app,) = PreviewRuntime().reply("hi", app=True)
+    assert "/theme-preview" in terminal.markdown
+    # Pcode.app rejects the terminal theme commands, so its copy points at /model instead.
+    assert "/theme" not in app.markdown and "/model" in app.markdown
+
+
 @pytest.mark.parametrize("width", [24, 40, 80, 120])
 @pytest.mark.parametrize("theme", ["dark", "light"])
 @pytest.mark.parametrize("syntax", ["gruvbox-dark", "terminal"])

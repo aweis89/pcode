@@ -514,7 +514,11 @@ final class PCodeComposerEditorView: NSScrollView {
     private var lastAccent: NSColor?
 
     static let horizontalInset: CGFloat = 9
+    /// Total space above and below the text, split between a fixed clip inset (the clip view
+    /// stops short of the border, so scrolled text never runs flush against the focus ring)
+    /// and the text container's inset (which scrolls with the text).
     static let verticalInset: CGFloat = 12
+    static let clipInset: CGFloat = 6
 
     init() {
         textView = PCodeComposerTextView(usingTextLayoutManager: true)
@@ -536,7 +540,8 @@ final class PCodeComposerEditorView: NSScrollView {
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
-        textView.textContainerInset = NSSize(width: Self.horizontalInset, height: Self.verticalInset)
+        textView.textContainerInset = NSSize(
+            width: Self.horizontalInset, height: Self.verticalInset - Self.clipInset)
         textView.textContainer?.widthTracksTextView = true
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -639,6 +644,15 @@ final class PCodeComposerEditorView: NSScrollView {
     override func layout() {
         super.layout()
         reportHeight()
+    }
+
+    override func tile() {
+        super.tile()
+        var frame = contentView.frame
+        let inset = min(Self.clipInset, max(0, frame.height / 2))
+        frame.origin.y += inset
+        frame.size.height -= 2 * inset
+        contentView.frame = frame
     }
 }
 

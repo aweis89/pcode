@@ -1602,6 +1602,16 @@ final class PCodeElapsedLabelNSView: NSView {
         needsDisplay = true
     }
 
+    /// The clock pauses while the window reports itself occluded, but AppKit can still draw
+    /// it (a snapshot, a covered window on another display, a backgrounded window the
+    /// occlusion state lags on). Recompute before every draw so it never shows a stale time.
+    override func viewWillDraw() {
+        super.viewWillDraw()
+        refreshText(at: Date())
+    }
+
+    var displayedText: String? { currentStyle?.text }
+
     private func syncClockSubscription() {
         let shouldTick = windowVisible && environmentOnScreen
         if let token = clockToken {

@@ -61,6 +61,26 @@ final class PCodeTextLayoutFragment: NSTextLayoutFragment {
         return (top, max(1, bottom - top))
     }
 
+    /// Horizontal extent (line-local) of an inline-code run's glyphs on one line, from the
+    /// line's caret offsets. The characters either side of the code carry a kern
+    /// (`visitInlineCode`) and a caret between kerned glyphs sits halfway across the kern,
+    /// so each edge moves back by half of it. A kern on a line's last character, or on one
+    /// followed by a line break, is dropped, so there the caret is already at the glyph.
+    static func inlineCodeGlyphSpan(
+        in paragraph: NSAttributedString, run: NSRange, line: NSRange,
+        startCaret: CGFloat, endCaret: CGFloat
+    ) -> (minX: CGFloat, maxX: CGFloat) {
+        func kern(at index: Int) -> CGFloat {
+            max(0, (paragraph.attribute(.kern, at: index, effectiveRange: nil) as? CGFloat) ?? 0)
+        }
+        let leading = run.location > line.location ? kern(at: run.location - 1) : 0
+        let end = NSMaxRange(run)
+        let nextOnLine = end < NSMaxRange(line) && end < paragraph.length
+            && ![0x0A, 0x0D, 0x2028, 0x2029].contains((paragraph.string as NSString).character(at: end))
+        let trailing = nextOnLine ? kern(at: end - 1) : 0
+        return (min(startCaret, endCaret) + leading / 2, max(startCaret, endCaret) - trailing / 2)
+    }
+
     override var renderingSurfaceBounds: CGRect {
         // Expand slightly horizontally for inline-code pill padding and blockquote bars.
         var base = super.renderingSurfaceBounds.insetBy(dx: -6, dy: -2)
@@ -187,14 +207,10 @@ final class PCodeTextLayoutFragment: NSTextLayoutFragment {
             guard lineRange.length > 0, lineRange.location + lineRange.length <= paragraph.length else { continue }
             paragraph.enumerateAttribute(.pcodeInlineCodeFill, in: lineRange, options: []) { value, runRange, _ in
                 guard let fill = value as? NSColor, runRange.length > 0 else { return }
-                let startPt = line.locationForCharacter(at: runRange.location)
-                let endPt = line.locationForCharacter(at: runRange.location + runRange.length)
-                // The run's last character carries a trailing kern (see `visitInlineCode`)
-                // that spaces the next word; it isn't part of the code.
-                let lastIndex = runRange.location + runRange.length - 1
-                let trailingKern = (paragraph.attribute(.kern, at: lastIndex, effectiveRange: nil) as? CGFloat) ?? 0
-                let minX = min(startPt.x, endPt.x)
-                let maxX = max(startPt.x, endPt.x) - max(0, trailingKern)
+                let (minX, maxX) = Self.inlineCodeGlyphSpan(
+                    in: paragraph, run: runRange, line: lineRange,
+                    startCaret: line.locationForCharacter(at: runRange.location).x,
+                    endCaret: line.locationForCharacter(at: runRange.location + runRange.length).x)
                 guard maxX > minX else { return }
 
                 let bounds = line.typographicBounds

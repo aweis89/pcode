@@ -6,6 +6,49 @@ import Testing
 
 @Suite
 struct PCodeRevealEffectTests {
+    /// Inline-code pills (drawn by the same TextKit 2 fragment) hug the glyphs on both sides,
+    /// mid-line and at the end of a line, where TextKit drops the trailing kern.
+    @Test func inlineCodeGlyphSpanMatchesTheGlyphsWhereverTheRunEnds() throws {
+        let code = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let outset = PCodeTextLayoutFragment.inlineCodePillOutset
+        let cases: [(String, NSRange)] = [
+            ("run abc then", NSRange(location: 4, length: 3)),
+            ("run the tool abc", NSRange(location: 13, length: 3)),
+            ("run abc\nnext", NSRange(location: 4, length: 3)),
+        ]
+        for (text, codeRange) in cases {
+            let string = NSMutableAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13)])
+            string.addAttribute(.font, value: code, range: codeRange)
+            // As `visitInlineCode` spaces the pill from its neighbours.
+            string.addAttribute(.kern, value: outset, range: NSRange(location: codeRange.location - 1, length: 1))
+            string.addAttribute(.kern, value: outset, range: NSRange(location: NSMaxRange(codeRange) - 1, length: 1))
+            let storage = NSTextContentStorage()
+            let layout = NSTextLayoutManager()
+            layout.textContainer = NSTextContainer(size: NSSize(width: 500, height: 0))
+            storage.addTextLayoutManager(layout)
+            storage.attributedString = string
+            layout.ensureLayout(for: layout.documentRange)
+            var checked = false
+            layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { fragment in
+                guard !checked, let paragraph = (fragment.textElement as? NSTextParagraph)?.attributedString,
+                      let line = fragment.textLineFragments.first else { return true }
+                let span = PCodeTextLayoutFragment.inlineCodeGlyphSpan(
+                    in: paragraph, run: codeRange, line: line.characterRange,
+                    startCaret: line.locationForCharacter(at: codeRange.location).x,
+                    endCaret: line.locationForCharacter(at: NSMaxRange(codeRange)).x)
+                // Carets inside the run sit on glyph edges; each character is one advance wide.
+                let advance = ("a" as NSString).size(withAttributes: [.font: code]).width
+                let firstEnd = line.locationForCharacter(at: codeRange.location + 1).x
+                let lastStart = line.locationForCharacter(at: NSMaxRange(codeRange) - 1).x
+                #expect(abs(span.minX - (firstEnd - advance)) < 0.01, "\(text)")
+                #expect(abs(span.maxX - (lastStart + advance)) < 0.01, "\(text)")
+                checked = true
+                return false
+            }
+            #expect(checked)
+        }
+    }
+
     @Test func settingsTogglesMapToEffects() {
         #expect(PCodeRevealEffect.from(blurRise: false, edgeTint: false) == .feather)
         #expect(PCodeRevealEffect.from(blurRise: true, edgeTint: false) == .blurRise)

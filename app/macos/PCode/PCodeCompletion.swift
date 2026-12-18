@@ -175,6 +175,10 @@ struct PCodeCompletionList: View {
     var showsScrollIndicators = false
     let onAccept: (Int) -> Void
 
+    /// Names cut in the middle, so a long `@` path keeps its file name and extension
+    /// (`src/deep/a_very…_purposes.txt`), which is what tells sibling files apart.
+    static let nameTruncation: Text.TruncationMode = .middle
+
     @State private var hovered: Int?
     @State private var pointer = PCodeCardPointer()
     @Namespace private var selectionNamespace
@@ -253,7 +257,7 @@ struct PCodeCompletionList: View {
                         Text(item.text)
                             .cardFont(.body, weight: .medium)
                             .lineLimit(1)
-                            .truncationMode(.tail)
+                            .truncationMode(Self.nameTruncation)
                             .frame(width: textWidth, alignment: .leading)
                         if !item.meta.isEmpty {
                             Text(item.meta)
@@ -266,7 +270,7 @@ struct PCodeCompletionList: View {
                         Text(item.text)
                             .cardFont(.body, weight: .medium)
                             .lineLimit(1)
-                            .truncationMode(.tail)
+                            .truncationMode(Self.nameTruncation)
                     }
                     Spacer(minLength: 0)
                 }
@@ -276,7 +280,7 @@ struct PCodeCompletionList: View {
                     Text(item.text)
                         .cardFont(.body, weight: .medium)
                         .lineLimit(1)
-                        .truncationMode(.tail)
+                        .truncationMode(Self.nameTruncation)
                     if !item.meta.isEmpty {
                         Text(item.meta)
                             .cardFont(.detail)

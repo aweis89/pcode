@@ -288,15 +288,20 @@ class PreviewRuntime:
     def reset(self) -> None:
         self.turns = 0
 
-    def reply(self, prompt: str) -> tuple[Event, ...]:
+    def reply(self, prompt: str, *, app: bool = False) -> tuple[Event, ...]:
+        """The canned answer; `app` for Pcode.app, which has no terminal theme commands."""
         self.turns += 1
+        tips = (
+            "Pick a model with `/model` to start a real agent"
+            if app
+            else "Try `/theme-preview` for a sample coding response, "
+            "`/theme light` to change the palette"
+        )
         return (
             Message(
                 "This is a **local UI preview**, not a connected model. "
                 f"Your {len(prompt.splitlines())}-line message arrived intact.\n\n"
-                "Try `/theme-preview` for a sample coding response, "
-                "`/theme light` to change the palette, "
-                "or type `/` to browse commands. Nothing is sent anywhere."
+                f"{tips}, or type `/` to browse commands. Nothing is sent anywhere."
             ),
         )
 

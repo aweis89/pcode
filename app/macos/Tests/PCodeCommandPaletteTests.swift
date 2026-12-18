@@ -35,6 +35,16 @@ struct PCodeCommandPaletteTests {
         return seen
     }
 
+    @Test func sessionDetailShowsWorktreeAndAgeWithoutRepeatingEither() {
+        let now = Date(timeIntervalSinceReferenceDate: 100_000)
+        let hourAgo = now.addingTimeInterval(-3_700)
+        #expect(Palette.Session.detail(worktreeName: "pcode-d2a8557e", updated: hourAgo, now: now)
+            == "pcode-d2a8557e · 1h")
+        #expect(Palette.Session.detail(worktreeName: nil, updated: hourAgo, now: now) == "1h")
+        #expect(Palette.Session.detail(worktreeName: "wt", updated: nil, now: now) == "wt")
+        #expect(Palette.Session.detail(worktreeName: nil, updated: nil, now: now) == nil)
+    }
+
     @Test func emptyQueryListsRecentSessionsProjectsAndCommandsWithoutTheCurrentSession() {
         let palette = Palette(query: "", sources: sources)
         #expect(sections(palette) == ["Sessions", "Projects", "Commands"])

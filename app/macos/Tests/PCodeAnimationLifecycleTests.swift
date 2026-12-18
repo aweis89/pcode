@@ -378,6 +378,32 @@ struct PCodeAnimationLifecycleTests {
         view.teardown()
     }
 
+    @MainActor @Test func elapsedLabelRefreshesBeforeDrawingWhileItsClockIsPaused() {
+        // No window, so the shared clock never ticks it: a draw must still show the current time.
+        let view = PCodeElapsedLabelNSView()
+        let start = Date().addingTimeInterval(-125)
+        view.update(
+            startedAt: start,
+            minWidth: 0,
+            alignment: .left,
+            isLightOverride: false,
+            environmentOnScreen: false
+        ) { elapsed in
+            PCodeElapsedLabelStyle(
+                text: PCodeComposerStatus.formatElapsed(elapsed),
+                fontSize: 11,
+                weight: .regular,
+                color: .secondaryLabelColor
+            )
+        }
+        view.refreshText(at: start.addingTimeInterval(5))
+        #expect(view.displayedText == PCodeComposerStatus.formatElapsed(5))
+
+        view.viewWillDraw()
+        #expect(view.displayedText?.hasPrefix("2m") == true)
+        view.teardown()
+    }
+
     @MainActor @Test func morphSpinnerSublayerInheritsFlippedCoordinatesWithoutDoubleFlip() {
         let view = PCodeMorphSpinnerNSView(frame: NSRect(x: 0, y: 0, width: 28, height: 22))
         let sublayer = view.layer?.sublayers?.first

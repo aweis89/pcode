@@ -3714,6 +3714,9 @@ final class PCodeWorkspace: ObservableObject {
             dismissDirectoryPicker()
         } else if peek.isShowing {
             peek.dismiss()
+        } else if usagePopoverShown {
+            // The Plan Usage panel never takes the keyboard, so Escape reaches it only here.
+            usagePopoverShown = false
         } else if sessionSearchActive && !focusIsTextInput {
             // Session search isn't modal: while a terminal or text field has the
             // keyboard, Escape and ⌘W stay theirs.
