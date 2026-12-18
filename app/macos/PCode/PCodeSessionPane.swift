@@ -979,11 +979,21 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     func setAgentOverviewMounted(_ mounted: Bool) {
         let overview = agentsStore.overview
         composer?.mountedOverview = mounted ? overview : nil
-        guard mounted, overview.mode == .expanded else { return }
-        composer?.clearPendingFocus()
-        guard let window = composer?.textView?.window ?? shownTranscript?.window,
-              ownsFocus(window.firstResponder) else { return }
-        window.makeFirstResponder(nil)
+        guard mounted else { return }
+        if overview.mode == .expanded {
+            composer?.clearPendingFocus()
+            guard let window = composer?.textView?.window ?? shownTranscript?.window,
+                  ownsFocus(window.firstResponder) else { return }
+            window.makeFirstResponder(nil)
+        } else if overview.hidesComposerWhenDocked {
+            composer?.clearPendingFocus()
+            guard let textView = composer?.textView,
+                  let window = textView.window,
+                  let responder = window.firstResponder as? NSView,
+                  responder === textView || responder.isDescendant(of: textView)
+            else { return }
+            window.makeFirstResponder(nil)
+        }
     }
 
     /// Give the keyboard to whatever takes this pane's typing: the editor terminal or the

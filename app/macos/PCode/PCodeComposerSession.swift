@@ -260,6 +260,7 @@ final class PCodeComposerSession: ObservableObject {
     /// One-shot popover to open on mount (used when waking a closed Peek session from a toolbar pill).
     enum PendingPopover: Equatable {
         case model
+        case file
         case effort
         case sandbox
         case mcp
@@ -1610,6 +1611,7 @@ final class PCodeComposerSession: ObservableObject {
             open.cancel()
             return
         }
+        if revealComposerIfHiddenFor(.model) { return }
         guard modelPicker == nil, !justDismissed(files: false) else { return }
         let choices = cachedModelChoices()
         if connection != .attached || state.startupPending || !choices.isEmpty {
@@ -2104,7 +2106,20 @@ final class PCodeComposerSession: ObservableObject {
     weak var mountedOverview: PCodeAgentOverviewState?
     private var isInputCovered: Bool {
         guard let mountedOverview else { return false }
-        return MainActor.assumeIsolated { mountedOverview.mode == .expanded }
+        return MainActor.assumeIsolated {
+            mountedOverview.mode == .expanded || mountedOverview.hidesComposerWhenDocked
+        }
+    }
+
+    /// When the docked sub-agents tray has tucked the main composer away, reveal it first
+    /// and defer opening `popover` until `composerCard` mounts its anchor pill.
+    func revealComposerIfHiddenFor(_ popover: PendingPopover) -> Bool {
+        guard let overview = mountedOverview else { return false }
+        let hidden = MainActor.assumeIsolated { overview.hidesComposerWhenDocked }
+        guard hidden else { return false }
+        MainActor.assumeIsolated { overview.setComposerVisibleWhileDocked(true) }
+        pendingPopover = popover
+        return true
     }
 
     private func focusIfWanted() {

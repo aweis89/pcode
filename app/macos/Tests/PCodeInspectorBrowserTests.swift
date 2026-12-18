@@ -335,4 +335,60 @@ struct PCodeInspectorBrowserTests {
         }
         #expect(try Data(contentsOf: existingTarget) == Data("original".utf8))
     }
+
+    @Test func debugSnapshotClipsFlippedZeroBoundsAndStrokeShapeMasks() throws {
+        func render(_ root: CALayer, size: Int = 40) throws -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: size * size * 4)
+            let ctx = try #require(CGContext(
+                data: &bytes, width: size, height: size, bitsPerComponent: 8,
+                bytesPerRow: size * 4, space: DebugSnapshot.srgb,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
+            var terminals = 0
+            DebugSnapshot.draw(root, in: ctx, flipped: false, terminals: &terminals)
+            return bytes
+        }
+        // Pixel alpha at top-left bitmap coordinates (row 0 = visual top in CGContext buffer).
+        func alpha(_ bytes: [UInt8], x: Int, y: Int, size: Int = 40) -> UInt8 {
+            bytes[(y * size + x) * 4 + 3]
+        }
+
+        // 1. Flipped container with SwiftUI's zero-bounds CAShapeLayer clip (top half visible).
+        let flippedHost = CALayer()
+        flippedHost.bounds = CGRect(x: 0, y: 0, width: 40, height: 40)
+        flippedHost.isGeometryFlipped = true
+        let child = CALayer()
+        child.frame = CGRect(x: 0, y: 0, width: 40, height: 40)
+        child.backgroundColor = CGColor(red: 1, green: 0, blue: 0, alpha: 1)
+        flippedHost.addSublayer(child)
+        let zeroMask = CAShapeLayer()
+        zeroMask.bounds = .zero
+        zeroMask.position = CGPoint(x: 5, y: 0)
+        zeroMask.path = CGPath(rect: CGRect(x: 0, y: 0, width: 30, height: 15), transform: nil)
+        flippedHost.mask = zeroMask
+
+        let flippedBytes = try render(flippedHost)
+        // Visual top half (y = 8) inside x = 5..<35 is drawn; left margin (x = 2) and bottom half (y = 30) are clipped.
+        #expect(alpha(flippedBytes, x: 20, y: 8) > 200)
+        #expect(alpha(flippedBytes, x: 2, y: 8) == 0)
+        #expect(alpha(flippedBytes, x: 20, y: 30) == 0)
+
+        // 2. Non-zero stroke-only CAShapeLayer mask uses maskImage so the unfilled center stays transparent.
+        let strokeHost = CALayer()
+        strokeHost.bounds = CGRect(x: 0, y: 0, width: 40, height: 40)
+        let fill = CALayer()
+        fill.frame = CGRect(x: 0, y: 0, width: 40, height: 40)
+        fill.backgroundColor = CGColor(red: 0, green: 1, blue: 0, alpha: 1)
+        strokeHost.addSublayer(fill)
+        let strokeMask = CAShapeLayer()
+        strokeMask.frame = CGRect(x: 0, y: 0, width: 40, height: 40)
+        strokeMask.path = CGPath(rect: CGRect(x: 6, y: 6, width: 28, height: 28), transform: nil)
+        strokeMask.fillColor = nil
+        strokeMask.strokeColor = CGColor(gray: 0, alpha: 1)
+        strokeMask.lineWidth = 4
+        strokeHost.mask = strokeMask
+
+        let strokeBytes = try render(strokeHost)
+        #expect(alpha(strokeBytes, x: 6, y: 20) > 200)
+        #expect(alpha(strokeBytes, x: 20, y: 20) == 0)
+    }
 }

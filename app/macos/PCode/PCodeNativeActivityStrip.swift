@@ -25,6 +25,8 @@ struct PCodeNativeActivityStrip: View {
     /// Whether the transcript shows thinking, for the trailing toggle.
     let showsThinking: Bool
     let colorScheme: ColorScheme
+    /// Shows a compact Stop button when the main composer card is tucked away during a busy turn.
+    var showsCompactStop = false
     /// Shows or hides the plan's checklist; nil where the strip is only a picture.
     var onTogglePlan: (() -> Void)? = nil
     /// Opens a background job in the Session Inspector's Activity tab.
@@ -182,6 +184,27 @@ struct PCodeNativeActivityStrip: View {
             if interactive {
                 PCodeThinkingToggle(shown: showsThinking) { session.toggleThinking() }
                     .layoutPriority(0.9)
+            }
+
+            if showsCompactStop {
+                Button { session.cancel() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 7.5, weight: .bold))
+                        Text("Stop")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.red)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule(style: .continuous).fill(Color.red.opacity(stripColorScheme == .dark ? 0.20 : 0.13)))
+                    .overlay(Capsule(style: .continuous).strokeBorder(Color.red.opacity(0.45), lineWidth: 1))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Stop turn")
+                .accessibilityLabel("Stop")
+                .layoutPriority(1)
             }
         }
         .frame(height: PCodeDock.statusStripHeight)

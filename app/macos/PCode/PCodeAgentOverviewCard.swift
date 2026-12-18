@@ -125,7 +125,9 @@ struct PCodeAgentOverviewCard: View {
         .background(shape.fill(Color(nsColor: theme.background))
             .shadow(color: .black.opacity(scheme == .dark ? 0.14 : 0.05), radius: 2, y: 1))
         .overlay(shape.strokeBorder(borderColor).allowsHitTesting(false))
-        .preference(key: PCodeOverviewCardHeightKey.self, value: naturalHeight)
+        .preference(
+            key: PCodeOverviewCardHeightKey.self,
+            value: PCodeOverviewCardMeasurement(height: naturalHeight, folded: isFolded))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent-overview-\(agent.id)")
     }
@@ -153,37 +155,32 @@ struct PCodeAgentOverviewCard: View {
                 .padding(.trailing, 3)
 
             if singleRow {
-                HStack(spacing: 8) {
-                    Text(title)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(minWidth: 100, alignment: .leading)
-                        .help(agent.taskPrompt.isEmpty ? title : agent.taskPrompt)
-                    Spacer(minLength: 0)
-                    HStack(spacing: 5) {
-                        statusIcon
-                            .accessibilityHidden(true)
-                        ViewThatFits(in: .horizontal) {
-                            Text(fullMeta).fixedSize()
-                            Text(shortMeta).fixedSize()
-                            Text(statusText).fixedSize()
+                applySingleRowHeaderTap(
+                    HStack(spacing: 8) {
+                        Text(title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(minWidth: isFolded ? 48 : 100, alignment: .leading)
+                            .help(agent.taskPrompt.isEmpty ? title : agent.taskPrompt)
+                        Spacer(minLength: 0)
+                        HStack(spacing: 5) {
+                            statusIcon
+                                .accessibilityHidden(true)
+                            ViewThatFits(in: .horizontal) {
+                                Text(fullMeta).fixedSize()
+                                Text(shortMeta).fixedSize()
+                                Text(statusText)
+                            }
                         }
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .layoutPriority(1)
+                        .help(metaTooltip)
                     }
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .layoutPriority(1)
-                    .help(metaTooltip)
-                }
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if isFolded { toggleFold?() }
-                }
-                .onTapGesture(count: 2) {
-                    if isFolded { toggleFold?() }
-                    else if canFocus || focused { toggleFocus() }
-                }
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                )
                 .accessibilityElement(children: .combine)
             } else {
                 VStack(alignment: .leading, spacing: 1.5) {
@@ -236,8 +233,24 @@ struct PCodeAgentOverviewCard: View {
                 : UnevenRoundedRectangle(topLeadingRadius: 11, topTrailingRadius: 11))
     }
 
+    @ViewBuilder
+    private func applySingleRowHeaderTap<V: View>(_ view: V) -> some View {
+        if isFolded {
+            view.onTapGesture { toggleFold?() }
+        } else {
+            view.onTapGesture(count: 2) { if canFocus || focused { toggleFocus() } }
+        }
+    }
+
+    static func compactMetadataText(model: String?, workerID: String?, fallback: String) -> String {
+        let shortModel = model.flatMap { $0.isEmpty ? nil : PCodeWorkerIdentity.shortName($0) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+        let worker = workerID.flatMap { $0.isEmpty ? nil : $0 }
+        return shortModel ?? worker ?? fallback
+    }
+
     private var compactMetadata: String {
-        agent.model.map(PCodeWorkerIdentity.shortName) ?? agent.workerID ?? metadata
+        Self.compactMetadataText(model: agent.model, workerID: agent.workerID, fallback: metadata)
     }
 
     private var metadata: String {
@@ -365,6 +378,7 @@ struct PCodeAgentOverviewReport: View {
             if wantsMeasure && !isLong {
                 ScrollView(.vertical) {
                     reportStack(markdown: markdown, embedInScrollView: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                             onContentHeightChange?(height)
                         }

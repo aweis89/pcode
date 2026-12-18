@@ -77,5 +77,11 @@ struct PCodeAgentOverviewCardTests {
         let grown = PCodeAgentOverviewCard.quantizedLiveHeight(100, previous: first)
         #expect(grown == 144)
         #expect(PCodeAgentOverviewCard.quantizedLiveHeight(50, previous: grown) == grown)
+
+        // Empty model strings fall back to worker ID or metadata rather than returning "".
+        #expect(PCodeAgentOverviewCard.compactMetadataText(model: "", workerID: "w2", fallback: "meta") == "w2")
+        #expect(PCodeAgentOverviewCard.compactMetadataText(model: "", workerID: "", fallback: "meta") == "meta")
+        #expect(PCodeAgentOverviewCard.compactMetadataText(
+            model: "anthropic:claude-sonnet-4-6", workerID: "w2", fallback: "meta") != "w2")
     }
 }

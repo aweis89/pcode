@@ -36,6 +36,7 @@ struct PCodeComposerTests {
         // A deferred request made while visible must recheck coverage at window attachment.
         editor.removeFromSuperview()
         overview.toggleExpanded()
+        overview.setComposerVisibleWhileDocked(true)
         session.focus()
         overview.toggleExpanded()
         content.addSubview(editor)
@@ -52,6 +53,46 @@ struct PCodeComposerTests {
         overview.toggleExpanded()
         pane.focusInput()
         #expect(window.firstResponder === editor.textView)
+
+        // Returning to docked with the composer tucked rejects focus and drops stale wantsFocus.
+        overview.toggleComposerWhileDocked()
+        pane.setAgentOverviewMounted(true)
+        #expect(overview.hidesComposerWhenDocked)
+        #expect(window.firstResponder !== editor.textView)
+        window.makeFirstResponder(card)
+        editor.removeFromSuperview()
+        pane.focusInput()
+        overview.setComposerVisibleWhileDocked(true)
+        content.addSubview(editor)
+        #expect(window.firstResponder === card)
+        pane.focusInput()
+        #expect(window.firstResponder === editor.textView)
+    }
+
+    @Test @MainActor func tuckedComposerRevealsAndDefersModelAndFilePickers() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,
+                                           launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: nil)
+        let overview = pane.agentsStore.overview
+        overview.canDock = true
+        overview.open()
+        pane.setAgentOverviewMounted(true)
+        #expect(overview.hidesComposerWhenDocked)
+
+        session.openModelPicker()
+        #expect(overview.composerVisibleWhileDocked)
+        #expect(session.pendingPopover == .model)
+        #expect(session.modelPopover == nil)
+
+        session.pendingPopover = nil
+        overview.toggleComposerWhileDocked()
+        #expect(overview.hidesComposerWhenDocked)
+        session.openFilePicker()
+        #expect(overview.composerVisibleWhileDocked)
+        #expect(session.pendingPopover == .file)
+        #expect(session.filePicker == nil)
     }
 
     @Test @MainActor func emptyComposerHintDoesNotGrowNarrowEditors() {

@@ -465,9 +465,80 @@ struct PCodeAgentOverviewTests {
         #expect(shell.docked == 500)
         let hiddenComposer = PCodeAgentOverviewSize(height: 800, shell: false, fraction: 1.2, composerHidden: true)
         #expect(hiddenComposer.maximum == 660)
-        let short = PCodeAgentOverviewSize(height: 360, shell: false, fraction: 0.4)
-        #expect(short.visibleHeight(.docked) == PCodeAgentOverviewSize.bar)
-        #expect(short.visibleHeight(.expanded) == 360)
+        // Short panes (320..<392) never flip `fits` across the composer toggle, so clicking
+        // Composer cannot collapse the docked tray or poison `canDock`.
+        for h: CGFloat in [320, 360, 391] {
+            let shown = PCodeAgentOverviewSize(height: h, shell: false, fraction: 0.5, composerHidden: false)
+            let hidden = PCodeAgentOverviewSize(height: h, shell: false, fraction: 0.5, composerHidden: true)
+            #expect(!shown.fits)
+            #expect(!hidden.fits)
+            #expect(shown.visibleHeight(.docked) == PCodeAgentOverviewSize.bar)
+            #expect(hidden.visibleHeight(.docked) == PCodeAgentOverviewSize.bar)
+        }
+        let borderShown = PCodeAgentOverviewSize(height: 392, shell: false, fraction: 0.5, composerHidden: false)
+        let borderHidden = PCodeAgentOverviewSize(height: 392, shell: false, fraction: 0.5, composerHidden: true)
+        #expect(borderShown.fits && borderHidden.fits)
+        #expect(borderHidden.maximum > borderShown.maximum)
+    }
+
+    @Test func dockedComposerVisibilitySyncsDraftsAndRespectsExplicitHide() {
+        let state = PCodeAgentOverviewState()
+        state.canDock = true
+        state.open()
+        #expect(state.hidesComposerWhenDocked)
+
+        // Pre-existing draft on dock reveals the composer automatically.
+        state.syncComposerForDocked(hasDraft: true, hasPopover: false)
+        #expect(state.composerVisibleWhileDocked)
+        #expect(!state.hidesComposerWhenDocked)
+
+        // Clicking "Hide composer" explicitly tucks it away even while a draft exists.
+        state.toggleComposerWhileDocked()
+        #expect(!state.composerVisibleWhileDocked)
+        #expect(state.userHidComposer)
+        #expect(state.hidesComposerWhenDocked)
+        state.syncComposerForDocked(hasDraft: true, hasPopover: false)
+        #expect(!state.composerVisibleWhileDocked)
+
+        // Programmatic reveal (new draft / popover) clears the explicit hide flag.
+        state.setComposerVisibleWhileDocked(true)
+        #expect(state.composerVisibleWhileDocked)
+        #expect(!state.userHidComposer)
+
+        // Collapse and dismiss reset both flags.
+        state.toggleComposerWhileDocked()
+        #expect(state.userHidComposer)
+        state.collapse()
+        #expect(!state.composerVisibleWhileDocked)
+        #expect(!state.userHidComposer)
+    }
+
+    @Test func foldMeasurementTagAndZoomFittedHeightAvoidStaleSizing() {
+        // Folded vs open measurements carry their state so a 32pt folded height cannot leak
+        // into an unfolded card, and focused layouts report `.infinity` which `fitted` caps.
+        let folded = PCodeOverviewCardMeasurement(height: 32, folded: true)
+        let open = PCodeOverviewCardMeasurement(height: 180, folded: false)
+        #expect(folded != open)
+        let focusedLayout = PCodeOverviewLayout(
+            viewport: CGSize(width: 900, height: 400),
+            heights: [160, 32],
+            folded: [false, true],
+            focus: 0)
+        #expect(!focusedLayout.fittedHeight.isFinite)
+        let unfocusedLayout = PCodeOverviewLayout(
+            viewport: CGSize(width: 900, height: 400),
+            heights: [160, 32],
+            folded: [false, true],
+            focus: nil)
+        #expect(unfocusedLayout.fittedHeight.isFinite)
+        #expect(unfocusedLayout.fittedHeight == 160 + PCodeOverviewLayout.gap + 32)
+        // Unfolding replaces the 32pt folded card with open floor height immediately.
+        let unfoldedLayout = PCodeOverviewLayout(
+            viewport: CGSize(width: 900, height: 400),
+            heights: [160, PCodeOverviewLayout.floor],
+            folded: [false, false],
+            focus: nil)
+        #expect(unfoldedLayout.frame(at: 1).height == PCodeOverviewLayout.floor)
     }
 
     @Test func scrollingDownPastTheComposerPullsTheCollapsedDrawerOpen() {

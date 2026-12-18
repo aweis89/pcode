@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 private struct PCodeOverviewHidesComposerKey: EnvironmentKey {
@@ -24,6 +25,9 @@ final class PCodeAgentOverviewState: ObservableObject {
     /// When false (the default), docking the tray hides the main composer card so more of
     /// the transcript stays visible above; the toolbar button toggles it back in place.
     @Published var composerVisibleWhileDocked = false
+    /// Set when the user explicitly clicks "Hide composer" while docked, so a saved draft
+    /// does not immediately fight the toggle and pop the composer back open.
+    private(set) var userHidComposer = false
     /// Per-card override when the user clicks to open or fold a finished card while others run.
     @Published private var folds: [String: Bool] = [:]
     var readThrough: [String: String] = [:]
@@ -44,6 +48,30 @@ final class PCodeAgentOverviewState: ObservableObject {
     /// True while the docked tray has tucked the main composer away.
     var hidesComposerWhenDocked: Bool {
         mode == .docked && canDock != false && !composerVisibleWhileDocked
+    }
+
+    func toggleComposerWhileDocked() {
+        setComposerVisibleWhileDocked(!composerVisibleWhileDocked, explicit: true)
+    }
+
+    func setComposerVisibleWhileDocked(_ visible: Bool, explicit: Bool = false) {
+        if explicit {
+            userHidComposer = !visible
+        } else if visible {
+            userHidComposer = false
+        }
+        if composerVisibleWhileDocked != visible {
+            composerVisibleWhileDocked = visible
+        }
+    }
+
+    /// Auto-reveal the composer when a pre-existing draft or popover is active on dock,
+    /// unless the user explicitly tucked it away for this docked stretch.
+    func syncComposerForDocked(hasDraft: Bool, hasPopover: Bool) {
+        guard mode == .docked, !composerVisibleWhileDocked, !userHidComposer else { return }
+        if hasDraft || hasPopover {
+            composerVisibleWhileDocked = true
+        }
     }
 
     /// Keep unsent text and in-flight replies through a collapse or a session switch.
@@ -85,6 +113,7 @@ final class PCodeAgentOverviewState: ObservableObject {
         pendingOpen = false
         prefersCollapsed = true
         composerVisibleWhileDocked = false
+        userHidComposer = false
         mode = .collapsed
     }
 
@@ -103,6 +132,7 @@ final class PCodeAgentOverviewState: ObservableObject {
         if focusedID != nil { focusedID = nil }
         if threadID != nil { threadID = nil }
         if composerVisibleWhileDocked { composerVisibleWhileDocked = false }
+        userHidComposer = false
         if !folds.isEmpty { folds.removeAll() }
         inputs.removeAll()
     }
@@ -132,11 +162,15 @@ struct PCodeAgentOverviewSize {
     let height: CGFloat
     let maximum: CGFloat
     let docked: CGFloat
-    var fits: Bool { maximum >= Self.minimum }
+    /// Whether the pane is tall enough to dock the tray alongside the conversation and composer.
+    /// Evaluated against the full reserve so toggling the composer never collapses the tray.
+    let fits: Bool
 
     init(height: CGFloat, shell: Bool, fraction: Double, composerHidden: Bool = false) {
         self.height = height
+        let baseReserve: CGFloat = shell ? 300 : 212
         let topReserve: CGFloat = shell ? 300 : (composerHidden ? 140 : 212)
+        fits = max(0, height - baseReserve) >= Self.minimum
         maximum = max(0, height - topReserve)
         docked = min(maximum, max(Self.minimum, (height * fraction).rounded()))
     }
@@ -193,8 +227,12 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
     @State private var dragHeight: CGFloat?
     /// Natural height reported by `PCodeOverviewGrid`; nil when no cards are mounted.
     @State private var fittedContent: CGFloat?
+    /// Latest finite measurement buffered while a pull gesture holds `fittedContent` steady.
+    @State private var latestFittedContent: CGFloat?
     /// How much of the collapsed tray a scroll-down pull has revealed above the bar.
     @State private var pullHeight: CGFloat?
+    @State private var composerHasDraft = false
+    @State private var draftObservedPane: UUID?
     @State private var hovering = false
     @State private var previousPane: UUID?
 
@@ -272,6 +310,19 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                     .onChange(of: size.fits, initial: true) { _, fits in state.canDock = fits }
                     .onChange(of: inspectorOverlays, initial: true) { _, overlays in state.inspectorOverlays = overlays }
                     .onChange(of: expanded, initial: true) { _, _ in pane.setAgentOverviewMounted(true) }
+                    .onChange(of: hidesComposer) { _, _ in pane.setAgentOverviewMounted(true) }
+                    .onReceive(pane.composer?.$hasDraft.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { draft in
+                        let samePane = draftObservedPane == pane.id
+                        draftObservedPane = pane.id
+                        let becameDraft = samePane && draft && !composerHasDraft
+                        composerHasDraft = draft
+                        guard state.mode == .docked, !state.composerVisibleWhileDocked else { return }
+                        if becameDraft {
+                            state.setComposerVisibleWhileDocked(true)
+                        } else if draft {
+                            state.syncComposerForDocked(hasDraft: true, hasPopover: false)
+                        }
+                    }
                     .onDisappear {
                         state.canDock = nil
                         pane.setAgentOverviewMounted(false)
@@ -295,9 +346,34 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             dragStart = nil
             dragHeight = nil
             fittedContent = nil
+            latestFittedContent = nil
             pullHeight = nil
+            composerHasDraft = pane.composer?.hasDraft ?? false
+            draftObservedPane = nil
+            if state.mode == .docked {
+                state.syncComposerForDocked(
+                    hasDraft: pane.composer?.hasDraft ?? false,
+                    hasPopover: pane.composer?.hasActivePopoverOrMenu ?? false)
+            }
         }
-        .onChange(of: state.mode) { _, _ in pullHeight = nil }
+        .onChange(of: state.mode, initial: true) { _, newMode in
+            pullHeight = nil
+            if newMode == .hidden {
+                fittedContent = nil
+                latestFittedContent = nil
+            } else if newMode == .docked {
+                state.syncComposerForDocked(
+                    hasDraft: pane.composer?.hasDraft ?? false,
+                    hasPopover: pane.composer?.hasActivePopoverOrMenu ?? false)
+            }
+        }
+        .onChange(of: pullHeight == nil) { _, idle in
+            if idle, let latest = latestFittedContent,
+               fittedContent == nil || abs((fittedContent ?? 0) - latest) > 0.5
+            {
+                fittedContent = latest
+            }
+        }
     }
 
     private func tray(_ cards: [PCodeInspectorAgentItem],
@@ -326,7 +402,9 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                         foldedIDs: foldedIDs,
                         heightLimit: gridLimit,
                         onFittedHeight: { newHeight in
-                            guard newHeight > 0 else { return }
+                            guard newHeight.isFinite, newHeight > 0 else { return }
+                            latestFittedContent = newHeight
+                            guard pullHeight == nil else { return }
                             if fittedContent == nil || abs((fittedContent ?? 0) - newHeight) > 0.5 {
                                 fittedContent = newHeight
                             }
@@ -412,19 +490,23 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             Spacer(minLength: 0)
             if docked {
                 Button {
-                    state.composerVisibleWhileDocked.toggle()
+                    state.toggleComposerWhileDocked()
                     if state.composerVisibleWhileDocked { pane.focusInput() }
                 } label: {
-                    Label(state.composerVisibleWhileDocked ? "Hide composer" : "Composer",
-                          systemImage: state.composerVisibleWhileDocked ? "keyboard.chevron.compact.down" : "square.and.pencil")
+                    let showing = state.composerVisibleWhileDocked
+                    let title = showing ? "Hide composer" : (composerHasDraft ? "Composer (draft)" : "Composer")
+                    Label(title,
+                          systemImage: showing ? "keyboard.chevron.compact.down" : "square.and.pencil")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(state.composerVisibleWhileDocked ? Color.accentColor : .primary)
+                        .foregroundStyle((showing || composerHasDraft) ? Color.accentColor : .primary)
                 }
                 .buttonStyle(.borderless)
                 .padding(.trailing, 4)
                 .help(state.composerVisibleWhileDocked
                       ? "Hide main composer to show more of the conversation"
-                      : "Show main composer to message the lead session")
+                      : (composerHasDraft
+                         ? "Show main composer (your unsent draft is saved)"
+                         : "Show main composer to message the lead session"))
             }
             if !cards.isEmpty {
                 if !collapsed {

@@ -1,12 +1,21 @@
 import AppKit
 import SwiftUI
 
+/// Card natural height tagged with whether the card was folded when measured, so a fold/unfold
+/// transition never applies a 32pt folded height to a newly opened card (or vice versa).
+struct PCodeOverviewCardMeasurement: Equatable {
+    let height: CGFloat
+    let folded: Bool
+    static let empty = Self(height: 0, folded: false)
+}
+
 /// Cards report the height their content needs (without clipping) so the grid and docked
 /// tray can shrink to fit rather than stretching short cards into a tall blank box.
 struct PCodeOverviewCardHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+    static let defaultValue: PCodeOverviewCardMeasurement = .empty
+    static func reduce(value: inout PCodeOverviewCardMeasurement, nextValue: () -> PCodeOverviewCardMeasurement) {
+        let next = nextValue()
+        if next.height > value.height { value = next }
     }
 }
 
@@ -25,7 +34,7 @@ struct PCodeOverviewGrid<Item: Identifiable, Card: View>: View {
     var onFittedHeight: ((CGFloat) -> Void)? = nil
     @ViewBuilder let card: (Item) -> Card
     @State private var position = ScrollPosition()
-    @State private var measuredHeights: [Item.ID: CGFloat] = [:]
+    @State private var measuredHeights: [Item.ID: PCodeOverviewCardMeasurement] = [:]
 
     var body: some View {
         GeometryReader { geometry in
@@ -35,11 +44,15 @@ struct PCodeOverviewGrid<Item: Identifiable, Card: View>: View {
                 layout {
                     ForEach(items) { item in
                         let visible = focus == nil || item.id == focusedID
+                        let isFolded = foldedIDs.contains(item.id)
                         card(item)
-                            .onPreferenceChange(PCodeOverviewCardHeightKey.self) { height in
-                                guard height > 0 else { return }
-                                if abs((measuredHeights[item.id] ?? 0) - height) > 0.5 {
-                                    measuredHeights[item.id] = height
+                            .onPreferenceChange(PCodeOverviewCardHeightKey.self) { measurement in
+                                guard measurement.height > 0, measurement.folded == isFolded else { return }
+                                let previous = measuredHeights[item.id]
+                                if previous?.folded != measurement.folded
+                                    || abs((previous?.height ?? 0) - measurement.height) > 0.5
+                                {
+                                    measuredHeights[item.id] = measurement
                                 }
                             }
                             .opacity(visible ? 1 : 0)
@@ -55,6 +68,11 @@ struct PCodeOverviewGrid<Item: Identifiable, Card: View>: View {
                 let keep = Set(ids)
                 if measuredHeights.keys.contains(where: { !keep.contains($0) }) {
                     measuredHeights = measuredHeights.filter { keep.contains($0.key) }
+                }
+            }
+            .onChange(of: foldedIDs) { previous, current in
+                for id in previous.symmetricDifference(current) {
+                    measuredHeights.removeValue(forKey: id)
                 }
             }
             .onChange(of: layout.fittedHeight, initial: true) { _, fitted in
@@ -75,8 +93,11 @@ struct PCodeOverviewGrid<Item: Identifiable, Card: View>: View {
             return PCodeOverviewLayout(viewport: viewport, count: items.count, focus: focus)
         }
         let heights = items.map { item -> CGFloat in
-            let measured = measuredHeights[item.id] ?? 0
-            return measured > 0 ? measured : PCodeOverviewLayout.floor
+            let isFolded = foldedIDs.contains(item.id)
+            if let entry = measuredHeights[item.id], entry.folded == isFolded, entry.height > 0 {
+                return entry.height
+            }
+            return isFolded ? PCodeOverviewLayout.foldedFloor : PCodeOverviewLayout.floor
         }
         return PCodeOverviewLayout(
             viewport: viewport,
@@ -426,6 +447,8 @@ struct PCodeOverviewLayout: Layout {
     static let minimumRowHeight: CGFloat = 140
     /// Placeholder height before a card measures itself, and the smallest docked tray body.
     static let floor: CGFloat = 88
+    /// Placeholder height for a folded header bar before its geometry reports.
+    static let foldedFloor: CGFloat = 32
     /// Smallest docked tray body (`PCodeAgentOverviewSize`) keeps at least one readable row.
     static let minimumHeight: CGFloat = minimumRowHeight
     let viewport: CGSize
