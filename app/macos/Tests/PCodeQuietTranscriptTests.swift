@@ -1530,4 +1530,161 @@ extension PCodeTranscriptTests {
         let expandedCopy = doc.selectedPlainText()
         #expect(expandedCopy.contains("NoteStartedFirst."))
     }
+
+    @Test @MainActor func thinkingVisiblePreservesAutoExpandedWorkGroupAcrossThinkingSeparators() {
+        let thinking = PCodeTranscriptItem(
+            id: "think-1",
+            payload: .thinking(PCodeThinkingPayload(text: "Reasoning step.")),
+            spacingAfter: 6)
+        let raw: [PCodeTranscriptItem] = [
+            Self.prompt("1"),
+            Self.prose("msg1-b0", "Checking files first."),
+            Self.tool("r1", "read_file"),
+            thinking,
+            Self.prose("msg2-b0", "Applying the fix now."),
+            Self.tool("e1", "edit_file"),
+            PCodeTranscriptItem(
+                id: "think-2",
+                payload: .thinking(PCodeThinkingPayload(text: "Double checking.")),
+                spacingAfter: 6),
+            Self.prose("msg3-b0", "Verifying after edit."),
+            Self.tool("r2", "read_file"),
+            Self.prose("ans-b0", "All done."),
+        ]
+
+        let expansion = PCodeGroupExpansion(automatic: [.edits])
+        let shown = PCodeToolGrouper.project(
+            rawItems: raw,
+            groupTools: true,
+            hideThinking: false,
+            expandedGroupIDs: [],
+            absorbPulses: [:],
+            demoteNotes: true,
+            expansion: expansion)
+
+        // All three sub-work-groups around `.thinking` inherit stretch-level auto-expand from `e1`,
+        // so none of the interim notes get hidden when Thinking is on.
+        let workGroups = shown.items.compactMap { item -> (String, PCodeToolGroupPayload)? in
+            if case .toolGroup(let payload) = item.payload, payload.isWorkGroup {
+                return (item.id, payload)
+            }
+            return nil
+        }
+        #expect(workGroups.count == 3)
+        #expect(workGroups.allSatisfy { $0.1.isExpanded })
+        let shownExcerpts = shown.items.compactMap { item -> String? in
+            if case .narration(let note) = item.payload { return note.excerpt }
+            return nil
+        }
+        #expect(shownExcerpts == ["Checking files first.", "Applying the fix now.", "Verifying after edit."])
+
+        // Explicit per-group collapse still overrides stretch-level auto-expand.
+        let collapsedFirst = PCodeToolGrouper.project(
+            rawItems: raw,
+            groupTools: true,
+            hideThinking: false,
+            expandedGroupIDs: [],
+            absorbPulses: [:],
+            demoteNotes: true,
+            expansion: PCodeGroupExpansion(automatic: [.edits], collapsed: [workGroups[0].0]))
+        let firstAfterCollapse = collapsedFirst.items.first { $0.id == workGroups[0].0 }
+        if case .toolGroup(let payload) = firstAfterCollapse?.payload {
+            #expect(!payload.isExpanded)
+        } else {
+            Issue.record("Expected collapsed first work group")
+        }
+        let thirdAfterCollapse = collapsedFirst.items.first { $0.id == workGroups[2].0 }
+        if case .toolGroup(let payload) = thirdAfterCollapse?.payload {
+            #expect(payload.isExpanded)
+        } else {
+            Issue.record("Expected expanded third work group")
+        }
+
+        // With Thinking off (`hideThinking: true`), hidden `.thinking` rows are still stripped so
+        // consecutive reads separated by hidden thinking group into a single tool group.
+        let readsOnly: [PCodeTranscriptItem] = [
+            Self.prompt("2"),
+            Self.tool("r10", "read_file"),
+            thinking,
+            Self.tool("r11", "read_file"),
+            Self.prose("ans2-b0", "Done."),
+        ]
+        let hidden = PCodeToolGrouper.project(
+            rawItems: readsOnly,
+            groupTools: true,
+            hideThinking: true,
+            expandedGroupIDs: [],
+            absorbPulses: [:],
+            demoteNotes: true)
+        #expect(hidden.items.contains { $0.id == "tool-group-call-r10" })
+        #expect(!hidden.items.contains { $0.kind == .thinking })
+    }
+
+    @Test @MainActor func togglingShowThinkingOnPreservesPreviouslyVisibleNotesAndHonorsExplicitCollapse() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.autoExpand = []
+        doc.setShowThinking(false, animate: false)
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Inspect repo", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "First interim note."), reveal: false)
+        reducer.apply(
+            .toolSummary(
+                callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift",
+                command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "ok",
+                isBackgroundJob: false),
+            reveal: false)
+        reducer.apply(.thinking(text: "Thinking between reads.", elapsedSeconds: 0.3), reveal: false)
+        reducer.apply(.message(markdown: "Second interim note."), reveal: false)
+        reducer.apply(
+            .toolSummary(
+                callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift",
+                command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "ok",
+                isBackgroundJob: false),
+            reveal: false)
+        reducer.apply(.message(markdown: "Final answer."), reveal: false)
+        reducer.apply(.turnEnded(status: .complete), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+
+        // With Thinking off, both notes fold into one work group; manually expand it.
+        let singleWorkID = try #require(doc.items.first { $0.id.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) }?.id)
+        doc.toggleExpansionForAccessibility(id: singleWorkID)
+        let excerptsOff = doc.items.compactMap { item -> String? in
+            if case .narration(let note) = item.payload { return note.excerpt }
+            return nil
+        }
+        #expect(excerptsOff == ["First interim note.", "Second interim note."])
+
+        // Turning Thinking on splits the stretch at the thinking row; both sub-work-groups must
+        // stay open so neither interim note disappears.
+        doc.setShowThinking(true, animate: false)
+        let splitWorkIDs = doc.items.compactMap { item -> String? in
+            if case .toolGroup(let payload) = item.payload, payload.isWorkGroup { return item.id }
+            return nil
+        }
+        #expect(splitWorkIDs.count == 2)
+        let excerptsOn = doc.items.compactMap { item -> String? in
+            if case .narration(let note) = item.payload { return note.excerpt }
+            return nil
+        }
+        #expect(excerptsOn == ["First interim note.", "Second interim note."])
+
+        // Explicitly collapsing the second sub-group is honored even across subsequent toggles.
+        let secondWorkID = splitWorkIDs[1]
+        doc.toggleExpansionForAccessibility(id: secondWorkID)
+        doc.setShowThinking(false, animate: false)
+        doc.setShowThinking(true, animate: false)
+        let secondAfterRetoggle = try #require(doc.items.first { $0.id == secondWorkID })
+        if case .toolGroup(let payload) = secondAfterRetoggle.payload {
+            #expect(!payload.isExpanded)
+        } else {
+            Issue.record("Expected second split work group")
+        }
+    }
 }

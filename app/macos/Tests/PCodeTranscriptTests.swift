@@ -1447,11 +1447,13 @@ struct PCodeTranscriptTests {
             focus: .init(itemIndex: proseIdx, utf16Offset: NSMaxRange(targetRange))))
         #expect(doc.selectedPlainText() == "settled paragraph")
 
-        // Unpin (as if user scrolled up) and stream a settled fenced code block after the prose
+        // Unpin (as if user scrolled up) and stream a settled fenced code block that overflows
+        // below the fold after the prose.
         doc.unpinFromBottom()
         #expect(!scrollView.isJumpToBottomVisible)
 
-        doc.appendStreamingDelta("```swift\nlet x = 42\n```\n\n")
+        let codeLines = (0..<16).map { "let x\($0) = \($0)" }.joined(separator: "\n")
+        doc.appendStreamingDelta("```swift\n\(codeLines)\n```\n\n")
         #expect(doc.hasUnreadStreamingContent)
         #expect(scrollView.isJumpToBottomVisible)
         // Selection in the settled prose block survives live streaming completely intact!
@@ -9024,5 +9026,151 @@ extension PCodeTranscriptTests {
         }
         #expect(statusesAfterBootReplay == [.interrupted])
         #expect(interruptedHostEvents == 2)
+    }
+
+    @Test func didEndLiveScrollUnpinsWhenLandingFarFromBottom() {
+        var state = PCodeStickyBottomState()
+        #expect(state.mode == .pinnedToBottom)
+
+        // Even if a live scroll missed an upward delta and ends far from bottom,
+        // finishing above `bottomThreshold` must transition to `.userScrolledUp`.
+        state.didStartLiveScroll()
+        state.didEndLiveScroll(distanceFromBottom: 420)
+        #expect(state.mode == .userScrolledUp)
+        #expect(!state.shouldProgrammaticallyPin)
+
+        // Ending back within `unpinThreshold` re-pins cleanly.
+        state.didStartLiveScroll()
+        state.didEndLiveScroll(distanceFromBottom: 4)
+        #expect(state.mode == .pinnedToBottom)
+
+        // A `.pausedAway` pane ending far from bottom keeps `.pausedAway` rather than switching to `.userScrolledUp`.
+        state.didLeavePane()
+        #expect(state.mode == .pausedAway)
+        state.didStartLiveScroll()
+        state.didEndLiveScroll(distanceFromBottom: 300)
+        #expect(state.mode == .pausedAway)
+    }
+
+    @Test @MainActor func upwardScrollFromOvershootPrepareContentAndOffscreenMeasureNeverSnapBack() {
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 320)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let clip = scrollView.contentView
+
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.loadHistory(Self.sampleHistory(turns: 30))
+        scrollView.layoutSubtreeIfNeeded()
+        let bottomY = clip.bounds.origin.y
+        #expect(bottomY > 1000)
+
+        // 1. Upward move starting slightly past bottom (overshoot) and landing past `unpinThreshold`
+        // must unpin rather than being ignored as elastic bounce-back.
+        doc.handleWillStartLiveScroll()
+        clip.scroll(to: CGPoint(x: 0, y: bottomY + 12))
+        doc.handleBoundsDidChange()
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        clip.scroll(to: CGPoint(x: 0, y: bottomY - 120))
+        doc.handleBoundsDidChange()
+        doc.handleDidEndLiveScroll()
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+
+        // 2. Even with `boundsDidChange` notifications suppressed (simulating responsive
+        // scrolling calling `prepareContent(in:)` before `boundsDidChange`), scrolling up
+        // reconciles the clip-origin delta and unpins instead of mounting as pinned.
+        doc.scrollToBottomAndPin()
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        let pinnedBottom = clip.bounds.origin.y
+        let wasPosting = clip.postsBoundsChangedNotifications
+        clip.postsBoundsChangedNotifications = false
+        clip.scroll(to: CGPoint(x: 0, y: pinnedBottom - 360))
+        doc.prepareContent(in: doc.visibleRect)
+        clip.postsBoundsChangedNotifications = wasPosting
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(clip.bounds.origin.y < pinnedBottom - 200)
+
+        // 3. Even if `stickyBottom` is still `.pinnedToBottom` while positioned far above bottom,
+        // `measureOffscreenRows` defensively unpins instead of yanking back to the bottom.
+        doc.scrollToBottomAndPin()
+        scrollView.frame.size.width = 520
+        scrollView.layoutSubtreeIfNeeded()
+        doc.finishWidthSettling()
+        let rewrappedBottom = clip.bounds.origin.y
+        doc.withInsetAdjustmentSuppressed {
+            clip.scroll(to: CGPoint(x: 0, y: max(0, rewrappedBottom - 600)))
+            scrollView.reflectScrolledClipView(clip)
+        }
+        // `withInsetAdjustmentSuppressed` leaves `stickyBottom.mode == .pinnedToBottom`.
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        let scrolledUpY = clip.bounds.origin.y
+        _ = doc.measureOffscreenRows(budget: 10)
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(abs(clip.bounds.origin.y - scrolledUpY) < 400)
+        #expect(doc.contentDistanceFromBottom(in: scrollView) > doc.stickyBottom.bottomThreshold)
+    }
+
+    @Test @MainActor func localPromptEchoSwapCoalescesWithoutBlankingOrCurtainReveal() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 320)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let controller = PCodeLiveTranscriptController(
+            retryInterval: 60,
+            resolveShowThinking: { _, _ in false })
+        defer { controller.detach() }
+
+        controller.attach(sessionID: nil, hostID: nil, documentView: doc)
+        var hasItemsTransitions: [Bool] = []
+        let originalOnHasItemsChange = doc.onHasItemsChange
+        doc.onHasItemsChange = { hasItems in
+            hasItemsTransitions.append(hasItems)
+            originalOnHasItemsChange?(hasItems)
+        }
+
+        let promptText = (1...8).map { "Line \($0) of a tall submitted prompt." }.joined(separator: "\n")
+        controller.showLocalPrompt(promptText)
+        controller.markLocalPromptsSent()
+        #expect(hasItemsTransitions == [true])
+        #expect(controller.hasItems)
+        #expect(doc.items.count == 1)
+
+        controller.receiveHostEvent(.turnStarted(prompt: promptText, isSide: false, runID: "turn-1"))
+
+        // `items` must never drop to empty (`onHasItemsChange` never flickers to `false`)
+        // and the echoed prompt must not be re-masked by `.curtain`.
+        #expect(hasItemsTransitions == [true])
+        #expect(controller.hasItems)
+        #expect(doc.items.count == 1)
+        #expect(!doc.items[0].id.hasPrefix(PCodeLocalPrompt.idPrefix))
+        #expect(doc.revealProgressForTesting(itemID: doc.items[0].id) == nil)
+        #expect(!doc.hasActiveReveal)
+    }
+
+    @Test @MainActor func showsJumpToBottomHidesAndClearsUnreadWhenContentFits() {
+        var state = PCodeStickyBottomState()
+        state.unpinForUserAction()
+        #expect(!state.showsJumpToBottom(
+            hasUnread: true, distanceFromBottom: 0, viewportHeight: 500, currentlyVisible: false))
+        #expect(!state.showsJumpToBottom(
+            hasUnread: true, distanceFromBottom: state.unpinThreshold, viewportHeight: 500, currentlyVisible: true))
+        #expect(state.showsJumpToBottom(
+            hasUnread: true, distanceFromBottom: state.unpinThreshold + 4, viewportHeight: 500, currentlyVisible: false))
+
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 500)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+
+        doc.beginStreamingTurn(prompt: "Short question")
+        doc.beginStreamingMessage(id: "msg-fit")
+        doc.unpinFromBottom()
+        doc.appendStreamingDelta("Short answer that fits comfortably inside the viewport.\n\n")
+        #expect(doc.contentDistanceFromBottom(in: scrollView) <= doc.stickyBottom.unpinThreshold)
+        #expect(!doc.hasUnreadStreamingContent)
+        #expect(!scrollView.isJumpToBottomVisible)
     }
 }

@@ -95,6 +95,12 @@ struct PCodeNativeSessionPaneContent: View {
     /// Room above the strip's pills so they breathe cleanly above the card.
     private static let stripShelfTopPadding: CGFloat = 2
 
+    /// Animate composer height changes while editing, but snap straight to single-line
+    /// height when clearing the draft (e.g. on submit) so the composer never lags behind the reply.
+    static func editorHeightAnimation(hasDraft: Bool, reduceMotion: Bool) -> Animation? {
+        hasDraft ? PCodeMotion.disclosure(reduceMotion: reduceMotion) : nil
+    }
+
     /// Vertical room above `composerCard` inside a pane `paneHeight` tall, leaving the
     /// popup gap above the card and a small margin below the pane's top edge.
     static func completionMaxHeight(paneHeight: CGFloat, composerCardHeight: CGFloat) -> CGFloat {
@@ -416,11 +422,19 @@ struct PCodeNativeSessionPaneContent: View {
                 .padding(.bottom, Self.trayBottomPadding)
                 .frame(maxWidth: .infinity)
                 .background(baseBackgroundColor)
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear.preference(
+                            key: PCodeInspectorOverlayBottomInsetKey.self,
+                            value: proxy.size.height
+                        )
+                    }
+                }
                 .zIndex(1)
             }
             .background(baseBackgroundColor)
             .environment(\.colorScheme, colorScheme)
-            .animation(PCodeMotion.disclosure(reduceMotion: reduceMotion), value: contentHeight)
+            .animation(Self.editorHeightAnimation(hasDraft: hasDraft, reduceMotion: reduceMotion), value: contentHeight)
             .animation(
                 PCodeMotion.toast(isVisible: session.toast != nil, reduceMotion: reduceMotion),
                 value: session.toast)

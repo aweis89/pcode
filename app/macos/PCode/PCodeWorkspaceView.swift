@@ -974,6 +974,14 @@ struct PCodeSessionPaneView: View {
 
     private var paneContent: some View {
         GeometryReader { geometry in
+            let shellChromeHeight: CGFloat = (pane.shellVisible && pane.shell != nil)
+                ? PCodeShellDrawerLayout.clampedHeight(
+                    requested: CGFloat(shellHeight),
+                    totalHeight: geometry.size.height,
+                    minShell: Self.minShell,
+                    minSession: Self.minSession
+                ) + 1
+                : 0
             VStack(spacing: 0) {
                 if interactive, let workspace {
                     PCodeSessionAttentionHost(workspace: workspace, pane: pane)
@@ -1014,6 +1022,11 @@ struct PCodeSessionPaneView: View {
                     }
                     .frame(height: clampedHeight)
                     .clipped()
+                }
+            }
+            .transformPreference(PCodeInspectorOverlayBottomInsetKey.self) { value in
+                if pane.composer != nil && shellChromeHeight > 0 {
+                    value += shellChromeHeight
                 }
             }
         }

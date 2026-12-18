@@ -2550,4 +2550,46 @@ struct PCodeInspectorTabsTests {
         #expect(mcpCall?.exitCode == nil)
         #expect(mcpCall?.exitedNonZero == false)
     }
+
+    @Test @MainActor
+    func inspectorOverlayReservesComposerAndShellBottomInsetOnlyInOverlayMode() {
+        // Narrow detail pane uses overlay mode; wide pane uses split mode.
+        #expect(PCodeInspectorState.shouldUseOverlay(containerWidth: PCodeInspectorState.splitMinContainerWidth - 1))
+        #expect(!PCodeInspectorState.shouldUseOverlay(containerWidth: PCodeInspectorState.splitMinContainerWidth))
+
+        // Native pane tray height plus open bottom shell drawer + 1pt handle stays below the overlay,
+        // clamped so the overlay keeps `minOverlayHeight`.
+        let containerHeight: CGFloat = 680
+        let trayHeight: CGFloat = 156
+        let shellHeight = PCodeShellDrawerLayout.clampedHeight(
+            requested: 200,
+            totalHeight: containerHeight,
+            minShell: PCodeShellDrawerLayout.minShell,
+            minSession: PCodeShellDrawerLayout.minSession
+        )
+        let combinedTrayAndShell = trayHeight + shellHeight + 1
+        let insetWithShell = PCodeInspectorSplit<EmptyView>.overlayBottomInset(
+            trayHeight: combinedTrayAndShell,
+            containerHeight: containerHeight
+        )
+        #expect(insetWithShell == combinedTrayAndShell)
+        #expect(containerHeight - insetWithShell >= PCodeInspectorSplit<EmptyView>.minOverlayHeight)
+
+        // When a trust banner + tall composer + shell exceeds available margin, clamping keeps the
+        // overlay readable at `minOverlayHeight`.
+        let tightContainerHeight: CGFloat = 460
+        let insetOnShortWindow = PCodeInspectorSplit<EmptyView>.overlayBottomInset(
+            trayHeight: combinedTrayAndShell,
+            containerHeight: tightContainerHeight
+        )
+        #expect(insetOnShortWindow == tightContainerHeight - PCodeInspectorSplit<EmptyView>.minOverlayHeight)
+
+        // Terminal panes report default preference value 0, leaving their overlay full-height.
+        #expect(
+            PCodeInspectorSplit<EmptyView>.overlayBottomInset(
+                trayHeight: PCodeInspectorOverlayBottomInsetKey.defaultValue,
+                containerHeight: containerHeight
+            ) == 0
+        )
+    }
 }

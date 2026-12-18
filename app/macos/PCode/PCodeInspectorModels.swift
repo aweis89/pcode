@@ -1299,3 +1299,14 @@ struct PCodeInspectorHistoryWatermark {
         events = nil
     }
 }
+
+/// Height of the lower interactive chrome (composer tray, Side/Thinking strip, trust or
+/// approval notices, and any open bottom shell drawer) that a narrow slide-over inspector
+/// overlay leaves uncovered at the bottom of the session pane.
+struct PCodeInspectorOverlayBottomInsetKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}

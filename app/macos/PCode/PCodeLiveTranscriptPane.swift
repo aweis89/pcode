@@ -553,14 +553,17 @@ final class PCodeLiveTranscriptController: ObservableObject {
         }
     }
 
-    /// Before `event` is drawn: if it echoes the oldest sent stand-in, remove that row.
-    /// By position: the host runs them in the order they were sent, so an echo only ever
-    /// answers the oldest, and an older prompt with the same text never takes a newer row.
-    private func consumeEcho(_ event: PCodeHostEvent) {
+    /// Before `event` is drawn: if it echoes the oldest sent stand-in, remove that row
+    /// and return `true`. By position: the host runs them in the order they were sent,
+    /// so an echo only ever answers the oldest, and an older prompt with the same text
+    /// never takes a newer row.
+    @discardableResult
+    private func consumeEcho(_ event: PCodeHostEvent) -> Bool {
         guard let echoed = Self.echoedPrompt(event),
-              let index = Self.echoAnswers(echoed, localPrompts) else { return }
+              let index = Self.echoAnswers(echoed, localPrompts) else { return false }
         documentView?.removeItem(id: localPrompts[index].id)
         localPrompts.remove(at: index)
+        return true
     }
 
     /// Which stand-in `echoed` answers: the oldest sent one with that text. Not only the
@@ -820,8 +823,15 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 forHostID: connectedHostID ?? attachedHostID)
         }
         applySessionEvent(event)
-        consumeEcho(event)
-        reducer.apply(event, reveal: true)
+        if let documentView {
+            documentView.coalescingProjection {
+                let matchedEcho = consumeEcho(event)
+                reducer.apply(event, reveal: !matchedEcho)
+            }
+        } else {
+            _ = consumeEcho(event)
+            reducer.apply(event, reveal: true)
+        }
         switch event {
         case .history(let events): restoreLocalPrompts(after: events)
         case .conversationReset: restoreLocalPrompts(after: [])

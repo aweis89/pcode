@@ -1261,4 +1261,109 @@ extension PCodeTranscriptTests {
         }
         #expect(statuses == [.interrupted])
     }
+
+    /// Scrolling up from the bottom while offscreen rows above are still unmeasured (or while
+    /// a width rewrap is settling) must stay unpinned and keep visible answer text stationary
+    /// when background measuring catches up.
+    @Test @MainActor func scrollingUpFromBottomAndOffscreenRemeasuringNeverSnapsBackOrMovesVisibleText() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        doc.setItems(Self.longTranscript(80), pinToBottom: true)
+        scrollView.layoutSubtreeIfNeeded()
+        let clip = scrollView.contentView
+
+        // Trigger a width change so rows above the viewport are unmeasured and width-settling is active.
+        scrollView.frame.size.width = 560
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.isWidthSettling)
+        #expect(doc.layoutEngine.entries.contains { !$0.isMeasured })
+
+        let bottomY = clip.bounds.origin.y
+        #expect(bottomY > 800)
+
+        // Simulate a user live scroll upward starting slightly past bottom (overshoot) and
+        // landing mid-transcript.
+        doc.handleWillStartLiveScroll()
+        clip.scroll(to: CGPoint(x: 0, y: bottomY + 6))
+        doc.handleBoundsDidChange()
+        clip.scroll(to: CGPoint(x: 0, y: bottomY * 0.5))
+        doc.handleBoundsDidChange()
+        doc.handleDidEndLiveScroll()
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+
+        let visibleRange = doc.layoutEngine.visibleRange(in: doc.visibleRect)
+        let trackedID = doc.items[visibleRange.lowerBound + 1].id
+        let beforeScreenY = try #require(Self.screenY(trackedID, doc, scrollView))
+        let beforeOriginY = clip.bounds.origin.y
+
+        // Background offscreen measuring catches up on rows above the viewport: must NOT snap
+        // back to bottom and must keep visible answer text pixel-stationary.
+        let measured = doc.measureOffscreenRows(budget: 10)
+        #expect(measured > 0)
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(doc.contentDistanceFromBottom(in: scrollView) > doc.stickyBottom.bottomThreshold)
+        #expect(abs(clip.bounds.origin.y - beforeOriginY) < bottomY * 0.4)
+        let afterScreenY = try #require(Self.screenY(trackedID, doc, scrollView))
+        #expect(abs(afterScreenY - beforeScreenY) <= 0.5)
+    }
+
+    /// Live streaming with `showThinking = true` and `autoExpand = [.edits]` keeps interim notes
+    /// visible across thinking separators via stretch-level auto-expand and never moves visible
+    /// answer text upward once the final answer lands below.
+    @Test @MainActor func liveStreamingWithThinkingOnAndAutoExpandEditsNeverMovesAnswerUpward() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.showThinking = true
+        doc.autoExpand = [.edits]
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Fix the bug", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "Interim note before reading."), reveal: false)
+        reducer.apply(
+            .toolSummary(
+                callID: "r1", parentCallID: "", name: "read_file", detail: "a.swift",
+                command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "ok",
+                isBackgroundJob: false),
+            reveal: false)
+        reducer.apply(.thinking(text: "Analyzing the file before editing.", elapsedSeconds: 0.4), reveal: false)
+        reducer.apply(
+            .toolSummary(
+                callID: "e1", parentCallID: "", name: "edit_file", detail: "a.swift",
+                command: "", failed: false, elapsedSeconds: 0.2, error: "", result: "edited",
+                isBackgroundJob: false),
+            reveal: false)
+        reducer.apply(.thinking(text: "Checking one more detail after editing.", elapsedSeconds: 0.3), reveal: false)
+        reducer.apply(.message(markdown: "Interim note after editing."), reveal: false)
+        reducer.apply(
+            .toolSummary(
+                callID: "r2", parentCallID: "", name: "read_file", detail: "b.swift",
+                command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "ok",
+                isBackgroundJob: false),
+            reveal: false)
+
+        // Both interim notes stay visibly projected across the thinking separators.
+        let noteExcerpts = doc.items.compactMap { item -> String? in
+            if case .narration(let note) = item.payload { return note.excerpt }
+            return nil
+        }
+        #expect(noteExcerpts.contains("Interim note before reading."))
+        #expect(noteExcerpts.contains("Interim note after editing."))
+
+        // Stream the final answer below; once visible, completing the turn never moves it upward.
+        doc.beginStreamingMessage(id: "final-ans")
+        doc.appendStreamingDelta("First paragraph of the final answer.\n\n", reveal: false)
+        scrollView.layoutSubtreeIfNeeded()
+        let firstAnswerID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        let answerYBefore = try #require(Self.screenY(firstAnswerID, doc, scrollView))
+
+        doc.appendStreamingDelta("Second paragraph of the final answer.\n\n", reveal: false)
+        doc.finishStreamingMessage(reveal: false)
+        doc.finishStreamingTurn(status: .complete, reveal: false)
+        scrollView.layoutSubtreeIfNeeded()
+
+        let answerYAfter = try #require(Self.screenY(firstAnswerID, doc, scrollView))
+        #expect(answerYAfter >= answerYBefore - 0.5)
+    }
 }

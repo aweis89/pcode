@@ -1913,4 +1913,49 @@ struct PCodeComposerTests {
         #expect(session.state.failedAuthProvider.isEmpty)
         #expect(session.state.turnOutcome.isEmpty)
     }
+
+    @Test @MainActor func clearDraftResetsScrollAndSnapsContentHeightImmediately() throws {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(
+            directory: dir,
+            resumeSessionID: nil,
+            launchHostID: "test-tall-submit",
+            existingHostID: "test-tall-submit")
+        defer { session.stop() }
+
+        let editor = session.editor
+        editor.frame = NSRect(x: 0, y: 0, width: 420, height: 120)
+        editor.layoutSubtreeIfNeeded()
+        let singleLineHeight = editor.contentHeight
+
+        // Fill the composer with a tall multi-line prompt and scroll down inside the editor.
+        let tallPrompt = (1...24).map { "Line \($0) of a tall prompt." }.joined(separator: "\n")
+        editor.textView.string = tallPrompt
+        editor.textView.didChangeText()
+        editor.textView.sizeToFit()
+        editor.layoutSubtreeIfNeeded()
+        let tallHeight = editor.contentHeight
+        #expect(tallHeight > singleLineHeight + 80)
+
+        editor.contentView.scroll(to: NSPoint(x: 0, y: 120))
+        editor.reflectScrolledClipView(editor.contentView)
+        #expect(editor.contentView.bounds.origin.y > 0)
+
+        var reportedHeights: [CGFloat] = []
+        editor.onContentHeightChange = { reportedHeights.append($0) }
+
+        // Clearing on submit resets scroll origin to zero, shrinks the text view, and
+        // immediately reports single-line height without stale TextKit 2 usage bounds.
+        session.clearDraft()
+        #expect(editor.textView.string.isEmpty)
+        #expect(editor.contentView.bounds.origin == .zero)
+        #expect(editor.contentHeight == singleLineHeight)
+        #expect(reportedHeights.last == singleLineHeight)
+    }
+
+    @Test @MainActor func composerHeightAnimationSnapsOnEmptyCollapseAndAnimatesWhileEditing() {
+        #expect(PCodeNativeSessionPaneContent.editorHeightAnimation(hasDraft: true, reduceMotion: false) != nil)
+        #expect(PCodeNativeSessionPaneContent.editorHeightAnimation(hasDraft: false, reduceMotion: false) == nil)
+        #expect(PCodeNativeSessionPaneContent.editorHeightAnimation(hasDraft: false, reduceMotion: true) == nil)
+    }
 }

@@ -377,6 +377,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     @State private var dividerHovered = false
     @State private var pollingChangesStore: PCodeSessionChangesStore?
     @State private var lastPaneID: UUID
+    @State private var overlayBottomInset: CGFloat = 0
 
     init(
         pane: PCodeSessionPane,
@@ -497,6 +498,17 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         return min(maxWidth, max(minWidth, totalWidth * fraction))
     }
 
+    /// Minimum height preserved for the slide-over inspector overlay on short windows so
+    /// reserving space for the lower composer tray never crushes the overlay itself.
+    static var minOverlayHeight: CGFloat { 200 }
+
+    /// Bottom inset applied to the slide-over inspector overlay (leaving the native composer
+    /// tray, Side/Thinking toggles, notices, and any bottom shell interactive), clamped so
+    /// the overlay keeps at least `minOverlayHeight`.
+    static func overlayBottomInset(trayHeight: CGFloat, containerHeight: CGFloat) -> CGFloat {
+        min(max(0, trayHeight), max(0, containerHeight - minOverlayHeight))
+    }
+
     private static func resolvePath(_ path: String, relativeTo directory: String) -> String {
         guard !path.isEmpty else { return path }
         if (path as NSString).isAbsolutePath {
@@ -511,6 +523,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     var body: some View {
         GeometryReader { geometry in
             let totalWidth = max(1, geometry.size.width)
+            let totalHeight = max(1, geometry.size.height)
             let btwSession = pane.composer
             let btwOpen = btwSession != nil && btwDrawer.isOpen && !suppressInspector
             let inspectorVisible = inspectorState.isOpen && !suppressInspector
@@ -527,6 +540,10 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 ? PCodeInspectorState.clampedWidth(in: totalWidth, fraction: inspectorState.splitFraction)
                 : 0
             let drawerWidth = Self.overlayDrawerWidth(in: totalWidth, fraction: inspectorState.splitFraction)
+            let effectiveBottomInset = Self.overlayBottomInset(
+                trayHeight: overlayBottomInset,
+                containerHeight: totalHeight
+            )
 
             // Keep `mainContent()` at a single invariant structural position across all states
             // so opening/closing/expanding or crossing the overlay width threshold never tears
@@ -625,6 +642,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                 .clipped()
                 .allowsHitTesting(panelShown)
+                .padding(.bottom, isOverlay ? effectiveBottomInset : 0)
                 .animation(panelAnimation, value: panelShown)
 
                 if (isSplit || isOverlay) && !btwCoversInspector {
@@ -635,6 +653,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     )
                     .frame(width: 11)
                     .overlay { PCodeResizeGrip(hovered: dividerHovered, dragging: dragStartFraction != nil) }
+                    .padding(.bottom, isOverlay ? effectiveBottomInset : 0)
                     .offset(x: -(panelWidth + (isSplit ? PCodeChromeStyle.panelChannelWidth * 0.5 : 0) - 5.5))
                     .zIndex(5)
                 }
@@ -738,9 +757,17 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         .onChange(of: inspectorState.activeTab) { _ in
             syncChangesStoreGitPolling()
         }
+        .onPreferenceChange(PCodeInspectorOverlayBottomInsetKey.self) { next in
+            if abs(next - overlayBottomInset) > 0.5 {
+                overlayBottomInset = next
+            }
+        }
         .onChange(of: pane.id) { newID in
             lastPaneID = newID
             dragStartFraction = nil
+            if pane.composer == nil {
+                overlayBottomInset = 0
+            }
             syncChangesStoreGitPolling()
         }
     }

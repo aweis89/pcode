@@ -2234,6 +2234,9 @@ final class PCodeComposerSession: ObservableObject {
             textView.didChangeText()
         }
         textView.resetViMode()
+        editor.contentView.scroll(to: .zero)
+        editor.reflectScrolledClipView(editor.contentView)
+        textView.sizeToFit()
         editor.reportHeight()
     }
 

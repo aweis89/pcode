@@ -621,6 +621,9 @@ final class PCodeComposerEditorView: NSScrollView {
     /// The text's height with its insets: what the composer grows to, up to its cap.
     var contentHeight: CGFloat {
         let lineHeight = (textView.font.map { NSLayoutManager().defaultLineHeight(for: $0) } ?? 18)
+        if textView.string.isEmpty {
+            return ceil(lineHeight + 2 * Self.verticalInset)
+        }
         var used = lineHeight
         if let layout = textView.textLayoutManager {
             layout.ensureLayout(for: layout.documentRange)

@@ -921,4 +921,24 @@ struct PCodeInspectorModelsTests {
         #expect(!PCodeSourceViewer.showsOpenTabsStrip(openBufferCount: 1))
         #expect(PCodeSourceViewer.showsOpenTabsStrip(openBufferCount: 2))
     }
+
+    @Test @MainActor func overlayBottomInsetClampsToTrayAndPreservesMinOverlayHeight() {
+        typealias Split = PCodeInspectorSplit<EmptyView>
+        #expect(Split.minOverlayHeight == 200)
+        // Terminal panes (or zero/negative tray measurements) keep full overlay height.
+        #expect(Split.overlayBottomInset(trayHeight: 0, containerHeight: 700) == 0)
+        #expect(Split.overlayBottomInset(trayHeight: -20, containerHeight: 700) == 0)
+        // Standard native composer tray + strip stays completely uncovered.
+        #expect(Split.overlayBottomInset(trayHeight: 148, containerHeight: 700) == 148)
+        // Tall tray + trust notice + open bottom shell still preserves at least `minOverlayHeight`.
+        #expect(Split.overlayBottomInset(trayHeight: 420, containerHeight: 500) == 300)
+        // Very short container never produces a negative inset.
+        #expect(Split.overlayBottomInset(trayHeight: 148, containerHeight: 180) == 0)
+
+        #expect(PCodeInspectorOverlayBottomInsetKey.defaultValue == 0)
+        var reduced: CGFloat = 0
+        PCodeInspectorOverlayBottomInsetKey.reduce(value: &reduced) { 132 }
+        PCodeInspectorOverlayBottomInsetKey.reduce(value: &reduced) { 96 }
+        #expect(reduced == 132)
+    }
 }

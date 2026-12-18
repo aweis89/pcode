@@ -400,7 +400,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 revealNewIDs: [],
                 foldSnapshot: nil,
                 animateShift: animateShowThinkingChanges,
-                settlePresentationToggle: true)
+                settlePresentationToggle: true,
+                inheritSplitWorkGroupOpenState: showThinking && !oldValue)
             onShowThinkingChange?(showThinking)
         }
     }
@@ -2551,12 +2552,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// the turn ended. A card the reader has expanded or selected text in stays, and is
     /// looked at again later, rather than vanishing into the pill under them.
     func flushHeldOpenToolFolds() {
-        flushPendingProjection()
         heldFoldToken = 0
         guard !heldOpenIDs.isEmpty else {
             heldBatchStartedAt = nil
             return
         }
+        flushPendingProjection()
         guard groupTools else {
             heldOpenIDs.removeAll(keepingCapacity: false)
             heldBatchStartedAt = nil
@@ -2754,7 +2755,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         animateExpandedGroupID: String? = nil,
         settlePresentationToggle: Bool = false,
         isUserToggle: Bool = false,
-        bypassCommandSectionHolds: Bool = false
+        bypassCommandSectionHolds: Bool = false,
+        inheritSplitWorkGroupOpenState: Bool = false
     ) {
         // `reloadHistory` projects once, when it finishes.
         guard !isReloadingHistory else { return }
@@ -2772,6 +2774,28 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // instead of shutting what they were reading. Once the work group already existed,
         // explicit collapses keep it collapsed.
         if groupTools && !items.isEmpty {
+            var visibleUnderExpandedWorkGroupIDs: Set<String> = []
+            if inheritSplitWorkGroupOpenState {
+                var inExpandedWorkGroup = false
+                for oldItem in items {
+                    if oldItem.depth == 0 {
+                        if case .toolGroup(let oldPayload) = oldItem.payload,
+                           oldPayload.isWorkGroup, oldPayload.isExpanded
+                        {
+                            inExpandedWorkGroup = true
+                        } else {
+                            inExpandedWorkGroup = false
+                        }
+                    } else if inExpandedWorkGroup {
+                        visibleUnderExpandedWorkGroupIDs.insert(oldItem.id)
+                        if case .toolGroup(let inner) = oldItem.payload {
+                            for entry in inner.entries {
+                                visibleUnderExpandedWorkGroupIDs.insert(entry.id)
+                            }
+                        }
+                    }
+                }
+            }
             func isRawItemExpanded(_ rawID: String) -> Bool {
                 guard let rawIdx = rawItemIndexByID[rawID], rawItems.indices.contains(rawIdx) else {
                     return false
@@ -2790,20 +2814,25 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 else { continue }
                 let hasExpandedChild = payload.workSteps.contains { step in
                     switch step {
-                    case .note(let id, _, _): return expandedNoteIDs.contains(id)
-                    case .toolGroup(let id, _, _, _, _): return expandedGroupIDs.contains(id)
-                    case .entry(let entry): return isRawItemExpanded(entry.id)
+                    case .note(let id, _, _):
+                        return expandedNoteIDs.contains(id) || visibleUnderExpandedWorkGroupIDs.contains(id)
+                    case .toolGroup(let id, _, _, _, _):
+                        return expandedGroupIDs.contains(id) || visibleUnderExpandedWorkGroupIDs.contains(id)
+                    case .entry(let entry):
+                        return isRawItemExpanded(entry.id) || visibleUnderExpandedWorkGroupIDs.contains(entry.id)
                     // Its row is in the `Commands` or `Sub-agents` section, not the rollup.
                     case .marker: return false
                     }
                 }
-                if hasExpandedChild {
+                let inheritsPreviouslyVisibleEntry = !visibleUnderExpandedWorkGroupIDs.isEmpty
+                    && payload.entries.contains { visibleUnderExpandedWorkGroupIDs.contains($0.id) }
+                if hasExpandedChild || inheritsPreviouslyVisibleEntry {
                     expandedGroupIDs.insert(projectedItem.id)
                     autoOpened = true
                 }
             }
             if autoOpened {
-                projection = projectRawItems()
+                projection = projectRawItemsHoldingCommandSections(bypassCommandSectionHolds: bypassCommandSectionHolds)
             }
         }
 
@@ -3509,7 +3538,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Remove an item by stable `id`, recycling its mounted view and updating layout.
     func removeItem(id: String) {
-        flushPendingProjection()
+        if projectionBatchDepth == 0 {
+            flushPendingProjection()
+        }
         if let rawIdx = rawItemIndexByID.removeValue(forKey: id) {
             rawItems.remove(at: rawIdx)
             for idx in rawIdx..<rawItems.count {
@@ -3520,6 +3551,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         activeSinceByRawID.removeValue(forKey: id)
         removeHeldOpen(id)
         deferredSettles.removeValue(forKey: id)
+        if projectionBatchDepth > 0 {
+            projectionPending = true
+            return
+        }
         if groupTools || demoteNotes {
             syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
             return
@@ -3561,7 +3596,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         fromSide: Bool = false,
         promptSource: String = ""
     ) {
-        flushPendingProjection()
+        if projectionBatchDepth == 0 || reveal {
+            flushPendingProjection()
+        }
         finishStreamingMessage(reveal: reveal)
         isTurnStreaming = true
         if isSide { sideTurnOpen = true } else { mainTurnStreaming = true }
@@ -5046,9 +5083,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// only fires on a change, so call it after anything that moves the bottom or viewport.
     func refreshJumpToBottomVisibility() {
         let scrollView = enclosingScrollView
+        let distance = scrollView.map { contentDistanceFromBottom(in: $0) } ?? 0
+        if scrollView != nil,
+           stickyBottom.mode != .pausedAway,
+           hasUnreadStreamingContent,
+           distance <= stickyBottom.unpinThreshold
+        {
+            hasUnreadStreamingContent = false
+        }
         let visible = stickyBottom.showsJumpToBottom(
             hasUnread: hasUnreadStreamingContent,
-            distanceFromBottom: scrollView.map { contentDistanceFromBottom(in: $0) } ?? 0,
+            distanceFromBottom: distance,
             viewportHeight: unobstructedViewportHeight(in: scrollView),
             currentlyVisible: lastNotifiedJumpToBottomVisible)
         guard visible != lastNotifiedJumpToBottomVisible else { return }
@@ -5079,6 +5124,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     override func prepareContent(in rect: NSRect) {
         super.prepareContent(in: rect)
         if isGlideScrolling || isApplyingDocumentHeight { return }
+        if let scrollView = enclosingScrollView,
+           abs(scrollView.contentView.bounds.origin.y - lastClipOriginY) > 0.5
+        {
+            handleBoundsDidChange()
+        }
         mountViewsUnlessCovered(in: pcodeEffectivePrepareRect(for: rect))
     }
 
@@ -5227,18 +5277,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return
         }
         let delta = originY - lastClipOriginY
+        var shouldFinishWidthSettling = false
         if abs(delta) > 0.5 {
             // The reader moving the view (wheel, page keys, a drag or scroller click) ends the
             // settle window, so rows entering at the top mount in the overscan band where the
             // origin can absorb their new height. Clamping from the resize itself doesn't.
             if let type = NSApp?.currentEvent?.type, Self.settleEndingEventTypes.contains(type) {
-                finishWidthSettling()
+                shouldFinishWidthSettling = true
             }
             let dist = distanceFromBottom(in: scrollView)
             // dist + delta is the distance before this move. Moving up from past the bottom
-            // (negative distance) is the elastic bounce-back of an overshoot, not the user
-            // scrolling up; moving up from exactly the bottom is.
-            let movedUp = delta < 0 && dist + delta > -0.5
+            // (negative distance) is the elastic bounce-back of an overshoot unless the move
+            // lands above `unpinThreshold`; moving up from at or above the bottom always is.
+            let movedUp = delta < 0 && (dist + delta > -0.5 || dist > stickyBottom.unpinThreshold)
             let wasDwelling = (stickyBottom.mode == .resumingDwell)
             if stickyBottom.isLiveScrolling {
                 stickyBottom.didLiveScroll(distanceFromBottom: dist, movedUpward: movedUp)
@@ -5279,6 +5330,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             trimBottomSlackAfterUserScroll(in: scrollView)
             // Ordinary (non-streaming) scrolling also shows/hides the pill by distance.
             refreshJumpToBottomVisibility()
+        }
+        if shouldFinishWidthSettling {
+            finishWidthSettling()
         }
         mountViewsUnlessCovered(in: pcodeClipViewportRect)
         updateVisibleTurnIfNeeded()
@@ -5694,6 +5748,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let visible = layoutEngine.visibleRange(in: pcodeClipViewportRect)
         let deadline = Date().addingTimeInterval(budget)
         let viewportTop = enclosingScrollView?.contentView.bounds.origin.y ?? 0
+        if stickyBottom.shouldProgrammaticallyPin,
+           !smoothGlide.isActive,
+           !isSettlingBottom,
+           let scrollView = enclosingScrollView,
+           distanceFromBottom(in: scrollView) > stickyBottom.bottomThreshold
+        {
+            stickyBottom.unpinForUserAction()
+            refreshJumpToBottomVisibility()
+        }
         let pinned = stickyBottom.shouldProgrammaticallyPin
 
         let lowerLimit = maxDistance.map { max(0, visible.lowerBound - max(0, $0)) } ?? 0
