@@ -215,6 +215,7 @@ extension PCodeComposerSession {
             open.cancel()
             return
         }
+        if revealComposerIfHiddenFor(.file) { return }
         guard !justDismissed(files: true), let files = completion.files else { return }
         completion.close()
         let paths = files.paths

@@ -52,6 +52,7 @@ struct PCodeNativeSessionPaneContent: View {
     /// Set only in the workspace's own detail pane, where the empty-pane block shows.
     @Environment(\.pcodeWorkspace) private var workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pcodeOverviewHidesComposer) private var overviewHidesComposer
     @State private var contentHeight: CGFloat = 40
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
@@ -70,6 +71,8 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var transcriptHeight: CGFloat = 0
     /// Measured height of the composer card so its completion menu caps to the room above it.
     @State private var composerCardHeight: CGFloat = 0
+    /// True while `composerCard` is mounted so deferred composer-anchored popovers wait for their anchor.
+    @State private var composerCardMounted = false
     /// The reading column follows the font, and the plan card sits beside that column.
     @ObservedObject private var typography = PCodeTypography.shared
 
@@ -296,6 +299,9 @@ struct PCodeNativeSessionPaneContent: View {
             let showsPlanCard = interactive && PCodePlanPlacement.showsFloatingCard(
                 pinned: session.planCardPinned, cardFits: planCardWidth != nil,
                 hasPlan: !session.state.plan.isEmpty, inlineVisible: inlinePlan != nil)
+            let hideComposer = overviewHidesComposer
+            let showStrip = !hideComposer || showsActivityStrip
+            let noticeVerticalPadding: CGFloat = (hideComposer && !showsActivityStrip) ? 6 : 0
             VStack(spacing: 0) {
                 // Upper region: transcript, ending cleanly above the composer tray.
                 ZStack(alignment: .bottom) {
@@ -358,52 +364,63 @@ struct PCodeNativeSessionPaneContent: View {
 
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
                 VStack(spacing: Self.stripCardSpacing) {
-                    cards
-                    // Always laid out, empty when idle: toggling the row would resize the
-                    // tray and jolt the transcript above it (e.g. as the host starts up).
-                    PCodeNativeActivityStrip(
-                        draftProject: draftProject,
-                        sessionID: pane.sessionID,
-                        status: session.composerStatus,
-                        startedAt: session.phaseStartedAt,
-                        tasks: session.state.plan,
-                        mcp: session.mcpState,
-                        mcpPopoverShown: $mcpPopoverShown,
-                        planPopoverShown: $planPopoverShown,
-                        planShown: showsPlanCard || planPopoverShown || inlinePlan != nil,
-                        interactive: interactive,
-                        session: session,
-                        btwDrawer: session.btwDrawer,
-                        commandsStore: pane.commandsStore,
-                        showsThinking: pane.showsThinking,
-                        colorScheme: colorScheme,
-                        onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
-                        onOpenJobsPill: (interactive && canOpenInspector) ? {
-                            workspace?.dismissDockedConductorIfNeeded()
-                            pane.flushDeferredInspectorEvents()
-                            let targetID = pane.commandsStore.postTurnFailedJobIDs.last
-                                ?? pane.commandsStore.commands.first(where: { $0.isRunning && $0.isBackgroundJob })?.id
-                            pane.commandsStore.clearPostTurnFailedJobs()
-                            pane.inspectorState.openCommand(callID: targetID)
-                        } : nil)
-                        .padding(.horizontal, 8)
-                        .padding(.top, Self.stripShelfTopPadding)
-                        // The thinking toggle is always there when interactive.
-                        .accessibilityHidden(!showsActivityStrip && !interactive)
-                        .zIndex(1)
-                    composerCard(editorHeight: editorHeight, width: cardWidth)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerCardHeight = $0 }
-                        .overlay(alignment: .topLeading) {
-                            if interactive {
-                                PCodeComposerCompletionLayer(
-                                    completion: session.completion,
-                                    maxWidth: cardWidth,
-                                    maxHeight: completionMaxHeight,
-                                    anchorX: { session.menuAnchorX() },
-                                    onAccept: { session.takeRow($0) })
+                    cards(verticalPadding: noticeVerticalPadding)
+                    // Always laid out while the composer shows so toggling the row never
+                    // jolts the transcript; tucked away when idle and docked sub-agents hide
+                    // the composer to give the conversation more room.
+                    if showStrip {
+                        PCodeNativeActivityStrip(
+                            draftProject: draftProject,
+                            sessionID: pane.sessionID,
+                            status: session.composerStatus,
+                            startedAt: session.phaseStartedAt,
+                            tasks: session.state.plan,
+                            mcp: session.mcpState,
+                            mcpPopoverShown: $mcpPopoverShown,
+                            planPopoverShown: $planPopoverShown,
+                            planShown: showsPlanCard || planPopoverShown || inlinePlan != nil,
+                            interactive: interactive,
+                            session: session,
+                            btwDrawer: session.btwDrawer,
+                            commandsStore: pane.commandsStore,
+                            showsThinking: pane.showsThinking,
+                            colorScheme: colorScheme,
+                            showsCompactStop: hideComposer && session.composerStatus.busy && interactive,
+                            onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
+                            onOpenJobsPill: (interactive && canOpenInspector) ? {
+                                workspace?.dismissDockedConductorIfNeeded()
+                                pane.flushDeferredInspectorEvents()
+                                let targetID = pane.commandsStore.postTurnFailedJobIDs.last
+                                    ?? pane.commandsStore.commands.first(where: { $0.isRunning && $0.isBackgroundJob })?.id
+                                pane.commandsStore.clearPostTurnFailedJobs()
+                                pane.inspectorState.openCommand(callID: targetID)
+                            } : nil)
+                            .padding(.horizontal, 8)
+                            .padding(.top, Self.stripShelfTopPadding)
+                            // The thinking toggle is always there when interactive.
+                            .accessibilityHidden(!showsActivityStrip && !interactive)
+                            .zIndex(1)
+                    }
+                    if !hideComposer {
+                        composerCard(editorHeight: editorHeight, width: cardWidth)
+                            .onAppear {
+                                composerCardMounted = true
+                                consumePendingPopover()
                             }
-                        }
-                        .zIndex(2)
+                            .onDisappear { composerCardMounted = false }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerCardHeight = $0 }
+                            .overlay(alignment: .topLeading) {
+                                if interactive {
+                                    PCodeComposerCompletionLayer(
+                                        completion: session.completion,
+                                        maxWidth: cardWidth,
+                                        maxHeight: completionMaxHeight,
+                                        anchorX: { session.menuAnchorX() },
+                                        onAccept: { session.takeRow($0) })
+                                }
+                            }
+                            .zIndex(2)
+                    }
                 }
                 .frame(width: cardWidth)
                 .overlay(alignment: .top) {
@@ -418,8 +435,8 @@ struct PCodeNativeSessionPaneContent: View {
                     }
                     .alignmentGuide(.top) { $0[.bottom] + 8 }
                 }
-                .padding(.top, 6)
-                .padding(.bottom, Self.trayBottomPadding)
+                .padding(.top, (!hideComposer || showsActivityStrip) ? 6 : 0)
+                .padding(.bottom, hideComposer ? (showsActivityStrip ? 6 : 0) : Self.trayBottomPadding)
                 .frame(maxWidth: .infinity)
                 .background(baseBackgroundColor)
                 .background {
@@ -506,6 +523,16 @@ struct PCodeNativeSessionPaneContent: View {
             .onChange(of: session.pendingPopover) { _, _ in
                 consumePendingPopover()
             }
+            .onChange(of: overviewHidesComposer) { _, hidden in
+                if hidden {
+                    effortPopoverShown = false
+                    sandboxPopoverShown = false
+                    session.dismissModelPopover()
+                    session.dismissFilePicker()
+                } else {
+                    consumePendingPopover()
+                }
+            }
             .onDisappear {
                 session.uiPopoverOpenCount = 0
             }
@@ -571,10 +598,16 @@ struct PCodeNativeSessionPaneContent: View {
 
     private func consumePendingPopover() {
         guard interactive, let pending = session.pendingPopover else { return }
+        if overviewHidesComposer && pending != .mcp {
+            pane.agentsStore.overview.setComposerVisibleWhileDocked(true)
+            return
+        }
+        if pending != .mcp && !composerCardMounted { return }
         session.pendingPopover = nil
         DispatchQueue.main.async {
             switch pending {
             case .model: session.openModelPicker()
+            case .file: session.openFilePicker()
             case .effort: effortPopoverShown = true
             case .sandbox: sandboxPopoverShown = true
             case .mcp: mcpPopoverShown = true
@@ -1215,10 +1248,11 @@ struct PCodeNativeSessionPaneContent: View {
     }
 
     /// Startup and turn-error notices above the composer: approval, trust, host/agent failure, or interrupted/failed turn.
-    @ViewBuilder private var cards: some View {
+    @ViewBuilder private func cards(verticalPadding: CGFloat) -> some View {
         if let approval = session.pendingApproval {
             PCodeApprovalCard(approval: approval) { session.resolveApproval($0, id: approval.id) }
                 .id(approval.id)
+                .padding(.vertical, verticalPadding)
         }
         switch session.connection {
         case .needsTrust(let key, let code):
@@ -1230,6 +1264,7 @@ struct PCodeNativeSessionPaneContent: View {
                     ("Trust", { session.answerTrust(true) }),
                     ("Not now", { session.answerTrust(false) }),
                 ])
+                .padding(.vertical, verticalPadding)
         case .failed(let message):
             let dismissAction: [(String, () -> Void)] = (interactive && workspace != nil && !pane.paneErrorDismissed)
                 ? [("Dismiss", { workspace?.setErrorAcknowledged(true, row: .pane(pane)) })]
@@ -1239,6 +1274,7 @@ struct PCodeNativeSessionPaneContent: View {
                 detail: message,
                 isError: true,
                 actions: [("Reopen", { session.triggerManualReopen() })] + dismissAction)
+                .padding(.vertical, verticalPadding)
         default:
             if !session.state.startupError.isEmpty {
                 let dismissAction: [(String, () -> Void)] = (interactive && workspace != nil && !pane.paneErrorDismissed)
@@ -1249,8 +1285,11 @@ struct PCodeNativeSessionPaneContent: View {
                     detail: "\(session.state.startupError)\nChoose another model with /model.",
                     isError: true,
                     actions: dismissAction)
+                    .padding(.vertical, verticalPadding)
             } else if interactive, let workspace {
-                PCodeTurnFailureNotice(workspace: workspace, pane: pane, session: session)
+                PCodeTurnFailureNotice(
+                    workspace: workspace, pane: pane, session: session,
+                    verticalPadding: verticalPadding)
             }
         }
     }
@@ -1361,6 +1400,7 @@ private struct PCodeTurnFailureNotice: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
+    var verticalPadding: CGFloat = 0
 
     var body: some View {
         let resolution = workspace.statusResolution(for: .pane(pane))
@@ -1381,6 +1421,7 @@ private struct PCodeTurnFailureNotice: View {
                             workspace.setErrorAcknowledged(true, row: .pane(pane))
                         }),
                     ])
+                    .padding(.vertical, verticalPadding)
             } else {
                 PCodeComposerNotice(
                     title: resolution.failureReason ?? "Last turn failed",
@@ -1390,6 +1431,7 @@ private struct PCodeTurnFailureNotice: View {
                         ("Continue", { session.sendSessionCommand("/continue") }),
                         ("Dismiss", { workspace.setErrorAcknowledged(true, row: .pane(pane)) }),
                     ])
+                    .padding(.vertical, verticalPadding)
             }
         }
     }
