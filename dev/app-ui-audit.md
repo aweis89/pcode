@@ -42,7 +42,7 @@ Status legend: `open` (seen, not fixed), `fixed <sha>`, `wontfix`, `unverified`
 
 ## Findings
 
-55 in total (12 fixed, 43 open). Full detail (steps, evidence file, likely source) is in
+55 in total (14 fixed, 41 open). Full detail (steps, evidence file, likely source) is in
 the per-area file named in brackets. Timings come from a Debug build.
 
 ### High
@@ -91,9 +91,9 @@ the per-area file named in brackets. Timings come from a Debug build.
     page (`PCodeBrowserPDF.swift`).
 17. `fixed 22e8f32b` [bt] The New Task model pill is capped at 150pt and shows "Default mo..."
     beside empty space (`PCodeTaskSheets.swift:128`).
-18. [bt] The bottom-docked terminal drawer has no header: no directory, close
+18. `fixed dd8d5601` [bt] The bottom-docked terminal drawer has no header: no directory, close
     or undock control.
-19. [bt] The side-split terminal has no close button, View > Split with
+19. `fixed dd8d5601` [bt] The side-split terminal has no close button, View > Split with
     Terminal disables itself once open, and View > Show Terminal does nothing.
 20. [tx] `unverified` A transcript drew fully blank after the first scroll up
     in a just-opened session.

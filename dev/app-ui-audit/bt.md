@@ -83,14 +83,14 @@
 
 ## Terminal
 
-### Bottom-docked Terminal drawer has no header bar, CWD, close button, or undock control  [severity: medium] [confirmed]
+### Bottom-docked Terminal drawer has no header bar, CWD, close button, or undock control  [severity: medium] [fixed dd8d5601]
 - Where: Terminal sidebar tab -> click the dock-to-bottom button (`[⬓]`) at top-right of the terminal header.
 - Seen: The terminal docks into a bottom drawer (`104x9`) directly beneath the composer, but its entire header bar (`/tmp/pcode-audit/bt/proj`, pin, and dock toggle) disappears. The drawer has no visible close (`×`), undock/expand, or CWD indicator on the drawer itself, leaving users to discover the dimmed `[>_]` button in the main titlebar.
 - Expected: Keep a compact header strip (or hover bar) with CWD, undock/split toggle, and close button on the bottom-docked terminal drawer.
 - Evidence: `tmp/ui-audit/shots/bt-12-term-bottom-dock-no-header.png`
 - Likely source: `PCodeWorkspaceView` / terminal drawer container when docked to bottom.
 
-### Side-split Terminal has no close button, `View > Split with Terminal` disables itself, and `View > Show Terminal` does not toggle it off  [severity: medium] [confirmed]
+### Side-split Terminal has no close button, `View > Split with Terminal` disables itself, and `View > Show Terminal` does not toggle it off  [severity: medium] [fixed dd8d5601]
 - Where: Sessions tab -> `View > Split with Terminal` -> attempt to close the split via `View > Split with Terminal` or `View > Show Terminal` or the terminal header.
 - Seen: Once split beside the transcript, the terminal header only offers Pin and Dock-to-bottom (no `×` close button), `View > Split with Terminal` becomes disabled instead of acting as a toggle, and `View > Show Terminal` succeeds as a no-op leaving the split open.
 - Expected: Provide a close button on the split terminal header and let `View > Split with Terminal` (or `View > Show Terminal`) toggle the split closed.
