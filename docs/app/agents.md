@@ -47,6 +47,7 @@ When the agent delegates work, the **Sub-agent Overview** opens below the conver
 ![Sub-agent Overview with live worker cards below the conversation](../assets/screenshots/app/subagent-overview-light.png#only-light)
 ![Sub-agent Overview with live worker cards below the conversation](../assets/screenshots/app/subagent-overview-dark.png#only-dark)
 
+- **Read a conversation:** click **Threads** in the Sub-agents bar. Pick a worker on the left (or from the menu in a narrow pane) to read its brief, questions, replies, and reports across delegations. Expand **Activity** for tool calls and streamed output. A blue dot marks an unread thread. Direct messages you send from the app appear in the live thread but aren't saved in session history. Click **Cards** to return to the grid.
 - **Reopen the grid:** click the agent count in the composer (`2 agents`). It appears only while workers run and turns orange when one needs an answer.
 - **Resize or collapse:** drag the divider, or click **Sub-agents** or its chevron to hide or show the cards. Pcode remembers the collapsed state for this session.
 - **Focus one worker:** double-click its title or click **Focus worker** to fill the pane. Double-click again or click the grid icon to see all workers. The inspect button on a delegation in the transcript also focuses its worker.

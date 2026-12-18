@@ -7,6 +7,8 @@ final class PCodeAgentOverviewState: ObservableObject {
     enum Mode { case hidden, collapsed, docked, expanded }
     @Published private(set) var mode: Mode = .hidden
     @Published var focusedID: String?
+    @Published var threadID: String?
+    var readThrough: [String: String] = [:]
     private var prefersCollapsed = false
     // Alongside and Peek have no split. Resolve an explicit request made there
     // against the promoted pane's first measurement, not the previous window size.
@@ -42,6 +44,7 @@ final class PCodeAgentOverviewState: ObservableObject {
     }
 
     func open(callID: String? = nil) {
+        if threadID != nil, let callID { threadID = callID }
         focusedID = callID
         prefersCollapsed = false
         if mode != .expanded {
@@ -69,6 +72,7 @@ final class PCodeAgentOverviewState: ObservableObject {
         pendingOpen = false
         if mode != .hidden { mode = .hidden }
         if focusedID != nil { focusedID = nil }
+        if threadID != nil { threadID = nil }
         inputs.removeAll()
     }
 
@@ -197,7 +201,8 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             .animation(previousPane == pane.id ? PCodeMotion.panel(reduceMotion: reduceMotion) : nil,
                        value: state.mode)
             .background(PCodeInspectorEscapeMonitor(enabled: expanded && !covered) {
-                if state.focusedID != nil { state.focusedID = nil }
+                if state.threadID != nil { state.threadID = nil }
+                else if state.focusedID != nil { state.focusedID = nil }
                 else { state.toggleExpanded(); pane.focusInput() }
             })
         }
@@ -237,6 +242,17 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                             withAnimation(PCodeMotion.panel(reduceMotion: reduceMotion)) {
                                 state.focusedID = state.focusedID == agent.id ? nil : agent.id
                             }
+                        }
+                    }
+                    // Keep the grid's native scroll hosts mounted while comparing views.
+                    .opacity(state.threadID == nil ? 1 : 0)
+                    .disabled(state.threadID != nil)
+                    .allowsHitTesting(state.threadID == nil)
+                    .accessibilityHidden(state.threadID != nil)
+                    .overlay {
+                        if let selected = state.threadID {
+                            PCodeAgentThreads(store: store, selected: selected, actions: actions,
+                                              theme: theme, sessionDirectory: pane.filesStore.sessionDirectory)
                         }
                     }
                     .padding([.horizontal, .bottom], 10)
@@ -288,10 +304,21 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             }
             Spacer(minLength: 0)
             if !cards.isEmpty {
+                if !collapsed {
+                    Button {
+                        state.threadID = state.threadID == nil ? state.focusedID ?? waiting.first?.id ?? cards.last?.id : nil
+                    } label: {
+                        Label(state.threadID == nil ? "Threads" : "Cards",
+                              systemImage: state.threadID == nil ? "bubble.left.and.bubble.right" : "rectangle.grid.2x2")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.borderless)
+                    .help(state.threadID == nil ? "Show worker conversations" : "Return to worker cards")
+                }
                 PCodeInspectorIconButton(systemImage: "list.bullet.rectangle", label: "Inspect in Activity") {
                     if expanded { state.toggleExpanded() }
                     pane.inspectorState.activityFilter = .agents
-                    pane.inspectorState.openAgent(callID: state.focusedID)
+                    pane.inspectorState.openAgent(callID: state.threadID ?? state.focusedID)
                 }
             }
             PCodeInspectorIconButton(

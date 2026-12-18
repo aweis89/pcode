@@ -184,13 +184,14 @@ struct PCodeAgentOverviewCard: View {
     }
 }
 
-private struct PCodeAgentOverviewReport: View {
+struct PCodeAgentOverviewReport: View {
     let agent: PCodeInspectorAgentItem
     let agentsStore: PCodeInspectorAgentsStore
     let actions: PCodeInspectorActions
     let theme: PCodeTranscriptTheme
     let sessionDirectory: String?
 
+    var embedded = false
     @ObservedObject private var typography = PCodeTypography.shared
     @State private var loadedBody: String?
     @State private var unavailable = false
@@ -207,7 +208,7 @@ private struct PCodeAgentOverviewReport: View {
                 markdown: markdown,
                 typography: PCodeInspectorActivityView.reportTypography(typography.snapshot),
                 surfaceBackground: Color(nsColor: theme.background), foregroundColor: theme.foreground,
-                isDark: theme.isDark,
+                isDark: theme.isDark, embedInScrollView: !embedded,
                 contentPadding: EdgeInsets(top: 10, leading: 13, bottom: 12, trailing: 13),
                 emptyMessage: "No report text",
                 onCopyCode: { actions.copyToClipboard($0) },
@@ -231,10 +232,11 @@ private struct PCodeAgentOverviewReport: View {
     }
 }
 
-private struct PCodeAgentOverviewComposer: View {
+struct PCodeAgentOverviewComposer: View {
     let agent: PCodeInspectorAgentItem
     let actions: PCodeInspectorActions
     @ObservedObject var steering: PCodeAgentOverviewSteering
+    var showQuestion = true
     @FocusState private var editing: Bool
     @Environment(\.isEnabled) private var enabled
 
@@ -244,7 +246,7 @@ private struct PCodeAgentOverviewComposer: View {
         let direct = PCodeAgentOverviewSteering.directID(agent, actions: actions) != nil
         let label = direct ? (answering ? "Send answer" : "Send message") : "Prefill in main composer"
         VStack(alignment: .leading, spacing: 8) {
-            if let question = agent.pendingQuestion, !question.isEmpty {
+            if showQuestion, let question = agent.pendingQuestion, !question.isEmpty {
                 // Keep the question with its answer field. Long questions scroll without
                 // forcing the transcript or reply button below the bottom of the card.
                 let text = Text(question).font(.system(size: 12, weight: .medium))

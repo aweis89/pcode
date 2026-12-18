@@ -161,6 +161,42 @@ struct PCodeAgentOverviewTests {
         #expect(state.mode == .collapsed)
     }
 
+    @Test func threadsMountOnlyTheSelectedComposerAndKeepGridFocusAndDraft() async throws {
+        let store = PCodeInspectorAgentsStore()
+        for id in ["a", "b"] {
+            store.apply(delegate(id))
+            store.updateWorkerState(callID: id, workerID: id, status: .waiting, pendingQuestion: "Continue?")
+        }
+        let state = store.overview
+        state.open(callID: "a")
+        state.input(for: "b").draft = "Yes"
+        state.threadID = "b"
+        let host = NSHostingView(rootView: PCodeAgentThreads(store: store, selected: "b",
+            actions: PCodeInspectorActions(), theme: .make(background: .black, foreground: .white), sessionDirectory: nil))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 320),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        func fields(_ view: NSView) -> [String] {
+            if let field = view as? NSTextField, field.isEditable { return [field.stringValue] }
+            return view.subviews.flatMap(fields)
+        }
+        for width: CGFloat in [780, 400] {
+            window.setContentSize(NSSize(width: width, height: 320))
+            let deadline = ContinuousClock.now + .seconds(3)
+            repeat {
+                window.layoutIfNeeded()
+                if fields(host) == ["Yes"] { break }
+                try await Task.sleep(for: .milliseconds(10))
+            } while ContinuousClock.now < deadline
+            #expect(fields(host) == ["Yes"])
+        }
+        state.threadID = nil
+        #expect(state.focusedID == "a")
+        #expect(state.input(for: "b").draft == "Yes")
+    }
+
     @Test func scrollingGridKeepsNativeTranscriptsWhenFocusingAndRestoresTheRow() async throws {
         let store = PCodeInspectorAgentsStore()
         for id in ["a", "b", "c"] {

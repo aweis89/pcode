@@ -454,14 +454,20 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             stopJob: { jobID in
                 PCodeHostControlRPC.stopJobs([jobID], sessionID: sessionID, hostID: hostID)
             },
-            manageWorker: { action, workerID, text, completion in
+            manageWorker: { [weak agentsStore] action, workerID, text, completion in
+                let target = agentsStore?.agents.first { $0.isActive && $0.workerID == workerID }?.id
                 PCodeHostControlRPC.manageWorker(
                     action: action,
                     workerID: workerID,
                     text: text,
                     sessionID: sessionID,
                     hostID: hostID,
-                    completion: completion
+                    completion: { result in
+                        if case .success = result, let target, action == "message" || action == "answer" {
+                            agentsStore?.recordUserMessage(agentID: target, text: text)
+                        }
+                        completion(result)
+                    }
                 )
             },
             scrollToTurn: { turnID in
