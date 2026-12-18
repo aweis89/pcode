@@ -13,19 +13,28 @@ struct PCodeSettledJournal: Equatable {
     let plan: [PCodePlanItem]
     let end: Int
     let prepared: PCodePreparedHistory?
+    /// Complete-line file stat of `transcript.jsonl` (`end == size`), or nil when read from
+    /// memory, modified mid-read, or ending in a torn partial line.
+    let stamp: PCodeJournalStamp?
+    /// Active `/tree` node id (`""` when no node is active).
+    let activeNode: String
 
     init(
         id: UUID = UUID(),
         events: [PCodeHostEvent],
         plan: [PCodePlanItem],
         end: Int,
-        prepared: PCodePreparedHistory? = nil
+        prepared: PCodePreparedHistory? = nil,
+        stamp: PCodeJournalStamp? = nil,
+        activeNode: String = ""
     ) {
         self.id = id
         self.events = events
         self.plan = plan
         self.end = end
         self.prepared = prepared
+        self.stamp = stamp
+        self.activeNode = activeNode
     }
 
     static func == (lhs: PCodeSettledJournal, rhs: PCodeSettledJournal) -> Bool {
@@ -42,6 +51,20 @@ struct PCodeJournalStamp: Equatable {
     let size: Int64
     let inode: UInt64
 
+    init(mtimeSec: Int, mtimeNsec: Int, size: Int64, inode: UInt64) {
+        self.mtimeSec = mtimeSec
+        self.mtimeNsec = mtimeNsec
+        self.size = size
+        self.inode = inode
+    }
+
+    init(stat st: stat) {
+        mtimeSec = Int(st.st_mtimespec.tv_sec)
+        mtimeNsec = Int(st.st_mtimespec.tv_nsec)
+        size = Int64(st.st_size)
+        inode = st.st_ino
+    }
+
     /// The regular file at `path`, owned by this user.
     init?(path: String) {
         var st = stat()
@@ -49,10 +72,7 @@ struct PCodeJournalStamp: Equatable {
               (st.st_mode & S_IFMT) == S_IFREG,
               st.st_uid == Darwin.getuid()
         else { return nil }
-        mtimeSec = Int(st.st_mtimespec.tv_sec)
-        mtimeNsec = Int(st.st_mtimespec.tv_nsec)
-        size = Int64(st.st_size)
-        inode = st.st_ino
+        self.init(stat: st)
     }
 
 }
@@ -111,7 +131,7 @@ final class PCodeJournalCache {
         if let cached = cachedIfFresh(sessionID: sessionID, path: path) {
             return cached
         }
-        let stamp = statStamp(path)
+        let preStat = statStamp(path)
         let initial = PCodeLiveTranscriptController.readSettledInitialJournal(atPath: path)
         let prepared = initial.events.isEmpty
             ? nil
@@ -120,8 +140,10 @@ final class PCodeJournalCache {
             events: initial.events,
             plan: initial.plan,
             end: Int(initial.offset),
-            prepared: prepared)
-        if let stamp {
+            prepared: prepared,
+            stamp: initial.stamp,
+            activeNode: initial.activeNode)
+        if let stamp = initial.stamp ?? preStat {
             store(sessionID: sessionID, stamp: stamp, journal: journal)
         }
         return journal
@@ -261,6 +283,9 @@ final class PCodeJournalCache {
 struct PCodeJournalBranches {
     private var parents: [String: String?] = [:]
     private var active: String?
+
+    /// The currently active `/tree` node id (`""` when no node is active).
+    var activeNode: String { active ?? "" }
 
     /// A turn of the conversation itself, not a `/btw` side question (`side_record`).
     static func isMainTurnStart(_ record: [String: Any]) -> Bool {

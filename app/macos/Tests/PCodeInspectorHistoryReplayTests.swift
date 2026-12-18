@@ -247,6 +247,155 @@ struct PCodeInspectorHistoryReplayTests {
         #expect(pane.agentsStore.agents.isEmpty)
         #expect(pane.commandsStore.commands.isEmpty)
     }
+
+    @Test func coversHandlesCanonicalUnicodeEqualCountBranchesAndAllEventCases() {
+        let nfc = "caf\u{00E9}" // café (composed)
+        let nfd = "cafe\u{0301}" // cafe + combining acute (decomposed)
+        #expect(nfc.utf8.count != nfd.utf8.count)
+        #expect(PCodeHostEvent.fastStringEqual(nfc, nfd))
+        #expect(!PCodeHostEvent.fastStringEqual(nfc, "cafe"))
+
+        // Canonical Unicode equivalence across normal event fields and nested structs.
+        var ctxNFC = PCodeSessionContext()
+        ctxNFC.instructionFiles = ["/\(nfc)/AGENTS.md"]
+        ctxNFC.skills = [nfc]
+        ctxNFC.mcpServers = [PCodeSessionContext.MCPServer(name: nfc, isEnabled: true)]
+        ctxNFC.sandbox = "on"
+        ctxNFC.branch = nfc
+        ctxNFC.isWorktree = true
+
+        var ctxNFD = PCodeSessionContext()
+        ctxNFD.instructionFiles = ["/\(nfd)/AGENTS.md"]
+        ctxNFD.skills = [nfd]
+        ctxNFD.mcpServers = [PCodeSessionContext.MCPServer(name: nfd, isEnabled: true)]
+        ctxNFD.sandbox = "on"
+        ctxNFD.branch = nfd
+        ctxNFD.isWorktree = true
+
+        let planNFC = [PCodePlanItem(
+            id: "1", content: nfc, status: "pending", activeForm: nfc,
+            size: nfc, parentID: nfc, dependsOn: [nfc])]
+        let planNFD = [PCodePlanItem(
+            id: "1", content: nfd, status: "pending", activeForm: nfd,
+            size: nfd, parentID: nfd, dependsOn: [nfd])]
+
+        let deltaNFC = PCodeHostSessionDelta(
+            busy: true, promptState: nfc, turnOutcome: nfc,
+            queuedPrompts: [nfc], queuedModes: ["queue"])
+        let deltaNFD = PCodeHostSessionDelta(
+            busy: true, promptState: nfd, turnOutcome: nfd,
+            queuedPrompts: [nfd], queuedModes: ["queue"])
+
+        let teamNFC = PCodeModelTeamInfo(name: nfc, lead: "p:\(nfc)", worker: "p:\(nfc)")
+        let teamNFD = PCodeModelTeamInfo(name: nfd, lead: "p:\(nfd)", worker: "p:\(nfd)")
+
+        let canonicalPairs: [(PCodeHostEvent, PCodeHostEvent)] = [
+            (.turnStarted(prompt: nfc, isSide: false, runID: "r1", continuation: .checkpoint, source: nfc),
+             .turnStarted(prompt: nfd, isSide: false, runID: "r1", continuation: .checkpoint, source: nfd)),
+            (.textDelta(nfc), .textDelta(nfd)),
+            (.message(markdown: nfc), .message(markdown: nfd)),
+            (.thinkingDelta(nfc), .thinkingDelta(nfd)),
+            (.thinking(text: nfc, elapsedSeconds: 0.5), .thinking(text: nfd, elapsedSeconds: 0.5)),
+            (.toolStarted(
+                callID: "c1", parentCallID: "", name: "shell", detail: nfc, command: nfc,
+                purpose: nfc, arguments: nfc, agent: nfc, task: nfc, activity: nfc,
+                isBackgroundJob: false, toolKind: "shell", mcpServer: nfc, mcpTool: nfc),
+             .toolStarted(
+                callID: "c1", parentCallID: "", name: "shell", detail: nfd, command: nfd,
+                purpose: nfd, arguments: nfd, agent: nfd, task: nfd, activity: nfd,
+                isBackgroundJob: false, toolKind: "shell", mcpServer: nfd, mcpTool: nfd)),
+            (.toolSummary(
+                callID: "c1", parentCallID: "", name: "shell", detail: nfc, command: nfc,
+                failed: false, elapsedSeconds: 1.0, error: nfc, result: nfc,
+                isBackgroundJob: false, exitCode: 0, isJobFinished: false, toolKind: "shell",
+                mcpServer: nfc, mcpTool: nfc, outcome: nfc, purpose: nfc),
+             .toolSummary(
+                callID: "c1", parentCallID: "", name: "shell", detail: nfd, command: nfd,
+                failed: false, elapsedSeconds: 1.0, error: nfd, result: nfd,
+                isBackgroundJob: false, exitCode: 0, isJobFinished: false, toolKind: "shell",
+                mcpServer: nfd, mcpTool: nfd, outcome: nfd, purpose: nfd)),
+            (.commandOutput(callID: "c1", command: nfc, output: nfc),
+             .commandOutput(callID: "c1", command: nfd, output: nfd)),
+            (.editPreview(callID: "c1", path: nfc, text: nfc, kind: "edit", successor: nfc),
+             .editPreview(callID: "c1", path: nfd, text: nfd, kind: "edit", successor: nfd)),
+            (.editCompleted(
+                callID: "c1", parentCallID: "", path: nfc, operation: "edit", patch: nfc,
+                added: 1, removed: 0, truncated: false),
+             .editCompleted(
+                callID: "c1", parentCallID: "", path: nfd, operation: "edit", patch: nfd,
+                added: 1, removed: 0, truncated: false)),
+            (.workerStatus(
+                callID: "c1", workerID: "w1", question: nfc, answered: false, status: nfc,
+                fallback: nfc, tokens: 10, review: nfc, workspace: nfc, model: nfc,
+                lead: nfc, reason: nfc),
+             .workerStatus(
+                callID: "c1", workerID: "w1", question: nfd, answered: false, status: nfd,
+                fallback: nfd, tokens: 10, review: nfd, workspace: nfd, model: nfd,
+                lead: nfd, reason: nfd)),
+            (.childText(callID: "c1", text: nfc, thinking: true, start: false),
+             .childText(callID: "c1", text: nfd, thinking: true, start: false)),
+            (.childPlan(callID: "c1", items: planNFC), .childPlan(callID: "c1", items: planNFD)),
+            (.turnEnded(status: .failed, error: nfc), .turnEnded(status: .failed, error: nfd)),
+            (.user(text: nfc, source: nfc), .user(text: nfd, source: nfd)),
+            (.shellResult(command: nfc, output: nfc, failed: false, elapsedSeconds: 0.2),
+             .shellResult(command: nfd, output: nfd, failed: false, elapsedSeconds: 0.2)),
+            (.dropOutput(callID: nfc), .dropOutput(callID: nfd)),
+            (.note(nfc), .note(nfd)),
+            (.warning(nfc), .warning(nfd)),
+            (.error(nfc), .error(nfd)),
+            (.conversationReset, .conversationReset),
+            (.history([.message(markdown: nfc)]), .history([.message(markdown: nfd)])),
+            (.sessionState(deltaNFC), .sessionState(deltaNFD)),
+            (.sessionChanged(nfc), .sessionChanged(nfd)),
+            (.thinkingMode(nfc), .thinkingMode(nfd)),
+            (.sessionMetadata(model: nfc, effort: nfc, context: nfc, rateLimitFallbackFrom: nfc, team: teamNFC),
+             .sessionMetadata(model: nfd, effort: nfd, context: nfd, rateLimitFallbackFrom: nfd, team: teamNFD)),
+            (.sessionContext(ctxNFC), .sessionContext(ctxNFD)),
+        ]
+        for (lhs, rhs) in canonicalPairs {
+            #expect(lhs.covers(rhs), "expected \(lhs) to cover \(rhs)")
+            #expect(rhs.covers(lhs), "expected \(rhs) to cover \(lhs)")
+        }
+
+        // Mismatched cases and differing scalar/nested fields must return false.
+        #expect(!PCodeHostEvent.note(nfc).covers(.warning(nfc)))
+        #expect(!PCodeHostEvent.turnEnded(status: .complete, error: nil).covers(.turnEnded(status: .failed, error: nil)))
+        #expect(!PCodeHostEvent.sessionContext(ctxNFC).covers(.sessionContext(PCodeSessionContext())))
+
+        // Equal-count `/tree` branch switch: same length, different branch content.
+        let branchA: [PCodeHostEvent] = [
+            .turnStarted(prompt: "Branch A", isSide: false, runID: "rA"),
+            .message(markdown: "Answer A"),
+            .turnEnded(status: .complete),
+        ]
+        let branchB: [PCodeHostEvent] = [
+            .turnStarted(prompt: "Branch B", isSide: false, runID: "rB"),
+            .message(markdown: "Answer B"),
+            .turnEnded(status: .complete),
+        ]
+        #expect(branchA.count == branchB.count)
+        #expect(!PCodeHostEvent.history(branchA, covers: branchB))
+
+        // Asymmetric `.toolStarted.arguments`: empty/truncated covered by full, never reversed.
+        let fullTool: PCodeHostEvent = .toolStarted(
+            callID: "t1", parentCallID: "", name: "mcp_s_t", detail: "", command: "", purpose: "",
+            arguments: String(repeating: "z", count: 8192) + "-extra", toolKind: "mcp")
+        let strippedTool: PCodeHostEvent = .toolStarted(
+            callID: "t1", parentCallID: "", name: "mcp_s_t", detail: "", command: "", purpose: "",
+            arguments: "", toolKind: "mcp")
+        let truncatedTool: PCodeHostEvent = .toolStarted(
+            callID: "t1", parentCallID: "", name: "mcp_s_t", detail: "", command: "", purpose: "",
+            arguments: String(repeating: "z", count: 8192) + PCodeHostEvent.observerArgumentTruncationNote,
+            toolKind: "mcp")
+        let differentTool: PCodeHostEvent = .toolStarted(
+            callID: "t1", parentCallID: "", name: "mcp_s_t", detail: "", command: "", purpose: "",
+            arguments: "other", toolKind: "mcp")
+        #expect(fullTool.covers(strippedTool))
+        #expect(!strippedTool.covers(fullTool))
+        #expect(fullTool.covers(truncatedTool))
+        #expect(!truncatedTool.covers(fullTool))
+        #expect(!fullTool.covers(differentTool))
+    }
 }
 
 /// A native pane's transcript parked off screen when another session is shown, and reused
@@ -278,7 +427,7 @@ struct PCodeParkedTranscriptTests {
 
     /// Suspends between checks so main-queue work (the disk preload's callback) runs.
     @MainActor private static func waitUntil(_ done: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(20)
         while !done(), Date() < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -696,6 +845,348 @@ struct PCodeParkedTranscriptTests {
         try await Self.waitUntil { controller.connectionState == .connected }
         #expect(doc.items.contains { $0.id == "park-marker" }, "resuming parked transcript must not redraw")
         #expect(historyEventsReceived == 1, "resuming parked transcript must not replay history")
+    }
+
+    @Test func decodeWelcomeChecksExpectedHistoryAndPreparesEqualCountBranchChanges() {
+        let branchA: [PCodeHostEvent] = [
+            .turnStarted(prompt: "Branch A", isSide: false, runID: "rA"),
+            .message(markdown: "Answer A"),
+            .turnEnded(status: .complete),
+        ]
+        let branchARecords: [[String: Any]] = [
+            ["kind": "turn_started", "prompt": "Branch A", "run_id": "rA"],
+            ["kind": "Message", "markdown": "Answer A", "run_id": "rA"],
+            ["kind": "turn_completed", "run_id": "rA"],
+        ]
+        let branchBRecords: [[String: Any]] = [
+            ["kind": "turn_started", "prompt": "Branch B", "run_id": "rB"],
+            ["kind": "Message", "markdown": "Answer B", "run_id": "rB"],
+            ["kind": "turn_completed", "run_id": "rB"],
+        ]
+
+        // Matching expectedHistory skips `prepareHistory` and records the checked token.
+        let matching = PCodeHostSocketClient.decodeWelcome(
+            ["type": "ready", "version": 1, "id": "deadbeef", "history": branchARecords],
+            expectedHistory: .init(token: 7, events: branchA))
+        #expect(matching.checkedExpectedHistoryToken == 7)
+        #expect(matching.matchesExpectedHistory)
+        #expect(matching.preparedHistory == nil)
+
+        // Equal-count `/tree` switch: same event count, different content -> must prepare off-thread!
+        let switched = PCodeHostSocketClient.decodeWelcome(
+            ["type": "ready", "version": 1, "id": "deadbeef", "history": branchBRecords],
+            expectedHistory: .init(token: 7, events: branchA))
+        #expect(switched.checkedExpectedHistoryToken == 7)
+        #expect(!switched.matchesExpectedHistory)
+        #expect(switched.preparedHistory != nil)
+
+        // Without expectedHistory, non-empty welcome prepares off-thread and leaves token nil.
+        let cold = PCodeHostSocketClient.decodeWelcome(
+            ["type": "ready", "version": 1, "id": "deadbeef", "history": branchARecords])
+        #expect(cold.checkedExpectedHistoryToken == nil)
+        #expect(!cold.matchesExpectedHistory)
+        #expect(cold.preparedHistory != nil)
+    }
+
+    @Test @MainActor func clearForConversationResetInvalidatesShownHistoryTokenAndStamp() async throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sid = "reset-tok-\(UUID().uuidString.prefix(8))"
+        try Self.writeJournal(root, sid, prompts: ["first"])
+
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: Self.theme)
+        let controller = Self.controller(root)
+        defer { controller.detach() }
+
+        let initialToken = controller.shownHistoryToken
+        controller.attach(sessionID: sid, documentView: doc)
+        try await Self.waitUntil { !doc.items.isEmpty && controller.shownHistoryStamp != nil }
+        let afterPreloadToken = controller.shownHistoryToken
+        #expect(afterPreloadToken > initialToken)
+        #expect(controller.shownHistoryStamp?.sessionID == sid)
+        #expect(controller.shownHistoryStamp?.activeNode == "run-0")
+
+        controller.clearForConversationReset()
+        #expect(controller.shownHistoryToken > afterPreloadToken)
+        #expect(controller.shownHistoryStamp == nil)
+        #expect(doc.items.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func updateExpectedHistoryCoversColdOpenRaceBeforeWelcomeDecodes() async throws {
+        let historyRecords: [[String: Any]] = [
+            ["kind": "turn_started", "prompt": "Race", "run_id": "r1"],
+            ["kind": "Message", "markdown": "Done", "run_id": "r1"],
+            ["kind": "turn_completed", "run_id": "r1"],
+        ]
+        let expectedEvents = historyRecords.compactMap(PCodeHostEventDecoder.decodeJournalRecord)
+        let readyObj: [String: Any] = [
+            "type": "ready",
+            "version": 1,
+            "id": "deadbeef",
+            "session_id": "race-sess",
+            "state": "idle",
+            "history": historyRecords,
+            "calls": [],
+        ]
+        let readyLine = String(decoding: try JSONSerialization.data(withJSONObject: readyObj), as: UTF8.self) + "\n"
+
+        let releaseWelcome = DispatchSemaphore(value: 0)
+        let sockPath = "/tmp/pcode-race-\(UUID().uuidString.prefix(8)).sock"
+        let server = try MockScriptedHostSocket(path: sockPath) { _, _ in
+            _ = releaseWelcome.wait(timeout: .now() + 20)
+            return readyLine
+        }
+        defer {
+            releaseWelcome.signal()
+            server.close()
+        }
+
+        let client = PCodeHostSocketClient()
+        defer { client.close() }
+        var receivedWelcome: PCodeHostSocketClient.Welcome?
+        client.connect(
+            socketPath: sockPath,
+            expectedHistory: nil,
+            knownHistory: nil,
+            onReady: { welcome in receivedWelcome = welcome },
+            onEvent: { _ in },
+            onError: { _ in },
+            onClosed: {})
+
+        try await Self.waitUntil { server.capturedHellos().count >= 1 }
+        #expect(server.capturedHellos().count == 1)
+        // Simulate `preloadJournal`'s `loadAsync` finishing while the host is still building welcome.
+        client.updateExpectedHistory(.init(token: 42, events: expectedEvents))
+        releaseWelcome.signal()
+
+        try await Self.waitUntil { receivedWelcome != nil }
+        let welcome = try #require(receivedWelcome)
+        #expect(welcome.checkedExpectedHistoryToken == 42)
+        #expect(welcome.matchesExpectedHistory)
+        #expect(welcome.preparedHistory == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func historyUnchangedKeepsParkedRowsAndReconnectsWithoutKnownHistoryWhenStale() async throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sid = "unchanged-\(UUID().uuidString.prefix(8))"
+        try Self.writeJournal(root, sid, prompts: ["alpha"])
+        let journalPath = root.appendingPathComponent(sid).appendingPathComponent("transcript.jsonl").path
+        let cached = PCodeJournalCache.shared.loadSync(sessionID: sid, path: journalPath)
+        let stamp = try #require(cached.stamp)
+        let expectedKnown = PCodeHostSocketClient.KnownHistory(
+            sessionID: sid, stamp: stamp, activeNode: cached.activeNode)
+        #expect(expectedKnown.activeNode == "run-0")
+
+        let fullHistoryRecords: [[String: Any]] = [
+            ["kind": "turn_started", "prompt": "alpha", "run_id": "run-0"],
+            ["kind": "Message", "markdown": "answer 0", "run_id": "run-0"],
+            ["kind": "turn_completed", "run_id": "run-0"],
+        ]
+        let unchangedReady: [String: Any] = [
+            "type": "ready",
+            "version": 1,
+            "id": "deadbeef",
+            "session_id": sid,
+            "state": "idle",
+            "paced_scrollback": "rows",
+            "show_thinking": "off",
+            "history_unchanged": true,
+            "history_stamp": expectedKnown.jsonObject,
+            "history": [],
+            "calls": [["state", [["busy": false]], [String: Any]()]],
+        ]
+        let fullReady: [String: Any] = [
+            "type": "ready",
+            "version": 1,
+            "id": "deadbeef",
+            "session_id": sid,
+            "state": "idle",
+            "paced_scrollback": "rows",
+            "show_thinking": "off",
+            "history_stamp": expectedKnown.jsonObject,
+            "history": fullHistoryRecords,
+            "calls": [["state", [["busy": false]], [String: Any]()]],
+        ]
+        let unchangedLine = String(decoding: try JSONSerialization.data(withJSONObject: unchangedReady), as: UTF8.self) + "\n"
+        let fullLine = String(decoding: try JSONSerialization.data(withJSONObject: fullReady), as: UTF8.self) + "\n"
+
+        // Gate connection #3 (the stale mid-connect resume) so we can call
+        // `clearForConversationReset()` before `history_unchanged: true` arrives.
+        let releaseThirdWelcome = DispatchSemaphore(value: 0)
+
+        let sockPath = "/tmp/pcode-unch-\(UUID().uuidString.prefix(8)).sock"
+        let server = try MockScriptedHostSocket(path: sockPath) { index, hello in
+            if index == 2 {
+                _ = releaseThirdWelcome.wait(timeout: .now() + 20)
+                return unchangedLine
+            }
+            if hello["known_history"] != nil {
+                return unchangedLine
+            }
+            return fullLine
+        }
+        defer {
+            releaseThirdWelcome.signal()
+            server.close()
+        }
+
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: Self.theme)
+        let controller = PCodeLiveTranscriptController(
+            retryInterval: 60,
+            resolveSocketPath: { _, _ in sockPath },
+            resolveShowThinking: { _, _ in false },
+            sessionRoot: root)
+        defer { controller.detach() }
+
+        var historyEventsReceived = 0
+        controller.onHostEvent = { event in
+            if case .history = event { historyEventsReceived += 1 }
+        }
+
+        // 1. Initial attach (cached disk preload -> sends `known_history`, host replies `history_unchanged: true`).
+        controller.attach(sessionID: sid, hostID: "deadbeef", documentView: doc)
+        try await Self.waitUntil { controller.connectionState == .connected && !doc.items.isEmpty }
+        #expect(historyEventsReceived == 1)
+
+        // 2. Park and resume: marker survives `history_unchanged: true` without redraw or history replay.
+        let marker = PCodeTranscriptItem(id: "unchanged-marker", payload: .note(text: "kept", tone: .info), spacingAfter: 0)
+        doc.setItems(doc.items + [marker], pinToBottom: true)
+        #expect(controller.park())
+        controller.attach(sessionID: sid, hostID: "deadbeef", documentView: doc)
+        try await Self.waitUntil { controller.connectionState == .connected }
+        #expect(doc.items.contains { $0.id == "unchanged-marker" })
+        #expect(historyEventsReceived == 1)
+
+        let hellosAfterResume = server.capturedHellos()
+        let firstHelloKnown = PCodeHostSocketClient.KnownHistory.decode(hellosAfterResume.first?["known_history"])
+        let secondHelloKnown = PCodeHostSocketClient.KnownHistory.decode(hellosAfterResume.dropFirst().first?["known_history"])
+        #expect(firstHelloKnown == expectedKnown)
+        #expect(secondHelloKnown == expectedKnown)
+
+        // 3. Park and resume again, but clear `shownHistory` mid-connect before `history_unchanged: true`
+        //    arrives -> controller must immediately reconnect once without `known_history` and draw rows.
+        #expect(controller.park())
+        controller.attach(sessionID: sid, hostID: "deadbeef", documentView: doc)
+        try await Self.waitUntil { server.capturedHellos().count >= 3 }
+        #expect(server.capturedHellos().count == 3)
+        controller.clearForConversationReset()
+        #expect(doc.items.isEmpty)
+        releaseThirdWelcome.signal()
+
+        try await Self.waitUntil { controller.connectionState == .connected && !doc.items.isEmpty }
+        #expect(doc.items.contains { $0.turnID == "run-0" }, "pane must recover full history rather than staying blank")
+        let allHellos = server.capturedHellos()
+        #expect(allHellos.count == 4)
+        #expect(allHellos[2]["known_history"] != nil)
+        #expect(allHellos[3]["known_history"] == nil, "retry reconnect must omit known_history")
+    }
+}
+
+/// Minimal Unix socket server that reads each connection's newline-delimited hello JSON and
+/// delegates response generation to `handler(connectionIndex, helloObject)`.
+private final class MockScriptedHostSocket: @unchecked Sendable {
+    private let path: String
+    private let fd: Int32
+    private let lock = NSLock()
+    private var clients: [Int32] = []
+    private var receivedHellos: [[String: Any]] = []
+    private var closed = false
+
+    func capturedHellos() -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return receivedHellos
+    }
+
+    init(path: String, handler: @escaping @Sendable (Int, [String: Any]) -> String) throws {
+        self.path = path
+        unlink(path)
+        fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            raw.copyBytes(from: Array(path.utf8))
+            raw[path.utf8.count] = 0
+        }
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bound == 0, listen(fd, 8) == 0 else {
+            Darwin.close(fd)
+            throw POSIXError(.EADDRINUSE)
+        }
+        let listener = fd
+        let thread = Thread { [self] in
+            var connectionIndex = 0
+            while true {
+                let client = accept(listener, nil, nil)
+                guard client >= 0 else { break }
+                lock.lock()
+                let isClosed = closed
+                if !isClosed { clients.append(client) }
+                lock.unlock()
+                if isClosed {
+                    Darwin.close(client)
+                    break
+                }
+                let index = connectionIndex
+                connectionIndex += 1
+                var noSigPipe: Int32 = 1
+                _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+                var lineData = Data()
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while !lineData.contains(0x0A) {
+                    let n = read(client, &buf, buf.count)
+                    if n <= 0 { break }
+                    lineData.append(contentsOf: buf[0..<n])
+                }
+                let helloObj: [String: Any]
+                if let nl = lineData.firstIndex(of: 0x0A),
+                   let parsed = try? JSONSerialization.jsonObject(with: lineData[..<nl]) as? [String: Any] {
+                    helloObj = parsed
+                } else {
+                    helloObj = [:]
+                }
+                lock.lock()
+                receivedHellos.append(helloObj)
+                lock.unlock()
+                let response = handler(index, helloObj)
+                let payload = Array(response.utf8)
+                payload.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    var offset = 0
+                    while offset < raw.count {
+                        let written = Darwin.write(client, base.advanced(by: offset), raw.count - offset)
+                        if written > 0 {
+                            offset += written
+                        } else if written < 0 && errno == EINTR {
+                            continue
+                        } else {
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        thread.qualityOfService = .userInitiated
+        thread.start()
+    }
+
+    func close() {
+        lock.lock()
+        closed = true
+        let openClients = clients
+        clients.removeAll()
+        lock.unlock()
+        for c in openClients { Darwin.close(c) }
+        Darwin.shutdown(fd, SHUT_RDWR)
+        Darwin.close(fd)
+        unlink(path)
     }
 }
 

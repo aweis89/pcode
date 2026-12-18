@@ -208,6 +208,23 @@ def _client_kwargs(method: str, kwargs: dict, *, prompt_source: bool = False) ->
 _JOURNAL_KIND = re.compile(rb'"kind": "([^"]+)"')
 
 
+def _known_history_matches(known: object, stamp: dict | None) -> bool:
+    """Whether a client's `known_history` strictly matches the host's settled journal stamp."""
+    if stamp is None or not isinstance(known, dict):
+        return False
+    session_id = known.get("session_id")
+    active_node = known.get("active_node")
+    if not isinstance(session_id, str) or not session_id or session_id != stamp["session_id"]:
+        return False
+    if not isinstance(active_node, str) or active_node != stamp["active_node"]:
+        return False
+    for key in ("inode", "size", "mtime_sec", "mtime_nsec"):
+        value = known.get(key)
+        if type(value) is not int or value != stamp[key]:
+            return False
+    return True
+
+
 def observer_history(journal, limit: int | None = None) -> list[dict]:
     """The selected branch of `journal` up to byte `limit`, as a transcript observer draws it.
 
@@ -1245,6 +1262,35 @@ class SessionHost:
             self.observers.discard(peer)
             peer.close()
 
+    def _settled_history_stamp(self) -> tuple[dict | None, bool]:
+        """Complete-file stamp of `transcript.jsonl` when settled history covers the whole file."""
+        session = getattr(self.controller.runtime, "session", None)
+        is_booting = session is None
+        journal = (
+            session if session is not None else getattr(self.controller, "_saved_session", None)
+        )
+        session_id = self.entry.session_id
+        if journal is None or not session_id:
+            return None, is_booting
+        try:
+            st = (journal.directory / "transcript.jsonl").stat()
+        except OSError:
+            return None, is_booting
+        effective_end = self.settled_end if session is not None else st.st_size
+        if effective_end != st.st_size:
+            return None, is_booting
+        mtime_sec, mtime_nsec = divmod(st.st_mtime_ns, 1_000_000_000)
+        tree = getattr(journal, "tree", None)
+        active_node = (getattr(tree, "active", None) or "") if tree is not None else ""
+        return {
+            "session_id": session_id,
+            "inode": st.st_ino,
+            "size": st.st_size,
+            "mtime_sec": mtime_sec,
+            "mtime_nsec": mtime_nsec,
+            "active_node": active_node,
+        }, is_booting
+
     def _read_settled_history(self) -> list[dict]:
         """The settled journal (up to `settled_end`) as a transcript observer draws it."""
         session = getattr(self.controller.runtime, "session", None)
@@ -1298,7 +1344,14 @@ class SessionHost:
             writer.close()
             return
 
-        history = self._read_settled_history()
+        stamp, is_booting = self._settled_history_stamp()
+        history_unchanged = _known_history_matches(hello.get("known_history"), stamp)
+        if history_unchanged:
+            if is_booting and stamp is not None:
+                self.boot_history_end = stamp["size"]
+            history: list[dict] = []
+        else:
+            history = self._read_settled_history()
         calls = [
             # A job's exit goes to terminals as `tool_result` and to observers as
             # a `turn_event` (`HostView.tool_result`); catch-up does the same.
@@ -1329,6 +1382,10 @@ class SessionHost:
             "history": history,
             "calls": calls,
         }
+        if history_unchanged:
+            welcome["history_unchanged"] = True
+        if stamp is not None:
+            welcome["history_stamp"] = stamp
         writer.write(dumps(welcome))
         peer = Peer(reader, writer, object(), allowed=frozenset())
         counted = False

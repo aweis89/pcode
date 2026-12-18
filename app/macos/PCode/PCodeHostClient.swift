@@ -218,7 +218,125 @@ enum PCodeHostEvent: Equatable {
         }
         if sharesStorage { return true }
         for index in existing.indices {
-            if existing[index] != incoming[index] && !existing[index].covers(incoming[index]) {
+            if !existing[index].covers(incoming[index]) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Code-unit-only equality (returns `true` immediately when UTF-8 bytes or UTF-16/Latin-1
+    /// code units match; `false` does not rule out canonical Unicode equivalence like NFC vs NFD).
+    private static func fastCodeUnitEqual(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs.isEmpty || rhs.isEmpty { return lhs.isEmpty && rhs.isEmpty }
+        // 1. Native contiguous UTF-8: pointer equality or memcmp.
+        let utf8Equal: Bool? = lhs.utf8.withContiguousStorageIfAvailable { lBuf in
+            rhs.utf8.withContiguousStorageIfAvailable { rBuf in
+                guard lBuf.count == rBuf.count else { return false }
+                if lBuf.baseAddress == rBuf.baseAddress { return true }
+                guard let lBase = lBuf.baseAddress, let rBase = rBuf.baseAddress else { return false }
+                return Darwin.memcmp(lBase, rBase, lBuf.count) == 0
+            }
+        }.flatMap { $0 }
+        if let utf8Equal {
+            return utf8Equal
+        }
+        // 2. Foreign Cocoa `__NSCFString` (from `JSONSerialization`) or inline small strings:
+        //    code-unit equality avoids Swift's `_stringCompareSlow` + NFD/NFC + per-unit objc_msgSend.
+        return (lhs as NSString).isEqual(to: rhs)
+    }
+
+    /// Fast code-unit equality with canonical Unicode fallback (`lhs == rhs` only when code units differ).
+    static func fastStringEqual(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs.isEmpty || rhs.isEmpty { return lhs.isEmpty && rhs.isEmpty }
+        if fastCodeUnitEqual(lhs, rhs) { return true }
+        return lhs == rhs
+    }
+
+    private static func fastOptionalStringEqual(_ lhs: String?, _ rhs: String?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case (let l?, let r?): return fastStringEqual(l, r)
+        case (.some, nil), (nil, .some): return false
+        }
+    }
+
+    private static func fastStringArrayEqual(_ lhs: [String], _ rhs: [String]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for index in lhs.indices {
+            if !fastStringEqual(lhs[index], rhs[index]) { return false }
+        }
+        return true
+    }
+
+    private static func fastOptionalStringArrayEqual(_ lhs: [String]?, _ rhs: [String]?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case (let l?, let r?): return fastStringArrayEqual(l, r)
+        case (.some, nil), (nil, .some): return false
+        }
+    }
+
+    private static func fastPlanItemsEqual(_ lhs: [PCodePlanItem], _ rhs: [PCodePlanItem]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for index in lhs.indices {
+            let l = lhs[index]
+            let r = rhs[index]
+            guard fastStringEqual(l.id, r.id),
+                  fastStringEqual(l.content, r.content),
+                  fastStringEqual(l.status, r.status),
+                  fastStringEqual(l.activeForm, r.activeForm),
+                  fastOptionalStringEqual(l.size, r.size),
+                  fastOptionalStringEqual(l.parentID, r.parentID),
+                  fastStringArrayEqual(l.dependsOn, r.dependsOn) else {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func fastSessionDeltaEqual(
+        _ lhs: PCodeHostSessionDelta,
+        _ rhs: PCodeHostSessionDelta
+    ) -> Bool {
+        lhs.busy == rhs.busy
+            && fastOptionalStringEqual(lhs.promptState, rhs.promptState)
+            && fastOptionalStringEqual(lhs.turnOutcome, rhs.turnOutcome)
+            && fastOptionalStringArrayEqual(lhs.queuedPrompts, rhs.queuedPrompts)
+            && fastOptionalStringArrayEqual(lhs.queuedModes, rhs.queuedModes)
+    }
+
+    private static func fastModelTeamEqual(
+        _ lhs: PCodeModelTeamInfo?,
+        _ rhs: PCodeModelTeamInfo?
+    ) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case (let l?, let r?):
+            return fastStringEqual(l.name, r.name)
+                && fastStringEqual(l.lead, r.lead)
+                && fastStringEqual(l.worker, r.worker)
+        case (.some, nil), (nil, .some): return false
+        }
+    }
+
+    private static func fastSessionContextEqual(
+        _ lhs: PCodeSessionContext,
+        _ rhs: PCodeSessionContext
+    ) -> Bool {
+        guard lhs.isWorktree == rhs.isWorktree,
+              lhs.mcpServers.count == rhs.mcpServers.count,
+              fastStringEqual(lhs.sandbox, rhs.sandbox),
+              fastStringEqual(lhs.branch, rhs.branch),
+              fastStringArrayEqual(lhs.instructionFiles, rhs.instructionFiles),
+              fastStringArrayEqual(lhs.skills, rhs.skills) else {
+            return false
+        }
+        for index in lhs.mcpServers.indices {
+            let l = lhs.mcpServers[index]
+            let r = rhs.mcpServers[index]
+            guard l.isEnabled == r.isEnabled,
+                  fastStringEqual(l.name, r.name) else {
                 return false
             }
         }
@@ -226,38 +344,237 @@ enum PCodeHostEvent: Equatable {
     }
 
     /// Whether `self` holds all information in `other`, allowing `other` to carry stripped or
-    /// observer-truncated `ToolStarted.arguments`.
+    /// observer-truncated `ToolStarted.arguments`. Uses an exhaustive `switch self` (no `default`,
+    /// no `_` associated-value wildcards) with code-unit string equality so bridged `__NSCFString`
+    /// values from `JSONSerialization` do not trigger Swift's slow Unicode normalization path.
     func covers(_ other: PCodeHostEvent) -> Bool {
-        if self == other { return true }
-        guard case .toolStarted(
-            let callID, let parentCallID, let name, let detail, let command, let purpose,
-            let existingArgs, let agent, let task, let activity, let isBackgroundJob,
-            let toolKind, let mcpServer, let mcpTool
-        ) = self,
+        switch self {
+        case .turnStarted(let lPrompt, let lIsSide, let lRunID, let lContinuation, let lSource):
+            guard case .turnStarted(let rPrompt, let rIsSide, let rRunID, let rContinuation, let rSource) = other else {
+                return false
+            }
+            return lIsSide == rIsSide
+                && lContinuation == rContinuation
+                && Self.fastStringEqual(lPrompt, rPrompt)
+                && Self.fastStringEqual(lRunID, rRunID)
+                && Self.fastStringEqual(lSource, rSource)
+
+        case .textDelta(let l):
+            guard case .textDelta(let r) = other else { return false }
+            return Self.fastStringEqual(l, r)
+
+        case .message(let lMarkdown):
+            guard case .message(let rMarkdown) = other else { return false }
+            return Self.fastStringEqual(lMarkdown, rMarkdown)
+
+        case .thinkingDelta(let l):
+            guard case .thinkingDelta(let r) = other else { return false }
+            return Self.fastStringEqual(l, r)
+
+        case .thinking(let lText, let lElapsed):
+            guard case .thinking(let rText, let rElapsed) = other else { return false }
+            return lElapsed == rElapsed
+                && Self.fastStringEqual(lText, rText)
+
         case .toolStarted(
-            let otherCallID, let otherParentCallID, let otherName, let otherDetail,
-            let otherCommand, let otherPurpose, let incomingArgs, let otherAgent,
-            let otherTask, let otherActivity, let otherIsBackgroundJob,
-            let otherToolKind, let otherMCPServer, let otherMCPTool
-        ) = other else {
-            return false
+            let lCallID, let lParentCallID, let lName, let lDetail, let lCommand, let lPurpose,
+            let existingArgs, let lAgent, let lTask, let lActivity, let lIsBackgroundJob,
+            let lToolKind, let lMCPServer, let lMCPTool):
+            guard case .toolStarted(
+                let rCallID, let rParentCallID, let rName, let rDetail, let rCommand, let rPurpose,
+                let incomingArgs, let rAgent, let rTask, let rActivity, let rIsBackgroundJob,
+                let rToolKind, let rMCPServer, let rMCPTool) = other,
+                  lIsBackgroundJob == rIsBackgroundJob,
+                  Self.fastStringEqual(lCallID, rCallID),
+                  Self.fastStringEqual(lParentCallID, rParentCallID),
+                  Self.fastStringEqual(lName, rName),
+                  Self.fastStringEqual(lDetail, rDetail),
+                  Self.fastStringEqual(lCommand, rCommand),
+                  Self.fastStringEqual(lPurpose, rPurpose),
+                  Self.fastStringEqual(lAgent, rAgent),
+                  Self.fastStringEqual(lTask, rTask),
+                  Self.fastStringEqual(lActivity, rActivity),
+                  Self.fastStringEqual(lToolKind, rToolKind),
+                  Self.fastStringEqual(lMCPServer, rMCPServer),
+                  Self.fastStringEqual(lMCPTool, rMCPTool) else {
+                return false
+            }
+            if incomingArgs.isEmpty { return true }
+            if Self.fastCodeUnitEqual(existingArgs, incomingArgs) { return true }
+            if Self.isObserverTruncated(incomingArgs, of: existingArgs) { return true }
+            return existingArgs == incomingArgs
+
+        case .toolSummary(
+            let lCallID, let lParentCallID, let lName, let lDetail, let lCommand,
+            let lFailed, let lElapsed, let lError, let lResult, let lIsBackgroundJob,
+            let lExitCode, let lIsJobFinished, let lToolKind, let lMCPServer, let lMCPTool,
+            let lOutcome, let lPurpose):
+            guard case .toolSummary(
+                let rCallID, let rParentCallID, let rName, let rDetail, let rCommand,
+                let rFailed, let rElapsed, let rError, let rResult, let rIsBackgroundJob,
+                let rExitCode, let rIsJobFinished, let rToolKind, let rMCPServer, let rMCPTool,
+                let rOutcome, let rPurpose) = other else {
+                return false
+            }
+            return lFailed == rFailed
+                && lIsBackgroundJob == rIsBackgroundJob
+                && lIsJobFinished == rIsJobFinished
+                && lExitCode == rExitCode
+                && lElapsed == rElapsed
+                && Self.fastStringEqual(lCallID, rCallID)
+                && Self.fastStringEqual(lParentCallID, rParentCallID)
+                && Self.fastStringEqual(lName, rName)
+                && Self.fastStringEqual(lDetail, rDetail)
+                && Self.fastStringEqual(lCommand, rCommand)
+                && Self.fastStringEqual(lError, rError)
+                && Self.fastOptionalStringEqual(lResult, rResult)
+                && Self.fastStringEqual(lToolKind, rToolKind)
+                && Self.fastStringEqual(lMCPServer, rMCPServer)
+                && Self.fastStringEqual(lMCPTool, rMCPTool)
+                && Self.fastStringEqual(lOutcome, rOutcome)
+                && Self.fastStringEqual(lPurpose, rPurpose)
+
+        case .commandOutput(let lCallID, let lCommand, let lOutput):
+            guard case .commandOutput(let rCallID, let rCommand, let rOutput) = other else {
+                return false
+            }
+            return Self.fastStringEqual(lCallID, rCallID)
+                && Self.fastStringEqual(lCommand, rCommand)
+                && Self.fastStringEqual(lOutput, rOutput)
+
+        case .editPreview(let lCallID, let lPath, let lText, let lKind, let lSuccessor):
+            guard case .editPreview(let rCallID, let rPath, let rText, let rKind, let rSuccessor) = other else {
+                return false
+            }
+            return Self.fastStringEqual(lCallID, rCallID)
+                && Self.fastStringEqual(lPath, rPath)
+                && Self.fastStringEqual(lText, rText)
+                && Self.fastStringEqual(lKind, rKind)
+                && Self.fastStringEqual(lSuccessor, rSuccessor)
+
+        case .editCompleted(
+            let lCallID, let lParentCallID, let lPath, let lOperation, let lPatch,
+            let lAdded, let lRemoved, let lTruncated):
+            guard case .editCompleted(
+                let rCallID, let rParentCallID, let rPath, let rOperation, let rPatch,
+                let rAdded, let rRemoved, let rTruncated) = other else {
+                return false
+            }
+            return lAdded == rAdded
+                && lRemoved == rRemoved
+                && lTruncated == rTruncated
+                && Self.fastStringEqual(lCallID, rCallID)
+                && Self.fastStringEqual(lParentCallID, rParentCallID)
+                && Self.fastStringEqual(lPath, rPath)
+                && Self.fastStringEqual(lOperation, rOperation)
+                && Self.fastStringEqual(lPatch, rPatch)
+
+        case .workerStatus(
+            let lCallID, let lWorkerID, let lQuestion, let lAnswered, let lStatus,
+            let lFallback, let lTokens, let lReview, let lWorkspace, let lModel,
+            let lLead, let lReason):
+            guard case .workerStatus(
+                let rCallID, let rWorkerID, let rQuestion, let rAnswered, let rStatus,
+                let rFallback, let rTokens, let rReview, let rWorkspace, let rModel,
+                let rLead, let rReason) = other else {
+                return false
+            }
+            return lAnswered == rAnswered
+                && lTokens == rTokens
+                && Self.fastStringEqual(lCallID, rCallID)
+                && Self.fastStringEqual(lWorkerID, rWorkerID)
+                && Self.fastOptionalStringEqual(lQuestion, rQuestion)
+                && Self.fastOptionalStringEqual(lStatus, rStatus)
+                && Self.fastOptionalStringEqual(lFallback, rFallback)
+                && Self.fastOptionalStringEqual(lReview, rReview)
+                && Self.fastOptionalStringEqual(lWorkspace, rWorkspace)
+                && Self.fastOptionalStringEqual(lModel, rModel)
+                && Self.fastOptionalStringEqual(lLead, rLead)
+                && Self.fastOptionalStringEqual(lReason, rReason)
+
+        case .childText(let lCallID, let lText, let lThinking, let lStart):
+            guard case .childText(let rCallID, let rText, let rThinking, let rStart) = other else {
+                return false
+            }
+            return lThinking == rThinking
+                && lStart == rStart
+                && Self.fastStringEqual(lCallID, rCallID)
+                && Self.fastStringEqual(lText, rText)
+
+        case .childPlan(let lCallID, let lItems):
+            guard case .childPlan(let rCallID, let rItems) = other else { return false }
+            return Self.fastStringEqual(lCallID, rCallID)
+                && Self.fastPlanItemsEqual(lItems, rItems)
+
+        case .turnEnded(let lStatus, let lError):
+            guard case .turnEnded(let rStatus, let rError) = other else { return false }
+            return lStatus == rStatus
+                && Self.fastOptionalStringEqual(lError, rError)
+
+        case .user(let lText, let lSource):
+            guard case .user(let rText, let rSource) = other else { return false }
+            return Self.fastStringEqual(lText, rText)
+                && Self.fastStringEqual(lSource, rSource)
+
+        case .shellResult(let lCommand, let lOutput, let lFailed, let lElapsed):
+            guard case .shellResult(let rCommand, let rOutput, let rFailed, let rElapsed) = other else {
+                return false
+            }
+            return lFailed == rFailed
+                && lElapsed == rElapsed
+                && Self.fastStringEqual(lCommand, rCommand)
+                && Self.fastStringEqual(lOutput, rOutput)
+
+        case .dropOutput(let lCallID):
+            guard case .dropOutput(let rCallID) = other else { return false }
+            return Self.fastStringEqual(lCallID, rCallID)
+
+        case .note(let l):
+            guard case .note(let r) = other else { return false }
+            return Self.fastStringEqual(l, r)
+
+        case .warning(let l):
+            guard case .warning(let r) = other else { return false }
+            return Self.fastStringEqual(l, r)
+
+        case .error(let l):
+            guard case .error(let r) = other else { return false }
+            return Self.fastStringEqual(l, r)
+
+        case .conversationReset:
+            guard case .conversationReset = other else { return false }
+            return true
+
+        case .history(let lEvents):
+            guard case .history(let rEvents) = other else { return false }
+            return Self.history(lEvents, covers: rEvents)
+
+        case .sessionState(let lDelta):
+            guard case .sessionState(let rDelta) = other else { return false }
+            return Self.fastSessionDeltaEqual(lDelta, rDelta)
+
+        case .sessionChanged(let l):
+            guard case .sessionChanged(let r) = other else { return false }
+            return Self.fastStringEqual(l, r)
+
+        case .thinkingMode(let l):
+            guard case .thinkingMode(let r) = other else { return false }
+            return Self.fastStringEqual(l, r)
+
+        case .sessionMetadata(let lModel, let lEffort, let lContext, let lFallback, let lTeam):
+            guard case .sessionMetadata(let rModel, let rEffort, let rContext, let rFallback, let rTeam) = other else {
+                return false
+            }
+            return Self.fastStringEqual(lModel, rModel)
+                && Self.fastStringEqual(lEffort, rEffort)
+                && Self.fastStringEqual(lContext, rContext)
+                && Self.fastStringEqual(lFallback, rFallback)
+                && Self.fastModelTeamEqual(lTeam, rTeam)
+
+        case .sessionContext(let lContext):
+            guard case .sessionContext(let rContext) = other else { return false }
+            return Self.fastSessionContextEqual(lContext, rContext)
         }
-        guard callID == otherCallID,
-              parentCallID == otherParentCallID,
-              name == otherName,
-              detail == otherDetail,
-              command == otherCommand,
-              purpose == otherPurpose,
-              agent == otherAgent,
-              task == otherTask,
-              activity == otherActivity,
-              isBackgroundJob == otherIsBackgroundJob,
-              toolKind == otherToolKind,
-              mcpServer == otherMCPServer,
-              mcpTool == otherMCPTool else {
-            return false
-        }
-        return incomingArgs.isEmpty || Self.isObserverTruncated(incomingArgs, of: existingArgs)
     }
 
     private static func isObserverTruncated(_ incoming: String, of existing: String) -> Bool {
@@ -2465,6 +2782,90 @@ final class PCodeTranscriptEventReducer {
 final class PCodeHostSocketClient {
     static let observerVersion = 1
 
+    /// Settled history currently rendered on screen, tagged with a monotonically increasing
+    /// controller token so `onReady` can validate off-thread comparisons in O(1) on main.
+    struct ExpectedHistory {
+        let token: UInt64
+        let events: [PCodeHostEvent]
+    }
+
+    /// Complete-line stamp of the settled `transcript.jsonl` the client already holds, sent
+    /// in `observe_transcript` v1 hello (`known_history`) and echoed in welcome (`history_stamp`)
+    /// so the host can skip reading and serializing `transcript.jsonl` when unchanged.
+    struct KnownHistory: Equatable {
+        let sessionID: String
+        let inode: UInt64
+        let size: Int64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let activeNode: String
+
+        init(
+            sessionID: String,
+            inode: UInt64,
+            size: Int64,
+            mtimeSec: Int,
+            mtimeNsec: Int,
+            activeNode: String
+        ) {
+            self.sessionID = sessionID
+            self.inode = inode
+            self.size = size
+            self.mtimeSec = mtimeSec
+            self.mtimeNsec = mtimeNsec
+            self.activeNode = activeNode
+        }
+
+        init(sessionID: String, stamp: PCodeJournalStamp, activeNode: String) {
+            self.sessionID = sessionID
+            self.inode = stamp.inode
+            self.size = stamp.size
+            self.mtimeSec = stamp.mtimeSec
+            self.mtimeNsec = stamp.mtimeNsec
+            self.activeNode = activeNode
+        }
+
+        var jsonObject: [String: Any] {
+            [
+                "session_id": sessionID,
+                "inode": inode,
+                "size": size,
+                "mtime_sec": mtimeSec,
+                "mtime_nsec": mtimeNsec,
+                "active_node": activeNode,
+            ]
+        }
+
+        static func decode(_ raw: Any?) -> KnownHistory? {
+            guard let dict = raw as? [String: Any],
+                  let sessionID = dict["session_id"] as? String, !sessionID.isEmpty,
+                  let activeNode = dict["active_node"] as? String
+            else { return nil }
+            func intNumber(_ key: String) -> NSNumber? {
+                guard let num = dict[key] as? NSNumber,
+                      CFGetTypeID(num) != CFBooleanGetTypeID(),
+                      !CFNumberIsFloatType(num as CFNumber)
+                else { return nil }
+                return num
+            }
+            guard let inodeNum = intNumber("inode"),
+                  let sizeNum = intNumber("size"),
+                  let mtimeSecNum = intNumber("mtime_sec"),
+                  let mtimeNsecNum = intNumber("mtime_nsec")
+            else { return nil }
+            let size = sizeNum.int64Value
+            let mtimeNsec = mtimeNsecNum.intValue
+            guard size >= 0, mtimeNsec >= 0, mtimeNsec < 1_000_000_000 else { return nil }
+            return KnownHistory(
+                sessionID: sessionID,
+                inode: inodeNum.uint64Value,
+                size: size,
+                mtimeSec: mtimeSecNum.intValue,
+                mtimeNsec: mtimeNsec,
+                activeNode: activeNode)
+        }
+    }
+
     struct Welcome {
         let hostID: String
         let sessionID: String
@@ -2487,6 +2888,15 @@ final class PCodeHostSocketClient {
         let catchUpCalls: [PCodeHostEvent]
         /// Pre-reduced transcript built off the main thread on the socket reader thread.
         var preparedHistory: PCodePreparedHistory? = nil
+        /// Token of the `ExpectedHistory` checked off-thread (or matched via `known_history`).
+        var checkedExpectedHistoryToken: UInt64? = nil
+        /// Whether `history` was already covered by that `ExpectedHistory` (or `history_unchanged`).
+        var matchesExpectedHistory: Bool = false
+        /// True when the host verified `known_history` matched and omitted `history`.
+        var historyUnchanged: Bool = false
+        /// Complete-line stamp of the settled `transcript.jsonl` represented by this welcome
+        /// (`history_stamp`), for use as `known_history` on a subsequent reconnect.
+        var historyStamp: KnownHistory? = nil
     }
 
     /// Scoped per-connection state so `close()` only calls `shutdown` while the reader thread
@@ -2495,6 +2905,25 @@ final class PCodeHostSocketClient {
         let lock = NSLock()
         var fd: Int32 = -1
         var isClosed = false
+        var expectedHistory: ExpectedHistory?
+
+        init(expectedHistory: ExpectedHistory? = nil) {
+            self.expectedHistory = expectedHistory
+        }
+
+        func setExpectedHistory(_ expected: ExpectedHistory?) {
+            lock.lock()
+            expectedHistory = expected
+            lock.unlock()
+        }
+
+        func takeExpectedHistory() -> ExpectedHistory? {
+            lock.lock()
+            let current = expectedHistory
+            expectedHistory = nil
+            lock.unlock()
+            return current
+        }
 
         func requestShutdown() {
             lock.lock()
@@ -2515,28 +2944,35 @@ final class PCodeHostSocketClient {
     }
 
     /// Connect to a running host's `<id>.sock` and stream welcome + live events on the main queue.
-    /// Pass `expectedHistoryCount` when a disk preload already rendered history of that length so
-    /// the reader thread skips eager `prepareHistory` when the welcome is likely identical.
+    /// Pass `expectedHistory` when a disk preload or parked view already rendered settled history so
+    /// the reader thread checks `covers(_:)` off the main thread and skips `prepareHistory` when it
+    /// matches. Pass `knownHistory` alongside it when a complete-line stamp is known so the host
+    /// can skip reading and serializing `transcript.jsonl` altogether (`history_unchanged: true`).
     func connect(
         socketPath: String,
-        expectedHistoryCount: Int? = nil,
+        expectedHistory: ExpectedHistory? = nil,
+        knownHistory: KnownHistory? = nil,
         onReady: @escaping (Welcome) -> Void,
         onEvent: @escaping (PCodeHostEvent) -> Void,
         onError: @escaping (String) -> Void,
         onClosed: @escaping () -> Void
     ) {
-        let session = ConnectionSession()
+        let session = ConnectionSession(expectedHistory: expectedHistory)
         lock.lock()
         let previous = activeSession
         activeSession = session
         lock.unlock()
         previous?.requestShutdown()
 
+        let effectiveKnownHistory = expectedHistory != nil ? knownHistory : nil
+        let sentKnownHistoryToken = effectiveKnownHistory != nil ? expectedHistory?.token : nil
+
         let thread = Thread { [weak self] in
             self?.runReaderLoop(
                 session: session,
                 socketPath: socketPath,
-                expectedHistoryCount: expectedHistoryCount,
+                knownHistory: effectiveKnownHistory,
+                sentKnownHistoryToken: sentKnownHistoryToken,
                 onReady: onReady,
                 onEvent: onEvent,
                 onError: onError,
@@ -2545,6 +2981,15 @@ final class PCodeHostSocketClient {
         thread.name = "pcode.host.observer"
         thread.qualityOfService = .userInitiated
         thread.start()
+    }
+
+    /// Update the active connection's expected history so the reader thread sees a disk preload
+    /// that finished while waiting for the host's welcome (or a reset that cleared it).
+    func updateExpectedHistory(_ expectedHistory: ExpectedHistory?) {
+        lock.lock()
+        let current = activeSession
+        lock.unlock()
+        current?.setExpectedHistory(expectedHistory)
     }
 
     func close() {
@@ -2561,10 +3006,26 @@ final class PCodeHostSocketClient {
         return activeSession === session
     }
 
+    static func encodeObserveHello(knownHistory: KnownHistory? = nil) -> Data {
+        var payload: [String: Any] = [
+            "type": "observe_transcript",
+            "version": observerVersion,
+        ]
+        if let knownHistory {
+            payload["known_history"] = knownHistory.jsonObject
+        }
+        if var data = try? JSONSerialization.data(withJSONObject: payload, options: []) {
+            data.append(0x0A)
+            return data
+        }
+        return Data("{\"type\":\"observe_transcript\",\"version\":\(observerVersion)}\n".utf8)
+    }
+
     private func runReaderLoop(
         session: ConnectionSession,
         socketPath: String,
-        expectedHistoryCount: Int?,
+        knownHistory: KnownHistory?,
+        sentKnownHistoryToken: UInt64?,
         onReady: @escaping (Welcome) -> Void,
         onEvent: @escaping (PCodeHostEvent) -> Void,
         onError: @escaping (String) -> Void,
@@ -2603,8 +3064,8 @@ final class PCodeHostSocketClient {
         session.lock.unlock()
 
         // Send `observe_transcript` handshake.
-        let helloLine = "{\"type\":\"observe_transcript\",\"version\":\(Self.observerVersion)}\n"
-        if !PCodeHostLineSocket.writeAll(sock, Data(helloLine.utf8)) {
+        let helloData = Self.encodeObserveHello(knownHistory: knownHistory)
+        if !PCodeHostLineSocket.writeAll(sock, helloData) {
             emitError("Failed to send observe_transcript handshake.")
             return
         }
@@ -2643,7 +3104,11 @@ final class PCodeHostSocketClient {
                             emitError("Unexpected host handshake response.")
                             return true
                         }
-                        let welcome = Self.decodeWelcome(obj, expectedHistoryCount: expectedHistoryCount)
+                        let currentExpected = session.takeExpectedHistory()
+                        let welcome = Self.decodeWelcome(
+                            obj,
+                            expectedHistory: currentExpected,
+                            sentKnownHistoryToken: sentKnownHistoryToken)
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.isCurrent(session) else { return }
                             onReady(welcome)
@@ -2680,10 +3145,16 @@ final class PCodeHostSocketClient {
         }
     }
 
-    static func decodeWelcome(_ obj: [String: Any], expectedHistoryCount: Int? = nil) -> Welcome {
+    static func decodeWelcome(
+        _ obj: [String: Any],
+        expectedHistory: ExpectedHistory? = nil,
+        sentKnownHistoryToken: UInt64? = nil
+    ) -> Welcome {
         let rawPace = (obj["paced_scrollback"] as? String) ?? "rows"
         let pace = PCodeStreamingPaceMode(rawValue: rawPace) ?? .rows
-        let rawHistory = (obj["history"] as? [[String: Any]]) ?? []
+        let historyUnchanged = (obj["history_unchanged"] as? Bool) == true
+        let historyStamp = KnownHistory.decode(obj["history_stamp"])
+        let rawHistory = historyUnchanged ? [] : ((obj["history"] as? [[String: Any]]) ?? [])
         let history = rawHistory.compactMap { PCodeHostEventDecoder.decodeJournalRecord($0) }
 
         let rawCalls = (obj["calls"] as? [[Any]]) ?? []
@@ -2697,7 +3168,18 @@ final class PCodeHostSocketClient {
         }
 
         let showThinking = obj["show_thinking"] as? String
-        let shouldPrepare = !history.isEmpty && (expectedHistoryCount == nil || history.count != expectedHistoryCount)
+        let checkedToken: UInt64?
+        let matchesExpected: Bool
+        if historyUnchanged {
+            checkedToken = sentKnownHistoryToken ?? expectedHistory?.token
+            matchesExpected = checkedToken != nil
+        } else {
+            checkedToken = expectedHistory?.token
+            matchesExpected = expectedHistory.map {
+                PCodeHostEvent.history($0.events, covers: history)
+            } ?? false
+        }
+        let shouldPrepare = !historyUnchanged && !history.isEmpty && !matchesExpected
         let prepared = shouldPrepare
             ? PCodeTranscriptEventReducer.prepareHistory(
                 history,
@@ -2722,6 +3204,10 @@ final class PCodeHostSocketClient {
             queuedModes: (obj["queued_modes"] as? [String]) ?? [],
             history: history,
             catchUpCalls: catchUp,
-            preparedHistory: prepared)
+            preparedHistory: prepared,
+            checkedExpectedHistoryToken: checkedToken,
+            matchesExpectedHistory: matchesExpected,
+            historyUnchanged: historyUnchanged,
+            historyStamp: historyStamp)
     }
 }

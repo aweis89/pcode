@@ -4595,3 +4595,262 @@ def test_prune_host_logs_moves_legacy_logs_and_drops_old_dead_ones(tmp_path):
     assert (tmp_path / "cccc0001.log").exists()
     prune_host_logs(tmp_path, now=now + 3700)
     assert not (tmp_path / "cccc0001.log").exists()
+
+
+def test_observe_transcript_known_history_match_and_mismatches(tmp_path, host_dir):
+    """`known_history` skips reading `transcript.jsonl` on exact stamp match and falls back
+    on any change (`/tree`, `/compact`, open turn, session_id/inode/mtime mismatch)."""
+    from types import SimpleNamespace
+
+    from pcode.conversation_tree import ConversationTree
+    from pcode.host import TRANSCRIPT_OBSERVER_VERSION
+    from pcode.host_protocol import dumps, read_message
+
+    session_dir = tmp_path / "sess-kh"
+    session_dir.mkdir()
+    journal_path = session_dir / "transcript.jsonl"
+    tree = ConversationTree()
+
+    def append_record(record: dict) -> None:
+        with journal_path.open("ab") as fh:
+            fh.write((json.dumps(record) + "\n").encode())
+        tree.consume(record)
+
+    append_record({"version": 1, "kind": "turn_started", "prompt": "hi", "run_id": "r1"})
+    append_record({"version": 1, "kind": "Message", "markdown": "hello", "run_id": "r1"})
+    append_record({"version": 1, "kind": "turn_completed", "run_id": "r1"})
+    assert tree.active == "r1"
+
+    session = SimpleNamespace(
+        directory=session_dir,
+        tree=tree,
+        journal_size=lambda: journal_path.stat().st_size,
+        close=lambda: None,
+    )
+
+    async def observe(sock, known_history=None):
+        reader, writer = await asyncio.open_unix_connection(str(sock))
+        try:
+            hello = {"type": "observe_transcript", "version": TRANSCRIPT_OBSERVER_VERSION}
+            if known_history is not None:
+                hello["known_history"] = known_history
+            writer.write(dumps(hello))
+            await writer.drain()
+            return await asyncio.wait_for(read_message(reader), timeout=2.0)
+        finally:
+            writer.close()
+
+    async def run():
+        host = await start_host("kh111111", tmp_path, Script())
+        try:
+            host.entry.session_id = "sess-kh"
+            host.controller.runtime.session = session
+            host.settled_end = journal_path.stat().st_size
+            host.emit("turn_event", (Message("buffered"),), {})
+
+            # 1. Normal settled welcome includes full history AND `history_stamp`.
+            first = await observe(host.socket)
+            assert first["type"] == "ready"
+            assert not first.get("history_unchanged")
+            assert [r["kind"] for r in first["history"]] == [
+                "turn_started",
+                "Message",
+                "turn_completed",
+            ]
+            st = journal_path.stat()
+            mtime_sec, mtime_nsec = divmod(st.st_mtime_ns, 1_000_000_000)
+            expected_stamp = {
+                "session_id": "sess-kh",
+                "inode": st.st_ino,
+                "size": st.st_size,
+                "mtime_sec": mtime_sec,
+                "mtime_nsec": mtime_nsec,
+                "active_node": "r1",
+            }
+            assert first["history_stamp"] == expected_stamp
+
+            # 2. Matching `known_history` skips `_read_settled_history()` completely.
+            orig_read = host._read_settled_history
+            host._read_settled_history = lambda: (_ for _ in ()).throw(
+                AssertionError("_read_settled_history must not be called on known_history hit")
+            )
+            try:
+                hit = await observe(host.socket, known_history=expected_stamp)
+            finally:
+                host._read_settled_history = orig_read
+            assert hit["history_unchanged"] is True
+            assert hit["history"] == []
+            assert hit["history_stamp"] == expected_stamp
+            assert any(c[0] == "turn_event" for c in hit["calls"])
+
+            # 3. Strict field mismatches must fall back to sending full history.
+            for bad_patch in (
+                {"session_id": "other-session"},
+                {"session_id": ""},
+                {"inode": expected_stamp["inode"] + 1},
+                {"size": expected_stamp["size"] - 1},
+                {"mtime_sec": expected_stamp["mtime_sec"] - 1},
+                {"mtime_nsec": (expected_stamp["mtime_nsec"] + 1) % 1_000_000_000},
+                {"active_node": "r2"},
+                {"size": True},
+            ):
+                bad = {**expected_stamp, **bad_patch}
+                miss = await observe(host.socket, known_history=bad)
+                assert not miss.get("history_unchanged"), f"unexpected match for {bad_patch}"
+                assert len(miss["history"]) == 3
+
+            # 4. Live open turn (`settled_end < st.st_size`) must never match or emit a stamp.
+            settled_before = host.settled_end
+            append_record({"version": 1, "kind": "turn_started", "prompt": "open", "run_id": "r2"})
+            live_st = journal_path.stat()
+            live_sec, live_nsec = divmod(live_st.st_mtime_ns, 1_000_000_000)
+            live_known = {
+                "session_id": "sess-kh",
+                "inode": live_st.st_ino,
+                "size": live_st.st_size,
+                "mtime_sec": live_sec,
+                "mtime_nsec": live_nsec,
+                "active_node": "r2",
+            }
+            assert settled_before < live_st.st_size
+            open_turn = await observe(host.socket, known_history=live_known)
+            assert not open_turn.get("history_unchanged")
+            assert "history_stamp" not in open_turn
+            assert [r["run_id"] for r in open_turn["history"]] == ["r1", "r1", "r1"]
+
+            # 5. Settling turn 2 then switching `/tree` back to r1 invalidates previous stamp.
+            append_record({"version": 1, "kind": "Message", "markdown": "two", "run_id": "r2"})
+            append_record({"version": 1, "kind": "turn_completed", "run_id": "r2"})
+            host.settled_end = journal_path.stat().st_size
+            settled_r2 = await observe(host.socket)
+            r2_stamp = settled_r2["history_stamp"]
+            assert r2_stamp["active_node"] == "r2"
+
+            append_record({"version": 1, "kind": "tree_selected", "node_id": "r1"})
+            host.settled_end = journal_path.stat().st_size
+            after_tree = await observe(host.socket, known_history=r2_stamp)
+            assert not after_tree.get("history_unchanged")
+            assert after_tree["history_stamp"]["active_node"] == "r1"
+            assert [r["run_id"] for r in after_tree["history"]] == ["r1", "r1", "r1"]
+
+            # 6. `/compact` appends a compaction_checkpoint and changes active_node + size.
+            r1_tree_stamp = after_tree["history_stamp"]
+            append_record(
+                {
+                    "version": 1,
+                    "kind": "compaction_checkpoint",
+                    "node_id": "cmp-1",
+                    "parent_id": "r1",
+                    "before": 1000,
+                    "after": 200,
+                    "plan": [],
+                    "messages": [],
+                }
+            )
+            host.settled_end = journal_path.stat().st_size
+            after_compact = await observe(host.socket, known_history=r1_tree_stamp)
+            assert not after_compact.get("history_unchanged")
+            assert after_compact["history_stamp"]["active_node"] == "cmp-1"
+
+            # 7. `settled_end is None` (brand-new session on turn 1) never matches or stamps.
+            host.settled_end = None
+            unsettled = await observe(host.socket, known_history=after_compact["history_stamp"])
+            assert not unsettled.get("history_unchanged")
+            assert "history_stamp" not in unsettled
+            assert unsettled["history"] == []
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_observe_transcript_known_history_while_booting_sets_boot_history_end(tmp_path, host_dir):
+    """A booting host (`runtime.session is None`) hitting `known_history` against `_saved_session`
+    skips reading the journal and still sets `boot_history_end` so boot replay doesn't resend."""
+    from types import SimpleNamespace
+
+    from pcode.conversation_tree import ConversationTree
+    from pcode.host import TRANSCRIPT_OBSERVER_VERSION
+    from pcode.host_protocol import dumps, read_message
+
+    session_dir = tmp_path / "sess-boot"
+    session_dir.mkdir()
+    journal_path = session_dir / "transcript.jsonl"
+    tree = ConversationTree()
+    for record in (
+        {"version": 1, "kind": "turn_started", "prompt": "earlier", "run_id": "b1"},
+        {"version": 1, "kind": "Message", "markdown": "done", "run_id": "b1"},
+        {"version": 1, "kind": "turn_completed", "run_id": "b1"},
+    ):
+        with journal_path.open("ab") as fh:
+            fh.write((json.dumps(record) + "\n").encode())
+        tree.consume(record)
+
+    saved = SimpleNamespace(
+        directory=session_dir,
+        tree=tree,
+        journal_size=lambda: journal_path.stat().st_size,
+        close=lambda: None,
+    )
+    st = journal_path.stat()
+    mtime_sec, mtime_nsec = divmod(st.st_mtime_ns, 1_000_000_000)
+    known = {
+        "session_id": "sess-boot",
+        "inode": st.st_ino,
+        "size": st.st_size,
+        "mtime_sec": mtime_sec,
+        "mtime_nsec": mtime_nsec,
+        "active_node": "b1",
+    }
+
+    async def run():
+        host = await start_host("khboot11", tmp_path, Script())
+        real_runtime = host.controller.runtime
+        try:
+            host.entry.session_id = "sess-boot"
+            host.controller.runtime = None
+            host.controller._saved_session = saved
+            host.settled_end = None
+            host.boot_history_end = None
+
+            orig_read = host._read_settled_history
+            host._read_settled_history = lambda: (_ for _ in ()).throw(
+                AssertionError("_read_settled_history must not be called on booting hit")
+            )
+            reader, writer = await asyncio.open_unix_connection(str(host.socket))
+            try:
+                writer.write(
+                    dumps(
+                        {
+                            "type": "observe_transcript",
+                            "version": TRANSCRIPT_OBSERVER_VERSION,
+                            "known_history": known,
+                        }
+                    )
+                )
+                await writer.drain()
+                ready = await asyncio.wait_for(read_message(reader), timeout=2.0)
+                assert ready["type"] == "ready"
+                assert ready["history_unchanged"] is True
+                assert ready["history"] == []
+                assert ready["history_stamp"] == known
+                assert host.boot_history_end == st.st_size
+
+                # Boot finishes and triggers `replay_conversation`: because `boot_history_end`
+                # matches `journal_size()`, observers do not receive a redundant `history` notify.
+                host._read_settled_history = orig_read
+                host.controller.runtime = SimpleNamespace(session=saved, close=lambda: None)
+                host.settled_end = saved.journal_size()
+                host._replay_to_observers("replay_conversation")
+                assert host.boot_history_end is None
+                host.emit("note", ("after-boot-replay",), {})
+                msg = await asyncio.wait_for(read_message(reader), timeout=2.0)
+                assert (msg["method"], msg["args"]) == ("note", ["after-boot-replay"])
+            finally:
+                host._read_settled_history = orig_read
+                writer.close()
+        finally:
+            host.controller.runtime = real_runtime
+            await stop_host(host)
+
+    asyncio.run(run())
