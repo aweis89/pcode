@@ -5590,6 +5590,8 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         let clip = scrollView.contentView
         PCodeTranscriptEventReducer(documentView: doc).loadHistory(Self.sampleHistory(turns: 20))
+        // The tool rows below stream in a running turn; only then does a return dwell.
+        doc.beginStreamingTurn(prompt: "Run it")
 
         var focusInPane = true
         scrollView.paneActivityProvider = { [unowned scrollView] in
