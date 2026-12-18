@@ -128,6 +128,29 @@ def test_local_receipt_cannot_transfer_to_another_origin(repo, sessions, monkeyp
     assert other["canAccept"] and other["deliveryID"] != pending["deliveryID"]
 
 
+@pytest.mark.parametrize("target", ["committed", "pushed", "merged"])
+def test_automatic_completion_rejects_origin_switch_after_push_check(
+    repo, sessions, tmp_path, monkeypatch, target
+):
+    policy = AUTO | {"requirement": target, "requirePush": target != "pushed"}
+    first, second = tmp_path / "first.git", tmp_path / "second.git"
+    for path in first, second:
+        git(repo, "init", "--bare", str(path))
+    git(repo, "merge", "--ff-only", "topic")
+    git(repo, "remote", "add", "origin", str(first))
+    git(repo, "push", "origin", "main")
+    pushed = _Checks.pushed
+
+    def race(checks, commits, branch):
+        pushed(checks, commits, branch)
+        git(repo, "remote", "set-url", "origin", str(second))
+
+    monkeypatch.setattr(_Checks, "pushed", race)
+    result = review.perform(repo, policy, "probe", "session")
+    assert result["status"] == "blocked" and "Origin changed" in result["reason"]
+    assert not result.get("deliveryID")
+
+
 def test_local_origin_revalidated_after_merge_preparation(repo, sessions, monkeypatch):
     policy = LOCAL | {"requirePush": True}
     card = review.perform(repo, policy, "probe", "session")

@@ -97,6 +97,7 @@ def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, obj
 
     if mode == "automatic" and requirement in ("committed", "pushed"):
         # A failed push/CI gate is not a request to merge into the baseline.
+        origin = origin_id(checks, policy)
         try:
             if not session.commits:
                 raise _Blocked("No verified session commits")
@@ -108,8 +109,9 @@ def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, obj
             work = Work("waiting", str(exc), "local")
         except _Blocked as exc:
             work = Work("blocked", str(exc), "local")
-        return _with_range(checks, sid, session, policy, work)
+        return _with_range(checks, sid, session, policy, work, origin)
     if mode == "automatic" and requirement == "merged":
+        origin = origin_id(checks, policy)
         reason = completion_reason(
             checks.project,
             session.workspace,
@@ -122,7 +124,7 @@ def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, obj
             withdrawn=session.withdrawn,
         )
         if reason:
-            return _with_range(checks, sid, session, policy, Work("done", reason, "local"))
+            return _with_range(checks, sid, session, policy, Work("done", reason, "local"), origin)
 
     change = resolve_change(checks, sid, session, policy)
     if requirement == "pr" and mode == "local":
@@ -147,15 +149,19 @@ def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, obj
 
 
 def _with_range(
-    checks: _Checks, sid: str, session: Evidence, policy: dict[str, object], work: Work
+    checks: _Checks, sid: str, session: Evidence, policy: dict[str, object], work: Work, origin: str
 ) -> Projection:
     # An already verified target doesn't depend on being able to reconstruct
     # the full review diff (e.g. a shared checkout with interleaved commits).
     try:
         change = resolve_change(checks, sid, session, policy)
-        return Projection(replace(work, origin_id=origin_id(checks, policy)), change)
     except _Blocked:
-        return Projection(work)
+        change = None
+    # Even without a reviewable diff, never attest to a different remote than
+    # the one that passed the push or CI check.
+    if origin != origin_id(checks, policy):
+        raise _Blocked("Origin changed while verifying delivery; refresh before completing")
+    return Projection(replace(work, origin_id=origin), change)
 
 
 def _gate(change: Change, work: Work, mode: object) -> Projection:
