@@ -57,20 +57,21 @@ struct PCodeBrowserSidebarAddress: View {
 
     private var ordinaryAddress: some View {
         PCodeObserved(store.activeTab) { tab in
+            let displayedURL = tab.displayedURLString
             HStack(spacing: 3) {
                 Button {
                     NotificationCenter.default.post(name: BrowserOmnibox.open, object: workspace)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        Text(tab.currentURLString.isEmpty ? "Search or enter URL" : PCodeBrowserAddressDisplay.compact(tab.currentURLString))
+                        Text(displayedURL.isEmpty ? "Search or enter URL" : PCodeBrowserAddressDisplay.compact(displayedURL))
                             .lineLimit(1).truncationMode(.tail)
                     }
                     .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(tab.currentURLString.isEmpty ? "Search or enter URL (⌘L)" : "\(tab.currentURLString) (⌘L)")
+                .help(displayedURL.isEmpty ? "Search or enter URL (⌘L)" : "\(displayedURL) (⌘L)")
                 PCodeBrowserPictureInPictureButton(tab: tab)
                 if PCodeBrowserFill.showsInline(store) {
                     PCodeBrowserFillButton(store: store, embedded: true)
@@ -99,6 +100,7 @@ private struct BrowserOmnibox: View {
     @ObservedObject var tab: PCodeBrowserTab
     @State private var editing = false
     @State private var monitor: Any?
+    @State private var sheetObserver: NSObjectProtocol?
 
     var body: some View {
         Color.clear
@@ -124,7 +126,13 @@ private struct BrowserOmnibox: View {
             .onReceive(NotificationCenter.default.publisher(for: Self.open)) { note in
                 if note.object as AnyObject? === workspace { editing = true }
             }
+            .onChange(of: tab.id) { _, _ in openIfFocusRequested() }
+            .onChange(of: tab.addressFocusRequest) { _, _ in openIfFocusRequested() }
+            .onChange(of: workspace.browserAddressShortcutEnabled) { _, enabled in
+                if enabled { openIfFocusRequested() }
+            }
             .onAppear {
+                openIfFocusRequested()
                 monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                     let handled = MainActor.assumeIsolated {
                         guard !editing, PCodeBrowserAddressField.Coordinator.isCommandL(event),
@@ -139,8 +147,49 @@ private struct BrowserOmnibox: View {
             .onDisappear {
                 if let monitor { NSEvent.removeMonitor(monitor) }
                 monitor = nil
+                stopSheetObserver()
                 editing = false
             }
+    }
+
+    private func openIfFocusRequested() {
+        guard let token = tab.pendingAddressFocusToken else {
+            stopSheetObserver()
+            return
+        }
+        // When the omnibox is already open, its mounted `PCodeBrowserAddressField` handles
+        // switching to the new tab and consumes the token without tearing down editing.
+        guard !editing else {
+            stopSheetObserver()
+            return
+        }
+        guard workspace.browserAddressShortcutEnabled else { return }
+        if let window = workspace.window, window.attachedSheet != nil {
+            observeSheetEnd(on: window)
+            return
+        }
+        stopSheetObserver()
+        editing = true
+        tab.consumeAddressFocusRequest(token)
+    }
+
+    private func observeSheetEnd(on window: NSWindow) {
+        stopSheetObserver()
+        sheetObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didEndSheetNotification,
+            object: window,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                stopSheetObserver()
+                openIfFocusRequested()
+            }
+        }
+    }
+
+    private func stopSheetObserver() {
+        if let sheetObserver { NotificationCenter.default.removeObserver(sheetObserver) }
+        sheetObserver = nil
     }
 }
 
@@ -328,11 +377,18 @@ struct PCodeGlobalBrowserTitleContent: View {
     let leadingClearance: CGFloat
     let trailingClearance: CGFloat
 
-    private var title: String {
+    static func title(for store: PCodeInspectorBrowserStore) -> String {
+        if store.activeTab.navigationError != nil {
+            return store.activeTab.navigationErrorTitle ?? "Browser"
+        }
         let pageTitle = store.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if !pageTitle.isEmpty { return pageTitle }
-        if let host = URL(string: store.currentURLString)?.host, !host.isEmpty { return host }
+        if !store.activeTab.displayHost.isEmpty { return store.activeTab.displayHost }
         return "Browser"
+    }
+
+    private var title: String {
+        Self.title(for: store)
     }
 
     var body: some View {
@@ -522,10 +578,16 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
     }
 
     static func windowTitle(for store: PCodeInspectorBrowserStore) -> String {
+        if store.activeTab.navigationError != nil {
+            if let errorTitle = store.activeTab.navigationErrorTitle {
+                return "\(errorTitle) — Browser"
+            }
+            return "Browser"
+        }
         let pageTitle = store.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if !pageTitle.isEmpty { return "\(pageTitle) — Browser" }
-        if let host = URL(string: store.currentURLString)?.host, !host.isEmpty {
-            return "\(host) — Browser"
+        if !store.activeTab.displayHost.isEmpty {
+            return "\(store.activeTab.displayHost) — Browser"
         }
         return "Browser"
     }

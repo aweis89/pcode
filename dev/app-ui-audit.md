@@ -42,7 +42,7 @@ Status legend: `open` (seen, not fixed), `fixed <sha>`, `wontfix`, `unverified`
 
 ## Findings
 
-55 in total, all `open`. Full detail (steps, evidence file, likely source) is in
+55 in total (4 fixed, 51 open). Full detail (steps, evidence file, likely source) is in
 the per-area file named in brackets. Timings come from a Debug build.
 
 ### High
@@ -51,10 +51,10 @@ the per-area file named in brackets. Timings come from a Debug build.
    thread for about 5 s, 5 of 5 tries. `PCodeHostEvent.history(_:covers:)`
    (`PCodeHostClient.swift:212`) compares the whole shown history with the
    host's welcome history on the main queue.
-2. [bt] A navigation that fails before loading (unknown host) shows no error
+2. `fixed 08b4ab21` [bt] A navigation that fails before loading (unknown host) shows no error
    page, wipes the typed URL and returns to the blank "Where to?" screen
    (`PCodeBrowserTab+NavigationDelegate.swift`, `didFailProvisionalNavigation`).
-3. [bt] Every plain `http://` site other than localhost is blocked by App
+3. `fixed 08b4ab21` [bt] Every plain `http://` site other than localhost is blocked by App
    Transport Security (no `NSAppTransportSecurity` entry in `Info.plist`) and
    fails the same silent way.
 4. [bt] A board task whose session host dies at start stays in Running with a
@@ -85,9 +85,9 @@ the per-area file named in brackets. Timings come from a Debug build.
     render tooltips). About half the rows are cut at the default width.
 14. [sb] Conductor-profile sessions show a raw UUID as the project, in the
     row, the Projects group header and the project picker.
-15. [bt] The browser sidebar's `+` leaves focus on the window, not the address
+15. `fixed 08b4ab21` [bt] The browser sidebar's `+` leaves focus on the window, not the address
     bar. File > New Browser Window does focus it.
-16. [bt] The PDF toolbar's Find placeholder is nearly invisible over a white
+16. `fixed 08b4ab21` [bt] The PDF toolbar's Find placeholder is nearly invisible over a white
     page (`PCodeBrowserPDF.swift`).
 17. [bt] The New Task model pill is capped at 150pt and shows "Default mo..."
     beside empty space (`PCodeTaskSheets.swift:128`).

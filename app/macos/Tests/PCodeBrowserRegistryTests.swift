@@ -456,4 +456,29 @@ struct PCodeBrowserRegistryTests {
         #expect(other.deferredURL == nil)
         #expect(other.hasWebView)
     }
+
+    @Test func registryEntryURLReflectsFailedNavigationAddress() throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [])
+
+        let tab = global.newTab()
+        let failedURL = try #require(URL(string: "http://unreachable.invalid/fail"))
+        let error = NSError(
+            domain: NSURLErrorDomain,
+            code: NSURLErrorCannotFindHost,
+            userInfo: [
+                NSURLErrorFailingURLErrorKey: failedURL,
+                NSLocalizedDescriptionKey: "Host not found.",
+            ]
+        )
+        tab.webView(tab.webView, didFailProvisionalNavigation: nil, withError: error)
+        registry.refresh()
+
+        let entry = try #require(registry.entries.first { $0.id == tab.id })
+        #expect(entry.url == failedURL.absoluteString)
+        #expect(entry.title == "unreachable.invalid")
+    }
 }

@@ -261,8 +261,8 @@ extension PCodeWorkspace {
     /// A fresh tab for the split, using the same profile and folder rules as ⌘T.
     func newBrowserSplitTab(beside id: UUID) -> UUID {
         let source = browserSplitTab(id)?.store ?? displayedBrowserStore
-        let before = Set(globalBrowserStore.tabs.map(\.id))
-        browserRegistry.newTab(in: globalBrowserStore, inheritingFrom: source)
-        return globalBrowserStore.tabs.first { !before.contains($0.id) }?.id ?? globalBrowserStore.activeTabID
+        let tab = browserRegistry.newTab(in: globalBrowserStore, inheritingFrom: source)
+        tab.requestAddressFocus()
+        return tab.id
     }
 }

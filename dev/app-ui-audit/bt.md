@@ -2,28 +2,28 @@
 
 ## Browser
 
-### Navigation failures (DNS / invalid host) silently revert to blank "Where to?" screen with no error page  [severity: high] [confirmed]
+### Navigation failures (DNS / invalid host) silently revert to blank "Where to?" screen with no error page  [severity: high] [fixed 08b4ab21]
 - Where: Browser tab -> click `+` New Tab -> type `https://nonexistent.invalid/` in address bar -> press Return (reproduced twice).
 - Seen: After WebKit fails provisional navigation, no error page, banner, or message is shown. The typed URL is erased from the address bar, the tab remains titled "New Tab", and the view reverts to the blank "Where to?" start page (or silently stays on the prior page if navigating from an existing page).
 - Expected: Display an in-tab error page explaining why the page could not be loaded (e.g., server not found), keep the attempted URL in the address bar so the user can fix typos, and offer a Retry button.
 - Evidence: `tmp/ui-audit/shots/bt-2-nav-error-silent.png`
 - Likely source: `PCodeBrowserTab+NavigationDelegate.swift:webView(_:didFailProvisionalNavigation:withError:)` and `webView(_:didFail:withError:)` (only call `syncNavigationState()` and `resolveNavigation(.failure(error))`, never store or render an error state; contrast with `PCodeBrowserPopupWindow.recordFailure(_:)`).
 
-### Plain `http://` websites are blocked by App Transport Security and fail silently  [severity: high] [confirmed]
+### Plain `http://` websites are blocked by App Transport Security and fail silently  [severity: high] [fixed 08b4ab21]
 - Where: Browser tab -> type `http://neverssl.com/` or `http://httpforever.com/` -> press Return; also verified via `browser` RPC `navigate` to `http://example.com/`.
 - Seen: Every non-localhost plain `http://` site fails to load. `browser navigate` to `http://example.com/` returns `"The resource could not be loaded because the App Transport Security policy requires the use of a secure connection."` In the UI, because provisional navigation errors are not rendered, the address bar is silently cleared and the tab stays on "Where to?". Both `http://neverssl.com/` and `http://httpforever.com/` return `HTTP/1.1 200 OK` from `curl`.
 - Expected: A general-purpose web browser should set `NSAllowsArbitraryLoadsInWebContent` (or handle plain HTTP with a clear insecure-connection indicator/warning) rather than silently blocking all non-localhost `http://` URLs.
 - Evidence: `tmp/ui-audit/shots/bt-3-http-ats-silent.png`
 - Likely source: `app/macos` `Info.plist` (missing `NSAppTransportSecurity` / `NSAllowsArbitraryLoadsInWebContent`).
 
-### Clicking `+` (New Tab) in Browser sidebar does not focus the address bar  [severity: medium] [confirmed]
+### Clicking `+` (New Tab) in Browser sidebar does not focus the address bar  [severity: medium] [fixed 08b4ab21]
 - Where: Browser sidebar -> click `+` ("New tab") button at top-right of the Tabs header (reproduced repeatedly while opening 9 tabs).
 - Seen: A new blank tab ("Where to? Search or enter a URL in the address bar.") opens, but window first responder remains `NSWindow`; the address bar is not focused. Typing immediately does nothing until the user explicitly clicks the address bar or presses ⌘L.
 - Expected: Creating a new blank tab should immediately focus the address bar so the user can start typing a URL or search query.
 - Evidence: `tmp/ui-audit/shots/bt-1-newtab-unfocused.png`
 - Likely source: `PCodeBrowserWorkspace.swift:newContextualBrowserTab(beside:url:)` / `PCodeBrowserNavigator.swift:tabsHeader` (no address-bar focus request triggered on new blank tab).
 
-### PDF floating control bar's Find text field placeholder is nearly invisible  [severity: medium] [confirmed]
+### PDF floating control bar's Find text field placeholder is nearly invisible  [severity: medium] [fixed 08b4ab21]
 - Where: Browser tab -> open a PDF URL (`https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf`) -> inspect the floating capsule toolbar at the bottom of the PDF viewer.
 - Seen: Over a white PDF page in dark mode, the `.regularMaterial` capsule renders mid-gray (`~#7f7f7f`) and the plain `TextField("Find", ...)` placeholder renders almost the same mid-gray, making the Find input practically invisible (~1:1 contrast) while the adjacent `1 / 1` text and zoom icons are crisp white.
 - Expected: The Find field and its placeholder should have clear visual contrast and an obvious input affordance (e.g., magnifying glass icon or subtle inner field background and high-contrast foreground/placeholder).

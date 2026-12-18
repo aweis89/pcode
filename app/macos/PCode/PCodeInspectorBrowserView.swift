@@ -213,9 +213,12 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                     if let document = tab.pdfDocument {
                         PCodeBrowserPDFView(document: document, tab: tab)
                             .id(ObjectIdentifier(document))
+                            .allowsHitTesting(tab.navigationError == nil)
                     }
 
-                    if tab.currentURLString.isEmpty && !tab.isLoading {
+                    if let error = tab.navigationError {
+                        navigationErrorOverlay(error)
+                    } else if tab.currentURLString.isEmpty && !tab.isLoading {
                         emptyStateOverlay
                     }
 
@@ -224,7 +227,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .topTrailing) {
-                if tab.pdfDocument == nil { PCodeBrowserFindBar(model: tab.find) }
+                if tab.pdfDocument == nil && tab.navigationError == nil { PCodeBrowserFindBar(model: tab.find) }
             }
             .onAppear(perform: connectAskAgent)
             .onChange(of: tab.id) { _, _ in connectAskAgent() }
@@ -535,6 +538,58 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
     private var fillLabel: String { PCodeBrowserFill.label(store) }
 
     private var fillButton: some View { PCodeBrowserFillButton(store: store) }
+
+    private func navigationErrorOverlay(_ error: PCodeBrowserTab.NavigationError) -> some View {
+        let failedAddress = error.url?.host.flatMap { $0.isEmpty ? nil : $0 } ?? error.url?.absoluteString
+        return VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(.orange)
+                .frame(width: 54, height: 54)
+                .background(Color.orange.opacity(0.12), in: Circle())
+            Text("Can't open this page")
+                .font(.system(size: 20, weight: .semibold, design: .rounded))
+            if let failedAddress, !failedAddress.isEmpty {
+                Text(failedAddress)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(error.url?.absoluteString ?? failedAddress)
+                    .frame(maxWidth: 420)
+            }
+            Text(error.message)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 420)
+            HStack(spacing: 10) {
+                if tab.hasPriorCommittedPage || tab.canGoBack {
+                    Button("Go Back") {
+                        tab.goBack()
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                }
+                Button {
+                    _ = tab.retryFailedNavigation()
+                } label: {
+                    Label("Retry", systemImage: "arrow.clockwise")
+                        .fontWeight(.medium)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 3)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+            }
+            .padding(.top, 6)
+        }
+        .multilineTextAlignment(.center)
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
 
     private var emptyStateOverlay: some View {
         VStack(spacing: 12) {
@@ -1151,7 +1206,7 @@ private struct PCodeBrowserTabPill: View {
                 Label("Close Tab", systemImage: "xmark")
             }
         }
-        .help(tab.currentURLString.isEmpty ? tab.displayTitle : tab.currentURLString)
+        .help(tab.displayedURLString.isEmpty ? tab.displayTitle : tab.displayedURLString)
     }
 }
 
