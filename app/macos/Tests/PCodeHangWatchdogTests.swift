@@ -51,7 +51,7 @@ struct PCodeHangWatchdogTests {
         var detector = PCodeHangDetector()
         #expect(detector.tick(at: 0) == .heartbeat)
         #expect(detector.tick(at: 1) == .none)
-        // The watchdog itself was not scheduled for an hour (system sleep).
+        // The watchdog itself was not scheduled for an hour (suspended, or a clock that slept).
         #expect(detector.tick(at: 3601) == .none)
         #expect(tick(&detector, from: 3602, through: 3605).isEmpty)
         #expect(detector.acked(at: 3605.5) == .none)
@@ -63,13 +63,20 @@ struct PCodeHangWatchdogTests {
         #expect(detector.tick(at: 3711) == .sample(1))
     }
 
+    @Test func timerLeewayDoesNotDelayTheSample() {
+        var detector = PCodeHangDetector()
+        #expect(detector.tick(at: 0.08) == .heartbeat)
+        #expect(detector.tick(at: 4.0) == .none)
+        #expect(detector.tick(at: 5.0) == .sample(1))
+    }
+
     @Test func gapDuringAHangNeverAllowsAThirdSample() {
         var detector = PCodeHangDetector()
         #expect(detector.tick(at: 0) == .heartbeat)
         #expect(tick(&detector, from: 1, through: 6) == [.sample(1)])
         #expect(detector.tick(at: 100) == .none)
         #expect(tick(&detector, from: 101, through: 200) == [.sample(2)])
-        #expect(detector.acked(at: 201) == .recovered(duration: 101, samples: 2))
+        #expect(detector.acked(at: 201) == .recovered(duration: 201, samples: 2))
     }
 
     @Test func pruningKeepsTheNewestSamples() {

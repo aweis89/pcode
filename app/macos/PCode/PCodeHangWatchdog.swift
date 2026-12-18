@@ -19,27 +19,36 @@ struct PCodeHangDetector {
     /// Seconds without an ack at which each sample is taken. The second one is there
     /// because a long hang may be somewhere else than where it started.
     static let sampleAfter: [TimeInterval] = [5, 30]
-    /// A tick this much later than due means the watchdog itself was not running (system
-    /// sleep, a starved machine), so the silence says nothing about the main thread.
+    /// A tick this much later than due means the watchdog itself was not running (a
+    /// suspended process, a starved machine, a clock that jumped over a sleep), so the
+    /// silence says nothing about the main thread.
     static let lateTolerance: TimeInterval = 3
 
     private var lastTick: TimeInterval?
+    /// When the unanswered heartbeat was sent: the start of the hang, if it becomes one.
     private var heartbeatSent: TimeInterval?
+    /// Where the sample thresholds count from: `heartbeatSent`, or the last late tick.
+    private var measuredFrom: TimeInterval = 0
     private var samples = 0
 
     mutating func tick(at now: TimeInterval) -> Action {
         let late = lastTick.map { now - $0 > Self.tickInterval + Self.lateTolerance } ?? false
         lastTick = now
-        guard let sent = heartbeatSent else {
+        guard heartbeatSent != nil else {
             heartbeatSent = now
+            measuredFrom = now
             return .heartbeat
         }
         if late {
-            // Restart the measurement, keeping the count so a hang never gets a third sample.
-            heartbeatSent = now
+            // Restart the measurement. A hang already sampled keeps its start and its count,
+            // so it is reported whole and never gets a third sample.
+            measuredFrom = now
+            if samples == 0 { heartbeatSent = now }
             return .none
         }
-        guard samples < Self.sampleAfter.count, now - sent >= Self.sampleAfter[samples] else { return .none }
+        // Half a tick of slack: timer leeway must not push a sample out to the next tick.
+        guard samples < Self.sampleAfter.count,
+              now - measuredFrom >= Self.sampleAfter[samples] - Self.tickInterval / 2 else { return .none }
         samples += 1
         return .sample(samples)
     }
@@ -84,7 +93,7 @@ final class PCodeHangWatchdog: @unchecked Sendable {
         }
     }
 
-    /// Monotonic seconds. Does not advance while the Mac sleeps.
+    /// Monotonic seconds. Does not advance while the Mac sleeps, so sleep is not a hang.
     private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     private func perform(_ action: PCodeHangDetector.Action) {
