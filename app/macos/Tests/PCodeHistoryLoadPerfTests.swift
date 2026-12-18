@@ -213,6 +213,24 @@ extension PCodeTranscriptTests {
         }
     }
 
+    @Test @MainActor func topLevelCatchUpProjectsOnlyAtBatchEnd() {
+        let doc = Self.makeDoc()
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        let count = 500
+        let start = CACurrentMediaTime()
+        doc.coalescingProjection {
+            for index in 0..<count {
+                reducer.apply(.toolStarted(
+                    callID: "t\(index)", parentCallID: "", name: "read_file", detail: "f.swift",
+                    command: "", purpose: ""), reveal: false, isLive: true)
+            }
+            #expect(doc.rawItems.count == count)
+            #expect(doc.items.isEmpty)
+        }
+        print("Catch-up seconds: \(CACurrentMediaTime() - start)")
+        #expect(doc.items.count == count)
+    }
+
     /// A connect's catch-up (the unsettled turn, applied live) projects once at the end
     /// under `coalescingProjection`, and must land on the same rows as projecting per call.
     @Test @MainActor func coalescedCatchUpMatchesPerEventProjection() {

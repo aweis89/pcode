@@ -3672,8 +3672,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// queue (never abruptly snapping/flushing active reveals), reconcile emitted blocks against
     /// the authoritative final parse, and attach Copy Markdown.
     func finishStreamingMessage(reveal: Bool = true) {
-        flushPendingProjection()
+        // Every top-level tool start tries to finish prose. Without a stream this is a
+        // no-op: flushing here would re-group the entire transcript per catch-up call.
         guard var stream = activeStream else { return }
+        flushPendingProjection()
         let remaining = stream.settler.finish()
         activeStream = stream
         if !remaining.isEmpty {
