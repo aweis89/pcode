@@ -251,15 +251,38 @@ enum DebugInput {
             window.sendEvent(event)
             return
         }
+        // SwiftUI recognizes taps and buttons from the window's event stream, not
+        // from `mouseDown` on the hit view, so its content takes the window path.
+        if event.type == .leftMouseDown || event.type == .rightMouseDown {
+            let hit = hitView(event.locationInWindow, in: window)
+            target = hit.map(inSwiftUI) == true ? nil : hit
+            if target == nil { window.sendEvent(event); return }
+        } else if target == nil {
+            window.sendEvent(event)
+            return
+        }
         switch event.type {
         case .leftMouseDown, .rightMouseDown:
-            target = hitView(event.locationInWindow, in: window)
             if event.type == .leftMouseDown { target?.mouseDown(with: event) } else { target?.rightMouseDown(with: event) }
         case .leftMouseDragged: target?.mouseDragged(with: event)
         case .leftMouseUp: target?.mouseUp(with: event)
         case .rightMouseUp: target?.rightMouseUp(with: event)
         default: window.sendEvent(event)
         }
+    }
+
+    /// Whether `view` is drawn by SwiftUI rather than being an AppKit view it
+    /// hosts (a terminal, a text view), which takes its events directly.
+    private static func inSwiftUI(_ view: NSView) -> Bool {
+        if view is Ghostty.SurfaceView || view is NSText { return false }
+        var cursor: NSView? = view
+        while let current = cursor {
+            let name = String(describing: type(of: current))
+            if name.contains("PlatformViewHost") { return false }
+            if name.hasPrefix("NSHostingView") { return true }
+            cursor = current.superview
+        }
+        return false
     }
 
     static func mods(_ args: [String: Any]) throws -> NSEvent.ModifierFlags {
