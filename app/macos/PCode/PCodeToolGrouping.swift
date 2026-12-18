@@ -775,8 +775,21 @@ enum PCodeToolGrouper {
         }
     }
 
+    /// Plan bookkeeping from every agent backend (pcode's planning tools, the harness's
+    /// `update_task_status`, and other agents' `update_steps` / `update_plan` / `TodoWrite`).
+    static let planToolNames: Set<String> = [
+        "write_plan", "read_plan", "add_task", "remove_task", "update_task_statuses",
+        "update_task_status", "update_steps", "update_plan", "todowrite",
+    ]
+
+    static func isPlanTool(_ toolName: String) -> Bool {
+        planToolNames.contains(toolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
     static func categoryNames(for toolName: String) -> (key: String, singular: String, plural: String) {
         let lower = toolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Bookkeeping reads as what it is for, not as each tool's raw name.
+        if planToolNames.contains(lower) { return ("plan", "plan update", "plan updates") }
         switch lower {
         case "shell", "run_command", "bash", "start_command", "check_command", "stop_command",
              "wait_for_job", "job_output", "stop_job":
@@ -807,9 +820,6 @@ enum PCodeToolGrouper {
             return ("workflow", "workflow", "workflows")
         case "delegate_task", "delegate", "invoke_subagent":
             return ("subagent", "sub-agent", "sub-agents")
-        // Bookkeeping reads as what it is for, not as each tool's raw name.
-        case "write_plan", "read_plan", "add_task", "remove_task", "update_task_statuses":
-            return ("plan", "plan update", "plan updates")
         case "review_worker", "manage_worker", "task_worktree":
             return ("worker", "worker step", "worker steps")
         case "search_sessions", "read_session":

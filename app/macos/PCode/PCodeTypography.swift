@@ -147,9 +147,32 @@ struct PCodeTypographySnapshot: Equatable, Sendable {
         return resolveCodeNSFont(pt: pt, weight: resolvedWeight, italic: italic)
     }
 
+    private static let codeFontCacheLock = NSLock()
+    private static var codeFontCache: [String: NSFont] = [:]
+
+    /// Code (blocks, diffs, tool output) always draws the characters in the file: a
+    /// programming ligature turns `!=` into `≠` and `->` into an arrow, which is not what
+    /// the file says. Cached because rows ask for it on every layout and estimate.
     private func resolveCodeNSFont(pt: CGFloat, weight: NSFont.Weight, italic: Bool) -> NSFont {
-        if let family = resolvedCodeFamily,
-           let custom = Self.resolveFamilyNSFont(family: family, size: pt, weight: weight, italic: italic)
+        let family = resolvedCodeFamily
+        let key = "\(family ?? "")|\(pt)|\(weight.rawValue)|\(italic)"
+        Self.codeFontCacheLock.lock()
+        let cached = Self.codeFontCache[key]
+        Self.codeFontCacheLock.unlock()
+        if let cached { return cached }
+        let font = Self.withoutLigatures(Self.resolveLigatedCodeNSFont(
+            family: family, pt: pt, weight: weight, italic: italic))
+        Self.codeFontCacheLock.lock()
+        Self.codeFontCache[key] = font
+        Self.codeFontCacheLock.unlock()
+        return font
+    }
+
+    private static func resolveLigatedCodeNSFont(
+        family: String?, pt: CGFloat, weight: NSFont.Weight, italic: Bool
+    ) -> NSFont {
+        if let family,
+           let custom = resolveFamilyNSFont(family: family, size: pt, weight: weight, italic: italic)
         {
             return custom
         }

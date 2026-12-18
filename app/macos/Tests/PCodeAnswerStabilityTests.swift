@@ -826,6 +826,39 @@ extension PCodeTranscriptTests {
         #expect(abs(try #require(Self.screenY(answerID, doc, scrollView)) - answerY) < 0.5)
     }
 
+    /// An error that says "visit <url>" shows the whole URL, wrapped; once a retry resolves
+    /// it, the calm note keeps that same text (not the short `host/path…` label), so its
+    /// height and the answer below it stay put.
+    @Test @MainActor func resolvedErrorWithALongURLKeepsItsHeight() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        let url = "https://console.example.com/apis/api/platform.example.com/overview?project=sandbox-project-name"
+        reducer.apply(.turnStarted(prompt: "Fix the bug", isSide: false, runID: "r1"), reveal: false)
+        Self.failLive(reducer, "HTTP 403: The API is disabled. Enable it by visiting \(url) then retry.")
+        reducer.apply(.turnStarted(prompt: "Fix the bug", isSide: false, runID: "r2", continuation: .retry), reveal: false)
+        reducer.apply(.message(markdown: "Fixed it."), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        let errorID = try #require(doc.items.first(where: { $0.kind == .note })?.id)
+        let errorIdx = try #require(doc.indexOfItem(id: errorID))
+        let errorHeight = doc.layoutEngine.entries[errorIdx].height
+        let answerID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        let answerY = try #require(Self.screenY(answerID, doc, scrollView))
+
+        reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        guard case .note(let text, let tone) = try #require(doc.item(withID: errorID)).payload else {
+            Issue.record("error row is no longer a note")
+            return
+        }
+        #expect(tone == .resolvedError)
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let drawn = PCodeNoteRowView.attributedText(
+            for: text, tone: tone, typography: PCodeTypography.shared.snapshot, theme: theme)
+        #expect(drawn.string.contains(url))
+        #expect(abs(doc.layoutEngine.entries[errorIdx].height - errorHeight) < 0.5)
+        #expect(abs(try #require(Self.screenY(answerID, doc, scrollView)) - answerY) < 0.5)
+    }
+
     @Test @MainActor func multiStepWorkFoldsBeforeStreamingAnswerWithoutMovingAnswerUp() async throws {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)

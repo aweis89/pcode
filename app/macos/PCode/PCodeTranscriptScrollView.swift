@@ -57,18 +57,22 @@ final class PCodeJumpToBottomButton: NSButton {
     }
 }
 
-/// Non-interactive soft bottom-edge dissolve overlay shown while the smooth-scroll conveyor glides.
-private final class PCodeBottomDissolveView: NSView {
+/// Non-interactive soft bottom-edge dissolve overlay shown while the smooth-scroll conveyor glides
+/// (and, as the Jump-to-bottom scrim, behind that pill so it never sits on legible text).
+final class PCodeBottomDissolveView: NSView {
     private let gradientLayer = CAGradientLayer()
+    private(set) var isActive = false
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    /// `opaqueFrom` is the fraction of the height (from the top) where the fade reaches full strength.
+    init(opaqueFrom: CGFloat = 1) {
+        super.init(frame: .zero)
         wantsLayer = true
         gradientLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         gradientLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        gradientLayer.locations = [0, NSNumber(value: Double(min(1, max(0, opaqueFrom))))]
         gradientLayer.opacity = 0
         layer?.addSublayer(gradientLayer)
     }
@@ -89,6 +93,7 @@ private final class PCodeBottomDissolveView: NSView {
     }
 
     func setActive(_ active: Bool) {
+        isActive = active
         PCodeMotion.runLayerTransaction(
             animated: true,
             duration: active ? PCodeMotion.microDuration : 0.24,
@@ -239,6 +244,23 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     let textFinder = NSTextFinder()
     let jumpToBottomButton = PCodeJumpToBottomButton()
     private let bottomDissolveView = PCodeBottomDissolveView()
+    /// Fades the lines under the Jump-to-bottom pill into the background while it shows, so
+    /// the pill never sits on top of legible answer text.
+    let jumpToBottomScrim = PCodeBottomDissolveView(opaqueFrom: 0.45)
+    /// The pill's distance above the bottom inset band, and the scrim's height above it.
+    static let jumpToBottomGap: CGFloat = 14
+    static let jumpToBottomHeight: CGFloat = 28
+    static let jumpToBottomScrimHeight: CGFloat = jumpToBottomGap * 2 + jumpToBottomHeight + 16
+    /// The document view wants the pill (scrolled away from the live end).
+    private var jumpToBottomWanted = false
+    private var composerToastCancellable: AnyCancellable?
+    /// A composer toast is showing where the pill sits: the pill steps aside until it goes.
+    var isJumpToBottomSuppressed = false {
+        didSet {
+            guard isJumpToBottomSuppressed != oldValue else { return }
+            applyJumpToBottomVisibility()
+        }
+    }
     let streamingThumb = PCodeStreamingThumb(frame: .zero)
 
     /// AppKit sees each new block's full height immediately. While following, size the
@@ -354,6 +376,22 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
 
     var isJumpToBottomVisible: Bool { !jumpToBottomButton.isHidden }
 
+    /// Hide the pill while the pane's composer shows a toast (they share the same spot).
+    func followComposerToast(_ toast: AnyPublisher<String?, Never>?) {
+        composerToastCancellable = toast?
+            .map { $0 != nil }
+            .removeDuplicates()
+            .sink { [weak self] showing in self?.isJumpToBottomSuppressed = showing }
+        if toast == nil { isJumpToBottomSuppressed = false }
+    }
+
+    private func applyJumpToBottomVisibility() {
+        let visible = jumpToBottomWanted && !isJumpToBottomSuppressed
+        jumpToBottomButton.isHidden = !visible
+        if visible { layoutJumpToBottomButton() }
+        if jumpToBottomScrim.isActive != visible { jumpToBottomScrim.setActive(visible) }
+    }
+
     var bottomContentInset: CGFloat {
         get { bottomContentInsetValue }
         set {
@@ -430,6 +468,8 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
 
         bottomDissolveView.applyTheme(theme)
         addSubview(bottomDissolveView)
+        jumpToBottomScrim.applyTheme(theme)
+        addSubview(jumpToBottomScrim)
         streamingThumb.isHidden = true
         addSubview(streamingThumb)
 
@@ -441,10 +481,8 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
 
         transcriptDocumentView.onJumpToBottomVisibilityChanged = { [weak self] visible in
             guard let self else { return }
-            self.jumpToBottomButton.isHidden = !visible
-            if visible {
-                self.layoutJumpToBottomButton()
-            }
+            self.jumpToBottomWanted = visible
+            self.applyJumpToBottomVisibility()
         }
         transcriptDocumentView.onSmoothGlideActiveChanged = { [weak self] active in
             guard let self else { return }
@@ -670,6 +708,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     func applyTheme(_ theme: PCodeTranscriptTheme) {
         jumpToBottomButton.applyTheme(theme)
         bottomDissolveView.applyTheme(theme)
+        jumpToBottomScrim.applyTheme(theme)
     }
 
     @objc private func jumpToBottomPressed() {
@@ -795,11 +834,15 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     private func layoutJumpToBottomButton() {
         let naturalWidth = ceil(jumpToBottomButton.fittingSize.width)
         let width = max(136, naturalWidth + 24)
-        let height: CGFloat = 28
+        let height = Self.jumpToBottomHeight
+        let gap = Self.jumpToBottomGap
         let x = floor((bounds.width - width) * 0.5)
         let bottomOffset = bottomContentInsetValue
-        let y: CGFloat = isFlipped ? (bounds.height - bottomOffset - height - 14) : (bottomOffset + 14)
+        let y: CGFloat = isFlipped ? (bounds.height - bottomOffset - height - gap) : (bottomOffset + gap)
         jumpToBottomButton.frame = CGRect(x: x, y: y, width: width, height: height)
+        let scrimHeight = Self.jumpToBottomScrimHeight
+        let scrimY: CGFloat = isFlipped ? (bounds.height - bottomOffset - scrimHeight) : bottomOffset
+        jumpToBottomScrim.frame = CGRect(x: 0, y: scrimY, width: bounds.width, height: scrimHeight)
     }
 }
 
