@@ -113,33 +113,16 @@ struct PCodeQuickAddTaskOverlay: View {
                     }
                 }
 
-                HStack(spacing: 10) {
-                    Button {
+                PCodeQuickAddTaskFooter(
+                    showNotes: $showNotes,
+                    model: $model,
+                    projectPath: selectedProject,
+                    canSubmit: !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    onToggleNotes: {
                         withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) { showNotes.toggle() }
-                    } label: {
-                        Label(showNotes ? "Hide notes" : "Add notes", systemImage: "text.alignleft")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-
-                    PCodeTaskModelPill(model: $model, projectPath: selectedProject, showsProvider: false)
-                        .id(selectedProject)
-                        .frame(maxWidth: 150, alignment: .leading)
-
-                    Spacer()
-
-                    Text("⏎ Add")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-
-                    Button("Add Task") {
-                        submit()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+                    },
+                    onSubmit: submit
+                )
             }
             .padding(16)
             .frame(width: 480)
@@ -167,6 +150,58 @@ struct PCodeQuickAddTaskOverlay: View {
             projectPath: selectedProject
         )
         onDismiss()
+    }
+}
+
+/// Footer row of `PCodeQuickAddTaskOverlay`, factored out so layout tests can verify
+/// the model pill does not truncate `"Default model"` while still shrinking long model IDs.
+struct PCodeQuickAddTaskFooter: View {
+    @Binding var showNotes: Bool
+    @Binding var model: String
+    let projectPath: String
+    let canSubmit: Bool
+    var loadDefaultModel: (() -> String)? = nil
+    var onPillWidthChange: ((CGFloat) -> Void)? = nil
+    let onToggleNotes: () -> Void
+    let onSubmit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button(action: onToggleNotes) {
+                    Label(showNotes ? "Hide notes" : "Add notes", systemImage: "text.alignleft")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+
+                PCodeTaskModelPill(
+                    model: $model,
+                    projectPath: projectPath,
+                    showsProvider: false,
+                    loadDefaultModel: loadDefaultModel
+                )
+                .id(projectPath)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { onPillWidthChange?($0) }
+            }
+
+            Spacer(minLength: 10)
+
+            HStack(spacing: 10) {
+                Text("⏎ Add")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
+
+                Button("Add Task", action: onSubmit)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(!canSubmit)
+            }
+            .fixedSize()
+        }
     }
 }
 
@@ -854,6 +889,8 @@ struct PCodeTaskModelPill: View {
     var showsProvider = true
     /// Runs when the picker opens (a hover Peek pins itself).
     var onOpen: () -> Void = {}
+    /// Optional override for loading the project's default model (used by tests to isolate from user prefs).
+    var loadDefaultModel: (() -> String)? = nil
 
     @State private var picker: PCodePicker?
     @State private var defaultModel: String = ""
@@ -918,8 +955,12 @@ struct PCodeTaskModelPill: View {
         .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
         .fixedSize(horizontal: false, vertical: true)
         .onAppear {
-            let seed = PCodeSessionSeed.load(directory: projectPath, projectPath: projectPath)
-            defaultModel = seed.team?.spec ?? seed.model
+            if let loadDefaultModel {
+                defaultModel = loadDefaultModel()
+            } else {
+                let seed = PCodeSessionSeed.load(directory: projectPath, projectPath: projectPath)
+                defaultModel = seed.team?.spec ?? seed.model
+            }
         }
         .onDisappear { picker?.cancel() }
     }

@@ -1087,7 +1087,7 @@ struct PCodeBoardSessionSnapshot: Equatable, Sendable {
     }
 
     var canAutoComplete: Bool {
-        activity == .idle && attention?.isActionable != true && planCompleted >= planTotal
+        !sessionID.isEmpty && activity == .idle && attention?.isActionable != true && planCompleted >= planTotal
     }
 
     var planLabel: String? {
@@ -1208,10 +1208,45 @@ enum PCodeTaskBoard {
         }
     }
 
+    /// Reconcile a pre-session task pane's sidebar status with its native composer connection
+    /// so startup failures, trust prompts, and dismissed errors leave Running for Inbox.
+    static func launchingActivity(
+        resolution: PCodeSidebarStatus.Resolution,
+        composerConnection: PCodeComposerSession.Connection?,
+        composerIsBusy: Bool
+    ) -> PCodeSessionPane.Activity {
+        switch resolution.activity {
+        case .failed:
+            return .failed
+        case .waiting:
+            return .waiting
+        case .running:
+            return .running
+        case .idle:
+            if resolution.hasUnderlyingFailure {
+                // Error was dismissed while still pre-session: stay in Inbox, never bounce back to Running.
+                return .idle
+            }
+            guard let composerConnection else {
+                // Terminal pane (no native composer) still starting before reporting a session ID.
+                return .running
+            }
+            switch composerConnection {
+            case .starting, .reconnecting:
+                return .running
+            case .attached:
+                return composerIsBusy ? .running : .idle
+            case .needsTrust, .failed:
+                return .idle
+            }
+        }
+    }
+
     static func buildColumns(
         tasks: [PCodeTask],
         sessions: [PCodeBoardSessionSnapshot],
         startingTaskIDs: Set<String> = [],
+        launchingSessions: [String: PCodeBoardSessionSnapshot] = [:],
         decisions: [String: PCodeBoardDecision] = [:]
     ) -> [PCodeTaskColumn: [PCodeBoardCard]] {
         var columns: [PCodeTaskColumn: [PCodeBoardCard]] = Dictionary(
@@ -1234,19 +1269,38 @@ enum PCodeTaskBoard {
             if task.archived {
                 // Hidden with its session; still claim the session so it gets no ad-hoc card.
                 if !task.sessionID.isEmpty { claimedSessions.insert(task.sessionID) }
+                if let launchSession = launchingSessions[task.id], !launchSession.sessionID.isEmpty {
+                    claimedSessions.insert(launchSession.sessionID)
+                }
                 continue
             }
             let blockers = activeBlockers(for: task, in: tasksByID)
-            let linkedSession = task.sessionID.isEmpty ? nil : sessionsByID[task.sessionID]
+            let isDone = task.done && !stale(task)
+            let rawLaunchSession = task.sessionID.isEmpty ? launchingSessions[task.id] : nil
+            let launchSession: PCodeBoardSessionSnapshot?
+            if let rawLaunchSession, isDone && rawLaunchSession.sessionID.isEmpty {
+                launchSession = nil
+            } else {
+                launchSession = rawLaunchSession
+            }
+            let linkedSession: PCodeBoardSessionSnapshot?
             if !task.sessionID.isEmpty {
+                linkedSession = sessionsByID[task.sessionID]
                 claimedSessions.insert(task.sessionID)
+            } else if let launchSession {
+                linkedSession = launchSession
+                if !launchSession.sessionID.isEmpty {
+                    claimedSessions.insert(launchSession.sessionID)
+                }
+            } else {
+                linkedSession = nil
             }
 
             let column: PCodeTaskColumn
             let reason: PCodeNeedsYouReason?
             let decision = decisions["task:\(task.id)"]
             let automatic = decision?.sessionID == task.sessionID && decision?.reason.isEmpty == false
-            if task.done && !stale(task) {
+            if isDone {
                 column = .done
                 reason = nil
             } else if !task.sessionID.isEmpty {
@@ -1256,6 +1310,14 @@ enum PCodeTaskBoard {
                 } else {
                     column = .needsYou
                     reason = needsYouReason(for: linkedSession)
+                }
+            } else if let launchSession {
+                if launchSession.activity == .running {
+                    column = .running
+                    reason = nil
+                } else {
+                    column = .needsYou
+                    reason = needsYouReason(for: launchSession)
                 }
             } else if startingTaskIDs.contains(task.id) {
                 column = .running

@@ -110,7 +110,7 @@ def _publishes(words: list[str], endpoints: set[str], pushed: bool) -> bool:
 
 
 def _publication(
-    command: str, repo: str, pushed: bool, *, confirmed: bool, first_line: bool
+    command: str, repo: str, pushed: bool, *, confirmed: bool, first_line: bool, branches: set[str]
 ) -> bool:
     # Don't mistake heredoc bodies or quoted prose for commands. Parse only
     # simple command boundaries, including a captured result like pr=$(gh ...).
@@ -131,6 +131,7 @@ def _publication(
     published = False
     previous = ""
     filtering = False
+    needs_diagnostic = False
     isolated_line = False
     separate_script = False
     try:
@@ -174,6 +175,12 @@ def _publication(
                     return False
                 published = True
                 filtering = previous == "|"
+                # gh prints an existing PR's URL on stderr after a diagnostic.
+                # A successful tail -1 can hide that error. Only trust it for a
+                # branch this turn independently recorded creating on origin.
+                if words[:3] == ["gh", "pr", "create"] and "2>&1" in command:
+                    heads = [v for k, v in zip(words, words[1:]) if k == "--head"]
+                    needs_diagnostic = not pushed and not (len(heads) == 1 and heads[0] in branches)
             elif words[:2] == ["gh", "api"] and any(
                 "/pulls" in w or ".html_url" in w for w in words[2:]
             ):
@@ -183,6 +190,9 @@ def _publication(
                 # not an arbitrary pipeline that can succeed and print its own URL.
                 tail = len(words) == 2 and words[0] == "tail" and re.fullmatch(r"-\d+", words[1])
                 exclude = len(words) == 3 and words[:2] == ["grep", "-v"]
+                if needs_diagnostic:
+                    tail = tail and int(words[1][1:]) >= 2
+                    exclude = exclude and re.fullmatch(r"\^?direnv:?", words[2])
                 if not (tail or exclude) or previous in ("||", "&"):
                     return False
                 filtering = previous == "|"
@@ -225,7 +235,7 @@ def _confirmed(result: str, link: re.Match[str]) -> bool:
     return False
 
 
-def _receipt(record: dict, repo: str) -> int | None:
+def _receipt(record: dict, repo: str, branches: set[str] | None = None) -> int | None:
     name = record.get("name")
     command, result = record.get("command"), record.get("result")
     if (
@@ -238,7 +248,19 @@ def _receipt(record: dict, repo: str) -> int | None:
     ):
         return None
     result = result.replace("\r\n", "\n")
+    code = record.get("exit_code")
+    if code is None:
+        code = command_exit_code(name, result)
     matches = list(_URL.finditer(result))
+    if (
+        not matches
+        and branches is not None
+        and type(code) is int
+        and code == 0
+        and re.search(r"\bgit\b[^;\n|&]*\bpush\b[^;\n|&]*\borigin\b", command)
+    ):
+        for push in _PUSH.finditer(result):
+            branches.add(push[0].split()[-1])
     if len(matches) != 1:
         return None
     match = matches[0]
@@ -248,9 +270,6 @@ def _receipt(record: dict, repo: str) -> int | None:
         or match[0].lower() in command.lower()
     ):
         return None
-    code = record.get("exit_code")
-    if code is None:
-        code = command_exit_code(name, result)
     # A push elsewhere in a compound shell job need not belong to this PR.
     preceding = result[: match.start()].rstrip().rpartition("\n")[2]
     pushed = _PUSH.fullmatch(preceding) is not None
@@ -264,6 +283,7 @@ def _receipt(record: dict, repo: str) -> int | None:
         pushed,
         confirmed=pushed and _confirmed(result, match),
         first_line=match.start() == 0,
+        branches=branches or set(),
     ):
         return int(match[2])
     return None
@@ -272,11 +292,16 @@ def _receipt(record: dict, repo: str) -> int | None:
 def _receipts(path: Path, repo: str) -> dict[int, str]:
     earliest: dict[int, str] = {}
     side_runs = set()
+    branches: dict[str, set[str]] = {}
     with path.open("rb") as stream:
         for line in stream:
             # Tool results can be large. Don't decode them all to find the
             # handful that could carry a PR URL, or decode streaming deltas.
-            if b"/pull/" not in line and b'"turn_started"' not in line:
+            if (
+                b"/pull/" not in line
+                and b'"turn_started"' not in line
+                and b"[new branch]" not in line
+            ):
                 continue
             try:
                 record = json.loads(line)
@@ -292,7 +317,8 @@ def _receipts(path: Path, repo: str) -> dict[int, str]:
                 if run in side_runs or not isinstance(stamp, str):
                     continue
                 when = datetime.fromisoformat(stamp)
-                if when.tzinfo is None or not (number := _receipt(record, repo)):
+                prior = branches.setdefault(run, set()) if run else None
+                if when.tzinfo is None or not (number := _receipt(record, repo, prior)):
                     continue
                 if number not in earliest or when < datetime.fromisoformat(earliest[number]):
                     earliest[number] = stamp

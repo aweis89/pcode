@@ -42,7 +42,7 @@ Status legend: `open` (seen, not fixed), `fixed <sha>`, `wontfix`, `unverified`
 
 ## Findings
 
-55 in total (5 fixed, 50 open). Full detail (steps, evidence file, likely source) is in
+55 in total (7 fixed, 48 open). Full detail (steps, evidence file, likely source) is in
 the per-area file named in brackets. Timings come from a Debug build.
 
 ### High
@@ -57,7 +57,7 @@ the per-area file named in brackets. Timings come from a Debug build.
 3. `fixed 08b4ab21` [bt] Every plain `http://` site other than localhost is blocked by App
    Transport Security (no `NSAppTransportSecurity` entry in `Info.plist`) and
    fails the same silent way.
-4. [bt] A board task whose session host dies at start stays in Running with a
+4. `fixed 22e8f32b` [bt] A board task whose session host dies at start stays in Running with a
    spinner, while the sidebar shows the same session red under Needs You.
 5. [tx] `unverified` One open of a session stalled the debug socket for about
    3 minutes; later opens took under 4 s.
@@ -89,7 +89,7 @@ the per-area file named in brackets. Timings come from a Debug build.
     bar. File > New Browser Window does focus it.
 16. `fixed 08b4ab21` [bt] The PDF toolbar's Find placeholder is nearly invisible over a white
     page (`PCodeBrowserPDF.swift`).
-17. [bt] The New Task model pill is capped at 150pt and shows "Default mo..."
+17. `fixed 22e8f32b` [bt] The New Task model pill is capped at 150pt and shows "Default mo..."
     beside empty space (`PCodeTaskSheets.swift:128`).
 18. [bt] The bottom-docked terminal drawer has no header: no directory, close
     or undock control.

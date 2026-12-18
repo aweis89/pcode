@@ -684,34 +684,62 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         struct ComposerSignal: Equatable {
             let activity: Activity
             let failureReason: String?
+            /// Pre-session board state (`launchingActivity` input); `nil` once a session ID
+            /// is bound so steady-state post-session panes do not churn extra refreshes.
+            let preSessionRunning: Bool?
         }
         var previousActivity: Activity? = nil
-        progressSubscription = composer.$state
+        var previousPreSessionRunning: Bool? = nil
+        let core = composer.$state
             .combineLatest(composer.$connection, composer.$pendingApproval)
-            .map { state, connection, pendingApproval -> ComposerSignal in
+        let preSessionInputs = composer.$outbox.map { !$0.isEmpty }
+            .combineLatest(
+                composer.$pendingPromptAfterReset.map { $0 != nil },
+                $sessionID.map { $0?.isEmpty ?? true }
+            )
+            .removeDuplicates { $0 == $1 }
+        progressSubscription = core
+            .combineLatest(preSessionInputs)
+            .map { corePart, preSessionPart -> ComposerSignal in
+                let (state, connection, pendingApproval) = corePart
+                let (hasOutbox, hasPendingReset, isPreSession) = preSessionPart
+                let preSessionRunning: Bool?
+                if isPreSession {
+                    let isBusy = state.busy || hasOutbox || hasPendingReset
+                    switch connection {
+                    case .starting, .reconnecting:
+                        preSessionRunning = true
+                    case .attached:
+                        preSessionRunning = isBusy
+                    case .needsTrust, .failed:
+                        preSessionRunning = false
+                    }
+                } else {
+                    preSessionRunning = nil
+                }
                 if pendingApproval != nil {
-                    return ComposerSignal(activity: .waiting, failureReason: nil)
+                    return ComposerSignal(activity: .waiting, failureReason: nil, preSessionRunning: preSessionRunning)
                 }
                 if case .needsTrust = connection {
-                    return ComposerSignal(activity: .waiting, failureReason: nil)
+                    return ComposerSignal(activity: .waiting, failureReason: nil, preSessionRunning: preSessionRunning)
                 }
                 if state.hasActiveTurn {
-                    return ComposerSignal(activity: .running, failureReason: nil)
+                    return ComposerSignal(activity: .running, failureReason: nil, preSessionRunning: preSessionRunning)
                 }
                 if case .failed(let message) = connection {
                     let reason = message.isEmpty ? "Session host stopped" : message
-                    return ComposerSignal(activity: .failed, failureReason: reason)
+                    return ComposerSignal(activity: .failed, failureReason: reason, preSessionRunning: preSessionRunning)
                 }
                 if !state.startupError.isEmpty {
-                    return ComposerSignal(activity: .failed, failureReason: "Agent startup failed")
+                    return ComposerSignal(activity: .failed, failureReason: "Agent startup failed", preSessionRunning: preSessionRunning)
                 }
                 if state.turnOutcome == "failed" || state.turnOutcome == "interrupted" {
                     let reason = state.failedAuthProvider.isEmpty
                         ? nil
                         : PCodeAuthFailurePresentation.title(for: state.failedAuthProvider)
-                    return ComposerSignal(activity: .failed, failureReason: reason)
+                    return ComposerSignal(activity: .failed, failureReason: reason, preSessionRunning: preSessionRunning)
                 }
-                return ComposerSignal(activity: .idle, failureReason: nil)
+                return ComposerSignal(activity: .idle, failureReason: nil, preSessionRunning: preSessionRunning)
             }
             .removeDuplicates()
             .sink { [weak self] signal in
@@ -720,6 +748,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 if reasonChanged {
                     self.liveFailureReason = signal.failureReason
                 }
+                let preSessionChanged = previousPreSessionRunning != nil
+                    && signal.preSessionRunning != nil
+                    && signal.preSessionRunning != previousPreSessionRunning
                 // A new failure (or leaving `.failed`, e.g. on Reopen or a new turn) resets
                 // manual dismissal, while clearing an auth-specific reason on `/model` while
                 // staying `.failed` preserves the dismissal.
@@ -730,8 +761,13 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                     self.paneErrorDismissed = false
                 }
                 previousActivity = signal.activity
+                previousPreSessionRunning = signal.preSessionRunning
+                let activityBefore = self.activity
                 self.resolver.setOSCActivity(signal.activity)
                 self.resolve()
+                if (reasonChanged || preSessionChanged) && self.activity == activityBefore {
+                    self.onActivityChange?()
+                }
             }
     }
 

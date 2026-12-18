@@ -757,6 +757,7 @@ final class PCodeWorkspace: ObservableObject {
             pane.clearLastResponseDate()
             pane.openedLabel = nil
             pane.forkedFrom = nil
+            pane.launchedTaskID = nil
             if sessionID == nil { pane.resetSessionStartedAt() }
         }
         pane.hostID = hostID
@@ -4601,13 +4602,28 @@ final class PCodeWorkspace: ObservableObject {
         forgetWork(saved.sessionID)
         decisions["task:\(id)"] = done || saved.sessionID.isEmpty ? nil : PCodeBoardDecision(sessionID: saved.sessionID, date: Date(), reason: "")
         saveBoardDecisions(decisions, project: normalized)
+        if done {
+            closeUnboundLaunchPanes(forTaskID: id, projectPath: normalized)
+        }
         taskWatcher.reload(projectPath: normalized)
     }
 
     func deleteTask(id: String, projectPath: String) {
         let normalized = Self.normalizePath(projectPath)
         PCodeTaskStore.delete(id: id, projectPath: normalized)
+        closeUnboundLaunchPanes(forTaskID: id, projectPath: normalized)
         taskWatcher.reload(projectPath: normalized)
+    }
+
+    private func closeUnboundLaunchPanes(forTaskID id: String, projectPath normalized: String) {
+        let matching = panes.filter { pane in
+            self.projectPath(for: pane) == normalized
+                && (pane.sessionID?.isEmpty ?? true)
+                && (pane.launchedTaskID == id || pane.composer?.pendingTaskID == id)
+        }
+        for pane in matching {
+            close(pane, preserveLayout: true)
+        }
     }
 
     func moveTask(id: String, projectPath: String, to column: PCodeTaskColumn) {
@@ -4771,6 +4787,16 @@ final class PCodeWorkspace: ObservableObject {
         return nil
     }
 
+    private func pane(forBoardCard card: PCodeBoardCard) -> PCodeSessionPane? {
+        if let paneID = card.session?.paneID, let pane = panes.first(where: { $0.id == paneID }) {
+            return pane
+        }
+        if let sid = card.sessionID, let pane = panes.first(where: { $0.sessionID == sid }) {
+            return pane
+        }
+        return nil
+    }
+
     @discardableResult
     func openBoardCard(_ card: PCodeBoardCard) -> PCodeSessionPane? {
         if let paneID = card.session?.paneID, let pane = panes.first(where: { $0.id == paneID }) {
@@ -4781,6 +4807,34 @@ final class PCodeWorkspace: ObservableObject {
             return openSessionByID(sid)
         }
         return nil
+    }
+
+    static func canRetryBoardCard(
+        _ card: PCodeBoardCard,
+        connection: PCodeComposerSession.Connection?
+    ) -> Bool {
+        guard card.column != .done, card.task?.done != true,
+              case .failed = connection else { return false }
+        return true
+    }
+
+    func canRetryBoardCard(_ card: PCodeBoardCard) -> Bool {
+        guard let pane = pane(forBoardCard: card) else { return false }
+        return Self.canRetryBoardCard(card, connection: pane.composer?.connection)
+    }
+
+    func retryBoardCard(_ card: PCodeBoardCard) {
+        guard canRetryBoardCard(card),
+              let pane = pane(forBoardCard: card) else { return }
+        pane.composer?.triggerManualReopen()
+    }
+
+    func returnBoardCardToBacklog(_ card: PCodeBoardCard) {
+        guard let task = card.task, task.sessionID.isEmpty,
+              let paneID = card.session?.paneID,
+              let pane = panes.first(where: { $0.id == paneID }),
+              pane.sessionID?.isEmpty ?? true else { return }
+        close(pane, preserveLayout: true)
     }
 
     /// Re-lock dependent tasks when a session starts another turn, even off the board.
@@ -4821,6 +4875,37 @@ final class PCodeWorkspace: ObservableObject {
         return true
     }
 
+    private func boardSessionSnapshot(
+        for pane: PCodeSessionPane,
+        sessionID: String,
+        activity: PCodeSessionPane.Activity,
+        resolution: PCodeSidebarStatus.Resolution
+    ) -> PCodeBoardSessionSnapshot {
+        let saved = info(for: pane)
+        let plan = pane.composer?.state.plan ?? []
+        let planCount = PCodePlanProgress.count(plan)
+        let headline = PCodePlanProgress.headline(plan)
+        let updated = sessionID.isEmpty
+            ? (pane.lastResponseDate(saved: saved) ?? pane.sessionStartedAt)
+            : pane.lastResponseDate(saved: saved)
+        return PCodeBoardSessionSnapshot(
+            sessionID: sessionID,
+            paneID: pane.id,
+            title: displayTitle(for: pane),
+            activity: activity,
+            failureReason: resolution.failureReason,
+            isUnread: isUnread(.pane(pane)),
+            isOpenPane: true,
+            isHosted: pane.hostStatus != nil,
+            worktreeName: saved?.worktreeName ?? pane.worktreeName,
+            planCompleted: planCount.completed,
+            planTotal: planCount.total,
+            planHeadline: headline,
+            updatedDate: updated,
+            attention: sessionID.isEmpty ? nil : attention(for: sessionID)
+        )
+    }
+
     func boardColumns(for projectPath: String) -> [PCodeTaskColumn: [PCodeBoardCard]] {
         let normalized = Self.normalizePath(projectPath)
         guard !normalized.isEmpty else {
@@ -4828,32 +4913,39 @@ final class PCodeWorkspace: ObservableObject {
         }
         let projectTasks = tasks(for: normalized)
         var snapshots: [PCodeBoardSessionSnapshot] = []
+        var launchingSessions: [String: PCodeBoardSessionSnapshot] = [:]
         var seenSessionIDs = Set<String>()
 
         for pane in panes where self.projectPath(for: pane) == normalized {
-            guard let sid = pane.sessionID, !sid.isEmpty else { continue }
-            seenSessionIDs.insert(sid)
-            let saved = info(for: pane)
             let resolution = statusResolution(for: .pane(pane))
-            let plan = pane.composer?.state.plan ?? []
-            let planCount = PCodePlanProgress.count(plan)
-            let headline = PCodePlanProgress.headline(plan)
-            snapshots.append(PCodeBoardSessionSnapshot(
-                sessionID: sid,
-                paneID: pane.id,
-                title: displayTitle(for: pane),
-                activity: resolution.activity,
-                failureReason: resolution.failureReason,
-                isUnread: isUnread(.pane(pane)),
-                isOpenPane: true,
-                isHosted: pane.hostStatus != nil,
-                worktreeName: saved?.worktreeName ?? pane.worktreeName,
-                planCompleted: planCount.completed,
-                planTotal: planCount.total,
-                planHeadline: headline,
-                updatedDate: pane.lastResponseDate(saved: saved),
-                attention: attention(for: sid)
-            ))
+            let taskID = [pane.launchedTaskID, pane.composer?.pendingTaskID]
+                .compactMap { $0 }
+                .first { !$0.isEmpty }
+            if let sid = pane.sessionID, !sid.isEmpty {
+                seenSessionIDs.insert(sid)
+                let snapshot = boardSessionSnapshot(
+                    for: pane,
+                    sessionID: sid,
+                    activity: resolution.activity,
+                    resolution: resolution
+                )
+                snapshots.append(snapshot)
+                if let taskID, launchingSessions[taskID]?.sessionID.isEmpty != false {
+                    launchingSessions[taskID] = snapshot
+                }
+            } else if let taskID, launchingSessions[taskID] == nil {
+                let activity = PCodeTaskBoard.launchingActivity(
+                    resolution: resolution,
+                    composerConnection: pane.composer?.connection,
+                    composerIsBusy: pane.composer?.isBusy ?? false
+                )
+                launchingSessions[taskID] = boardSessionSnapshot(
+                    for: pane,
+                    sessionID: "",
+                    activity: activity,
+                    resolution: resolution
+                )
+            }
         }
 
         if let group = projectGroups.first(where: { $0.path == normalized }) {
@@ -4921,8 +5013,12 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
 
-        let startingIDs = startingTaskIDs(in: normalized)
-        return PCodeTaskBoard.buildColumns(tasks: projectTasks, sessions: snapshots, startingTaskIDs: startingIDs, decisions: decisions)
+        return PCodeTaskBoard.buildColumns(
+            tasks: projectTasks,
+            sessions: snapshots,
+            launchingSessions: launchingSessions,
+            decisions: decisions
+        )
     }
 
     // MARK: Path & time helpers
@@ -6731,10 +6827,14 @@ final class PCodeWorkspace: ObservableObject {
     /// Remove `pane` and end its terminals (and its session host, unless quitting to restart).
     /// Not from inside one of their callbacks.
     func close(_ pane: PCodeSessionPane) {
-        close(pane, stopHost: true)
+        close(pane, stopHost: true, preserveLayout: false)
     }
 
     func close(_ pane: PCodeSessionPane, stopHost: Bool) {
+        close(pane, stopHost: stopHost, preserveLayout: false)
+    }
+
+    func close(_ pane: PCodeSessionPane, stopHost: Bool = true, preserveLayout: Bool) {
         peek.clearHover(paneID: pane.id)
         pendingTakenTasks.removeValue(forKey: pane.id)
         if statusGroupSticky?.key == PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id) {
@@ -6769,13 +6869,27 @@ final class PCodeWorkspace: ObservableObject {
         reloadHistory()
         if selected == pane.id {
             navigationGeneration &+= 1
+            let preserveNonSessionLayout = preserveLayout && spaceLayout.focused != .sessions
             if panes.isEmpty {
                 selected = nil
                 showingDirectoryPicker = false
-                launcherFocusTrigger += 1
+                if !preserveNonSessionLayout {
+                    launcherFocusTrigger += 1
+                }
             } else {
                 let fallback = panes[min(index, panes.count - 1)]
-                select(fallback, recordHistory: false)
+                if preserveNonSessionLayout {
+                    // Keep split/maximized layout, space focus, and unread dwell untouched
+                    // while updating the background session selection to the fallback pane.
+                    selected = fallback.id
+                    pendingSelection.settle()
+                    conductorPreviousResponder = nil
+                    saveSelected()
+                    syncOcclusion()
+                    schedulePresize()
+                } else {
+                    select(fallback, recordHistory: false)
+                }
                 if !replayingNavigation { navigation.didFallBack(to: fallback.id) }
             }
         }
