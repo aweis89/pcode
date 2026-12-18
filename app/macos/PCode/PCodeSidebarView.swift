@@ -234,6 +234,7 @@ struct PCodeSidebarView: View {
                                 workspace: workspace,
                                 peekTarget: workspace.peekTargetMirror,
                                 pendingSelection: workspace.pendingSelection,
+                                paneTitles: workspace.paneTitles,
                                 rows: visible,
                                 now: now,
                                 rowMenu: { rowMenu($0) }
@@ -294,11 +295,15 @@ struct PCodeSidebarView: View {
                 }
                 // The rebuilt list keeps the old pixel offset, which can leave the selected
                 // row off screen: bring it back into view in the new grouping.
-                .onChange(of: workspace.sidebarGroupMode) { _ in
+                .onChange(of: workspace.sidebarGroupMode) { _, _ in
                     guard PCodeSidebarScrollTarget.shouldReveal(
                         unreadFilterOn: workspace.unreadFilterOn,
                         hasSelection: workspace.selectedPane != nil) else { return }
-                    // Two hops: the new list mounts, then reveals a folded selected section.
+                    // Two hops: the new list mounts, then a folded Status section holding the
+                    // selection unfolds (its `onAppear`). Scrolling from the marker's own
+                    // `onAppear` instead would still race layout and would fire on every
+                    // selection, not just a regroup. Best effort: a selected row inside a
+                    // collapsed project folder isn't mounted, so nothing scrolls.
                     DispatchQueue.main.async {
                         DispatchQueue.main.async { proxy.scrollTo(PCodeSidebarScrollTarget.selectedRowID) }
                     }
@@ -338,6 +343,7 @@ struct PCodeSidebarView: View {
             workspace: workspace,
             peekTarget: workspace.peekTargetMirror,
             pendingSelection: workspace.pendingSelection,
+            paneTitles: workspace.paneTitles,
             sections: sections,
             now: now,
             rowMenu: { rowMenu($0) }
@@ -355,6 +361,7 @@ struct PCodeSidebarView: View {
                 workspace: workspace,
                 peekTarget: workspace.peekTargetMirror,
                 pendingSelection: workspace.pendingSelection,
+                paneTitles: workspace.paneTitles,
                 rows: rows,
                 now: now,
                 rowMenu: { rowMenu($0) }
@@ -677,6 +684,8 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var peekTarget: PCodePeekTargetMirror
     @ObservedObject var pendingSelection: PCodePendingSelection
+    /// Re-resolves the short-id map when a pane is retitled (`PCodeSidebarTitleDetail`).
+    @ObservedObject var paneTitles: PCodePaneTitleSignal
     let sections: [(kind: PCodeSidebarFlatSectionKind, entries: [(row: PCodeSidebarRow, folder: String, folderPath: String)])]
     let now: Date
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
@@ -819,6 +828,8 @@ private struct PCodeCrossFolderRowsView<RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var peekTarget: PCodePeekTargetMirror
     @ObservedObject var pendingSelection: PCodePendingSelection
+    /// Re-resolves the short-id map when a pane is retitled (`PCodeSidebarTitleDetail`).
+    @ObservedObject var paneTitles: PCodePaneTitleSignal
     let rows: [(row: PCodeSidebarRow, folder: String, folderPath: String)]
     let now: Date
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
@@ -859,12 +870,15 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
     let workspace: PCodeWorkspace
     let props: PCodeSidebarRowProps
     var onToggleForkCollapse: (() -> Void)? = nil
+    /// Whether this copy carries the selected-row scroll marker: false on a folder's
+    /// duplicate of a row, so the marker's id stays unique.
+    var isScrollAnchor = true
     @ViewBuilder var menu: (PCodeSidebarRow) -> RowMenu
 
     /// Closures are left out: they act on `props.row` and the workspace, which don't change
     /// while the props are equal.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.props == rhs.props
+        lhs.props == rhs.props && lhs.isScrollAnchor == rhs.isScrollAnchor
     }
 
     private var row: PCodeSidebarRow { props.row }
@@ -898,7 +912,7 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
         }
         .background {
             // A scroll target only, so the row's own identity is untouched.
-            if state.isSelected {
+            if state.isSelected && isScrollAnchor {
                 Color.clear.id(PCodeSidebarScrollTarget.selectedRowID)
             }
         }

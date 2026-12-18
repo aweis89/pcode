@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// The workspace state a sidebar session row draws, behind a protocol so the row
@@ -255,7 +256,8 @@ struct PCodeSidebarRowProps: Equatable {
 }
 
 /// A short session id drawn beside a row's title when the title alone can't tell the
-/// row apart: an untitled session, or a title another row of the same project shares.
+/// row apart: a placeholder title (`PCodeSessionInfo.isPlaceholderTitle`), or a title
+/// another row of the same project shares.
 /// Rows with unique titles get nothing, so the common case stays uncluttered.
 enum PCodeSidebarTitleDetail {
     /// The same prefix the task board shows for a session (`PCodeTaskSourceLabel`).
@@ -277,7 +279,7 @@ enum PCodeSidebarTitleDetail {
             sessions[Key(project: project(row), title: title(row)), default: []].insert(id)
         }
         var details: [String: String] = [:]
-        for (key, ids) in sessions where key.title == PCodeSessionInfo.untitledLabel || ids.count > 1 {
+        for (key, ids) in sessions where PCodeSessionInfo.isPlaceholderTitle(key.title) || ids.count > 1 {
             for id in ids { details[id] = shortID(id) }
         }
         return details
@@ -293,5 +295,42 @@ enum PCodeSidebarTitleDetail {
             sessionID: { row($0).sessionID },
             title: { workspace.displayTitle(for: row($0)) },
             project: project)
+    }
+}
+
+/// Fires when any open pane's title changes, so the sidebar lists that build
+/// `PCodeSidebarTitleDetail` re-resolve it. Pane titles (auto-title, `/rename`) don't
+/// publish on the workspace, and observing each whole pane would redraw the lists on
+/// every streamed token; this carries only title changes.
+final class PCodePaneTitleSignal: ObservableObject {
+    @Published private(set) var revision = 0
+    private var subscriptions: [UUID: AnyCancellable] = [:]
+
+    func observe(panes: [PCodeSessionPane]) {
+        observe(panes.map { (id: $0.id, title: $0.$title.eraseToAnyPublisher()) })
+    }
+
+    /// Keeps the subscription of a pane already observed; drops panes that are gone.
+    func observe(_ titles: [(id: UUID, title: AnyPublisher<String, Never>)]) {
+        var next: [UUID: AnyCancellable] = [:]
+        next.reserveCapacity(titles.count)
+        for (id, title) in titles {
+            if let existing = subscriptions.removeValue(forKey: id) {
+                next[id] = existing
+                continue
+            }
+            // `@Published` replays the current title on subscribe: only changes count.
+            next[id] = title.removeDuplicates().dropFirst()
+                .sink { [weak self] _ in self?.bumpOnMain() }
+        }
+        subscriptions = next
+    }
+
+    private func bumpOnMain() {
+        if Thread.isMainThread {
+            revision &+= 1
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.revision &+= 1 }
+        }
     }
 }

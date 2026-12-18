@@ -36,6 +36,11 @@ struct PCodeNotificationsTests {
             id: "a", sessionID: "s", kind: "approval", message: "Approve?", workspace: "/repo", title: "Saved title")
         #expect(titled.cardSource(sessionTitle: "") == "repo · Saved title")
         #expect(titled.cardSource(project: "", sessionTitle: "Live title") == "repo · Live title")
+        // The event's own placeholder title doesn't beat the short id either.
+        let untitled = PCodeSessionAttention(
+            id: "u", sessionID: "abcdef123456", kind: "approval", message: "Approve?",
+            workspace: "/repo", title: PCodeSessionInfo.untitledLabel)
+        #expect(untitled.cardSource(sessionTitle: PCodeSessionInfo.newSessionLabel) == "repo · abcdef12")
     }
 
     @Test func inboxApprovalsFollowCurrentWaitNotHistory() {

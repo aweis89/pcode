@@ -134,6 +134,14 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     }
 
     static let untitledLabel = "Untitled session"
+    /// What an open pane is called before it has any title (`PCodeWorkspace.displayTitle`).
+    static let newSessionLabel = "New session"
+
+    /// A stand-in, not a real title: it can't name the session or tell it apart.
+    static func isPlaceholderTitle(_ title: String) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed == untitledLabel || trimmed == newSessionLabel
+    }
 
     var label: String {
         if let name, !name.isEmpty { return name }

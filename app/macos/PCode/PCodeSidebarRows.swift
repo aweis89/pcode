@@ -512,14 +512,18 @@ struct PCodeSessionRow<Actions: View>: View {
         return "\(title)\n\(location)"
     }
 
-    /// VoiceOver label: the title, any detail that tells it apart, then the subtitle.
+    /// VoiceOver label: the title, then the short id that tells it apart read as
+    /// "session a1b2c3d4" (a bare hex id sounds like noise), then the subtitle.
     static func accessibilityTitle(title: String, titleDetail: String?, subtitle: String) -> String {
-        [title, titleDetail ?? "", subtitle].filter { !$0.isEmpty }.joined(separator: ", ")
+        let detail = titleDetail.flatMap { $0.isEmpty ? nil : "session \($0)" } ?? ""
+        return [title, detail, subtitle].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
-    /// The Status/Recent metadata line: the project, then any title detail.
-    static func metadataText(folderName: String?, titleDetail: String?) -> String {
-        [folderName, titleDetail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    /// The fixed-width tail of the Status/Recent metadata line after the project: the
+    /// title detail, separated from a project name by a dot.
+    static func metadataDetail(folderName: String?, titleDetail: String?) -> String? {
+        guard let titleDetail, !titleDetail.isEmpty else { return nil }
+        return (folderName ?? "").isEmpty ? titleDetail : "· \(titleDetail)"
     }
 
     /// What VoiceOver says of the row's state, e.g. "Unread, running".
@@ -593,12 +597,21 @@ struct PCodeSessionRow<Actions: View>: View {
                                     .truncationMode(.tail)
                                 HStack(spacing: 5) {
                                     // Fits the row's 15pt metadata line, so no taller row.
-                                    Text(Self.metadataText(folderName: folderName, titleDetail: titleDetail))
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(Color.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    HStack(spacing: 4) {
+                                        Text(folderName ?? "")
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        // Its own fixed Text, so the project truncates first.
+                                        if let detail = Self.metadataDetail(folderName: folderName, titleDetail: titleDetail) {
+                                            Text(detail)
+                                                .monospacedDigit()
+                                                .lineLimit(1)
+                                                .fixedSize()
+                                        }
+                                    }
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Color.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                     if !hovering {
                                         restingTrailingControls(compact: false)
                                             .accessibilityHidden(true)

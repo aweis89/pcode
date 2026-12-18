@@ -17,6 +17,7 @@ final class PCodeWorkspace: ObservableObject {
                 browserRegistry.sync(workspace: self)
             }
             projectGroupsCache.observe(panes: panes)
+            paneTitles.observe(panes: panes)
             syncDetachedHostStatuses()
             publishHistory()
         }
@@ -302,6 +303,8 @@ final class PCodeWorkspace: ObservableObject {
     let peekTargetMirror: PCodePeekTargetMirror
     /// The sidebar row a click chose, highlighted ahead of its session being shown.
     let pendingSelection = PCodePendingSelection()
+    /// Pane title changes, for the sidebar's short-id map (`PCodeSidebarTitleDetail`).
+    let paneTitles = PCodePaneTitleSignal()
     /// Transient handoff when a peeked session is clicked/opened into the active scrollback.
     @Published private(set) var peekPromotion: PCodePeekPromotion?
     let usageStore = PCodeUsageStore(routing: { .shared })
@@ -3650,7 +3653,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             return normalizedLive
         }
-        return validSaved ?? "New session"
+        return validSaved ?? PCodeSessionInfo.newSessionLabel
     }
 
     func displayTitle(for pane: PCodeSessionPane) -> String {

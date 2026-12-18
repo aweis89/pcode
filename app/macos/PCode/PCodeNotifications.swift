@@ -154,11 +154,10 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
     /// empty, which named the session by id twice. Prefer the live title and project the
     /// sidebar shows, then the event's title, and only then a short id.
     func cardSource(project: String? = nil, sessionTitle: String? = nil) -> String {
-        let placeholders: Set<String> = [PCodeSessionInfo.untitledLabel, "New session", ""]
         let session: String
-        if let sessionTitle, !placeholders.contains(sessionTitle) {
+        if let sessionTitle, !PCodeSessionInfo.isPlaceholderTitle(sessionTitle) {
             session = sessionTitle
-        } else if !title.isEmpty {
+        } else if !PCodeSessionInfo.isPlaceholderTitle(title) {
             session = title
         } else {
             session = String(sessionID.prefix(8))
