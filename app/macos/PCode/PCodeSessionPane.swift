@@ -139,6 +139,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// The session host's entry while one holds this pane's session.
     @Published private(set) var hostStatus: PCodeHostStatus?
     private var resolver = PCodePaneStateResolver()
+    private var turnCycle = PCodePaneStateResolver.TurnCycle()
     static let surfaceKeyPressed = Notification.Name("PCodeSessionPaneSurfaceKeyPressed")
 
     private var titleSubscription: AnyCancellable?
@@ -895,16 +896,14 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         if title != self.title { self.title = title }
         let activity = resolver.activity
         guard activity != self.activity else { return }
-        let wasActive = self.activity == .running || self.activity == .waiting
-        let started = !wasActive && (activity == .running || activity == .waiting)
-        let finished = wasActive && (activity == .idle || activity == .failed)
+        let transition = turnCycle.advance(to: activity)
         self.activity = activity
-        if started {
+        if transition.started {
             hasUnannouncedFailure = false
             paneErrorDismissed = false
             onTurnStarted?()
         }
-        if finished {
+        if transition.finished {
             hasUnannouncedFailure = activity == .failed
             self.lastResponseDate = Date()
             onTurnFinished?()

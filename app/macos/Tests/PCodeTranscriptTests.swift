@@ -8808,4 +8808,90 @@ extension PCodeTranscriptTests {
         reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
         #expect(Self.noteTone(errorID, doc) == .error)
     }
+
+    @Test @MainActor func interruptedStatusRowAndUnterminatedTurnFinalizationPreserveAnswerStability() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let typography = PCodeTypography.shared.snapshot
+        #expect(PCodeStatusRowView.displayLabel(for: .interrupted) == "Interrupted")
+        let styled = PCodeStatusRowView.attributedText(for: .interrupted, typography: typography, theme: theme)
+        #expect(styled.string == "Interrupted")
+        #expect((styled.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor) == .systemOrange)
+
+        // Preloading a history whose trailing main turn never received `.turnEnded` tracks
+        // `hasOpenMainTurn == true` WITHOUT prematurely emitting an `.interrupted` status row
+        // (because a live host may still be running that turn).
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        defer { withExtendedLifetime(scrollView) {} }
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = false
+        doc.demoteNotes = false
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        let events: [PCodeHostEvent] = [
+            .turnStarted(prompt: "First turn", isSide: false, runID: "r1"),
+            .message(markdown: "First answer stays put."),
+            .turnEnded(status: .complete, error: nil),
+            .turnStarted(prompt: "Crashed turn", isSide: false, runID: "r2"),
+            .toolStarted(
+                callID: "c1", parentCallID: "", name: "shell",
+                detail: "pytest", command: "pytest", purpose: "Run tests"),
+            .toolStarted(
+                callID: "d1", parentCallID: "", name: "delegate_task",
+                detail: "Review patch", command: "", purpose: "Review patch"),
+        ]
+        let prepared = PCodeTranscriptEventReducer.prepareHistory(events, showThinking: false, preproject: false)
+        reducer.loadPreparedHistory(prepared, showThinking: false)
+
+        #expect(reducer.hasOpenMainTurn)
+        #expect(!doc.items.contains { $0.kind == .status })
+        let answerIndex = try #require(doc.items.firstIndex { item in
+            if case .prose(let md, _, _, _, _, _) = item.payload { return md.contains("First answer stays put.") }
+            return false
+        })
+        let answerYBefore = doc.layoutEngine.entries[answerIndex].yOffset
+
+        // Once an idle host `welcome` confirms `!busy && catchUpCalls.isEmpty`, finalizing the
+        // unterminated turn marks hanging tools failed/interrupted and appends `.status(.interrupted)`
+        // at the tail without moving earlier answer prose upward.
+        reducer.finalizeInterruptedTurn(reveal: false)
+        #expect(!reducer.hasOpenMainTurn)
+        #expect(doc.layoutEngine.entries[answerIndex].yOffset >= answerYBefore)
+
+        let statuses = doc.items.compactMap { item -> PCodePeekTurn.Status? in
+            if case .status(let status) = item.payload { return status }
+            return nil
+        }
+        #expect(statuses == [.interrupted])
+
+        if case .tool(let shellCall, _) = doc.item(withID: "call-c1")?.payload {
+            #expect(!shellCall.isRunning && shellCall.failed)
+        } else {
+            Issue.record("Expected settled shell tool call-c1")
+        }
+        if case .tool(let delegateCall, _) = doc.item(withID: "call-d1")?.payload {
+            #expect(!delegateCall.isRunning && delegateCall.failed)
+            #expect(delegateCall.detail.contains("Interrupted"))
+        } else {
+            Issue.record("Expected settled delegate tool call-d1")
+        }
+
+        // Calling finalizeInterruptedTurn again (e.g. after reconnect) is a no-op.
+        let itemCountAfterFirstFinalize = doc.items.count
+        reducer.finalizeInterruptedTurn(reveal: false)
+        #expect(doc.items.count == itemCountAfterFirstFinalize)
+
+        // A completed main turn followed by an open side turn does not flag `hasOpenMainTurn`.
+        reducer.loadHistory([
+            .turnStarted(prompt: "Done", isSide: false, runID: "r3"),
+            .message(markdown: "All good."),
+            .turnEnded(status: .complete, error: nil),
+            .turnStarted(prompt: "Aside", isSide: true, runID: "s1"),
+        ])
+        #expect(!reducer.hasOpenMainTurn)
+        let countBefore = doc.items.count
+        reducer.finalizeInterruptedTurn(reveal: false)
+        #expect(doc.items.count == countBefore)
+    }
 }

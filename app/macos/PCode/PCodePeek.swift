@@ -719,6 +719,7 @@ struct PCodePeekTurn: Identifiable {
         case complete
         case cancelled
         case failed
+        case interrupted
         case running
     }
 

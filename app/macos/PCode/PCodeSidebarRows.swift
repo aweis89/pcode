@@ -222,6 +222,7 @@ struct PCodePaneRow<Actions: View>: View {
     var now: Date = Date()
     var activitySince: Date? = nil
     var folderName: String? = nil
+    var folderPath: String? = nil
     var isSelected = false
     var isPeeked = false
     var isPinned = false
@@ -242,6 +243,7 @@ struct PCodePaneRow<Actions: View>: View {
             PCodeDraftPaneRow(
                 draft: composer.draftTitle,
                 folderName: folderName,
+                folderPath: folderPath,
                 flatSection: flatSection,
                 isSelected: isSelected,
                 isPeeked: isPeeked,
@@ -251,13 +253,17 @@ struct PCodePaneRow<Actions: View>: View {
         } else {
             let title = PCodeWorkspace.displayTitle(paneTitle: pane.title, savedLabel: pane.savedLabel(saved: info))
             let responseDate = pane.lastResponseDate(saved: info)
+            let effectiveNow = PCodeSidebarRowProps.effectiveNow(
+                clockNow: now, responseDate: responseDate, activitySince: activitySince)
             let age = flatSection != nil || folderName != nil
-                ? PCodeSidebarRowProps.timing(activity: activity, since: activitySince, updated: responseDate, now: now)
-                : PCodeWorkspace.relativeTime(responseDate, now: now)
+                ? PCodeSidebarRowProps.timing(
+                    activity: activity, since: activitySince, updated: responseDate, now: effectiveNow)
+                : PCodeWorkspace.relativeTime(responseDate, now: effectiveNow)
             PCodeSessionRow(
                 title: title,
                 subtitle: PCodeSidebarRowProps.subtitle(project: folderName, age: age),
                 folderName: folderName,
+                folderPath: folderPath,
                 ageText: age,
                 activity: activity,
                 failureHelp: failureHelp,
@@ -289,6 +295,7 @@ struct PCodePaneRow<Actions: View>: View {
 private struct PCodeDraftPaneRow<Actions: View>: View {
     @ObservedObject var draft: PCodeComposerDraftTitle
     var folderName: String? = nil
+    var folderPath: String? = nil
     var flatSection: PCodeSidebarFlatSectionKind? = nil
     var isSelected: Bool
     var isPeeked = false
@@ -301,6 +308,7 @@ private struct PCodeDraftPaneRow<Actions: View>: View {
             title: PCodeBlankPane.rowTitle(draftTitle: draft.title),
             subtitle: nil,
             folderName: folderName,
+            folderPath: folderPath,
             activity: .idle,
             isSelected: isSelected,
             isPeeked: isPeeked,
@@ -338,6 +346,8 @@ struct PCodeSessionRow<Actions: View>: View {
     var subtitle: String?
     /// Project under the title in Status and Recent (nil inside folder sections).
     var folderName: String? = nil
+    /// Abbreviated project path shown on a second line in the row's hover tooltip.
+    var folderPath: String? = nil
     /// Short relative age shown at the trailing edge at rest (e.g. "4m", "1d").
     var ageText: String? = nil
     /// Resolved conversation status (idle draws nothing).
@@ -472,6 +482,16 @@ struct PCodeSessionRow<Actions: View>: View {
         }
     }
 
+    /// Tooltip for a sidebar row's title/metadata area: full untruncated title,
+    /// plus the abbreviated project path (or folder name fallback) when present.
+    static func rowTooltip(title: String, folderPath: String? = nil, folderName: String? = nil) -> String {
+        let location = [folderPath, folderName]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+        guard let location, location != title else { return title }
+        return "\(title)\n\(location)"
+    }
+
     /// What VoiceOver says of the row's state, e.g. "Unread, running".
     static func stateDescription(
         unread: Bool, activity: PCodeSessionPane.Activity?, attention: PCodeSessionAttention? = nil,
@@ -565,6 +585,7 @@ struct PCodeSessionRow<Actions: View>: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(Self.rowTooltip(title: title, folderPath: folderPath, folderName: folderName))
                     if !isFlat, !hovering {
                         restingTrailingControls(compact: isNested)
                             .accessibilityHidden(true)

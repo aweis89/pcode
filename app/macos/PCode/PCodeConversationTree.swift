@@ -1126,6 +1126,7 @@ final class PCodeConversationTreeStore: ObservableObject {
                             case .complete: mapped = .completed
                             case .failed: mapped = .failed
                             case .cancelled: mapped = .cancelled
+                            case .interrupted: mapped = .interrupted
                             case .running: mapped = .running
                             }
                             fallback.updateLiveTurn(id: currentID, status: mapped)
@@ -1190,6 +1191,7 @@ final class PCodeConversationTreeStore: ObservableObject {
                 case .complete: mapped = .completed
                 case .failed: mapped = .failed
                 case .cancelled: mapped = .cancelled
+                case .interrupted: mapped = .interrupted
                 case .running: mapped = .running
                 }
                 var next = tree

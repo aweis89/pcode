@@ -728,6 +728,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 // one): project its rows once rather than once per call.
                 let inspectorHistory = historyChanged ? welcome.history : self.deferredInspectorHistory
                 self.deferredInspectorHistory = nil
+                let finalizedInterrupted = !state.busy && welcome.catchUpCalls.isEmpty && reducer.hasOpenMainTurn
                 self.replayInspectorEvents {
                     if let inspectorHistory { self.onHostEvent?(.history(inspectorHistory)) }
                     documentView.coalescingProjection {
@@ -736,6 +737,10 @@ final class PCodeLiveTranscriptController: ObservableObject {
                             self.consumeEcho(event)
                             reducer.apply(event, reveal: false, isLive: true)
                             self.onHostEvent?(event)
+                        }
+                        if finalizedInterrupted {
+                            reducer.finalizeInterruptedTurn(reveal: false)
+                            self.onHostEvent?(.turnEnded(status: .interrupted, error: nil))
                         }
                     }
                 }
@@ -766,7 +771,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 if historyChanged {
                     documentView.scrollToBottomAndPin()
                 }
-                documentView.revealNewDivider(rescroll: historyChanged || catchUpDrawsRows)
+                documentView.revealNewDivider(rescroll: historyChanged || catchUpDrawsRows || finalizedInterrupted)
             },
             onEvent: { [weak self] event in
                 guard let self, self.attachGeneration == generation else { return }

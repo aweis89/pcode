@@ -664,7 +664,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var peekTarget: PCodePeekTargetMirror
     @ObservedObject var pendingSelection: PCodePendingSelection
-    let sections: [(kind: PCodeSidebarFlatSectionKind, entries: [(row: PCodeSidebarRow, folder: String)])]
+    let sections: [(kind: PCodeSidebarFlatSectionKind, entries: [(row: PCodeSidebarRow, folder: String, folderPath: String)])]
     let now: Date
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
 
@@ -746,6 +746,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                                 pendingRowKey: pendingSelection.rowKey,
                                 now: now,
                                 folderName: entry.folder,
+                                folderPath: entry.folderPath,
                                 flatSection: section.kind
                             ),
                             menu: rowMenu
@@ -802,7 +803,7 @@ private struct PCodeCrossFolderRowsView<RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var peekTarget: PCodePeekTargetMirror
     @ObservedObject var pendingSelection: PCodePendingSelection
-    let rows: [(row: PCodeSidebarRow, folder: String)]
+    let rows: [(row: PCodeSidebarRow, folder: String, folderPath: String)]
     let now: Date
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
 
@@ -818,7 +819,8 @@ private struct PCodeCrossFolderRowsView<RowMenu: View>: View {
                         isPeeked: { peekTarget.isPeeked(paneID: $0, sessionID: $1, selectedPaneID: selected) },
                         pendingRowKey: pendingSelection.rowKey,
                         now: now,
-                        folderName: entry.folder
+                        folderName: entry.folder,
+                        folderPath: entry.folderPath
                     ),
                     menu: rowMenu
                 )
@@ -931,6 +933,7 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             now: now,
             activitySince: state.activitySince,
             folderName: state.folderName,
+            folderPath: state.folderPath,
             isSelected: state.isSelected,
             isPeeked: state.isPeeked,
             isPinned: state.isPinned,
@@ -970,6 +973,7 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             title: title,
             subtitle: subtitle,
             folderName: state.folderName,
+            folderPath: state.folderPath,
             ageText: ageText,
             activity: state.resolution.activity,
             failureHelp: state.resolution.failureReason,
@@ -1005,6 +1009,13 @@ private struct PCodeSidebarAgeClock<Content: View>: View {
 
     var body: some View {
         content(now)
+            .onAppear { now = Date() }
+            .onChange(of: onScreen) { visible in
+                if visible { now = Date() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                if onScreen { now = Date() }
+            }
             .task(id: onScreen) {
                 guard onScreen else { return }
                 now = Date()

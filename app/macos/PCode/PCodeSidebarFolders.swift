@@ -396,6 +396,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                             isPeeked: { peekTarget.isPeeked(paneID: $0, sessionID: $1, selectedPaneID: selected) },
                             pendingRowKey: pendingSelection.rowKey,
                             now: now,
+                            folderPath: group.abbreviatedPath,
                             forkEntry: entry
                         ),
                         onToggleForkCollapse: toggleAction,

@@ -874,6 +874,7 @@ enum PCodeHostEventDecoder {
             let status: PCodePeekTurn.Status
             switch raw {
             case "cancelled": status = .cancelled
+            case "interrupted": status = .interrupted
             case "failed", "error": status = .failed
             default: status = .complete
             }
@@ -1497,6 +1498,8 @@ final class PCodeTranscriptEventReducer {
         let retriedFailureNoteIDs: [String]
         let hostTurnOutcome: String
         let currentTurnIsSide: Bool
+        let hasOpenMainTurn: Bool
+        let unsettledHistoryCallIDs: Set<String>
         let activeThinkingID: String?
         let activeThinkingText: String
         let activeThinkingStartedAt: Date?
@@ -1534,6 +1537,14 @@ final class PCodeTranscriptEventReducer {
     private var hostTurnOutcome = ""
     /// Whether the turn running now is a side thread's, whose end says nothing about a retry.
     private var currentTurnIsSide = false
+    /// Whether the most recent main (non-side) turn started without a closing `.turnEnded`.
+    /// Preserved across `prepareHistory` / `loadPreparedHistory` so an idle host `welcome` can
+    /// finalize a crashed/interrupted trailing turn without prematurely marking a live running turn.
+    private(set) var hasOpenMainTurn = false
+    /// Call IDs force-settled as non-failed during history preload while `hasOpenMainTurn` was
+    /// true, so `finalizeInterruptedTurn` can mark them interrupted/failed once an idle host
+    /// confirms the turn is no longer running.
+    private var unsettledHistoryCallIDs: Set<String> = []
     private var activeThinkingID: String?
     private var activeThinkingText: String = ""
     /// Wall-clock start of the live thinking block (nil while replaying history).
@@ -1600,6 +1611,8 @@ final class PCodeTranscriptEventReducer {
             retriedFailureNoteIDs: retriedFailureNoteIDs,
             hostTurnOutcome: hostTurnOutcome,
             currentTurnIsSide: currentTurnIsSide,
+            hasOpenMainTurn: hasOpenMainTurn,
+            unsettledHistoryCallIDs: unsettledHistoryCallIDs,
             activeThinkingID: activeThinkingID,
             activeThinkingText: activeThinkingText,
             activeThinkingStartedAt: activeThinkingStartedAt,
@@ -1628,6 +1641,8 @@ final class PCodeTranscriptEventReducer {
         retriedFailureNoteIDs = state.retriedFailureNoteIDs
         hostTurnOutcome = state.hostTurnOutcome
         currentTurnIsSide = state.currentTurnIsSide
+        hasOpenMainTurn = state.hasOpenMainTurn
+        unsettledHistoryCallIDs = state.unsettledHistoryCallIDs
         activeThinkingID = state.activeThinkingID
         activeThinkingText = state.activeThinkingText
         activeThinkingStartedAt = state.activeThinkingStartedAt
@@ -1715,6 +1730,8 @@ final class PCodeTranscriptEventReducer {
         retriedFailureNoteIDs.removeAll()
         hostTurnOutcome = ""
         currentTurnIsSide = false
+        hasOpenMainTurn = false
+        unsettledHistoryCallIDs.removeAll()
         activeThinkingID = nil
         activeThinkingText = ""
         activeThinkingStartedAt = nil
@@ -1746,6 +1763,51 @@ final class PCodeTranscriptEventReducer {
             }
             settleRunningItems(failed: false, includeBackgroundJobs: true, in: target)
         }
+    }
+
+    /// Finalize an unterminated trailing main turn (e.g. session crashed mid-turn) once an idle
+    /// host confirms no turn is currently running. Marks any hanging tools as interrupted/failed
+    /// in place and appends an `.interrupted` status row at the tail.
+    func finalizeInterruptedTurn(reveal: Bool = false) {
+        guard hasOpenMainTurn, let doc = currentTarget else { return }
+        for callID in unsettledHistoryCallIDs {
+            guard let existing = toolCallsByID[callID], diffsByCallID[callID] == nil else { continue }
+            let detail: String
+            if existing.isDelegate, existing.detail.hasSuffix(" → Did not complete") {
+                detail = String(existing.detail.dropLast(" → Did not complete".count)) + " → Interrupted"
+            } else {
+                detail = existing.detail
+            }
+            let settled = PCodePeekToolCall(
+                id: existing.id,
+                name: existing.name,
+                detail: detail,
+                failed: true,
+                elapsedSeconds: existing.elapsedSeconds,
+                command: existing.command,
+                output: existing.output,
+                isRunning: false,
+                startedAt: nil,
+                isBackgroundJob: existing.isBackgroundJob,
+                isJobFinished: existing.isJobFinished,
+                exitCode: existing.exitCode,
+                purpose: existing.purpose,
+                toolKind: existing.toolKind,
+                workerIdentity: existing.workerIdentity,
+                workerID: existing.workerID,
+                workerPrompt: existing.workerPrompt)
+            toolCallsByID[callID] = settled
+            let itemID = "call-\(callID)"
+            let item = PCodeTranscriptItem(
+                id: itemID,
+                payload: .tool(settled, isExpanded: (settled.canExpand || settled.isDelegate) && doc.isItemExpanded(id: itemID)),
+                spacingAfter: 5,
+                depth: toolDepthByID[callID] ?? 0)
+            doc.upsertItem(item, reveal: false)
+        }
+        unsettledHistoryCallIDs.removeAll()
+        currentTurnIsSide = false
+        apply(.turnEnded(status: .interrupted, error: nil), reveal: reveal, isLive: false)
     }
 
     func apply(_ event: PCodeHostEvent, reveal: Bool, isLive: Bool? = nil) {
@@ -1784,7 +1846,9 @@ final class PCodeTranscriptEventReducer {
             emittedErrorNoteInCurrentTurn = false
             hostTurnOutcome = ""
             currentTurnIsSide = isSide
+            unsettledHistoryCallIDs.removeAll()
             if !isSide {
+                hasOpenMainTurn = true
                 retriedFailureNoteIDs = continuation?.retriesAFailure == true ? failureNoteIDs : []
                 failureNoteIDs.removeAll()
             }
@@ -2037,6 +2101,7 @@ final class PCodeTranscriptEventReducer {
             }
             toolCounter += 1
             let key = callID.isEmpty ? "anon-\(toolCounter)" : callID
+            unsettledHistoryCallIDs.remove(key)
             let itemID = "call-\(key)"
             if let previewID = handoffPreviewIDBySuccessor.removeValue(forKey: key) {
                 if !(parentCallID.isEmpty && adoptEditPreview(previewID, as: key, toolName: name, in: doc)) {
@@ -2272,6 +2337,7 @@ final class PCodeTranscriptEventReducer {
             }
             toolCounter += 1
             let key = callID.isEmpty ? "edit-\(toolCounter)" : callID
+            unsettledHistoryCallIDs.remove(key)
             if let previewID = handoffPreviewIDBySuccessor.removeValue(forKey: key) {
                 if !(parentCallID.isEmpty && adoptEditPreview(previewID, as: key, toolName: "", in: doc)) {
                     diffsByCallID.removeValue(forKey: previewID)
@@ -2350,10 +2416,20 @@ final class PCodeTranscriptEventReducer {
                 }
             }
             // Settle any tool calls or edit previews that were still running when the turn ended
-            // (e.g. cancelled or failed turns, or historical replays without a closing ToolSummary).
-            settleRunningItems(failed: status != .complete, cancelled: status == .cancelled, reveal: reveal, in: doc)
+            // (e.g. cancelled, interrupted, or failed turns, or historical replays without a closing ToolSummary).
+            settleRunningItems(
+                failed: status != .complete,
+                cancelled: status == .cancelled,
+                interrupted: status == .interrupted,
+                reveal: reveal,
+                in: doc)
+            unsettledHistoryCallIDs.removeAll()
+            if !currentTurnIsSide {
+                hasOpenMainTurn = false
+            }
             if turnAlreadyTerminated && status == .complete {
                 // `cancelled` was already emitted right before `after_turn`; don't overwrite with `.complete`.
+                currentTurnIsSide = false
                 doc.flushDeferredSettles()
                 doc.flushHeldOpenToolFolds()
                 return
@@ -2613,6 +2689,7 @@ final class PCodeTranscriptEventReducer {
     private func settleRunningItems(
         failed: Bool,
         cancelled: Bool = false,
+        interrupted: Bool = false,
         includeBackgroundJobs: Bool = false,
         reveal: Bool = false,
         in doc: any PCodeTranscriptTarget
@@ -2629,8 +2706,11 @@ final class PCodeTranscriptEventReducer {
                 continue
             }
             activeBackgroundJobCallIDs.remove(callID)
+            if !failed && !cancelled && !interrupted && hasOpenMainTurn {
+                unsettledHistoryCallIDs.insert(callID)
+            }
             // The turn ending isn't evidence that an unfinished delegate succeeded.
-            let outcome = cancelled ? "Cancelled" : (failed ? "Failed" : "Did not complete")
+            let outcome = cancelled ? "Cancelled" : (interrupted ? "Interrupted" : (failed ? "Failed" : "Did not complete"))
             let settled = PCodePeekToolCall(
                 id: call.id,
                 name: call.name,

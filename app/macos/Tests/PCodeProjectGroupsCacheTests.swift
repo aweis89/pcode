@@ -141,4 +141,37 @@ struct PCodeProjectGroupsCacheTests {
         _ = fixture.groups
         #expect(fixture.cache.buildCount == 2)
     }
+
+    @Test func observingAdditionalPublisherInvalidatesCachedProfileFolderNames() throws {
+        let profileID = try #require(UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
+        let conductorPath = PCodeWorkspace.normalizePath(
+            "/tmp/pcode-cache-state/pcode/conductor/profiles/\(profileID.uuidString.lowercased())")
+        let session = try info("cond-1", project: conductorPath)
+        let profileConfigSubject = CurrentValueSubject<String, Never>("Work")
+        let cache = PCodeProjectGroupsCache()
+        cache.observe(profileConfigSubject)
+
+        func buildGroups() -> [PCodeProjectGroup] {
+            cache.groups {
+                PCodeWorkspace.buildProjectGroups(
+                    panes: [],
+                    projectPathForPane: { $0.projectPath },
+                    history: [session],
+                    detachedHostStatuses: [:],
+                    pinnedFolders: [],
+                    hiddenFolders: [],
+                    profileName: { $0 == profileID ? profileConfigSubject.value : nil }
+                )
+            }
+        }
+
+        #expect(buildGroups().first?.name == "Conductor (Work)")
+        #expect(buildGroups().first?.name == "Conductor (Work)")
+        #expect(cache.buildCount == 1)
+
+        // Renaming the profile publishes on the observed config publisher and invalidates the cache.
+        profileConfigSubject.send("Client")
+        #expect(buildGroups().first?.name == "Conductor (Client)")
+        #expect(cache.buildCount == 2)
+    }
 }

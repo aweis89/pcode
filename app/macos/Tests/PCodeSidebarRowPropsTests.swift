@@ -600,4 +600,83 @@ struct PCodeSidebarRowPropsTests {
         #expect(running.state.flatSection == PCodeSidebarFlatSectionKind.running)
         #expect(running.state.folderName == "pcode")
     }
+
+    @Test func effectiveNowAdvancesWhenClockPredatesResponseOrActivity() {
+        let clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let earlier = clock.addingTimeInterval(-120)
+        let newerResponse = clock.addingTimeInterval(30)
+        let realNow = clock.addingTimeInterval(330)
+
+        // Normal case: clock is at or ahead of response -> keeps deterministic clock snapshot.
+        #expect(
+            PCodeSidebarRowProps.effectiveNow(
+                clockNow: clock, responseDate: earlier, currentDate: { realNow }) == clock
+        )
+        #expect(
+            PCodeSidebarRowProps.effectiveNow(
+                clockNow: clock, responseDate: nil, currentDate: { realNow }) == clock
+        )
+
+        // Stale/frozen clock predating a newer response -> advances to real wall clock
+        // so open rows don't stay pinned at "now".
+        let recovered = PCodeSidebarRowProps.effectiveNow(
+            clockNow: clock, responseDate: newerResponse, currentDate: { realNow })
+        #expect(recovered == realNow)
+        #expect(PCodeWorkspace.relativeTime(newerResponse, now: recovered) == "5m")
+
+        // Stale clock predating a fresh running turn's start -> advances so elapsed shows immediately.
+        let runningStart = clock.addingTimeInterval(15)
+        let recoveredRunning = PCodeSidebarRowProps.effectiveNow(
+            clockNow: clock, responseDate: earlier, activitySince: runningStart, currentDate: { realNow })
+        #expect(recoveredRunning == realNow)
+    }
+
+    @Test func folderPathInvalidatesRowPropsEqualityAndFormatsRowTooltip() throws {
+        let source = FakeSource()
+        let info = try makeInfo("t1", label: "A very long truncated session title")
+        let row = PCodeSidebarRow.recent(info)
+
+        let withoutPath = PCodeSidebarRowProps.make(
+            row: row, source: source, isPeeked: { _, _ in false }, now: now,
+            folderName: "pcode", folderPath: nil)
+        let withPathA = PCodeSidebarRowProps.make(
+            row: row, source: source, isPeeked: { _, _ in false }, now: now,
+            folderName: "pcode", folderPath: "~/p/pcode")
+        let withPathB = PCodeSidebarRowProps.make(
+            row: row, source: source, isPeeked: { _, _ in false }, now: now,
+            folderName: "pcode", folderPath: "~/work/pcode")
+
+        #expect(withoutPath != withPathA)
+        #expect(withPathA != withPathB)
+        #expect(withPathA.state.folderPath == "~/p/pcode")
+
+        #expect(
+            PCodeSessionRow<EmptyView>.rowTooltip(
+                title: "A very long truncated session title",
+                folderPath: "~/p/pcode",
+                folderName: "pcode"
+            ) == "A very long truncated session title\n~/p/pcode"
+        )
+        #expect(
+            PCodeSessionRow<EmptyView>.rowTooltip(
+                title: "A very long truncated session title",
+                folderPath: nil,
+                folderName: "pcode"
+            ) == "A very long truncated session title\npcode"
+        )
+        #expect(
+            PCodeSessionRow<EmptyView>.rowTooltip(
+                title: "A very long truncated session title",
+                folderPath: nil,
+                folderName: nil
+            ) == "A very long truncated session title"
+        )
+        #expect(
+            PCodeSessionRow<EmptyView>.rowTooltip(
+                title: "A very long truncated session title",
+                folderPath: "  ",
+                folderName: ""
+            ) == "A very long truncated session title"
+        )
+    }
 }

@@ -53,6 +53,9 @@ enum PCodeFolderHideState: Equatable {
 /// One folder group in the sidebar: starred sessions float to the top, followed by open panes, detached hosts, and recent saved sessions.
 struct PCodeProjectGroup: Identifiable {
     let path: String
+    /// Optional pre-resolved display name (e.g. `"Conductor (Work)"`); `name` falls back
+    /// to `Self.displayName(forPath: path)` when nil or empty.
+    let displayName: String?
     let openPanes: [PCodeSessionPane]
     /// Sessions listed as open with no process yet (`PCodeOpenRow.dormant`).
     let dormantSessions: [PCodeSessionInfo]
@@ -72,6 +75,7 @@ struct PCodeProjectGroup: Identifiable {
 
     init(
         path: String,
+        displayName: String? = nil,
         openPanes: [PCodeSessionPane],
         dormantSessions: [PCodeSessionInfo] = [],
         openRows: [PCodeOpenRow]? = nil,
@@ -84,6 +88,7 @@ struct PCodeProjectGroup: Identifiable {
         isHidden: Bool = false
     ) {
         self.path = path
+        self.displayName = displayName
         self.openPanes = openPanes
         self.dormantSessions = dormantSessions
         self.openRows = openRows ?? (openPanes.map(PCodeOpenRow.pane) + dormantSessions.map(PCodeOpenRow.dormant))
@@ -101,10 +106,30 @@ struct PCodeProjectGroup: Identifiable {
 
     var id: String { path }
 
-    var name: String {
-        if path == PCodeWorkspace.normalizePath(NSHomeDirectory()) { return "~" }
-        let last = (path as NSString).lastPathComponent
+    /// Centralized display name for a project path: Conductor profile workspaces resolve to
+    /// `"Conductor (<profile>)"` or `"Conductor"` (never a raw UUID), home resolves to `"~"`,
+    /// and regular directories use their last path component.
+    static func displayName(
+        forPath path: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        profileName: (UUID) -> String? = { _ in nil }
+    ) -> String {
+        if let conductorName = PCodeConductor.displayName(
+            forWorkspace: path,
+            environment: environment,
+            profileName: profileName
+        ) {
+            return conductorName
+        }
+        let normalized = PCodeWorkspace.normalizePath(path)
+        if normalized == PCodeWorkspace.normalizePath(NSHomeDirectory()) { return "~" }
+        let last = (normalized as NSString).lastPathComponent
         return last.isEmpty ? path : last
+    }
+
+    var name: String {
+        if let displayName, !displayName.isEmpty { return displayName }
+        return Self.displayName(forPath: path)
     }
 
     var abbreviatedPath: String { PCodeWorkspace.abbreviatePath(path) }
@@ -167,7 +192,7 @@ struct PCodeProjectGroup: Identifiable {
         case .pane(let pane): return pane.activity
         case .hosted(let hosted): return hosted.activity
         case .dormant(let info), .recent(let info):
-            return PCodeSidebarStatus.diskActivity(status: info.status, isHostAlive: false, isLockHeld: false)
+            return PCodeSidebarStatus.diskActivity(status: info.status, isHostWorking: false, isLockHeld: false)
         }
     }
 

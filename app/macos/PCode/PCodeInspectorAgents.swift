@@ -1129,7 +1129,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         case .cancelled:
             targetStatus = .cancelled
             childFailed = false
-        case .failed:
+        case .failed, .interrupted:
             targetStatus = .failed
             childFailed = true
         case .complete, .running:

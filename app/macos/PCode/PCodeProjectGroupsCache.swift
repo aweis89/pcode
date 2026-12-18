@@ -26,6 +26,7 @@ import Foundation
 final class PCodeProjectGroupsCache {
     private var groups: [PCodeProjectGroup]?
     private var ownerSubscription: AnyCancellable?
+    private var extraSubscriptions: [AnyCancellable] = []
     private var paneSubscriptions: [UUID: AnyCancellable] = [:]
     private var expiryScheduled = false
     /// How many times `groups(_:)` has called its builder (tests).
@@ -48,6 +49,13 @@ final class PCodeProjectGroupsCache {
     /// Invalidate whenever `publisher` (the workspace's `objectWillChange`) fires.
     func observe(_ publisher: ObservableObjectPublisher) {
         ownerSubscription = publisher.sink { [weak self] _ in self?.invalidateOnMain() }
+    }
+
+    /// Invalidate whenever an additional publisher (e.g. `PCodeProfileStore.shared.$config`) emits.
+    func observe<P: Publisher>(_ publisher: P) where P.Failure == Never {
+        extraSubscriptions.append(
+            publisher.sink { [weak self] _ in self?.invalidateOnMain() }
+        )
     }
 
     /// Invalidate whenever one of `panes` (or its browser store) announces a change.

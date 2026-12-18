@@ -329,6 +329,7 @@ final class PCodeStatusRowView: NSView, PCodeTranscriptRowHosting {
         case .running: return "In progress"
         case .cancelled: return "Cancelled"
         case .failed: return "Failed"
+        case .interrupted: return "Interrupted"
         case .complete: return "Complete"
         }
     }
@@ -343,6 +344,7 @@ final class PCodeStatusRowView: NSView, PCodeTranscriptRowHosting {
         case .running: color = theme.accent
         case .cancelled: color = .systemOrange
         case .failed: color = .systemRed
+        case .interrupted: color = .systemOrange
         case .complete: color = theme.secondaryForeground
         }
         return NSAttributedString(

@@ -294,6 +294,40 @@ final class PCodeHostWatcher {
 /// entry, overlaid with live composer/terminal signals (waiting on approval/trust,
 /// `!command` running at the prompt, or a host connection/startup failure).
 struct PCodePaneStateResolver: Equatable {
+    /// Tracks whether an actual model/command turn is in flight so pre-turn waiting prompts
+    /// (such as folder trust `.needsTrust`) do not fire turn-started or turn-finished callbacks,
+    /// while mid-turn waits (approvals, questions) keep the turn alive until it settles.
+    struct TurnCycle: Equatable {
+        struct Transition: Equatable {
+            let started: Bool
+            let finished: Bool
+        }
+
+        private(set) var turnInProgress = false
+
+        /// Advance the turn cycle to `activity` and report whether a turn started or finished.
+        mutating func advance(to activity: PCodeSessionPane.Activity) -> Transition {
+            switch activity {
+            case .running:
+                if !turnInProgress {
+                    turnInProgress = true
+                    return Transition(started: true, finished: false)
+                }
+                return Transition(started: false, finished: false)
+            case .waiting:
+                // Mid-turn waits keep `turnInProgress == true`; pre-turn waits (`.needsTrust`)
+                // stay `turnInProgress == false` so answering them never fakes a finished turn.
+                return Transition(started: false, finished: false)
+            case .idle, .failed:
+                if turnInProgress {
+                    turnInProgress = false
+                    return Transition(started: false, finished: true)
+                }
+                return Transition(started: false, finished: false)
+            }
+        }
+    }
+
     var oscTitle = ""
     private(set) var oscActivity: PCodeSessionPane.Activity = .idle
     /// True only when `oscActivity == .running` started while the host was idle
@@ -369,17 +403,19 @@ enum PCodeSidebarStatus {
         var attention: PCodeSessionAttention? = nil
     }
 
-    /// Activity implied purely by `session.json`'s `status` plus whether any live process holds it.
+    /// Activity implied purely by `session.json`'s `status` plus whether an active process holds it.
+    /// When a live host entry exists, `isHostWorking` is authoritative (an idle host holds `.lock`
+    /// itself, so `isLockHeld` applies only to unhosted plain CLI sessions).
     static func diskActivity(
         status: String,
-        isHostAlive: Bool,
+        isHostWorking: Bool,
         isLockHeld: Bool
     ) -> PCodeSessionPane.Activity {
         switch status {
         case "failed", "interrupted":
             return .failed
         case "running":
-            return (isHostAlive || isLockHeld) ? .running : .failed
+            return (isHostWorking || isLockHeld) ? .running : .failed
         default:
             return .idle
         }
@@ -475,7 +511,12 @@ enum PCodeSidebarStatus {
         }
         // Disk state: applies to dormant/recent rows and hosts that haven't run a turn yet (`outcome == ""`).
         if let info {
-            let disk = diskActivity(status: info.status, isHostAlive: host != nil, isLockHeld: isLockHeld)
+            // When a live host exists, `host.isWorking` (checked above) is authoritative —
+            // an idle host holds `.lock` itself, so `isLockHeld` only signals an active plain CLI session.
+            let disk = diskActivity(
+                status: info.status,
+                isHostWorking: host?.isWorking == true,
+                isLockHeld: host == nil && isLockHeld)
             if disk == .running {
                 return Resolution(
                     activity: .running, hasUnderlyingFailure: false,
@@ -519,5 +560,47 @@ enum PCodeSidebarStatus {
             return failureToken(turns: info.turns, status: info.status)
         }
         return nil
+    }
+
+    /// Seed failure acknowledgments on first launch across both `listed` and `archived`
+    /// historical sessions so pre-existing failures (including sessions later unarchived)
+    /// follow one consistent rule and do not suddenly light up in Needs You.
+    ///
+    /// Active sessions (held by a working host, or a plain CLI lock when no host is known)
+    /// are skipped so in-flight turns are never pre-acknowledged.
+    static func seedAcknowledgedFailures(
+        listed: [PCodeSessionInfo],
+        archived: [PCodeSessionInfo],
+        hosted: Set<String> = [],
+        hostStatuses: [String: PCodeHostStatus] = [:],
+        lockedRunning: Set<String> = [],
+        existing: [String: String] = [:]
+    ) -> [String: String] {
+        var seeded = existing
+        for info in listed + archived {
+            let host = hostStatuses[info.id]
+            let isHostWorking: Bool
+            let isLockHeld: Bool
+            if let host {
+                isHostWorking = host.isWorking
+                isLockHeld = false
+            } else if hosted.contains(info.id) {
+                // Live host exists on disk before `PCodeHostWatcher` has reported its state;
+                // avoid pre-acknowledging a potentially active session.
+                isHostWorking = true
+                isLockHeld = false
+            } else {
+                isHostWorking = false
+                isLockHeld = lockedRunning.contains(info.id)
+            }
+            let disk = diskActivity(
+                status: info.status,
+                isHostWorking: isHostWorking,
+                isLockHeld: isLockHeld)
+            if disk == .failed {
+                seeded[info.id] = failureToken(turns: info.turns, status: info.status)
+            }
+        }
+        return seeded
     }
 }
