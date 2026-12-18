@@ -11,6 +11,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     var replacesTerminalWindows: Bool { PCodeWorkspaceMode.enabled }
 
     func applicationWillFinishLaunching() {
+        PCodeHangWatchdog.shared.start()
         MainActor.assumeIsolated {
             PCodeSystemURLHandler.shared.install()
             PCodeGlobalHotkeys.shared.start()
