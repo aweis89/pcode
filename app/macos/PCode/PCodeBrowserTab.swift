@@ -361,6 +361,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// True when this tab is an untouched blank placeholder (no URL, navigation, or console state),
     /// so receiving transferred tabs can replace it instead of leaving a stray "New Tab" pill.
+    /// Whether Reload/Stop has anything to act on: false on a blank New Tab that has never
+    /// loaded (typing an address alone doesn't give Reload a page).
+    var canReloadOrStop: Bool {
+        !isClosed && (isLoading || deferredURL != nil || navigationError != nil
+            || !currentURLString.isEmpty || _webView?.url != nil)
+    }
+
     var isPristineBlank: Bool {
         !isClosed
             && !isLoading && _webView?.isLoading != true && _webView?.url == nil
@@ -480,14 +487,26 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     /// Sidebar title: the failed page's address while showing an error, else the page title,
-    /// else the host, else "New Tab".
+    /// else the file name (untitled PDFs and other documents), else the host, else "New Tab".
     var displayTitle: String {
         if navigationError != nil {
             return navigationErrorTitle ?? "New Tab"
         }
         if !pageTitle.isEmpty { return pageTitle }
+        if let fileName = Self.documentFileName(displayedURLString) { return fileName }
         if !displayHost.isEmpty { return displayHost }
         return "New Tab"
+    }
+
+    /// The decoded last path component when it names a file (has an extension), e.g.
+    /// `dummy.pdf` for `https://host/a/dummy.pdf?x=1`; nil for directories and bare hosts,
+    /// so several untitled documents from one host stay distinguishable.
+    nonisolated static func documentFileName(_ urlString: String) -> String? {
+        guard let url = URL(string: urlString), url.scheme != nil else { return nil }
+        let name = url.lastPathComponent
+        guard !name.isEmpty, name != "/", !url.hasDirectoryPath,
+              !(name as NSString).pathExtension.isEmpty else { return nil }
+        return name
     }
 
     var displayHost: String {

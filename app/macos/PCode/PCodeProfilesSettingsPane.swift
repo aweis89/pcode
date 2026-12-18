@@ -77,7 +77,8 @@ struct PCodeProfilesSettingsPane: View {
     /// Picks the profile the rest of the form edits, and adds, renames or deletes profiles.
     private var profileSection: some View {
         Section {
-            Picker("Profile", selection: $selectedID) {
+            // Not "Profile" again: that's the section header right above.
+            Picker("Editing", selection: $selectedID) {
                 ForEach(store.profiles) { profile in
                     Text(profile.name).tag(profile.id)
                 }

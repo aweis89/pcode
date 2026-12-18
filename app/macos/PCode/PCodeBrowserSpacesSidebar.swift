@@ -101,6 +101,32 @@ private struct SiteIconDotCutout: Shape {
     }
 }
 
+/// Gives dark, transparent-backed favicons a light rounded backing in dark mode so they stay
+/// legible on the dark sidebar, the way Safari does. Other icons just take the frame.
+private struct PCodeFaviconPlatter: ViewModifier {
+    let isDark: Bool
+    let size: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isDark && colorScheme == .dark {
+            content
+                .frame(width: size - 4, height: size - 4)
+                .frame(width: size, height: size)
+                .background(Color.white.opacity(0.88), in: RoundedRectangle(cornerRadius: 3))
+        } else {
+            content.frame(width: size, height: size)
+        }
+    }
+}
+
+extension View {
+    fileprivate func faviconPlatter(_ isDark: Bool, size: CGFloat) -> some View {
+        modifier(PCodeFaviconPlatter(isDark: isDark, size: size))
+    }
+}
+
 /// Site favicon for a sidebar tab row, falling back to a neutral site initial or globe.
 /// When `foreignProfile` is non-nil (the tab's profile differs from the active space's),
 /// a small coloured dot marks the exception in the bottom-trailing corner.
@@ -136,7 +162,7 @@ struct PCodeBrowserSiteIcon: View {
                 .resizable()
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
-                .frame(width: 16, height: 16)
+                .faviconPlatter(icons.needsLightBacking(forURL: url), size: 16)
                 .clipShape(RoundedRectangle(cornerRadius: 3))
             if hasDot {
                 icon.clipShape(SiteIconDotCutout(), style: FillStyle(eoFill: true))
@@ -299,7 +325,7 @@ private struct PCodeBrowserFavoriteTile: View {
             ZStack {
                 if let image = icons.cachedImage(forURL: favorite.url) {
                     Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
-                        .frame(width: 18, height: 18)
+                        .faviconPlatter(icons.needsLightBacking(forURL: favorite.url), size: 18)
                         .clipShape(RoundedRectangle(cornerRadius: 3))
                 } else {
                     Text(PCodeBrowserFavicons.fallbackLetter(for: favorite.url) ?? "?")

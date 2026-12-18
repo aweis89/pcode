@@ -108,6 +108,33 @@ struct PCodeBrowserTabTests {
     }
 
     @Test @MainActor
+    func untitledDocumentTabsShowTheFileNameAndBlankTabsCannotReload() {
+        #expect(PCodeBrowserTab.documentFileName(
+            "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf") == "dummy.pdf")
+        #expect(PCodeBrowserTab.documentFileName(
+            "https://example.com/files/My%20Report.pdf?dl=1#page=2") == "My Report.pdf")
+        for noFile in ["", "about:blank", "https://example.com", "https://example.com/",
+                       "https://example.com/docs/", "https://example.com/docs"] {
+            #expect(PCodeBrowserTab.documentFileName(noFile) == nil, "\(noFile)")
+        }
+
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        #expect(tab.displayTitle == "New Tab")
+        #expect(!tab.canReloadOrStop)
+        tab.addressBarText = "example.com"
+        #expect(!tab.canReloadOrStop, "typing an address doesn't give Reload a page")
+        tab.currentURLString = "https://www.w3.org/a/dummy.pdf"
+        #expect(tab.canReloadOrStop)
+        #expect(tab.displayTitle == "dummy.pdf")
+        tab.pageTitle = "Dummy PDF"
+        #expect(tab.displayTitle == "Dummy PDF")
+        tab.currentURLString = "https://example.org/three"
+        tab.pageTitle = ""
+        #expect(tab.displayTitle == "example.org")
+    }
+
+    @Test @MainActor
     func pageDialogShowsAsSheetAndDismissingAnswersIt() async throws {
         let tab = PCodeBrowserTab(dataStore: .nonPersistent())
         defer { tab.teardown() }

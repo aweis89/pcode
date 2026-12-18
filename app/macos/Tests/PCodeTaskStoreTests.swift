@@ -1060,6 +1060,29 @@ extension PCodeTaskStoreTests {
         [.backlog: backlog, .running: running, .needsYou: inbox, .done: done]
     }
 
+    @Test func cardPreviewStripsMarkdownToPlainText() {
+        #expect(PCodeTask.plainPreviewLine("## Plan") == "Plan")
+        #expect(PCodeTask.plainPreviewLine("> **Note:** see `make test`") == "Note: see make test")
+        #expect(PCodeTask.plainPreviewLine("- [ ] Check [the docs](https://example.com) first") == "Check the docs first")
+        #expect(PCodeTask.plainPreviewLine("1. Do *this* and ~~that~~") == "Do this and that")
+        #expect(PCodeTask.plainPreviewLine("keep snake_case_names and 2 * 3 * 4") == "keep snake_case_names and 2 * 3 * 4")
+        #expect(PCodeTask.plainPreviewLine("#hashtag stays") == "#hashtag stays")
+        for empty in ["", "   ", "---", "* * *", "```swift", "#", "> "] {
+            #expect(PCodeTask.plainPreviewLine(empty) == nil, "\(empty)")
+        }
+        let task = PCodeTask(id: "t", title: "Fix", body: "\n## Plan\n- step one")
+        #expect(task.bodyPreview == "Plan")
+        #expect(PCodeTask(id: "t", title: "Fix", body: "```\ncode\n```").bodyPreview == "code")
+    }
+
+    @Test @MainActor func filteredOutLanesSayNoMatchInsteadOfTheEmptyLaneHint() {
+        for column in PCodeTaskColumn.allCases {
+            #expect(PCodeBoardView.emptyColumnHint(column, filtering: true) == "No matching cards.")
+            #expect(PCodeBoardView.emptyColumnHint(column, filtering: false) != "No matching cards.")
+        }
+        #expect(PCodeBoardView.emptyColumnHint(.running, filtering: false) == "Drag a Backlog card here to start.")
+    }
+
     @Test func wideBoardKeepsEveryLaneSideBySide() {
         let layout = PCodeBoardLaneLayout.plan(width: 1000, counts: Self.counts(backlog: 3), selected: nil)
         #expect(layout.mode == .lanes)

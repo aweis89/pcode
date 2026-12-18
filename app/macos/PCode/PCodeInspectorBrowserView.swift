@@ -112,8 +112,8 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
     /// (with tab controls on row 2 when scoped).
     private var inlineToolsThreshold: CGFloat {
         var width: CGFloat = 16 // horizontal padding
-        width += 66 + 18 // back, forward, reload + spacing
-        width += 120 + 16 // usable address field + internal padding
+        width += 48 + 12 // back, forward + spacing
+        width += 120 + 16 + 23 // usable address field + internal padding + inline reload
         if let scope = scopeMode, scope.pane == nil { width += 28 } // BrowserPointButton
         width += 28 // overflow
         width += tab.viewport == nil ? 28 : PCodeBrowserViewportMenu.activeWidth + 4 // viewport
@@ -266,15 +266,6 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
                 .disabled(!tab.canGoForward)
                 .help("Forward")
-
-                Button(action: tab.reloadOrStop) {
-                    Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .frame(width: 24, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
-                .help(tab.isLoading ? "Stop loading" : "Reload")
             }
 
             // One persistent AppKit field (never duplicated across layout modes, so resizing
@@ -300,6 +291,20 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 if !addressFocused {
                     PCodeBrowserPictureInPictureButton(tab: tab)
                         .padding(.vertical, -2) // a 20pt accessory inside the 4pt-padded pill
+                    // Inside the pill's trailing edge, matching the main window's title bar.
+                    if !isCompactToolbar {
+                        Button(action: tab.reloadOrStop) {
+                            Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
+                                .font(.system(size: 11.5, weight: .regular))
+                                .frame(width: 20, height: 20)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PCodeAddressAccessoryButtonStyle())
+                        .padding(.vertical, -2)
+                        .disabled(!tab.canReloadOrStop)
+                        .help(tab.isLoading ? "Stop loading" : "Reload")
+                        .accessibilityLabel(tab.isLoading ? "Stop loading" : "Reload")
+                    }
                 }
             }
                 .frame(minWidth: isCompactToolbar ? 44 : 80, maxWidth: .infinity, alignment: .leading)

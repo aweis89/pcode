@@ -145,11 +145,11 @@ struct PCodeAppearanceSettingsPane: View {
             }
 
             Section {
-                HStack {
-                    Spacer()
-                    Button("Restore Defaults") { typography.reset() }
-                        .disabled(isAtDefaults)
-                }
+                PCodeSettingsResetRow(
+                    title: "Reset appearance",
+                    detail: "Return fonts, sizes and themes to their defaults.",
+                    disabled: isAtDefaults
+                ) { typography.reset() }
             }
         }
         .formStyle(.grouped)

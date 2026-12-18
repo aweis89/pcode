@@ -223,10 +223,12 @@ struct PCodeBoardView: View {
     }
 
     var body: some View {
-        let columns = filteredColumns(workspace.boardColumns(for: activeProjectPath))
+        let allColumns = workspace.boardColumns(for: activeProjectPath)
+        let columns = filteredColumns(allColumns)
 
         VStack(spacing: 0) {
-            boardHeader(columns: columns)
+            // Running/needs-you counts describe the board, not just the cards the filter shows.
+            boardHeader(columns: allColumns)
             Divider()
                 .overlay(ghostty.config.splitDividerColor)
 
@@ -804,6 +806,16 @@ struct PCodeBoardView: View {
     }
 
     private func emptyColumnHint(_ column: PCodeTaskColumn) -> String {
+        Self.emptyColumnHint(column, filtering: isFiltering)
+    }
+
+    private var isFiltering: Bool {
+        !workspace.boardSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// A lane emptied by the card filter says so instead of suggesting there is no work.
+    static func emptyColumnHint(_ column: PCodeTaskColumn, filtering: Bool) -> String {
+        if filtering { return "No matching cards." }
         switch column {
         case .backlog: return "Drop ideas here with " + (PCodeShortcutAction.quickAddTask.hint.map { "\($0) or " } ?? "") + "/todo."
         case .running: return "Drag a Backlog card here to start."

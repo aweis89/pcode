@@ -352,6 +352,8 @@ final class PCodeBrowserFavicons: ObservableObject {
     private static let transportRetryDelay: TimeInterval = 60
 
     @Published private(set) var images: [String: NSImage] = [:]
+    /// Origins whose icon is dark enough to vanish on a dark background (GitHub's black Octocat).
+    @Published private(set) var darkIcons = Set<String>()
     private var order: [String] = []
     private var settled = Set<String>()
     private var inFlight = Set<String>()
@@ -405,6 +407,45 @@ final class PCodeBrowserFavicons: ObservableObject {
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
               cgImage.width > 0, cgImage.height > 0 else { return nil }
         return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+    }
+
+    /// Whether an icon's visible pixels are dark enough to need a light backing in dark mode:
+    /// alpha-weighted mean luminance below `threshold`, ignoring nearly transparent pixels.
+    /// A fully opaque dark square is not flagged (its own edge stays visible), only icons whose
+    /// shape is carried by dark ink on transparency.
+    nonisolated static func isDarkIcon(_ image: CGImage, threshold: Double = 0.22) -> Bool {
+        let side = 16
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn: Bool = pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard drawn else { return false }
+        var luminance = 0.0, weight = 0.0, transparent = 0
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            let alpha = Double(pixels[index + 3]) / 255
+            if alpha < 0.1 { transparent += 1; continue }
+            // Premultiplied: un-premultiply before weighting by alpha again.
+            let red = Double(pixels[index]) / 255 / alpha
+            let green = Double(pixels[index + 1]) / 255 / alpha
+            let blue = Double(pixels[index + 2]) / 255 / alpha
+            luminance += (0.2126 * red + 0.7152 * green + 0.0722 * blue) * alpha
+            weight += alpha
+        }
+        // An opaque tile shows its own outline; only transparent-backed ink disappears.
+        guard weight > 0, transparent >= side * side / 8 else { return false }
+        return luminance / weight < threshold
+    }
+
+    /// Pure lookup: whether the cached icon for this URL needs a light platter on dark backgrounds.
+    func needsLightBacking(forURL urlString: String) -> Bool {
+        guard let key = Self.cacheKey(for: urlString) else { return false }
+        return darkIcons.contains(key)
     }
 
     private nonisolated static func originComponents(for urlString: String) -> URLComponents? {
@@ -547,9 +588,16 @@ final class PCodeBrowserFavicons: ObservableObject {
             if order.count > Self.maxCachedOrigins {
                 let evicted = order.removeFirst()
                 images.removeValue(forKey: evicted)
+                darkIcons.remove(evicted)
                 settled.remove(evicted)
             }
         }
         images[key] = image
+        if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           Self.isDarkIcon(cgImage) {
+            darkIcons.insert(key)
+        } else {
+            darkIcons.remove(key)
+        }
     }
 }

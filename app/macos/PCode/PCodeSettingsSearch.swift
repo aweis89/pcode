@@ -214,8 +214,8 @@ enum PCodeSettingsSearch {
             return rows
         case .profiles:
             var rows: [Entry] = [
-                Entry(.profiles, "profiles.profile", "Profile", in: "Profile",
-                      ["account", "accounts", "add profile", "delete profile", "rename", "switch profile"]),
+                Entry(.profiles, "profiles.profile", "Editing profile", in: "Profile",
+                      ["profile", "account", "accounts", "add profile", "delete profile", "rename", "switch profile"]),
                 Entry(.profiles, "profiles.folders", "Profile folders", in: "Folders",
                       ["folder", "directories", "projects", "add folder", "work"]),
             ]
@@ -238,7 +238,7 @@ enum PCodeSettingsSearch {
             return rows
         case .agents:
             return [
-                Entry(.agents, "agents.usage", "Usage", in: "Usage", ["delegate", "sub-agent", "automatic"]),
+                Entry(.agents, "agents.usage", "Delegation", in: "Usage", ["usage", "delegate", "sub-agent", "automatic"]),
                 Entry(.agents, "agents.workerModels", "Default worker model", in: "Worker Models",
                       ["worker models", "pairings", "lead", "sub-agent model"]),
                 Entry(.agents, "agents.concurrency", "Max concurrent workers", in: "Limits", ["parallel", "sub-agent limit"]),

@@ -833,6 +833,7 @@ private struct PCodeTerminalSpace: View {
             if let shell = pane.shell {
                 Ghostty.SurfaceWrapper(surfaceView: shell, isSplit: false)
                     .id(ObjectIdentifier(shell))
+                    .modifier(PCodeShellInset())
                     .onAppear { focusShell() }
                     .onChange(of: workspace.spaceLayout.focused) { _ in focusShell() }
             } else {
@@ -854,7 +855,22 @@ private struct PCodeTerminalSpace: View {
     }
 }
 
+/// Inner inset around a shell terminal (Terminal space and bottom drawer) so its text lines
+/// up with the header's 10pt inset (with Ghostty's own `window-padding-x`) instead of running
+/// into the card's edges. The inset is filled with the terminal's background.
+private struct PCodeShellInset: ViewModifier {
+    @EnvironmentObject var ghostty: Ghostty.App
+
+    func body(content: Content) -> some View {
+        content
+            .padding(PCodeShellDrawerLayout.surfaceInset)
+            .background(ghostty.config.backgroundColor.opacity(ghostty.config.backgroundOpacity))
+    }
+}
+
 enum PCodeShellDrawerLayout {
+    /// Padding between a shell's header/card edges and its terminal grid.
+    static let surfaceInset = EdgeInsets(top: 4, leading: 8, bottom: 6, trailing: 4)
     static let headerHeight: CGFloat = 28
     static let minTerminalHeight: CGFloat = 80
     static let minShell: CGFloat = headerHeight + minTerminalHeight
@@ -1019,6 +1035,7 @@ struct PCodeSessionPaneView: View {
                         Divider()
                         Ghostty.SurfaceWrapper(surfaceView: shell, isSplit: false)
                             .id(ObjectIdentifier(shell))
+                            .modifier(PCodeShellInset())
                     }
                     .frame(height: clampedHeight)
                     .clipped()

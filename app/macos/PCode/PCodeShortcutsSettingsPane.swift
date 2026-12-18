@@ -64,13 +64,13 @@ struct PCodeShortcutsSettingsPane: View {
                 }
             }
             Section {
-                HStack {
-                    Spacer()
-                    Button("Restore Defaults") {
-                        recording = nil
-                        store.resetAll()
-                    }
-                    .disabled(store.overrides.isEmpty)
+                PCodeSettingsResetRow(
+                    title: "Reset keyboard shortcuts",
+                    detail: "Return every shortcut to its default.",
+                    disabled: store.overrides.isEmpty
+                ) {
+                    recording = nil
+                    store.resetAll()
                 }
             } footer: {
                 Text("Ghostty's own menu shortcuts (such as ⌘N and ⌘W) and the composer's Ctrl chords "

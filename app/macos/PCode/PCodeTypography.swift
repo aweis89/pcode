@@ -749,6 +749,9 @@ final class PCodeTypography: ObservableObject {
             }
         }
         lines.append("font-size = \(Int(defaultSize))")
+        // Ghostty's split grab handle floats over row 0 of every surface; Pcode lays out its
+        // own panes and has no Ghostty splits to rearrange.
+        lines.append("drag-handle = never")
         if let window = userConfig.windowOverride(choice: theme, appearance: appearance) {
             lines.append("window-theme = \(window.rawValue)")
         }

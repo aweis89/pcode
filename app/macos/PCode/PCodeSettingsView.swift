@@ -220,6 +220,7 @@ struct PCodeSettingsView: View {
             // Only the detail column: sidebar search rows share their entries' ids.
             ScrollViewReader { proxy in
                 detail(for: pane)
+                    .toggleStyle(PCodeSettingsToggleStyle())
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .id(pane)
                     .task(id: navigator.request) { await reveal(navigator.request, proxy: proxy) }
@@ -464,6 +465,79 @@ struct PCodeSettingLabel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+/// The toggle style in effect, dimmed while disabled: a grouped form's disabled switch keeps
+/// its bright knob and full-strength label, so it reads as enabled.
+struct PCodeSettingsToggleStyle: ToggleStyle {
+    static let disabledOpacity = 0.45
+
+    func makeBody(configuration: Configuration) -> some View {
+        DimmedToggle(configuration: configuration)
+    }
+
+    private struct DimmedToggle: View {
+        let configuration: ToggleStyleConfiguration
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            // `Toggle(configuration)` keeps whichever style sits underneath this one.
+            Toggle(configuration)
+                .opacity(isEnabled ? 1 : PCodeSettingsToggleStyle.disabledOpacity)
+        }
+    }
+}
+
+/// The last row of a settings pane: a titled "Restore Defaults" row, worded and laid out the
+/// same on every tab.
+struct PCodeSettingsResetRow: View {
+    let title: String
+    let detail: String
+    let disabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        LabeledContent {
+            Button("Restore Defaults", action: action)
+                .disabled(disabled)
+        } label: {
+            PCodeSettingLabel(title, detail: detail)
+        }
+    }
+}
+
+/// A text field with a preset menu, drawn as one bordered combo box with the chevron inside
+/// the border (a `.roundedBorder` field plus a separate menu leaves it hanging outside).
+/// `field` is a `TextField`; it is made borderless here.
+struct PCodeSettingsComboBox<Field: View, Choices: View>: View {
+    let help: String
+    var showsMenu = true
+    @ViewBuilder let field: () -> Field
+    @ViewBuilder let choices: () -> Choices
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        HStack(spacing: 4) {
+            field()
+                .textFieldStyle(.plain)
+            if showsMenu {
+                Menu(content: choices) {
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(help)
+            }
+        }
+        .padding(.leading, 6)
+        .padding(.trailing, showsMenu ? 2 : 6)
+        .padding(.vertical, 3)
+        .background(shape.fill(Color(nsColor: .textBackgroundColor)))
+        .overlay(shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 1).allowsHitTesting(false))
     }
 }
 

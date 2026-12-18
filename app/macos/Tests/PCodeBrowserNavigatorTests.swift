@@ -130,6 +130,32 @@ struct PCodeBrowserNavigatorTests {
         #expect(PCodeBrowserFavicons.decodeImage(from: pdfData as Data) == nil)
     }
 
+    /// A 32px icon: a centred disc of `ink` on transparency, or a full `ink` square when opaque.
+    private func icon(_ ink: CGColor, opaque: Bool = false) throws -> CGImage {
+        let context = try #require(CGContext(
+            data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(ink)
+        if opaque {
+            context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+        } else {
+            context.fillEllipse(in: CGRect(x: 4, y: 4, width: 24, height: 24))
+        }
+        return try #require(context.makeImage())
+    }
+
+    @Test
+    func darkFaviconDetectionFlagsOnlyDarkInkOnTransparency() throws {
+        // GitHub's black Octocat: dark ink on transparency vanishes on a dark sidebar.
+        #expect(PCodeBrowserFavicons.isDarkIcon(try icon(CGColor(gray: 0.05, alpha: 1))))
+        #expect(PCodeBrowserFavicons.isDarkIcon(try icon(CGColor(red: 0.1, green: 0.1, blue: 0.15, alpha: 1))))
+        // Light or saturated ink stays visible without a backing.
+        #expect(!PCodeBrowserFavicons.isDarkIcon(try icon(CGColor(gray: 1, alpha: 1))))
+        #expect(!PCodeBrowserFavicons.isDarkIcon(try icon(CGColor(red: 0.2, green: 0.6, blue: 1, alpha: 1))))
+        // An opaque dark tile shows its own edge, so it's left alone.
+        #expect(!PCodeBrowserFavicons.isDarkIcon(try icon(CGColor(gray: 0.05, alpha: 1), opaque: true)))
+    }
+
     @Test
     func foreignProfileOnlyFlagsTabsOutsideSpaceDefault() {
         let work = UUID()
