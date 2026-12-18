@@ -92,6 +92,22 @@ final class PCodeInspectorAgentsStore: ObservableObject {
     }
 
     private var recordsByID: [String: AgentRecord] = [:]
+    private var runsByWorker: [String: [PCodeInspectorAgentItem]] = [:]
+
+    // manage_worker names a worker, not a delegation. Resolve it against the runs
+    // already started at the time, even if only a later report reveals the worker ID.
+    private struct Exchange {
+        let id: String
+        let agentID: String?
+        let workerID: String?
+        let sequence: Int
+        let author: String
+        let text: String
+    }
+    private var exchanges: [Exchange] = []
+    private var exchangeIDs: Set<String> = []
+    private var exchangesByAgent: [String: [PCodeAgentMessage]] = [:]
+    private var openQuestions: [String: String] = [:]
     private var pendingChildrenByParent: [String: [NestedCallRecord]] = [:]
     private var childParentByCallID: [String: String] = [:]
     private var nestedIntIDByCallID: [String: Int] = [:]
@@ -120,6 +136,37 @@ final class PCodeInspectorAgentsStore: ObservableObject {
 
     func agent(for id: String) -> PCodeInspectorAgentItem? {
         recordsByID[id]?.makeItem()
+    }
+
+    func conversationAgents(for agent: PCodeInspectorAgentItem) -> [PCodeInspectorAgentItem] {
+        guard let current = recordsByID[agent.id] else { return [] }
+        if let workerID = current.workerID, let runs = runsByWorker[workerID] { return runs }
+        return [current.makeItem()]
+    }
+
+    func conversation(for agent: PCodeInspectorAgentItem) -> [PCodeAgentMessage] {
+        var messages: [PCodeAgentMessage] = []
+        for run in conversationAgents(for: agent) {
+            let brief = run.taskPrompt.isEmpty ? run.role : run.taskPrompt
+            if !brief.isEmpty, brief != "Sub-agent" {
+                messages.append(.init(id: "brief:\(run.id)", author: "Parent", text: brief, agentID: run.id))
+            }
+            messages += exchangesByAgent[run.id] ?? []
+            if !run.reportMarkdown.isEmpty {
+                messages.append(.init(id: "report:\(run.id)", author: "Worker", text: run.reportMarkdown,
+                                      agentID: run.id, isReport: true))
+            }
+        }
+        return messages
+    }
+
+    /// Direct steering has no tool start in the journal. Record only accepted sends.
+    func recordUserMessage(agentID: String, text: String) {
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard recordsByID[agentID] != nil, !body.isEmpty else { return }
+        exchanges.append(Exchange(id: "user:\(exchanges.count)", agentID: agentID, workerID: nil,
+                                  sequence: sequence, author: "You", text: body))
+        rebuildAgents()
     }
 
     /// Top-level agents (those with no parent agent, or whose parent isn't tracked in this store).
@@ -316,6 +363,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             } else {
                 if record.pendingQuestion != trimmed {
                     record.pendingQuestion = trimmed
+                    recordQuestion(trimmed, agentID: callID, id: "status:\(exchanges.count)")
                     changed = true
                 }
                 if let fallback {
@@ -336,6 +384,9 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 record.fallback = trimmedFallback
                 changed = true
             }
+        }
+        if record.pendingQuestion == nil, clearPendingQuestion || !isCurrentlyActive || pendingQuestion != nil {
+            openQuestions[callID] = nil
         }
         guard changed else { return }
         sequence = sequencer.next()
@@ -418,6 +469,19 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                         callID: callID, parentCallID: "", name: name, detail: detail, command: command,
                         purpose: purpose, arguments: arguments, agent: agent, task: task, activity: activity),
                     callID: callID, agentID: parentCallID, replayingHistory: replayingHistory)
+            }
+
+            if let prompt = PCodeWorkerPrompt.started(name: name, arguments: arguments, parentWorkerID: parentCallID),
+               exchangeIDs.insert(callID).inserted,
+               let newline = prompt.text.firstIndex(of: "\n") {
+                let body = String(prompt.text[prompt.text.index(after: newline)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if name == "ask_parent" {
+                    recordQuestion(body, agentID: parentCallID, id: "tool:\(callID)")
+                } else {
+                    exchanges.append(Exchange(id: "tool:\(callID)", agentID: nil, workerID: String(prompt.text[..<newline]),
+                                              sequence: sequence, author: "Parent", text: body))
+                }
+                changed = true
             }
 
             let isDelegate = Self.isDelegateTool(name)
@@ -505,6 +569,11 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 ? parentCallID
                 : (callID.isEmpty ? "" : (childParentByCallID[callID] ?? ""))
 
+            if name == "ask_parent" { openQuestions[resolvedParent] = nil }
+            if name == "manage_worker", failed {
+                exchanges.removeAll { $0.id == "tool:\(callID)" }
+                changed = true
+            }
             if !resolvedParent.isEmpty {
                 appendNestedTool(
                     .toolSummary(
@@ -659,8 +728,21 @@ final class PCodeInspectorAgentsStore: ObservableObject {
 
     // MARK: - Internal Helpers
 
+    private func recordQuestion(_ text: String, agentID: String, id: String) {
+        // WorkerStatus echoes ask_parent. Either can arrive first or be absent.
+        guard openQuestions[agentID] != text else { return }
+        openQuestions[agentID] = text
+        exchanges.append(Exchange(id: id, agentID: agentID, workerID: nil, sequence: sequence,
+                                  author: "Worker", text: text))
+    }
+
     private func resetInternal() {
         recordsByID.removeAll()
+        runsByWorker.removeAll()
+        exchanges.removeAll()
+        exchangesByAgent.removeAll()
+        openQuestions.removeAll()
+        exchangeIDs.removeAll()
         pendingChildrenByParent.removeAll()
         childParentByCallID.removeAll()
         nestedIntIDByCallID.removeAll()
@@ -693,6 +775,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         let trimmedTask = task.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedActivity = activity.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsedArgs = Self.parseDelegateArguments(arguments)
+        let incomingWorkerID = parsedArgs.continueWorker ?? Self.extractWorkerID(from: trimmedDetail)
+            ?? Self.extractWorkerID(from: trimmedPurpose)
 
         let incomingTaskPrompt: String = {
             if let argPrompt = parsedArgs.taskPrompt, !argPrompt.isEmpty { return argPrompt }
@@ -735,7 +819,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 changed = true
             }
             if record.workerID == nil {
-                if let extracted = Self.extractWorkerID(from: trimmedDetail) ?? Self.extractWorkerID(from: trimmedPurpose) {
+                if let extracted = incomingWorkerID {
                     record.workerID = extracted
                     changed = true
                 }
@@ -777,8 +861,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             resolvedRole = "Sub-agent"
         }
 
-        let workerID = Self.extractWorkerID(from: trimmedDetail)
-            ?? Self.extractWorkerID(from: trimmedPurpose)
+        let workerID = incomingWorkerID
 
         let resolvedParentID: String? = !trimmedParent.isEmpty ? trimmedParent : nil
 
@@ -888,10 +971,17 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         }
 
         let frontmatter = result.flatMap(PCodeAgentReportResolver.parseFrontmatterMetadata(_:))
-        let workerID = existing?.workerID
+        var workerID = existing?.workerID
             ?? frontmatter?.workerID
             ?? Self.extractWorkerID(from: trimmedDetail)
             ?? result.flatMap(Self.extractWorkerID(from:))
+        // A rejected resume can name the still-running worker in both its
+        // arguments and error. It never took over that worker's conversation.
+        if failed, let target = workerID, recordsByID.values.contains(where: {
+            $0.id != callID && $0.workerID == target && ($0.status == .running || $0.status == .waiting)
+        }) {
+            workerID = nil
+        }
 
         var nestedCalls = existing?.nestedCalls ?? []
         if let buffered = pendingChildrenByParent.removeValue(forKey: callID) {
@@ -1206,7 +1296,20 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             }
             return lhs.sequence < rhs.sequence
         }
-        agents = sorted.map { $0.makeItem() }
+        let items = sorted.map { $0.makeItem() }
+        runsByWorker.removeAll(keepingCapacity: true)
+        for item in items.sorted(by: { $0.createdSequence < $1.createdSequence }) {
+            if let worker = item.workerID { runsByWorker[worker, default: []].append(item) }
+        }
+        exchangesByAgent.removeAll(keepingCapacity: true)
+        for exchange in exchanges {
+            guard let id = exchange.agentID ?? exchange.workerID.flatMap({ worker in
+                runsByWorker[worker]?.last(where: { $0.createdSequence <= exchange.sequence })?.id
+            }) else { continue }
+            exchangesByAgent[id, default: []].append(.init(
+                id: exchange.id, author: exchange.author, text: exchange.text, agentID: id))
+        }
+        agents = items
         overview.workersChanged(agents)
     }
 
@@ -1243,6 +1346,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         let workspaceMode: String?
         let planStep: String?
         let taskPrompt: String?
+        var continueWorker: String? = nil
     }
 
     /// Parses `delegate_task` JSON `arguments` (mirroring `workers.delegate_options` in Python).
@@ -1264,7 +1368,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             model: stringOption("model"),
             workspaceMode: stringOption("workspace_mode"),
             planStep: stringOption("plan_step"),
-            taskPrompt: prompt
+            taskPrompt: prompt,
+            continueWorker: stringOption("continue_worker")
         )
     }
 
