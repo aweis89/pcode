@@ -580,4 +580,64 @@ struct PCodeMenuTests {
         #expect(aboutEntry["title"] as? String == "About Pcode")
         #expect(aboutEntry["action"] as? String == "showAbout:")
     }
+
+    // MARK: - Terminal menu validation tests
+
+    @Test
+    func terminalMenuValidationMatrix() {
+        let soloSessions = PCodeSpaceLayout()
+        #expect(PCodeTerminalMenu.showTerminalState(for: soloSessions) == .off)
+        let soloSessionsSplit = PCodeTerminalMenu.splitTerminalValidation(for: soloSessions)
+        #expect(soloSessionsSplit.enabled)
+        #expect(soloSessionsSplit.state == .off)
+
+        var soloTerminal = PCodeSpaceLayout()
+        soloTerminal.activate(.terminal)
+        #expect(PCodeTerminalMenu.showTerminalState(for: soloTerminal) == .on)
+        let soloTerminalSplit = PCodeTerminalMenu.splitTerminalValidation(for: soloTerminal)
+        #expect(!soloTerminalSplit.enabled)
+        #expect(soloTerminalSplit.state == .off)
+
+        var splitFocusedTerminal = PCodeSpaceLayout()
+        splitFocusedTerminal.split(with: .terminal)
+        #expect(PCodeTerminalMenu.showTerminalState(for: splitFocusedTerminal) == .on)
+        let splitFocusedTerminalValidation = PCodeTerminalMenu.splitTerminalValidation(for: splitFocusedTerminal)
+        #expect(splitFocusedTerminalValidation.enabled)
+        #expect(splitFocusedTerminalValidation.state == .on)
+
+        var splitFocusedSessions = splitFocusedTerminal
+        splitFocusedSessions.activate(.sessions)
+        #expect(PCodeTerminalMenu.showTerminalState(for: splitFocusedSessions) == .on)
+        let splitFocusedSessionsValidation = PCodeTerminalMenu.splitTerminalValidation(for: splitFocusedSessions)
+        #expect(splitFocusedSessionsValidation.enabled)
+        #expect(splitFocusedSessionsValidation.state == .on)
+
+        var splitTerminalOnLeft = PCodeSpaceLayout()
+        splitTerminalOnLeft.split(with: .terminal, onLeft: true)
+        #expect(PCodeTerminalMenu.showTerminalState(for: splitTerminalOnLeft) == .on)
+        let splitTerminalOnLeftValidation = PCodeTerminalMenu.splitTerminalValidation(for: splitTerminalOnLeft)
+        #expect(splitTerminalOnLeftValidation.enabled)
+        #expect(splitTerminalOnLeftValidation.state == .on)
+
+        var splitOtherSpaces = PCodeSpaceLayout()
+        splitOtherSpaces.split(with: .browser)
+        #expect(PCodeTerminalMenu.showTerminalState(for: splitOtherSpaces) == .off)
+        let splitOtherSpacesValidation = PCodeTerminalMenu.splitTerminalValidation(for: splitOtherSpaces)
+        #expect(splitOtherSpacesValidation.enabled)
+        #expect(splitOtherSpacesValidation.state == .off)
+
+        var maximizedTerminal = splitFocusedTerminal
+        maximizedTerminal.maximize()
+        #expect(PCodeTerminalMenu.showTerminalState(for: maximizedTerminal) == .on)
+        let maximizedTerminalValidation = PCodeTerminalMenu.splitTerminalValidation(for: maximizedTerminal)
+        #expect(maximizedTerminalValidation.enabled)
+        #expect(maximizedTerminalValidation.state == .off)
+
+        var maximizedSessions = splitFocusedSessions
+        maximizedSessions.maximize()
+        #expect(PCodeTerminalMenu.showTerminalState(for: maximizedSessions) == .off)
+        let maximizedSessionsValidation = PCodeTerminalMenu.splitTerminalValidation(for: maximizedSessions)
+        #expect(maximizedSessionsValidation.enabled)
+        #expect(maximizedSessionsValidation.state == .off)
+    }
 }

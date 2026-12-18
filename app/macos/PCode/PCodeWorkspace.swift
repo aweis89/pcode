@@ -7057,6 +7057,45 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
+    func hideShell(for pane: PCodeSessionPane) {
+        pane.shellVisible = false
+        syncOcclusion()
+        DispatchQueue.main.async { pane.focusInput() }
+    }
+
+    func undockTerminal(from pane: PCodeSessionPane) {
+        pane.shellVisible = false
+        pinnedTerminalID = (pane === selectedPane ? nil : pane.id)
+        spaceLayout.undockTerminal()
+        syncOcclusion()
+    }
+
+    func closeTerminalSpace() {
+        guard spaceLayout.left == .terminal || spaceLayout.right == .terminal else { return }
+        spaceLayout.remove(.terminal)
+        pinnedTerminalID = nil
+        syncOcclusion()
+        if spaceLayout.focused == .sessions {
+            DispatchQueue.main.async { [weak self] in self?.selectedPane?.focusInput() }
+        }
+    }
+
+    @MainActor func toggleTerminalSpace() {
+        if spaceLayout.visible.contains(.terminal) {
+            closeTerminalSpace()
+        } else {
+            activateSpace(.terminal)
+        }
+    }
+
+    @MainActor func toggleTerminalSplit() {
+        if spaceLayout.isSplit && spaceLayout.visible.contains(.terminal) {
+            closeTerminalSpace()
+        } else {
+            splitWith(.terminal)
+        }
+    }
+
     func ensureShell(for pane: PCodeSessionPane) {
         if pane.shell == nil {
             var config = Ghostty.SurfaceConfiguration()

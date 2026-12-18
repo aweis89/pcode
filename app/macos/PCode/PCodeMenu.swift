@@ -1,8 +1,18 @@
 import AppKit
 
 /// Workspace Terminal commands, independent of the selected session's shell drawer.
-private final class PCodeTerminalMenu: NSObject, NSMenuItemValidation {
+final class PCodeTerminalMenu: NSObject, NSMenuItemValidation {
     static let shared = PCodeTerminalMenu()
+
+    static func showTerminalState(for layout: PCodeSpaceLayout) -> NSControl.StateValue {
+        layout.visible.contains(.terminal) ? .on : .off
+    }
+
+    static func splitTerminalValidation(for layout: PCodeSpaceLayout) -> (enabled: Bool, state: NSControl.StateValue) {
+        let isSoloTerminal = layout.right == nil && layout.focused == .terminal
+        let isSplitWithTerminal = layout.isSplit && layout.visible.contains(.terminal)
+        return (enabled: !isSoloTerminal, state: isSplitWithTerminal ? .on : .off)
+    }
 
     func installInViewMenu(_ menu: NSMenu) {
         guard !menu.items.contains(where: { $0.action == #selector(showTerminal(_:)) }) else { return }
@@ -20,7 +30,7 @@ private final class PCodeTerminalMenu: NSObject, NSMenuItemValidation {
     }
 
     @objc private func showTerminal(_ sender: Any?) {
-        MainActor.assumeIsolated { PCodeWorkspaceController.existing?.workspace.perform(.showTerminal) }
+        MainActor.assumeIsolated { PCodeWorkspaceController.existing?.workspace.toggleTerminalSpace() }
     }
 
     @objc private func splitTerminal(_ sender: Any?) {
@@ -29,10 +39,16 @@ private final class PCodeTerminalMenu: NSObject, NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         MainActor.assumeIsolated {
-            guard let workspace = PCodeWorkspaceController.existing?.workspace else { return false }
-            let focused = workspace.spaceLayout.focused == .terminal
-            if item.action == #selector(splitTerminal(_:)) { return !focused || workspace.spaceLayout.maximized }
-            item.state = focused ? .on : .off
+            guard let workspace = PCodeWorkspaceController.existing?.workspace else {
+                item.state = .off
+                return false
+            }
+            if item.action == #selector(splitTerminal(_:)) {
+                let validation = Self.splitTerminalValidation(for: workspace.spaceLayout)
+                item.state = validation.state
+                return validation.enabled
+            }
+            item.state = Self.showTerminalState(for: workspace.spaceLayout)
             return true
         }
     }

@@ -822,6 +822,10 @@ private struct PCodeTerminalSpace: View {
                 .help(pinned ? "Follow the selected session" : "Keep this terminal when switching sessions")
                 Button { workspace.dockTerminal() } label: { Image(systemName: "rectangle.bottomthird.inset.filled") }
                     .help("Move terminal below its session")
+                let closeLabel = workspace.spaceLayout.isSplit ? "Close terminal split" : "Close terminal"
+                Button { workspace.closeTerminalSpace() } label: { Image(systemName: "xmark") }
+                    .help(closeLabel)
+                    .accessibilityLabel(closeLabel)
             }
             .font(.system(size: 12, weight: .medium)).buttonStyle(.borderless)
             .padding(.horizontal, 10).frame(height: 28)
@@ -850,6 +854,85 @@ private struct PCodeTerminalSpace: View {
     }
 }
 
+enum PCodeShellDrawerLayout {
+    static let headerHeight: CGFloat = 28
+    static let minTerminalHeight: CGFloat = 80
+    static let minShell: CGFloat = headerHeight + minTerminalHeight
+    static let minSession: CGFloat = 200
+
+    static func effectivePath(pwd: String?, fallback: String) -> String {
+        if let pwd, !pwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return pwd
+        }
+        return fallback
+    }
+
+    static func displayPath(pwd: String?, fallback: String) -> String {
+        PCodeWorkspace.abbreviatePath(effectivePath(pwd: pwd, fallback: fallback))
+    }
+
+    static func clampedHeight(
+        requested: CGFloat,
+        totalHeight: CGFloat,
+        minShell: CGFloat = Self.minShell,
+        minSession: CGFloat = Self.minSession
+    ) -> CGFloat {
+        let available = max(0, totalHeight - minSession)
+        return min(available, max(minShell, requested))
+    }
+}
+
+/// Isolated header for the bottom-docked terminal drawer so `shell.pwd`
+/// updates never re-render the parent session transcript or composer.
+private struct PCodeShellDrawerHeader: View {
+    let pane: PCodeSessionPane
+    @ObservedObject var shell: Ghostty.SurfaceView
+    let interactive: Bool
+    let workspace: PCodeWorkspace?
+
+    var body: some View {
+        let effectivePath = PCodeShellDrawerLayout.effectivePath(pwd: shell.pwd, fallback: pane.directory)
+        let displayPath = PCodeShellDrawerLayout.displayPath(pwd: shell.pwd, fallback: pane.directory)
+        HStack {
+            HStack(spacing: 6) {
+                Image(systemName: "terminal")
+                    .foregroundStyle(.secondary)
+                Text(displayPath)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .help(effectivePath)
+            Spacer()
+            if interactive {
+                if let workspace {
+                    Button {
+                        workspace.undockTerminal(from: pane)
+                    } label: {
+                        Image(systemName: "rectangle.righthalf.inset.filled")
+                    }
+                    .help("Move terminal to side split")
+                    .accessibilityLabel("Move terminal to side split")
+                }
+                Button {
+                    if let workspace {
+                        workspace.hideShell(for: pane)
+                    } else {
+                        pane.shellVisible = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .help("Hide terminal")
+                .accessibilityLabel("Hide terminal")
+            }
+        }
+        .font(.system(size: 12, weight: .medium))
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 10)
+        .frame(height: PCodeShellDrawerLayout.headerHeight)
+    }
+}
+
 /// A session: pcode's terminal with everything pcode lays over it, and the bottom shell.
 struct PCodeSessionPaneView: View {
     @ObservedObject var pane: PCodeSessionPane
@@ -868,9 +951,9 @@ struct PCodeSessionPaneView: View {
     /// The shell's height, set by dragging its top edge; shared by every session.
     @AppStorage("PCodeWorkspaceShellHeight") private var shellHeight: Double = 200
     @State private var dragStart: Double?
-    private static let minShell: CGFloat = 80
+    private static let minShell: CGFloat = PCodeShellDrawerLayout.minShell
     /// pcode's own pane keeps at least this much above the shell.
-    private static let minSession: CGFloat = 200
+    private static let minSession: CGFloat = PCodeShellDrawerLayout.minSession
 
     var body: some View {
         if showInspector {
@@ -887,7 +970,6 @@ struct PCodeSessionPaneView: View {
 
     private var paneContent: some View {
         GeometryReader { geometry in
-            let maxShell = max(Self.minShell, geometry.size.height - Self.minSession)
             VStack(spacing: 0) {
                 if interactive, let workspace {
                     PCodeSessionAttentionHost(workspace: workspace, pane: pane)
@@ -908,21 +990,39 @@ struct PCodeSessionPaneView: View {
                     }
                 }
                 if pane.shellVisible, let shell = pane.shell {
-                    handle(maxShell: maxShell)
-                    Ghostty.SurfaceWrapper(surfaceView: shell, isSplit: false)
-                        .id(ObjectIdentifier(shell))
-                        .frame(height: min(maxShell, max(Self.minShell, shellHeight)))
+                    let clampedHeight = PCodeShellDrawerLayout.clampedHeight(
+                        requested: CGFloat(shellHeight),
+                        totalHeight: geometry.size.height,
+                        minShell: Self.minShell,
+                        minSession: Self.minSession
+                    )
+                    handle(totalHeight: geometry.size.height)
+                    VStack(spacing: 0) {
+                        PCodeShellDrawerHeader(
+                            pane: pane,
+                            shell: shell,
+                            interactive: interactive,
+                            workspace: workspace
+                        )
+                        Divider()
+                        Ghostty.SurfaceWrapper(surfaceView: shell, isSplit: false)
+                            .id(ObjectIdentifier(shell))
+                    }
+                    .frame(height: clampedHeight)
+                    .clipped()
                 }
             }
         }
     }
 
     /// The shell's top edge: a hairline to see, a taller strip to drag.
-    private func handle(maxShell: CGFloat) -> some View {
+    /// Aligned to the bottom so the hit strip extends upward above the hairline
+    /// and never steals clicks from the drawer header buttons below.
+    private func handle(totalHeight: CGFloat) -> some View {
         Rectangle()
             .fill(ghostty.config.splitDividerColor)
             .frame(height: 1)
-            .overlay(
+            .overlay(alignment: .bottom) {
                 Color.clear
                     .frame(height: 9)
                     .contentShape(Rectangle())
@@ -936,11 +1036,16 @@ struct PCodeSessionPaneView: View {
                             .onChanged { gesture in
                                 let start = dragStart ?? shellHeight
                                 dragStart = start
-                                shellHeight = min(maxShell, max(Self.minShell, start - gesture.translation.height))
+                                shellHeight = Double(PCodeShellDrawerLayout.clampedHeight(
+                                    requested: CGFloat(start) - gesture.translation.height,
+                                    totalHeight: totalHeight,
+                                    minShell: Self.minShell,
+                                    minSession: Self.minSession
+                                ))
                             }
                             .onEnded { _ in dragStart = nil }
                     )
-            )
+            }
             .zIndex(1)
     }
 }

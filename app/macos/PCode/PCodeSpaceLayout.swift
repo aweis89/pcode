@@ -61,6 +61,15 @@ struct PCodeSpaceLayout: Equatable {
         focused = space
     }
 
+    /// Toggles `space` in a split: closes it if already split and visible, otherwise splits with it.
+    mutating func toggleSplit(with space: PCodeSpace) {
+        if isSplit && visible.contains(space) {
+            remove(space)
+        } else {
+            split(with: space)
+        }
+    }
+
     /// Shows `space` beside `anchor` without moving `anchor` or its focus: unsplit, `space`
     /// takes the right; split, it replaces whatever is opposite `anchor`.
     mutating func place(_ space: PCodeSpace, beside anchor: PCodeSpace) {
@@ -112,6 +121,12 @@ struct PCodeSpaceLayout: Equatable {
             activate(.sessions)
             maximized = false
         }
+    }
+
+    /// Moves a docked shell drawer into a side split beside Sessions without displacing Sessions.
+    mutating func undockTerminal() {
+        place(.terminal, beside: .sessions)
+        activate(.terminal)
     }
 
     func reopen(boardEnabled: Bool) -> PCodeSpace {

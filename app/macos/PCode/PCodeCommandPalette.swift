@@ -455,7 +455,7 @@ extension PCodeWorkspace {
         case .splitSessions: splitWith(.sessions)
         case .splitBrowser: splitWith(.browser)
         case .splitBoard: splitWith(.board)
-        case .splitTerminal: splitWith(.terminal)
+        case .splitTerminal: toggleTerminalSplit()
         case .toggleSpaceSplit: toggleSpaceSplit()
         case .focusLeftSpace: if spaceLayout.isSplit { activateSpace(spaceLayout.left) }
         case .focusRightSpace: if spaceLayout.isSplit, let right = spaceLayout.right { activateSpace(right) }
