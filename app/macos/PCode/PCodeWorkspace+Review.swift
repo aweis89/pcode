@@ -53,7 +53,9 @@ struct PCodeWorkClient: Sendable {
     }
 
     func finish(_ item: PCodeReviewItem) async throws -> PCodeWorkSnapshot {
-        try await run("finish", [item.id, item.snapshot.revision], as: PCodeWorkSnapshot.self)[0]
+        var args = [item.id, item.snapshot.revision]
+        if let viewer = item.snapshot.viewer, !viewer.isEmpty { args.append(viewer) }
+        return try await run("finish", args, as: PCodeWorkSnapshot.self)[0]
     }
 }
 

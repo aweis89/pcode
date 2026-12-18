@@ -70,6 +70,32 @@ struct PCodeWorkSnapshot: Codable, Equatable, Sendable {
 
     var showsChange: Bool { source != .session || status.needsAction }
 
+    // A GitHub approval and a request for the user's decision in Pcode are independent.
+    var githubReviewLabel: String {
+        switch reviews {
+        case "APPROVED": return "Approved on GitHub"
+        case "REVIEW_REQUIRED": return "Approval required on GitHub"
+        case "CHANGES_REQUESTED": return "Changes requested on GitHub"
+        case "NONE": return "No GitHub review decision"
+        case "": return ""
+        default: return "GitHub review: \(reviews)"
+        }
+    }
+
+    var checksLabel: String {
+        switch checks {
+        case "SUCCESS": return "Checks passed"
+        case "PENDING", "EXPECTED": return "Checks pending"
+        case "FAILURE", "ERROR": return "Checks failed"
+        case "NONE": return "No checks reported"
+        case "Actions: PENDING": return "Actions pending"
+        case "SUCCESS · Actions: SUCCESS": return "Checks and Actions passed"
+        case "NONE · Actions: SUCCESS": return "Actions passed"
+        case "": return ""
+        default: return "Checks: \(checks)"
+        }
+    }
+
     var prURL: URL? {
         guard source == .pullRequest, let link = URL(string: url), link.scheme == "https",
               link.host == "github.com", link.user == nil, link.password == nil else { return nil }

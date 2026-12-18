@@ -124,9 +124,9 @@ private struct PCodeFocusedReview: View {
                 summary(selection.item.snapshot).padding(.horizontal, 16).padding(.vertical, 10)
             }
             if let errorMessage {
-                warning(errorMessage)
+                warning(errorMessage, refresh: mustRefresh || stale)
             } else if stale && !submitting {
-                warning("This review changed. Refresh before making a decision.")
+                warning("This review changed. Check the latest version before deciding.", refresh: true)
             }
             Divider()
             patchArea.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -179,7 +179,7 @@ private struct PCodeFocusedReview: View {
                 }
                 .disabled(submitting || !message.isEmpty)
             }
-            Button { loading = true; refreshID += 1 } label: { Image(systemName: "arrow.clockwise") }
+            Button(action: refreshReview) { Image(systemName: "arrow.clockwise") }
                 .accessibilityLabel("Refresh review").help("Refresh review (⌘R)")
                 .keyboardShortcut("r").disabled(loading || submitting || current == nil)
             Button("Open Session") {
@@ -220,18 +220,27 @@ private struct PCodeFocusedReview: View {
                     if let viewer = work.viewer, !viewer.isEmpty {
                         Label("@\(viewer)", systemImage: "person.crop.circle").help("GitHub account for this project")
                     }
-                    if !work.checks.isEmpty { Label("Checks: \(work.checks)", systemImage: "checklist").help(work.checks) }
-                    if !work.reviews.isEmpty { Label("Review: \(work.reviews)", systemImage: "person.2").help(work.reviews) }
+                    if !work.checks.isEmpty { Label(work.checksLabel, systemImage: "checklist").help(work.checks) }
+                    if !work.reviews.isEmpty { Label(work.githubReviewLabel, systemImage: "person.2").help(work.reviews) }
                 }.font(.callout).lineLimit(2)
             }
         }
     }
 
-    private func warning(_ text: String) -> some View {
-        Label(text, systemImage: "exclamationmark.triangle")
-            .textSelection(.enabled).lineLimit(3).help(text)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16).padding(.vertical, 8).background(.orange.opacity(0.12))
+    private func refreshReview() {
+        loading = true
+        refreshID += 1
+    }
+
+    private func warning(_ text: String, refresh: Bool = false) -> some View {
+        HStack {
+            Label(text, systemImage: "exclamationmark.triangle")
+                .textSelection(.enabled).lineLimit(3).help(text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if refresh, current != nil {
+                Button("Refresh", action: refreshReview).disabled(loading || submitting)
+            }
+        }.padding(.horizontal, 16).padding(.vertical, 8).background(.orange.opacity(0.12))
     }
 
     @ViewBuilder private var patchArea: some View {
@@ -348,7 +357,7 @@ private struct PCodeFocusedReview: View {
                 }
             } catch {
                 mustRefresh = true
-                errorMessage = "\(error.localizedDescription) Refresh before trying again."
+                errorMessage = error.localizedDescription
             }
         }
     }

@@ -145,8 +145,6 @@ def test_only_clean_miss_allows_fallback():
         dict(repository={"nameWithOwner": "other/repo"}),
         dict(repository={"nameWithOwner": "example/repo", "viewerPermission": "READ"}),
         dict(isDraft=True),
-        dict(reviewDecision="CHANGES_REQUESTED"),
-        dict(reviewDecision="REVIEW_REQUIRED"),
         dict(mergeable="CONFLICTING"),
         dict(mergeStateStatus="BLOCKED"),
         dict(state="CLOSED"),
@@ -159,6 +157,21 @@ def test_rejects_stale_or_unsafe_pr(fields: dict[str, Any]):
     fake.pr.update(fields)
     work = DELIVERY.inspect(fake, CHANGE, {"review": "pullRequest"})
     assert work.status == "blocked" and not work.can_merge
+
+
+@pytest.mark.parametrize(
+    "decision,reason",
+    [
+        ("CHANGES_REQUESTED", "changes requested on GitHub"),
+        ("REVIEW_REQUIRED", "approval on GitHub"),
+    ],
+)
+def test_github_review_blockers_explain_the_next_step(decision, reason):
+    fake = Fake()
+    fake.pr["reviewDecision"] = decision
+    work = DELIVERY.inspect(fake, CHANGE, {"review": "pullRequest"})
+    assert work.status == "blocked" and not work.can_merge
+    assert reason in work.reason
 
 
 def test_ambiguous_or_changed_head_blocks_even_in_automatic_mode():
@@ -238,6 +251,7 @@ def test_merge_rechecks_identity_and_pins_write_without_claiming_delivery():
     policy: dict[str, object] = {"requirePush": True}
     reviewed = DELIVERY.inspect(fake, CHANGE, policy)
     assert reviewed.status == "review" and reviewed.can_merge
+    assert reviewed.reason == "Ready to merge into main"
     assert reviewed.url == "https://github.com/example/repo/pull/42"
     assert reviewed.viewer == "reviewer"
     assert reviewed.title == "Test" and reviewed.checks == "SUCCESS"
@@ -279,7 +293,7 @@ def test_recheck_after_validation(mutation):
         else:
             fake.pr["repository"]["viewerPermission"] = "READ"
 
-    with pytest.raises(_Blocked):
+    with pytest.raises(_Blocked, match="GitHub account changed" if mutation == "viewer" else None):
         DELIVERY.merge(fake, CHANGE, reviewed, {}, validate)
     assert not fake.writes
 
@@ -303,6 +317,6 @@ def test_merge_rechecks_all_gates_before_put(mutation):
         if mutation == "session":
             raise _Blocked("New turn")
 
-    with pytest.raises(_Blocked):
+    with pytest.raises(_Blocked, match="GitHub account changed" if mutation == "viewer" else None):
         DELIVERY.merge(fake, CHANGE, reviewed, policy, validate)
     assert not fake.writes

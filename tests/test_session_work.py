@@ -231,7 +231,7 @@ def test_automatic_local_fallback_keeps_post_merge_push_gate(repo, sessions, mon
     assert result["deliveryID"] == card["deliveryID"] and not result["canMerge"]
 
 
-def test_pr_flow_cannot_fall_through_to_a_local_merge(repo, sessions, monkeypatch):
+def test_pr_flow_cannot_fall_through_to_a_local_merge(repo, sessions, monkeypatch, capsys):
     policy = AUTO | {"review": "pullRequest"}
     missing = review.perform(repo, policy, "probe", "session")
     assert missing["status"] == "blocked" and not missing["canMerge"]
@@ -252,11 +252,17 @@ def test_pr_flow_cannot_fall_through_to_a_local_merge(repo, sessions, monkeypatc
     card = review.perform(repo, policy, "probe", "session")
     assert card["source"] == "pullRequest" and card["canMerge"] and card["viewer"] == account
     account = "someone-else"
-    with pytest.raises(_Blocked, match="changed"):
-        review.perform(repo, policy, "finish", "session", card["revision"])
+    command = [str(repo), json.dumps(policy), "finish", "session", card["revision"]]
+    assert review.main([*command, card["viewer"]]) == 0
+    assert "GitHub account changed to @someone-else" in json.loads(capsys.readouterr().out)["error"]
+    # Omitting or substituting the viewer hint must not defeat the revision guard.
+    for viewer in ("", account):
+        with pytest.raises(_Blocked, match="work changed"):
+            review.perform(repo, policy, "finish", "session", card["revision"], viewer=viewer)
     assert not calls
     account = "reviewer"
-    result = review.perform(repo, policy, "finish", "session", card["revision"])
+    assert review.main([*command, card["viewer"]]) == 0
+    result = json.loads(capsys.readouterr().out)
     assert result["status"] == "done" and calls == [(card["head"], 12)]
     assert not (repo / "change").exists()
 

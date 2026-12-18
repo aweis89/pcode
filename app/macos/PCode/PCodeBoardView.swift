@@ -991,7 +991,7 @@ private struct PCodeBoardCardView: View {
     }
 
     private var needsYouColor: Color {
-        if work?.status == .blocked { return .orange }
+        if let status = work?.status, status.needsAction { return status.tint }
         switch card.needsYouReason {
         case .waiting: return .orange
         case .attention(let kind, _): return PCodeSessionAttention.tintColor(forKind: kind)
@@ -1016,7 +1016,7 @@ private struct PCodeBoardCardView: View {
                     chip(text: "Unread", color: .accentColor)
                 } else if let work, work.status != .done {
                     let suffix = work.number > 0 ? " · #\(work.number)" : ""
-                    chip(text: work.status.label + suffix, color: work.status == .waiting ? .secondary : needsYouColor)
+                    chip(text: work.status.label + suffix, color: work.status.tint)
                 } else if let reason = card.needsYouReason {
                     chip(text: reason.label, color: needsYouColor)
                 }

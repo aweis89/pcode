@@ -14,7 +14,7 @@ from pathlib import Path
 
 from pcode.board_evidence import Evidence, evidence
 from pcode.board_git import _Blocked, _Checks, _Pending, completion_reason
-from pcode.review_github import GitHubDelivery, NoPullRequest, github_project
+from pcode.review_github import GitHubDelivery, NoPullRequest, check_viewer, github_project
 from pcode.review_local import LocalDelivery, origin_id, resolve_change
 from pcode.review_policy import mode_for
 from pcode.review_types import Change, Delivery, Work
@@ -267,6 +267,8 @@ def perform(
     sid: str,
     expected: str = "",
     since: str = "",
+    *,
+    viewer: str = "",
 ) -> dict[str, object]:
     policy = _policy(raw, sid)
     checks = _Checks(project)
@@ -285,6 +287,8 @@ def perform(
     row = current.snapshot(sid, policy)
     if action == "probe":
         return row
+    if action == "finish":
+        check_viewer(viewer, current.work.viewer)
     if expected != row["revision"]:
         raise _Blocked("This work changed. Refresh and review the latest revision.")
     change, work = current.change, current.work
@@ -349,9 +353,13 @@ def main(args: list[str]) -> int:
     deadline = time.monotonic() + 20
     for sid in items if action == "probe" else items[:1]:
         try:
-            result = perform(
-                Path(root), policy, action, sid, *([] if action == "probe" else items[1:])
-            )
+            if action == "probe":
+                result = perform(Path(root), policy, action, sid)
+            elif action == "finish":
+                viewer = items[2] if len(items) == 3 else ""
+                result = perform(Path(root), policy, action, sid, items[1], viewer=viewer)
+            else:
+                result = perform(Path(root), policy, action, sid, *items[1:])
         except _Blocked as exc:
             result = {"error": str(exc)}
         except OSError, ValueError, TypeError, subprocess.SubprocessError:

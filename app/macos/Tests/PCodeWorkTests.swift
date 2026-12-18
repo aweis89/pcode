@@ -42,6 +42,16 @@ struct PCodeWorkTests {
         let json = #"{"sessionID":"s","status":"review","reason":"Ready","source":"pullRequest","branch":"patch","base":"main","head":"123","baseOID":"456","revision":"r","url":"https://github.com/example/project/pull/42","number":42,"title":"Update","checks":"SUCCESS","reviews":"APPROVED","canMerge":true,"canAccept":false}"#
         var snapshot = try JSONDecoder().decode(PCodeWorkSnapshot.self, from: Data(json.utf8))
         #expect(snapshot.status.needsAction && snapshot.canMerge && snapshot.prURL != nil)
+        #expect(snapshot.status.label == "Review" && snapshot.githubReviewLabel == "Approved on GitHub")
+        #expect(snapshot.checksLabel == "Checks passed")
+        snapshot.reviews = "REVIEW_REQUIRED"
+        snapshot.checks = "Actions: PENDING"
+        #expect(snapshot.githubReviewLabel == "Approval required on GitHub")
+        #expect(snapshot.checksLabel == "Actions pending")
+        snapshot.reviews = "NONE"
+        snapshot.checks = "NONE · Actions: SUCCESS"
+        #expect(snapshot.githubReviewLabel == "No GitHub review decision")
+        #expect(snapshot.checksLabel == "Actions passed")
         for url in ["file:///tmp/change", "https://github.com@foo.test/", "https://example.test/path"] {
             snapshot.url = url
             #expect(snapshot.prURL == nil)

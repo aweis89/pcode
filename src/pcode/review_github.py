@@ -144,6 +144,15 @@ def _observe(
         raise _Blocked("Could not verify GitHub pull request") from exc
 
 
+def check_viewer(expected: str, actual: str) -> None:
+    # The revision already binds the viewer. Report account switches separately
+    # so the user can fix the project credentials before refreshing the review.
+    if expected and actual and expected != actual:
+        raise _Blocked(
+            f"GitHub account changed to @{actual}. Check the project account and refresh."
+        )
+
+
 class GitHubDelivery:
     def inspect(self, checks: _Checks, change: Change, policy: dict[str, object]) -> Work:
         try:
@@ -211,8 +220,10 @@ class GitHubDelivery:
                     raise _Blocked("GitHub baseline changed; refresh the review")
                 if pr["isDraft"] is not False:
                     raise _Blocked("Pull request is a draft")
-                if decision in ("REVIEW_REQUIRED", "CHANGES_REQUESTED"):
-                    raise _Blocked("Pull request needs review or changes")
+                if decision == "REVIEW_REQUIRED":
+                    raise _Blocked("Get the required approval on GitHub before merging")
+                if decision == "CHANGES_REQUESTED":
+                    raise _Blocked("Address the changes requested on GitHub")
             oid = change.head
             if merged:
                 # The merge commit, not necessarily the original head (squash),
@@ -246,7 +257,9 @@ class GitHubDelivery:
                 return replace(work, status="waiting", reason="GitHub is checking mergeability")
             if mergeable != "MERGEABLE" or state != "CLEAN":
                 raise _Blocked("GitHub does not report a clean, mergeable pull request")
-            return replace(work, status="review", reason=f"Review #{number}", can_merge=True)
+            return replace(
+                work, status="review", reason=f"Ready to merge into {change.base}", can_merge=True
+            )
         except _Pending as exc:
             return replace(work, status="waiting", reason=str(exc), checks="Actions: PENDING")
         except _Blocked as exc:
@@ -265,6 +278,7 @@ class GitHubDelivery:
         # The caller rechecks project policy at click time. Recheck live PR
         # identity and mergeability here, then pin the write itself to the head.
         observed = _observe(checks, change, policy)
+        check_viewer(reviewed.viewer, observed.viewer)
         current = self._evaluate(checks, change, policy, observed)
         if (
             not reviewed.can_merge
@@ -277,7 +291,9 @@ class GitHubDelivery:
         validate()
         # REST pins only the head. After slow gates and local validation,
         # reread the viewer, base and PR together as close to PUT as possible.
-        if _observe(checks, change, policy, expected_repo=observed.repo) != observed:
+        latest = _observe(checks, change, policy, expected_repo=observed.repo)
+        check_viewer(reviewed.viewer, latest.viewer)
+        if latest != observed:
             raise _Blocked("Pull request changed; refresh before merging")
         try:
             result = _api(
