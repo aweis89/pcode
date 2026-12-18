@@ -64,7 +64,10 @@ struct PCodeAgentOverviewPull: Equatable {
     }
 
     /// The drawer stopped being pullable mid-gesture; let the rest of it through.
+    /// A release that docks the drawer disables it next update; keep swallowing that
+    /// gesture's momentum so it doesn't scroll the freshly docked grid.
     mutating func abandon() {
+        guard mode != .settling else { return }
         let wasActive = mode == .armed || mode == .pulling
         reset()
         if wasActive { mode = .ignoring }
@@ -141,7 +144,8 @@ struct PCodeAgentOverviewPull: Equatable {
         default:
             // `.mayBegin` (fingers down, perhaps stopping an earlier momentum) or `.stationary`.
             if phase == .mayBegin { reset() }
-            return .pass
+            // Don't drop the held `.began` before the direction is known.
+            return mode == .armed ? .hold : .pass
         }
     }
 

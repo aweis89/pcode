@@ -83,7 +83,7 @@ final class PCodeAgentOverviewState: ObservableObject {
 
 struct PCodeAgentOverviewSize {
     static let bar: CGFloat = 36
-    static let minimum: CGFloat = bar + PCodeOverviewLayout.minimumCardHeight + PCodeOverviewLayout.gap
+    static let minimum: CGFloat = bar + PCodeOverviewLayout.minimumHeight + PCodeOverviewLayout.gap
     let height: CGFloat
     let maximum: CGFloat
     let docked: CGFloat
@@ -146,7 +146,8 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                 if state.mode != .hidden {
                     tray(collapsed: collapsed, expanded: expanded)
                         .id(pane.id)
-                        // A pull reveals the docked layout rather than relaying it out per event.
+                        // A pull reveals the tray's docked layout rather than relaying it out
+                        // per event (the conversation above still follows the height).
                         .frame(height: pulling == nil ? height : size.docked, alignment: .top)
                         .frame(height: height, alignment: .top)
                         .clipped()
@@ -163,9 +164,19 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                     distance: size.docked - PCodeAgentOverviewSize.bar,
                     onTrack: { pullHeight = $0 },
                     onRelease: { open in
-                        withAnimation(PCodeMotion.panel(reduceMotion: reduceMotion)) {
-                            pullHeight = nil
-                            if open { state.open(callID: state.focusedID) }
+                        let motion = PCodeMotion.panel(reduceMotion: reduceMotion)
+                        if open {
+                            withAnimation(motion) {
+                                pullHeight = nil
+                                state.open(callID: state.focusedID)
+                            }
+                        } else if #available(macOS 14, *) {
+                            // Keep the cards mounted until the tray is back down to its bar.
+                            withAnimation(motion) { pullHeight = 0 } completion: {
+                                if pullHeight == 0 { pullHeight = nil }
+                            }
+                        } else {
+                            withAnimation(motion) { pullHeight = nil }
                         }
                     })
                     .id(pane.id)

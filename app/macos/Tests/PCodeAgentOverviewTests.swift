@@ -428,6 +428,19 @@ struct PCodeAgentOverviewTests {
         _ = step(&pull, .began, dy: -10, at: 0)
         pull.abandon()
         #expect(step(&pull, .changed, dy: -10, at: 0.05) == .pass)
+        // Docking disables the drawer before the release's momentum arrives; keep swallowing it.
+        pull = PCodeAgentOverviewPull()
+        _ = step(&pull, .began, dy: 0, at: 0)
+        _ = step(&pull, .changed, dy: -10, at: 0.01)
+        _ = step(&pull, .changed, dy: -14, at: 0.02)
+        #expect(step(&pull, .ended, dy: 0, at: 0.03) == .open)
+        pull.abandon()
+        #expect(step(&pull, [], momentum: .changed, dy: -8, at: 0.05) == .swallow)
+        // A stationary event before the first movement keeps the held start.
+        pull = PCodeAgentOverviewPull()
+        #expect(step(&pull, .began, dy: 0, at: 0) == .hold)
+        #expect(step(&pull, .stationary, dy: 0, at: 0.01) == .hold)
+        #expect(step(&pull, .changed, dy: 6, at: 0.02) == .flushAndPass)
 
         // Resistance never passes the docked height.
         #expect(PCodeAgentOverviewPull.reveal(pull: 10_000, distance: distance) <= distance)

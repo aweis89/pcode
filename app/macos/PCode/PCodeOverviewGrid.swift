@@ -370,10 +370,10 @@ struct PCodeOverviewLayout: Layout {
     static let gap: CGFloat = 10
     static let columns = 2
     static let visibleRows = 2
-    /// The smallest docked tray must still show one readable row (`PCodeAgentOverviewSize`).
-    static let minimumCardHeight: CGFloat = 224
     /// Below this a quarter of the tray is unreadable, so rows keep this height and scroll.
     static let minimumRowHeight: CGFloat = 140
+    /// The smallest docked tray still shows both rows whole (`PCodeAgentOverviewSize`).
+    static let minimumHeight: CGFloat = CGFloat(visibleRows) * (minimumRowHeight + gap) - gap
     let viewport: CGSize
     let count: Int
     let rows: Int
