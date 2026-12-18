@@ -268,11 +268,19 @@ extension PCodeTranscriptTests {
         doc.beginStreamingTurn(prompt: "Running", forcePin: false, reveal: false)
         #expect(doc.isTurnStreaming)
 
-        // A side turn ending under it quiets the view only until the main turn writes again.
+        // A side turn ending under it leaves the main turn streaming: its tool rows arrive
+        // by upsert and would not set the flag again.
+        doc.beginStreamingTurn(prompt: "Aside", isSide: true, forcePin: false)
+        doc.finishStreamingTurn(status: .complete)
+        #expect(doc.isTurnStreaming)
+        doc.finishStreamingTurn(status: .complete)
+        #expect(!doc.isTurnStreaming)
+
+        // A side turn on its own ends as any turn does.
         doc.beginStreamingTurn(prompt: "Aside", isSide: true, forcePin: false)
         doc.finishStreamingTurn(status: .complete)
         #expect(!doc.isTurnStreaming)
-        doc.appendStreamingDelta("Back to the main turn.\n\n")
+        doc.beginStreamingTurn(prompt: "Running", forcePin: false)
         #expect(doc.isTurnStreaming)
 
         doc.setItems([], pinToBottom: true)
@@ -308,8 +316,8 @@ extension PCodeTranscriptTests {
         #expect(!doc.isStreamingAnimationActive)
     }
 
-    /// Leaving a window drops any glide in flight, so re-attaching after the turn ended does
-    /// not restart the display link to play it back.
+    /// Leaving a window lands any glide in flight, so re-attaching after the turn ended does
+    /// not restart the display link to play it back, and the view is not left short.
     @Test @MainActor func detachingFromWindowDropsAnInFlightGlide() {
         let (window, scrollView, doc) = Self.finishedTurnDoc()
         defer { window.contentView = nil }
@@ -326,5 +334,6 @@ extension PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         #expect(!doc.isStreamingAnimationActive)
         #expect(!doc.isDisplayLinkRunningForTesting)
+        #expect(abs(Self.distanceFromBottom(scrollView)) <= 1)
     }
 }

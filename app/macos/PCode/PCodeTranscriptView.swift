@@ -613,9 +613,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// True from a turn's start until it finishes. Reveals and bottom glides are how the model
     /// is seen writing, so once it is false nothing starts one for content already there:
     /// played later (on scrolling down, or returning to the pane) they look like the model
-    /// writing its answer again. A side turn finishing clears it under a main turn that is
-    /// still running; the next streamed message or tool call sets it again.
+    /// writing its answer again. A side turn ending under a main turn leaves it set.
     private(set) var isTurnStreaming = false
+    /// The turns `isTurnStreaming` covers: the conversation's own, and a side question open
+    /// on top of it. The reducer draws tool and thinking rows by `upsertItem`, so nothing
+    /// would set the flag again if a side turn's end cleared it mid-turn.
+    private var mainTurnStreaming = false
+    private var sideTurnOpen = false
+    /// A running command's output is live too, and background jobs outlast their turn.
+    private var followsLiveOutput: Bool { isTurnStreaming || !runningToolIDs.isEmpty }
     var followsStreamingGrowth: Bool {
         smoothGlide.isActive && !smoothGlide.isResumeGlide && stickyBottom.shouldProgrammaticallyPin
     }
@@ -798,6 +804,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             setRowPeekEventMonitor(active: false)
             clearActiveFoldGhostLayers()
             completeAllReveals()
+            // Land a glide in flight rather than drop it: nothing steps it while detached, and
+            // dropping it left a pinned view short of the bottom until the next growth.
+            if smoothGlide.isActive, stickyBottom.shouldProgrammaticallyPin {
+                applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
+            }
             resetSmoothGlide()
             stopDisplayLink()
             stopLiveRunningTimer()
@@ -1235,6 +1246,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         hoveredItemID = nil
         activeStream = nil
         isTurnStreaming = false
+        mainTurnStreaming = false
+        sideTurnOpen = false
         revealQueue.reset()
         cancelResumingDwellTimer()
         resetSmoothGlide()
@@ -3551,6 +3564,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         flushPendingProjection()
         finishStreamingMessage(reveal: reveal)
         isTurnStreaming = true
+        if isSide { sideTurnOpen = true } else { mainTurnStreaming = true }
         lastTurnAnswer = nil
         streamingTurnCounter += 1
         failedTurnTail = nil
@@ -3585,6 +3599,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         flushPendingProjection()
         finishStreamingMessage(reveal: reveal)
         isTurnStreaming = true
+        mainTurnStreaming = true
         lastTurnAnswer = nil
         streamingTurnCounter += 1
         failedTurnTail = nil
@@ -4036,7 +4051,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         else { return }
         // With no turn streaming, a row the reader is not following and cannot see would only
         // reveal later, when they scroll to it.
-        guard isTurnStreaming || stickyBottom.mode == .pinnedToBottom || isRevealRowInView(item.id)
+        guard followsLiveOutput || stickyBottom.mode == .pinnedToBottom || isRevealRowInView(item.id)
         else { return }
         let style: PCodeRevealQueue.Style
         switch paceMode {
@@ -4141,8 +4156,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         finishStreamingMessage(reveal: reveal)
         // The turn's closing rows still arrive as part of it.
         defer {
-            isTurnStreaming = false
-            completeUnseenRevealsUnlessFollowing()
+            if sideTurnOpen { sideTurnOpen = false } else { mainTurnStreaming = false }
+            isTurnStreaming = mainTurnStreaming
+            if !followsLiveOutput { completeUnseenRevealsUnlessFollowing() }
         }
         let answer = lastTurnAnswer
         lastTurnAnswer = nil
@@ -4303,7 +4319,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         cancelResumingDwellTimer()
         resetSmoothGlide()
         // Jumping after the turn ended must not wake reveals that were waiting below the fold.
-        if !isTurnStreaming { completeUnseenReveals() }
+        if !followsLiveOutput { completeUnseenReveals() }
         stickyBottom.pinToBottom(isPaneActive: byReader || isPaneActive)
         setHasUnreadStreamingContent(false)
         // Asked for the bottom: the answer on screen now must not stop the jump.
@@ -4356,7 +4372,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         resetSmoothGlide()
         stickyBottom.unpinForUserAction()
         setHasUnreadStreamingContent(true)
-        if !isTurnStreaming { completeUnseenReveals() }
+        if !followsLiveOutput { completeUnseenReveals() }
     }
 
     /// Resume following once a held answer stops being the answer: a tool call after it made
@@ -4384,7 +4400,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         trimUnreachedBottomSlack(in: scrollView)
         let dist = distanceFromBottom(in: scrollView)
         guard dist > 0.5 else { return }
-        if window != nil, isTurnStreaming {
+        if window != nil, followsLiveOutput {
             smoothGlide.startResumeGlide(offset: dist)
             ensureDisplayLinkRunning()
             notifyGlideActiveIfNeeded()
@@ -4858,7 +4874,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return
         }
         let dist = enclosingScrollView.map { contentDistanceFromBottom(in: $0) } ?? 0
-        if !hasUnreadStreamingContent || !isTurnStreaming {
+        if !hasUnreadStreamingContent || !followsLiveOutput {
             // Nothing new arrived while away; any gap from bottom is purely a viewport resize
             // or rewrap (e.g. opening ⌘J shell or a split), so snap cleanly back without dwelling.
             // What did arrive in a turn that has since finished is not streaming any more
@@ -4903,7 +4919,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let dist = distanceFromBottom(in: scrollView)
         if dist > 0.5 {
             // A turn that finished during the dwell has nothing left to follow: land at once.
-            if window != nil, isTurnStreaming {
+            if window != nil, followsLiveOutput {
                 smoothGlide.startResumeGlide(offset: dist)
                 ensureDisplayLinkRunning()
                 notifyGlideActiveIfNeeded()
@@ -5011,7 +5027,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         cancelResumingDwellTimer()
         resetSmoothGlide()
         stickyBottom.unpinForUserAction()
-        if !isTurnStreaming { completeUnseenReveals() }
+        if !followsLiveOutput { completeUnseenReveals() }
         refreshJumpToBottomVisibility()
     }
 
@@ -5181,7 +5197,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         cancelResumingDwellTimer()
         resetSmoothGlide()
         stickyBottom.didStartLiveScroll()
-        if !isTurnStreaming { completeUnseenReveals() }
+        if !followsLiveOutput { completeUnseenReveals() }
         refreshJumpToBottomVisibility()
         lastClipOriginY = enclosingScrollView?.contentView.bounds.origin.y ?? 0
     }
@@ -5247,7 +5263,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             if movedUp && stickyBottom.mode == .userScrolledUp {
                 resetSmoothGlide()
-                if !isTurnStreaming { completeUnseenReveals() }
+                if !followsLiveOutput { completeUnseenReveals() }
             }
             // The reader's own move, not AppKit clamping the origin through a resize.
             if stickyBottom.isLiveScrolling
@@ -6514,7 +6530,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let deltaBelow = deltaBottom - pinnedShiftAbove
             let growthDelta = targetBottomY - (clipView.bounds.origin.y + pinnedShiftAbove)
             // Only a streaming turn starts a glide; one in flight when it ends still lands.
-            let glides = smoothGlide.isActive || (isTurnStreaming && growthDelta > 0.5)
+            let glides = smoothGlide.isActive || (followsLiveOutput && growthDelta > 0.5)
             if allowSmoothGlide && window != nil && glides {
                 if deltaBelow > 0.5 {
                     smoothGlide.addOffset(deltaBelow)
@@ -6630,7 +6646,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// (e.g. after an unpinned vertical resize, inset change, or height shrink).
     func wakeRevealIfVisible() {
         guard !revealQueue.isEmpty, displayLink == nil, window != nil, isPaneActive else { return }
-        if !isTurnStreaming {
+        if !followsLiveOutput {
             completeAllReveals()
             return
         }
@@ -6849,7 +6865,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 }
                 // What is left is out of sight. Once the turn is over it must not wait there
                 // to sweep in when the reader scrolls to it.
-                if !isTurnStreaming { completeAllReveals() }
+                if !followsLiveOutput { completeAllReveals() }
             }
             stopDisplayLink()
         }
