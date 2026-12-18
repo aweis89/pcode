@@ -213,6 +213,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                     if let document = tab.pdfDocument {
                         PCodeBrowserPDFView(document: document, tab: tab)
                             .id(ObjectIdentifier(document))
+                            .allowsHitTesting(tab.navigationError == nil)
                     }
 
                     if let error = tab.navigationError {
@@ -226,7 +227,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .topTrailing) {
-                if tab.pdfDocument == nil { PCodeBrowserFindBar(model: tab.find) }
+                if tab.pdfDocument == nil && tab.navigationError == nil { PCodeBrowserFindBar(model: tab.find) }
             }
             .onAppear(perform: connectAskAgent)
             .onChange(of: tab.id) { _, _ in connectAskAgent() }

@@ -119,7 +119,7 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
             }
             store.selectTab(store.tabs[index].id)
         case .find:
-            tab.find.show(in: tab.pdfDocument == nil ? tab.loadedWebView : nil)
+            tab.showFind()
         case .zoom(let action):
             tab.zoom(action)
         case .copyURL:

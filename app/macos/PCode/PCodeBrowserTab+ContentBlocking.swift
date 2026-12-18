@@ -226,14 +226,19 @@ extension PCodeBrowserTab {
 
     func goBack() {
         guard !isClosed else { return }
-        if let error = navigationError {
+        if navigationError != nil {
             // A provisional failure leaves the prior committed page intact in `_webView`:
             // dismiss the error to reveal it instead of skipping a history entry.
-            if hasPriorCommittedPage, (_webView?.url != error.url || !webView.canGoBack) {
+            if hasPriorCommittedPage {
                 dismissNavigationError()
                 return
             }
+            // Post-commit `didFail` only goes back when real history exists behind the broken page.
+            guard webView.canGoBack else { return }
             clearNavigationError()
+            pendingUserLoad = .backForward
+            webView.goBack()
+            return
         }
         guard webView.canGoBack else { return }
         pendingUserLoad = .backForward

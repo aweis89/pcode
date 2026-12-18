@@ -146,7 +146,7 @@ extension PCodeWorkspace {
            PCodeBrowserKeyFocus.focusedBrowserTab(for: window.firstResponder) === vault.activeTab
             || browserKeyTab(in: window) === vault.activeTab {
             if event.charactersIgnoringModifiers == "t" {
-                vault.newTab()
+                vault.newTab().requestAddressFocus()
                 return true
             }
             if event.charactersIgnoringModifiers == "w" {
@@ -187,8 +187,7 @@ extension PCodeWorkspace {
             }
             showBrowserTab(id)
         case .find:
-            // PDFs keep their own find field; a web page gets the find bar.
-            tab.find.show(in: tab.pdfDocument == nil ? tab.loadedWebView : nil)
+            tab.showFind()
         case .print:
             break
         case .zoom(let action):
@@ -215,11 +214,22 @@ extension PCodeWorkspace {
         return false
     }
 
+    /// URL copied by `⇧⌘C` for `tab`, or nil when isolated/blank.
+    static func copyableBrowserURL(of tab: PCodeBrowserTab) -> String? {
+        guard !tab.settings.isBitwardenIsolated else { return nil }
+        let string: String
+        if tab.navigationError != nil {
+            string = tab.displayedURLString
+        } else {
+            string = tab.loadedWebView?.url?.absoluteString ?? tab.committedURL?.absoluteString
+                ?? tab.deferredURL?.absoluteString ?? ""
+        }
+        guard !string.isEmpty, string != "about:blank" else { return nil }
+        return string
+    }
+
     func copyBrowserURL(of tab: PCodeBrowserTab) {
-        guard !tab.settings.isBitwardenIsolated else { NSSound.beep(); return }
-        let string = tab.loadedWebView?.url?.absoluteString ?? tab.committedURL?.absoluteString
-            ?? tab.deferredURL?.absoluteString ?? ""
-        guard !string.isEmpty, string != "about:blank" else {
+        guard let string = Self.copyableBrowserURL(of: tab) else {
             NSSound.beep()
             return
         }
@@ -280,13 +290,15 @@ final class PCodeBrowserFindModel: ObservableObject {
         focusRequest += 1
     }
 
-    func hide() {
+    func hide(restoreFocus: Bool = true) {
         isVisible = false
         noMatch = false
         if let webView {
             // An empty search clears WebKit's highlight.
             webView.find("", configuration: WKFindConfiguration()) { _ in }
-            webView.window?.makeFirstResponder(webView)
+            if restoreFocus {
+                webView.window?.makeFirstResponder(webView)
+            }
         }
     }
 
@@ -465,6 +477,12 @@ extension PCodeBrowserTab {
     /// The web view if this open tab has built one; never builds one just to look.
     var loadedWebView: WKWebView? {
         hasWebView && !isClosed ? webView : nil
+    }
+
+    /// Opens web find or focuses PDF find unless a navigation error overlay is active.
+    func showFind() {
+        guard !isClosed, navigationError == nil else { return }
+        find.show(in: pdfDocument == nil ? loadedWebView : nil)
     }
 
     /// ⌘+ / ⌘- / ⌘0 on the page: the PDF's own zoom, or the page zoom saved for this site.

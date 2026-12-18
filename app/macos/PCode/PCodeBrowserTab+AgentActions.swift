@@ -298,6 +298,7 @@ extension PCodeBrowserTab {
 
     func navigate(to url: URL) async -> [String: Any] {
         markUsed()
+        clearAddressFocusRequest()
         clearNavigationError()
         // A restored tab's saved page is replaced, not loaded first; kept if this load fails.
         let replacedURL = deferredURL
@@ -328,6 +329,7 @@ extension PCodeBrowserTab {
 
         syncNavigationState()
         if case .failure = outcome, let replacedURL, committedURL == nil, !isClosed {
+            clearNavigationError()
             currentURLString = replacedURL.absoluteString
             addressBarText = replacedURL.absoluteString
             deferredURL = replacedURL

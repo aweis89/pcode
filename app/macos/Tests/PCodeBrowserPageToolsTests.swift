@@ -393,7 +393,30 @@ struct PCodeBrowserPageToolsTests {
             hosting.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
             hosting.layoutSubtreeIfNeeded()
             #expect(hosting.fittingSize.width >= 0)
+
+            let barHosting = NSHostingView(
+                rootView: PCodeBrowserPDFControlBar(controls: controls, tab: tab)
+                    .environment(\.colorScheme, scheme)
+            )
+            barHosting.layoutSubtreeIfNeeded()
+            #expect(barHosting.fittingSize.width > 0)
+            #expect(barHosting.fittingSize.width <= PCodeBrowserSplit.minimumPaneWidth)
         }
+
+        // A navigation error overlaying a PDF tab disables printing the hidden PDF underneath.
+        tab.pdfDocument = document
+        #expect(tab.canPrint)
+        let error = NSError(
+            domain: NSURLErrorDomain,
+            code: NSURLErrorCannotConnectToHost,
+            userInfo: [
+                NSURLErrorFailingURLErrorKey: try #require(URL(string: "http://127.0.0.1:1/fail")),
+                NSLocalizedDescriptionKey: "Could not connect to the server.",
+            ]
+        )
+        tab.webView(tab.webView, didFailProvisionalNavigation: nil, withError: error)
+        #expect(!tab.canPrint)
+        #expect(!tab.printPage())
     }
 
     /// A one-page PDF with real text, drawn by AppKit.

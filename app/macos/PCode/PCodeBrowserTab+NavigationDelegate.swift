@@ -379,7 +379,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         let nsError = error as NSError
         MainActor.assumeIsolated {
             if webView === self._webView && !self.isClosed {
-                self.recordNavigationError(nsError, in: webView)
+                self.recordNavigationError(nsError, in: webView, isProvisional: false)
             }
             self.userLoadInFlight = false
         }
@@ -400,7 +400,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
                 self.syncContentBlocking(for: self.contentBlockingURL, reloadIfChanged: false)
                 self.syncExtensionPageBlock(for: webView.url)
                 if !self.isClosed {
-                    self.recordNavigationError(nsError, in: webView)
+                    self.recordNavigationError(nsError, in: webView, isProvisional: true)
                 }
             }
             self.userLoadInFlight = false

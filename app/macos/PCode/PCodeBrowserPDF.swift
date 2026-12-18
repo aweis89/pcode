@@ -148,7 +148,7 @@ final class PCodeBrowserPDFControlsModel: ObservableObject {
     @Published private(set) var pageCount = 0
     @Published var query = "" {
         didSet {
-            if query != oldValue { noMatch = false }
+            if query != oldValue, noMatch { noMatch = false }
         }
     }
     @Published private(set) var noMatch = false
@@ -218,23 +218,30 @@ struct PCodeBrowserPDFView: View {
     let document: PDFDocument
     let tab: PCodeBrowserTab
     @StateObject private var controls = PCodeBrowserPDFControlsModel()
+
+    var body: some View {
+        PCodeBrowserPDFContainer(document: document, tab: tab, controls: controls)
+            .overlay(alignment: .bottom) {
+                PCodeBrowserPDFControlBar(controls: controls, tab: tab)
+                    .padding(.bottom, 10)
+            }
+    }
+}
+
+/// Floating page/zoom/find controls for the native PDF viewer.
+struct PCodeBrowserPDFControlBar: View {
+    @ObservedObject var controls: PCodeBrowserPDFControlsModel
+    let tab: PCodeBrowserTab
     @FocusState private var findFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        PCodeBrowserPDFContainer(document: document, tab: tab, controls: controls)
-            .overlay(alignment: .bottom) { controlBar.padding(.bottom, 10) }
-            // ⌘F on a PDF lands in this find field (`PCodeBrowserShortcut.find`).
-            .onReceive(tab.find.$focusRequest.dropFirst()) { _ in findFocused = true }
-    }
-
-    private var controlBar: some View {
         HStack(spacing: 4) {
             button("chevron.up", help: "Previous page", enabled: controls.canGoBack, controls.previousPage)
             Text(controls.pageCount > 0 ? "\(controls.pageNumber) / \(controls.pageCount)" : "–")
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(Color.primary.opacity(0.75))
-                .frame(minWidth: 44)
+                .frame(minWidth: 36)
             button("chevron.down", help: "Next page", enabled: controls.canGoForward, controls.nextPage)
             Divider().frame(height: 14)
             button("minus.magnifyingglass", help: "Zoom out", enabled: true, controls.zoomOut)
@@ -246,25 +253,25 @@ struct PCodeBrowserPDFView: View {
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(Color.primary.opacity(0.65))
                 TextField(
-                    "",
+                    "Find",
                     text: $controls.query,
-                    prompt: Text("Find").foregroundStyle(Color.primary.opacity(0.6))
+                    prompt: Text("Find").foregroundStyle(Color.primary.opacity(0.7))
                 )
                 .textFieldStyle(.plain)
                 .font(.system(size: 11))
-                .frame(width: 108)
+                .frame(width: 88)
                 .focused($findFocused)
                 .foregroundStyle(controls.noMatch ? Color.red : Color.primary)
                 .onSubmit { controls.find(backwards: NSEvent.modifierFlags.contains(.shift)) }
             }
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 6)
             .padding(.vertical, 3)
             .background(
-                Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08))
+                Capsule().fill(colorScheme == .dark ? Color.black.opacity(0.24) : Color.primary.opacity(0.07))
             )
             .overlay(
                 Capsule().strokeBorder(
-                    findFocused ? Color.accentColor.opacity(0.65) : Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.10),
+                    findFocused ? Color.accentColor.opacity(0.65) : Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.12),
                     lineWidth: 1
                 )
             )
@@ -275,12 +282,22 @@ struct PCodeBrowserPDFView: View {
             Capsule()
                 .fill(.thickMaterial)
                 .overlay(
-                    Capsule()
-                        .fill(Color(nsColor: .controlBackgroundColor).opacity(colorScheme == .dark ? 0.45 : 0.25))
+                    Capsule().fill(
+                        colorScheme == .dark
+                            ? Color(white: 0.14).opacity(0.65)
+                            : Color(white: 0.96).opacity(0.55)
+                    )
                 )
         }
         .overlay(Capsule().strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.12)))
         .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+        // ⌘F on a PDF lands in this find field (`PCodeBrowserShortcut.find`), unless hidden by an error overlay.
+        .onReceive(tab.find.$focusRequest.dropFirst()) { _ in
+            if tab.navigationError == nil { findFocused = true }
+        }
+        .onReceive(tab.$navigationError) { error in
+            if error != nil { findFocused = false }
+        }
     }
 
     private func button(_ symbol: String, help: String, enabled: Bool, _ action: @escaping () -> Void) -> some View {

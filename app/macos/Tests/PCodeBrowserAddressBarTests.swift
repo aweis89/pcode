@@ -511,7 +511,7 @@ struct PCodeBrowserAddressBarTests {
     }
 
     @Test @MainActor
-    func newBlankTabFocusesAddressFieldOnceWithoutStealingOnRerenders() async throws {
+    func newBlankTabFocusesAddressFieldOnceWithoutStealingOnRerendersOrRemounts() async throws {
         let store = PCodeBrowserTabTests.makeStore()
         defer { store.teardown() }
         let first = store.activeTab
@@ -520,18 +520,28 @@ struct PCodeBrowserAddressBarTests {
 
         let (window, _, field, coordinator) = makeField(first)
         defer { coordinator.detach(); window.close() }
+        var focusEvents: [Bool] = []
+        coordinator.onFocusChange = { focusEvents.append($0) }
         coordinator.show(first)
         #expect(field.currentEditor() == nil)
 
-        // Creating a blank tab that requests focus moves focus into the field after tab-switch cleanup.
+        // Switching directly to a new blank tab while already editing keeps editing alive
+        // (never firing onFocusChange(false) that would tear down BrowserOmnibox).
         #expect(window.makeFirstResponder(field))
         try type("unfinished", into: field)
+        try await settle()
+        focusEvents.removeAll()
+
         let blank = store.newTab()
         blank.requestAddressFocus()
+        #expect(blank.hasPendingAddressFocus)
         coordinator.show(blank)
-        try await waitUntil { field.currentEditor() != nil }
+        try await waitUntil { field.currentEditor() != nil && !blank.hasPendingAddressFocus }
         #expect(coordinator.tab === blank)
         #expect(field.stringValue.isEmpty)
+        #expect(field.currentEditor()?.string == "")
+        #expect(!focusEvents.contains(false))
+        #expect(first.addressBarText == first.displayedURLString)
 
         // Moving focus elsewhere and re-rendering the same tab must not steal focus back.
         #expect(window.makeFirstResponder(blank.webView))
@@ -540,7 +550,7 @@ struct PCodeBrowserAddressBarTests {
         try await settle()
         #expect(field.currentEditor() == nil)
 
-        // Switching away and back does not replay the already-handled focus request.
+        // Switching away and back does not replay the already-consumed focus request.
         coordinator.show(first)
         try await settle()
         #expect(field.currentEditor() == nil)
@@ -548,11 +558,76 @@ struct PCodeBrowserAddressBarTests {
         try await settle()
         #expect(field.currentEditor() == nil)
 
+        // Mounting a brand-new Coordinator (e.g. pop-out, dock, split, sidebar toggle)
+        // must NOT replay a focus request that was already consumed on the tab.
+        let (window2, _, field2, coordinator2) = makeField(blank)
+        defer { coordinator2.detach(); window2.close() }
+        coordinator2.show(blank)
+        try await settle()
+        #expect(field2.currentEditor() == nil)
+
         // Opening a tab with no focus request leaves focus alone.
         let loaded = store.newTab()
         coordinator.show(loaded)
         try await settle()
         #expect(field.currentEditor() == nil)
+    }
+
+    @Test @MainActor
+    func focusIfRequestedRetriesAfterWindowAttachmentAndSheetDismissal() async throws {
+        let store = PCodeBrowserTabTests.makeStore()
+        defer { store.teardown() }
+
+        // 1. Field not yet in a window: token stays pending until view moves into a window.
+        let delayed = store.newTab()
+        delayed.requestAddressFocus()
+        let unattachedField = PCodeBrowserAddressField.AddressTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 22))
+        let unattachedCoord = PCodeBrowserAddressField.Coordinator()
+        defer { unattachedCoord.detach() }
+        unattachedCoord.attach(unattachedField, tab: delayed)
+        try await settle()
+        #expect(unattachedField.currentEditor() == nil)
+        #expect(delayed.hasPendingAddressFocus)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView?.addSubview(unattachedField)
+        try await waitUntil { unattachedField.currentEditor() != nil && !delayed.hasPendingAddressFocus }
+        #expect(unattachedField.currentEditor() != nil)
+
+        // 2. Window has an attached sheet (e.g. dismissing ⌘T palette): token stays pending
+        // until the sheet finishes dismissing, then lands focus cleanly.
+        let (sheetWindow, _, sheetField, sheetCoord) = makeField(store.activeTab)
+        defer { sheetCoord.detach(); sheetWindow.close() }
+        sheetWindow.orderBack(nil)
+        let sheet = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        sheetWindow.beginSheet(sheet) { _ in }
+        try await waitUntil { sheetWindow.attachedSheet != nil }
+
+        let sheetBlank = store.newTab()
+        sheetBlank.requestAddressFocus()
+        sheetCoord.show(sheetBlank)
+        try await settle()
+        #expect(sheetField.currentEditor() == nil)
+        #expect(sheetBlank.hasPendingAddressFocus)
+
+        sheetWindow.endSheet(sheet)
+        try await waitUntil { sheetWindow.attachedSheet == nil && sheetField.currentEditor() != nil && !sheetBlank.hasPendingAddressFocus }
+        #expect(sheetField.currentEditor() != nil)
+        #expect(!sheetBlank.hasPendingAddressFocus)
+
+        // 3. Loading a URL or opening deferred clears any unconsumed focus request.
+        let navigated = store.newTab()
+        navigated.requestAddressFocus()
+        #expect(navigated.hasPendingAddressFocus)
+        navigated.openDeferred(try #require(URL(string: "https://example.com/deferred")))
+        #expect(!navigated.hasPendingAddressFocus)
     }
 
     // MARK: - Dropdown model

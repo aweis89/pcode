@@ -45,6 +45,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         let url: URL?
         let message: String
         let code: Int
+        let isProvisional: Bool
     }
 
     @Published var currentURLString: String = "" {
@@ -58,26 +59,44 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
     @Published private(set) var navigationError: NavigationError?
-    /// Incremented when a newly created blank tab asks to focus its address bar.
+    /// Monotonic counter bumped when a newly created blank tab asks to focus its address bar.
     @Published private(set) var addressFocusRequest: Int = 0
+    /// Unconsumed `addressFocusRequest` token, cleared once focus lands or the tab loads/tears down.
+    private(set) var pendingAddressFocusToken: Int?
+
+    var hasPendingAddressFocus: Bool { !isClosed && pendingAddressFocusToken != nil }
 
     func requestAddressFocus() {
         guard !isClosed else { return }
-        addressFocusRequest += 1
+        let next = addressFocusRequest + 1
+        pendingAddressFocusToken = next
+        addressFocusRequest = next
+    }
+
+    func consumeAddressFocusRequest(_ token: Int) {
+        if pendingAddressFocusToken == token {
+            pendingAddressFocusToken = nil
+        }
+    }
+
+    func clearAddressFocusRequest() {
+        if pendingAddressFocusToken != nil {
+            pendingAddressFocusToken = nil
+        }
     }
 
     /// The URL chrome should display for this tab: the attempted URL while showing a load error,
     /// otherwise the live/current page URL.
     var displayedURLString: String {
-        if let failedURL = navigationError?.url?.absoluteString, !failedURL.isEmpty {
-            return failedURL
+        if let error = navigationError {
+            return error.url?.absoluteString ?? ""
         }
         return currentURLString
     }
 
-    /// True when a committed non-about page is still loaded underneath `navigationError`.
+    /// True when a provisional navigation failed while a committed non-about page is still loaded underneath.
     var hasPriorCommittedPage: Bool {
-        guard !isClosed, navigationError != nil, let url = _webView?.url else { return false }
+        guard !isClosed, let error = navigationError, error.isProvisional, let url = _webView?.url else { return false }
         return !url.absoluteString.isEmpty && url.scheme?.lowercased() != "about"
     }
 
@@ -97,15 +116,19 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         syncNavigationState()
     }
 
-    func recordNavigationError(_ nsError: NSError, in webView: WKWebView) {
+    func recordNavigationError(_ nsError: NSError, in webView: WKWebView, isProvisional: Bool) {
         guard webView === self._webView, !isClosed else { return }
-        // Cancelled loads and policy-interrupted loads (downloads, external app handoffs, swaps)
-        // aren't user-facing navigation errors.
+        // Cancelled loads, policy-interrupted loads (downloads, external app handoffs, swaps),
+        // and plugin-handled loads aren't user-facing navigation errors.
         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
             return
         }
-        if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 {
+        if nsError.domain == "WebKitErrorDomain" && (nsError.code == 102 || nsError.code == 204) {
             return
+        }
+        markUsed()
+        if find.isVisible {
+            find.hide(restoreFocus: false)
         }
         let failingURL = (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL)
             ?? (nsError.userInfo[NSURLErrorFailingURLStringErrorKey] as? String).flatMap(URL.init(string:))
@@ -114,11 +137,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         navigationError = NavigationError(
             url: failingURL,
             message: nsError.localizedDescription,
-            code: nsError.code
+            code: nsError.code,
+            isProvisional: isProvisional
         )
         if let failingURL {
             addressBarText = failingURL.absoluteString
         }
+        canGoBack = webView.canGoBack || hasPriorCommittedPage
     }
     /// True while a video in this tab's main web view is playing in Picture-in-Picture.
     @Published var isPictureInPictureActive: Bool = false
@@ -444,9 +469,22 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// with it and keep the page's CSS size at the override. Set through `setPageZoom`.
     @Published var pageZoom: CGFloat = 1
 
-    /// Sidebar title: the page title, else the host, else "New Tab".
+    /// Title shown for a failed load: its host, else a compact address (e.g. filename for `file://`), else nil.
+    var navigationErrorTitle: String? {
+        guard let error = navigationError else { return nil }
+        if !displayHost.isEmpty { return displayHost }
+        let raw = error.url?.absoluteString ?? ""
+        guard !raw.isEmpty else { return nil }
+        let compact = PCodeBrowserAddressDisplay.compact(raw)
+        return compact.isEmpty ? raw : compact
+    }
+
+    /// Sidebar title: the failed page's address while showing an error, else the page title,
+    /// else the host, else "New Tab".
     var displayTitle: String {
-        if navigationError != nil, !displayHost.isEmpty { return displayHost }
+        if navigationError != nil {
+            return navigationErrorTitle ?? "New Tab"
+        }
         if !pageTitle.isEmpty { return pageTitle }
         if !displayHost.isEmpty { return displayHost }
         return "New Tab"
@@ -806,6 +844,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         guard !isClosed else { return }
         guard _webView == nil else { return open(url) }
         markUsed()
+        clearAddressFocusRequest()
         clearNavigationError()
         unloadedInteractionState = nil
         currentURLString = url.absoluteString
@@ -1289,6 +1328,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         onAskAgent = nil
         pendingMainFrameResponse = nil
         committedMainFrameResponse = nil
+        clearAddressFocusRequest()
         clearNavigationError()
         resetPageTools()
     }
@@ -1368,6 +1408,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         canGoBack = false
         canGoForward = false
         isLoading = false
+        clearAddressFocusRequest()
         clearNavigationError()
         resetPageTools()
         extensionPageContext = nil
@@ -1392,6 +1433,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @discardableResult
     func loadAddressBar(_ text: String? = nil) -> URL? {
         guard !isClosed, let url = settings.destination(for: text ?? addressBarText) else { return nil }
+        clearAddressFocusRequest()
         open(url)
         return url
     }
@@ -1400,6 +1442,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     func open(_ url: URL) {
         guard !isClosed else { return }
         markUsed()
+        clearAddressFocusRequest()
         clearNavigationError()
         deferredURL = nil
         unloadedInteractionState = nil
@@ -1416,10 +1459,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// The page to hand to the macOS default browser: the loaded `http(s)` page, if any.
     var defaultBrowserURL: URL? {
         guard !isClosed else { return nil }
-        let candidates: [URL?] = navigationError != nil
-            ? [navigationError?.url, _webView?.url, URL(string: currentURLString)]
-            : [_webView?.url, URL(string: currentURLString)]
-        for candidate in candidates {
+        if let error = navigationError {
+            guard let url = error.url, PCodeBrowserLinkTarget.isWebLink(url) else { return nil }
+            return url
+        }
+        for candidate in [_webView?.url, URL(string: currentURLString)] {
             if let url = candidate, PCodeBrowserLinkTarget.isWebLink(url) {
                 return url
             }

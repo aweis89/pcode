@@ -100,7 +100,7 @@ private struct BrowserOmnibox: View {
     @ObservedObject var tab: PCodeBrowserTab
     @State private var editing = false
     @State private var monitor: Any?
-    @State private var handledFocusRequests: [UUID: Int] = [:]
+    @State private var sheetObserver: NSObjectProtocol?
 
     var body: some View {
         Color.clear
@@ -128,6 +128,9 @@ private struct BrowserOmnibox: View {
             }
             .onChange(of: tab.id) { _, _ in openIfFocusRequested() }
             .onChange(of: tab.addressFocusRequest) { _, _ in openIfFocusRequested() }
+            .onChange(of: workspace.browserAddressShortcutEnabled) { _, enabled in
+                if enabled { openIfFocusRequested() }
+            }
             .onAppear {
                 openIfFocusRequested()
                 monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -144,17 +147,49 @@ private struct BrowserOmnibox: View {
             .onDisappear {
                 if let monitor { NSEvent.removeMonitor(monitor) }
                 monitor = nil
+                stopSheetObserver()
                 editing = false
             }
     }
 
     private func openIfFocusRequested() {
-        let count = tab.addressFocusRequest
-        guard count > 0, handledFocusRequests[tab.id] != count else { return }
-        handledFocusRequests[tab.id] = count
-        guard workspace.browserAddressShortcutEnabled,
-              workspace.window?.attachedSheet == nil else { return }
+        guard let token = tab.pendingAddressFocusToken else {
+            stopSheetObserver()
+            return
+        }
+        // When the omnibox is already open, its mounted `PCodeBrowserAddressField` handles
+        // switching to the new tab and consumes the token without tearing down editing.
+        guard !editing else {
+            stopSheetObserver()
+            return
+        }
+        guard workspace.browserAddressShortcutEnabled else { return }
+        if let window = workspace.window, window.attachedSheet != nil {
+            observeSheetEnd(on: window)
+            return
+        }
+        stopSheetObserver()
         editing = true
+        tab.consumeAddressFocusRequest(token)
+    }
+
+    private func observeSheetEnd(on window: NSWindow) {
+        stopSheetObserver()
+        sheetObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didEndSheetNotification,
+            object: window,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                stopSheetObserver()
+                openIfFocusRequested()
+            }
+        }
+    }
+
+    private func stopSheetObserver() {
+        if let sheetObserver { NotificationCenter.default.removeObserver(sheetObserver) }
+        sheetObserver = nil
     }
 }
 
@@ -342,14 +377,18 @@ struct PCodeGlobalBrowserTitleContent: View {
     let leadingClearance: CGFloat
     let trailingClearance: CGFloat
 
-    private var title: String {
-        if store.activeTab.navigationError != nil, !store.activeTab.displayHost.isEmpty {
-            return store.activeTab.displayHost
+    static func title(for store: PCodeInspectorBrowserStore) -> String {
+        if store.activeTab.navigationError != nil {
+            return store.activeTab.navigationErrorTitle ?? "Browser"
         }
         let pageTitle = store.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if !pageTitle.isEmpty { return pageTitle }
         if !store.activeTab.displayHost.isEmpty { return store.activeTab.displayHost }
         return "Browser"
+    }
+
+    private var title: String {
+        Self.title(for: store)
     }
 
     var body: some View {
@@ -539,8 +578,11 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
     }
 
     static func windowTitle(for store: PCodeInspectorBrowserStore) -> String {
-        if store.activeTab.navigationError != nil, !store.activeTab.displayHost.isEmpty {
-            return "\(store.activeTab.displayHost) — Browser"
+        if store.activeTab.navigationError != nil {
+            if let errorTitle = store.activeTab.navigationErrorTitle {
+                return "\(errorTitle) — Browser"
+            }
+            return "Browser"
         }
         let pageTitle = store.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if !pageTitle.isEmpty { return "\(pageTitle) — Browser" }
