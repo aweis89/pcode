@@ -277,6 +277,9 @@ struct PCodeBoardView: View {
             out[col] = (raw[col] ?? []).filter { card in
                 card.title.lowercased().contains(q)
                     || (card.bodyPreview?.lowercased().contains(q) ?? false)
+                    // The raw notes too: the preview drops Markdown (link URLs, `code` ticks).
+                    || (card.task?.body.lowercased().contains(q) ?? false)
+                    || (card.task?.jira?.description.lowercased().contains(q) ?? false)
                     || (card.task?.id.lowercased().contains(q) ?? false)
                     || (card.task?.jira?.key.lowercased().contains(q) ?? false)
                     || (card.worktreeName?.lowercased().contains(q) ?? false)
@@ -717,7 +720,7 @@ struct PCodeBoardView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(PCodeBoardLaneLayout.accessibilityLabel(column, count: count))
+                .accessibilityLabel(PCodeBoardLaneLayout.accessibilityLabel(column, count: count, filtering: isFiltering))
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .help("Show \(column.title)")
                 .modifier(laneDropTarget(column))
@@ -755,9 +758,11 @@ struct PCodeBoardView: View {
                 )
         )
         .contentShape(RoundedRectangle(cornerRadius: 10))
-        .help("\(column.title) is empty. \(emptyColumnHint(column))")
+        .help(isFiltering
+            ? "\(column.title): no cards match the filter."
+            : "\(column.title) is empty. \(emptyColumnHint(column))")
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(PCodeBoardLaneLayout.accessibilityLabel(column, count: 0))
+        .accessibilityLabel(PCodeBoardLaneLayout.accessibilityLabel(column, count: 0, filtering: isFiltering))
         .modifier(laneDropTarget(column))
     }
 
@@ -1532,9 +1537,10 @@ struct PCodeBoardLaneLayout: Equatable {
         return .backlog
     }
 
-    static func accessibilityLabel(_ column: PCodeTaskColumn, count: Int) -> String {
+    /// `filtering`: the card filter is active, so counts are matches and zero isn't "empty".
+    static func accessibilityLabel(_ column: PCodeTaskColumn, count: Int, filtering: Bool = false) -> String {
         switch count {
-        case 0: return "\(column.title), empty"
+        case 0: return filtering ? "\(column.title), no matching cards" : "\(column.title), empty"
         case 1: return "\(column.title), 1 card"
         default: return "\(column.title), \(count) cards"
         }

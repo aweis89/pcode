@@ -239,7 +239,7 @@ struct PCodeProfilesSettingsPane: View {
                     }
                 )
             )
-            .toggleStyle(.switch)
+            .toggleStyle(.pcodeSettingsSwitch)
             .settingsAnchor("profiles.allowAgent")
 
             if PCodeBrowserSettingsStore.shared.requiresPageApproval(selectedProfile.id) {
@@ -1353,7 +1353,7 @@ struct PCodeProfileMCPSection: View {
                             set: { store.setMCPDefault($0, server: server.name, profileID: profile.id) }
                         )
                     )
-                    .toggleStyle(.switch)
+                    .toggleStyle(.pcodeSettingsSwitch)
                     .controlSize(.mini)
                     .font(.caption)
                     .help("Start this server enabled in new sessions using this profile")
@@ -1625,7 +1625,7 @@ struct PCodeProfileEnvSection: View {
                         set: { store.setEnvVarShellVisible($0, name: envVar.name, profileID: profile.id) }
                     )
                 )
-                .toggleStyle(.switch)
+                .toggleStyle(.pcodeSettingsSwitch)
                 .controlSize(.mini)
                 .font(.caption)
             }

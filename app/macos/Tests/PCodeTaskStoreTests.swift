@@ -1067,6 +1067,12 @@ extension PCodeTaskStoreTests {
         #expect(PCodeTask.plainPreviewLine("1. Do *this* and ~~that~~") == "Do this and that")
         #expect(PCodeTask.plainPreviewLine("keep snake_case_names and 2 * 3 * 4") == "keep snake_case_names and 2 * 3 * 4")
         #expect(PCodeTask.plainPreviewLine("#hashtag stays") == "#hashtag stays")
+        // Code-like text that merely contains emphasis markers is left alone.
+        for literal in ["Lint src/**/*.swift", "Fix __init__ in models.py", "rename my__var__x",
+                        "pass **kw through", "def f(*args, **kwargs)", "a ** b ** c"] {
+            #expect(PCodeTask.plainPreviewLine(literal) == literal, "\(literal)")
+        }
+        #expect(PCodeTask.plainPreviewLine("__Very important__ and **bold**") == "Very important and bold")
         for empty in ["", "   ", "---", "* * *", "```swift", "#", "> "] {
             #expect(PCodeTask.plainPreviewLine(empty) == nil, "\(empty)")
         }
@@ -1135,6 +1141,9 @@ extension PCodeTaskStoreTests {
 
     @Test func laneAccessibilityLabelsCarryCounts() {
         #expect(PCodeBoardLaneLayout.accessibilityLabel(.needsYou, count: 0) == "Inbox, empty")
+        #expect(PCodeBoardLaneLayout.accessibilityLabel(.running, count: 0, filtering: true)
+            == "Running, no matching cards")
+        #expect(PCodeBoardLaneLayout.accessibilityLabel(.done, count: 2, filtering: true) == "Done, 2 cards")
         #expect(PCodeBoardLaneLayout.accessibilityLabel(.backlog, count: 1) == "Backlog, 1 card")
         #expect(PCodeBoardLaneLayout.accessibilityLabel(.done, count: 5) == "Done, 5 cards")
     }

@@ -771,6 +771,7 @@ struct PCodeBrowserNavigationMenuItems: View {
                 systemImage: tab.isLoading ? "xmark" : "arrow.clockwise"
             )
         }
+        .disabled(!tab.canReloadOrStop)
     }
 }
 

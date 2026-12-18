@@ -113,8 +113,11 @@ struct PCodeBrowserTabTests {
             "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf") == "dummy.pdf")
         #expect(PCodeBrowserTab.documentFileName(
             "https://example.com/files/My%20Report.pdf?dl=1#page=2") == "My Report.pdf")
+        #expect(PCodeBrowserTab.documentFileName("file:///tmp/Notes.TXT") == "Notes.TXT")
         for noFile in ["", "about:blank", "https://example.com", "https://example.com/",
-                       "https://example.com/docs/", "https://example.com/docs"] {
+                       "https://example.com/docs/", "https://example.com/docs",
+                       "https://example.com/index.html", "https://example.com/app.php?id=1",
+                       "https://nextjs.org/next.js", "https://example.com/logo.png"] {
             #expect(PCodeBrowserTab.documentFileName(noFile) == nil, "\(noFile)")
         }
 

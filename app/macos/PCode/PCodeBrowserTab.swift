@@ -359,8 +359,6 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     var isPausedOrWaiting: Bool { isAgentBlocked }
 
-    /// True when this tab is an untouched blank placeholder (no URL, navigation, or console state),
-    /// so receiving transferred tabs can replace it instead of leaving a stray "New Tab" pill.
     /// Whether Reload/Stop has anything to act on: false on a blank New Tab that has never
     /// loaded (typing an address alone doesn't give Reload a page).
     var canReloadOrStop: Bool {
@@ -368,6 +366,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             || !currentURLString.isEmpty || _webView?.url != nil)
     }
 
+    /// True when this tab is an untouched blank placeholder (no URL, navigation, or console state),
+    /// so receiving transferred tabs can replace it instead of leaving a stray "New Tab" pill.
     var isPristineBlank: Bool {
         !isClosed
             && !isLoading && _webView?.isLoading != true && _webView?.url == nil
@@ -498,14 +498,21 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         return "New Tab"
     }
 
-    /// The decoded last path component when it names a file (has an extension), e.g.
-    /// `dummy.pdf` for `https://host/a/dummy.pdf?x=1`; nil for directories and bare hosts,
-    /// so several untitled documents from one host stay distinguishable.
+    /// Extensions of documents WebKit shows without a page title (PDFs, office files, plain
+    /// text). Web pages (`index.html`, `app.php`, `next.js`) aren't listed: an untitled page
+    /// still reads better as its host.
+    nonisolated static let titlelessDocumentExtensions: Set<String> = [
+        "pdf", "epub", "ps", "rtf", "doc", "docx", "odt", "ppt", "pptx", "odp", "key",
+        "xls", "xlsx", "ods", "numbers", "pages", "csv", "tsv", "txt", "md", "log",
+    ]
+
+    /// The decoded file name when the URL names a titleless document, e.g. `dummy.pdf` for
+    /// `https://host/a/dummy.pdf?x=1`, so several untitled PDFs from one host stay
+    /// distinguishable; nil for web pages, directories and bare hosts.
     nonisolated static func documentFileName(_ urlString: String) -> String? {
-        guard let url = URL(string: urlString), url.scheme != nil else { return nil }
+        guard let url = URL(string: urlString), url.scheme != nil, !url.hasDirectoryPath else { return nil }
         let name = url.lastPathComponent
-        guard !name.isEmpty, name != "/", !url.hasDirectoryPath,
-              !(name as NSString).pathExtension.isEmpty else { return nil }
+        guard titlelessDocumentExtensions.contains(url.pathExtension.lowercased()) else { return nil }
         return name
     }
 

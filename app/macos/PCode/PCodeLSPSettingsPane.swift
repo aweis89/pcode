@@ -179,7 +179,7 @@ private struct PCodeLSPServerRow: View {
                     set: { model.setEnabled($0, id: server.id) }
                 ))
                 .labelsHidden()
-                .toggleStyle(.switch)
+                .toggleStyle(.pcodeSettingsSwitch)
                 .controlSize(.small)
             }
 

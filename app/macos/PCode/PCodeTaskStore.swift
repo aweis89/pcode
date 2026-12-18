@@ -133,7 +133,12 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
             (#"^(?:[-*+]|\d+[.)])\s+"#, ""),          // list item
             (#"^\[[ xX]\]\s+"#, ""),                  // task box
             (#"!?\[([^\]]*)\]\([^)]*\)"#, "$1"),      // link or image -> its text
-            (#"(\*\*|__|~~)(.+?)\1"#, "$2"),          // bold, strikethrough
+            // Emphasis markers must hug their text and sit outside words, so globs
+            // (`src/**/*.swift`), `**kwargs` and `my__var__x` survive.
+            (#"(?<![\w*])\*\*(?!\s)(.+?)(?<!\s)\*\*(?![\w*])"#, "$1"), // bold
+            (#"(?<![\w~])~~(?!\s)(.+?)(?<!\s)~~(?![\w~])"#, "$1"),     // strikethrough
+            // `__bold__` only around several words: a lone `__init__` is a dunder.
+            (#"(?<!\w)__(?!\s)([^_]*\s[^_]*?)(?<!\s)__(?!\w)"#, "$1"),
             (#"(?<![\w*])\*(?!\s)([^*]+?)\*(?![\w*])"#, "$1"), // *italic*
             (#"`+([^`]*)`+"#, "$1"),                  // inline code
         ]

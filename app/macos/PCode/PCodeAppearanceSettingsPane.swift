@@ -299,7 +299,7 @@ private struct PCodeFontFamilyPicker: View {
                 if supportsMonospaceFilter {
                     HStack {
                         Toggle("Show all system fonts", isOn: $showAllFonts)
-                            .toggleStyle(.checkbox)
+                            .toggleStyle(.pcodeSettingsCheckbox)
                             .font(.caption)
                         Spacer()
                     }

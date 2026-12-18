@@ -14,7 +14,7 @@ struct PCodeBrowserExtensionsSettingsView: View {
                 get: { store.extensionsEnabled },
                 set: { store.setExtensionsEnabled($0) }
             ))
-            .toggleStyle(.checkbox)
+            .toggleStyle(.pcodeSettingsCheckbox)
             Text("Runs web extensions (unpacked folders, ZIP, Firefox XPI or CRX files) in non-private tabs. Each one asks before it gets any permission or site access. Bitwarden uses its own protected browser and doesn’t need this switch.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -182,7 +182,7 @@ struct PCodeBrowserExtensionsSettingsView: View {
                 set: { on in run { await host.setEnabled(on, id: entry.id, profileID: profileID, window: NSApp.keyWindow) } }
             ))
             .labelsHidden()
-            .toggleStyle(.switch)
+            .toggleStyle(.pcodeSettingsSwitch)
             .controlSize(.mini)
             .disabled(model.busy || Self.failed(entry.status))
             .help(entry.enabled ? "Turn off" : "Turn on")

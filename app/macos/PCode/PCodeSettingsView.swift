@@ -220,7 +220,7 @@ struct PCodeSettingsView: View {
             // Only the detail column: sidebar search rows share their entries' ids.
             ScrollViewReader { proxy in
                 detail(for: pane)
-                    .toggleStyle(PCodeSettingsToggleStyle())
+                    .toggleStyle(.pcodeSettings)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .id(pane)
                     .task(id: navigator.request) { await reveal(navigator.request, proxy: proxy) }
@@ -468,25 +468,51 @@ struct PCodeSettingLabel: View {
     }
 }
 
-/// The toggle style in effect, dimmed while disabled: a grouped form's disabled switch keeps
-/// its bright knob and full-strength label, so it reads as enabled.
-struct PCodeSettingsToggleStyle: ToggleStyle {
-    static let disabledOpacity = 0.45
+/// `base`, dimmed while disabled: a grouped form's disabled switch keeps its bright knob and
+/// full-strength label, so it reads as enabled. The Settings detail column applies the
+/// automatic variant; a toggle that picks its own style uses `.pcodeSettingsSwitch` or
+/// `.pcodeSettingsCheckbox` instead of `.switch` / `.checkbox`, which would drop the dimming.
+struct PCodeSettingsToggleStyle<Base: ToggleStyle>: ToggleStyle {
+    let base: Base
 
     func makeBody(configuration: Configuration) -> some View {
-        DimmedToggle(configuration: configuration)
+        PCodeDimmedToggle(configuration: configuration, base: base)
+    }
+}
+
+enum PCodeSettingsToggleDimming {
+    static let disabledOpacity = 0.45
+}
+
+private struct PCodeDimmedToggle<Base: ToggleStyle>: View {
+    let configuration: ToggleStyleConfiguration
+    let base: Base
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        styled.opacity(isEnabled ? 1 : PCodeSettingsToggleDimming.disabledOpacity)
     }
 
-    private struct DimmedToggle: View {
-        let configuration: ToggleStyleConfiguration
-        @Environment(\.isEnabled) private var isEnabled
-
-        var body: some View {
+    @ViewBuilder private var styled: some View {
+        if Base.self == DefaultToggleStyle.self {
             // `Toggle(configuration)` keeps whichever style sits underneath this one.
             Toggle(configuration)
-                .opacity(isEnabled ? 1 : PCodeSettingsToggleStyle.disabledOpacity)
+        } else {
+            Toggle(configuration).toggleStyle(base)
         }
     }
+}
+
+extension ToggleStyle where Self == PCodeSettingsToggleStyle<DefaultToggleStyle> {
+    static var pcodeSettings: Self { .init(base: .automatic) }
+}
+
+extension ToggleStyle where Self == PCodeSettingsToggleStyle<SwitchToggleStyle> {
+    static var pcodeSettingsSwitch: Self { .init(base: .switch) }
+}
+
+extension ToggleStyle where Self == PCodeSettingsToggleStyle<CheckboxToggleStyle> {
+    static var pcodeSettingsCheckbox: Self { .init(base: .checkbox) }
 }
 
 /// The last row of a settings pane: a titled "Restore Defaults" row, worded and laid out the
