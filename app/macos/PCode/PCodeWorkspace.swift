@@ -204,6 +204,7 @@ final class PCodeWorkspace: ObservableObject {
     @Published private(set) var history: [PCodeSessionInfo] = []
     /// Per project, how many recent sessions `history` leaves out.
     @Published private(set) var remainingRecentCounts: [String: Int] = [:]
+    let allHistoryChanged = PassthroughSubject<Void, Never>()
     /// Every saved session with a turn (or a live host), newest first. Not
     /// published: the sidebar redraws from its slice, `history`.
     private(set) var allHistory: [PCodeSessionInfo] = [] {
@@ -211,6 +212,7 @@ final class PCodeWorkspace: ObservableObject {
             historyByID = Dictionary(allHistory.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             projectGroupsCache.invalidate()
             activeDiskGeneration &+= 1
+            allHistoryChanged.send()
         }
     }
     /// Archived sessions (`archived_at` in `session.json`), newest first: the

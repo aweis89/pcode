@@ -10,6 +10,18 @@ import time
 from pathlib import Path
 
 
+def github_repo(url: str) -> str | None:
+    """Owner/name for a direct, credential-free GitHub remote URL."""
+    match = re.fullmatch(
+        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+        r"([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
+        url,
+    )
+    if match and match[1].split("/")[1] not in (".", ".."):
+        return match[1]
+    return None
+
+
 class _Blocked(Exception):
     pass
 
@@ -171,13 +183,8 @@ class _Checks:
         """Return origin's owner/name, never gh's inferred upstream or default repo."""
         if "origin" in self.git("remote").splitlines():
             url = self.git("remote", "get-url", "origin")
-            match = re.fullmatch(
-                r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
-                r"([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
-                url,
-            )
-            if match and match[1].split("/")[1] not in (".", ".."):
-                return match[1]
+            if repo := github_repo(url):
+                return repo
         if required:
             raise _Blocked("Expected a GitHub.com origin")
         return ""

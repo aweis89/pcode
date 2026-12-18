@@ -423,7 +423,8 @@ private struct NotificationHistory: View {
                 let entry = item.snapshot
                 guard entry.showsChange else { return false }
                 return query.isEmpty || [item.title, item.project, entry.title, entry.reason, entry.branch,
-                                          entry.status.label, "#\(entry.number)"].contains { $0.localizedCaseInsensitiveContains(query) }
+                                          entry.status.label, "#\(entry.number)", PCodePastPR.liveID(entry) ?? ""]
+                    .contains { $0.localizedCaseInsensitiveContains(query) }
             }.sorted { $0.checkedAt > $1.checkedAt }
         }
     }
@@ -454,7 +455,7 @@ private struct NotificationHistory: View {
             }
             let messages = events
             let items = work
-            if messages.isEmpty && items.isEmpty {
+            if filter != .work && messages.isEmpty && items.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: filter == .needs ? "checkmark.circle" : "tray").font(.title2)
                     Text(filter == .needs ? "Nothing needs you right now" : "No matching items").font(.headline)
@@ -466,11 +467,22 @@ private struct NotificationHistory: View {
                         ForEach(messages) { event in
                             NotificationCard(watcher: watcher, event: event, toast: false)
                         }
+                        if filter == .work, !items.isEmpty {
+                            Text("Current work").font(.headline)
+                        }
                         ForEach(items) { item in
                             PCodeInboxWorkCard(item: item) {
                                 watcher.showHistory = false
                                 DispatchQueue.main.async { workspace.showReview(sessionID: item.id) }
                             }
+                        }
+                    }
+                    if filter == .work {
+                        PCodePastPRSection(workspace: workspace, query: query) { row in
+                            guard let saved = workspace.savedSession(row.sessionID),
+                                  saved.normalizedProjectPath == row.project else { return }
+                            watcher.showHistory = false
+                            DispatchQueue.main.async { workspace.open(saved) }
                         }
                     }
                 }

@@ -4,10 +4,12 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, NamedTuple
 
 from pcode.board_git import _Blocked, _Checks, _Pending
 from pcode.review_types import Change, Work
+from pcode.trust import is_folder_trusted
 
 
 class NoPullRequest(_Blocked):
@@ -54,6 +56,61 @@ def _api(checks: _Checks, *args: str) -> dict[str, Any]:
     if not isinstance(data, dict) or "errors" in data:
         raise _Blocked("Invalid GitHub response")
     return data
+
+
+def history_status(args: list[str]) -> int:
+    """Enrich saved links in one trusted checkout. Never confer review eligibility."""
+    if not 3 <= len(args) <= 52:
+        return 2
+    root, repo, *ids = args
+    project = Path(root)
+    # Only validated GraphQL Int literals can enter the query. Names are variables.
+    if not project.is_absolute() or not all(
+        re.fullmatch(r"[1-9][0-9]{0,9}", raw) and int(raw) <= 2**31 - 1 for raw in ids
+    ):
+        return 2
+    numbers = list(dict.fromkeys(map(int, ids)))
+    try:
+        if not Path.cwd().samefile(project) or not is_folder_trusted(project):
+            return 1
+        checks = _Checks(project)
+        origin = checks.github_origin()
+        if origin.lower() != repo.lower():
+            return 1
+        owner, name = origin.split("/")
+        # Query exactly these PRs, including old or closed ones on deleted branches.
+        aliases = " ".join(f"pr{n}: pullRequest(number:{n}) {{ ...Saved }}" for n in numbers)
+        query = (
+            "query($owner:String!, $name:String!) { repository(owner:$owner, name:$name) { "
+            f"nameWithOwner {aliases}"
+            " } } fragment Saved on PullRequest { number title state isDraft createdAt "
+            "branch: headRefName base: baseRefName }"
+        )
+        result = _api(
+            checks, "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"
+        )["data"]["repository"]
+        if (
+            result["nameWithOwner"].lower() != origin.lower()
+            or not is_folder_trusted(project)
+            or checks.github_origin() != origin
+        ):
+            return 1
+    except _Blocked, OSError, KeyError, TypeError, ValueError, AttributeError:
+        return 1
+    text_fields = ("title", "branch", "base", "createdAt")
+    for n in numbers:
+        row = result.get(f"pr{n}")
+        if (
+            isinstance(row, dict)
+            and type(row.get("number")) is int
+            and row["number"] == n
+            and row.get("state") in ("OPEN", "MERGED", "CLOSED")
+            and isinstance(row.get("isDraft"), bool)
+            and all(isinstance(row.get(k), str) for k in text_fields)
+        ):
+            fields = ("number", "state", "isDraft", *text_fields)
+            print(json.dumps({"repo": origin, **{k: row[k] for k in fields}}))
+    return 0
 
 
 class _Observation(NamedTuple):

@@ -82,6 +82,15 @@ def main() -> None:
         from pcode.review import main as session_work
 
         sys.exit(session_work(sys.argv[2:]))
+    if sys.argv[1:2] == ["--pr-history"]:
+        # Local session receipts only, launched outside any project environment.
+        from pcode.pr_history import main as pr_history
+
+        sys.exit(pr_history(sys.argv[2:]))
+    if sys.argv[1:2] == ["--pr-history-status"]:
+        from pcode.review_github import history_status
+
+        sys.exit(history_status(sys.argv[2:]))
     if sys.argv[1:2] == ["--board-completion"]:
         from pcode.board_completion import main as board_completion
 
