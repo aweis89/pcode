@@ -971,10 +971,17 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         }
 
         let frontmatter = result.flatMap(PCodeAgentReportResolver.parseFrontmatterMetadata(_:))
-        let workerID = existing?.workerID
+        var workerID = existing?.workerID
             ?? frontmatter?.workerID
             ?? Self.extractWorkerID(from: trimmedDetail)
             ?? result.flatMap(Self.extractWorkerID(from:))
+        // A rejected resume can name the still-running worker in both its
+        // arguments and error. It never took over that worker's conversation.
+        if failed, let target = workerID, recordsByID.values.contains(where: {
+            $0.id != callID && $0.workerID == target && ($0.status == .running || $0.status == .waiting)
+        }) {
+            workerID = nil
+        }
 
         var nestedCalls = existing?.nestedCalls ?? []
         if let buffered = pendingChildrenByParent.removeValue(forKey: callID) {
