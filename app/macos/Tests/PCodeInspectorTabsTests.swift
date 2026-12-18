@@ -9,6 +9,70 @@ struct PCodeInspectorTabsTests {
     // MARK: - PCodeInspectorAgentsStore
 
     @Test @MainActor
+    func workerConversationFollowsResumesLiveAndOnReplay() throws {
+        let store = PCodeInspectorAgentsStore()
+        let question = PCodeHostEvent.toolStarted(
+            callID: "first:q", parentCallID: "first", name: "ask_parent", detail: "", command: "", purpose: "",
+            arguments: #"{"question":"Which file?"}"#)
+        let answer = PCodeHostEvent.toolStarted(
+            callID: "answer", parentCallID: "", name: "manage_worker", detail: "", command: "", purpose: "",
+            arguments: #"{"action":"answer","worker_id":"w1","text":"README"}"#)
+        let events: [PCodeHostEvent] = [
+            .toolStarted(callID: "first", parentCallID: "", name: "delegate_task", detail: "", command: "",
+                         purpose: "Audit", arguments: #"{"task":"Audit docs"}"#),
+            .toolStarted(callID: "other", parentCallID: "", name: "delegate_task", detail: "w2 · Review", command: "",
+                         purpose: "Review"),
+            question, question,
+            .workerStatus(callID: "first", workerID: "w1", question: "Which file?", answered: nil, status: "waiting"),
+            answer, answer,
+            .workerStatus(callID: "first", workerID: "w1", question: nil, answered: true, status: "running"),
+            .toolSummary(callID: "first:q", parentCallID: "first", name: "ask_parent", detail: "", command: "",
+                         failed: false, elapsedSeconds: 1, error: "", result: "The parent answered: README", isBackgroundJob: false),
+            .toolSummary(callID: "first", parentCallID: "", name: "delegate_task", detail: "", command: "",
+                         failed: false, elapsedSeconds: 2, error: "", result: "One typo", isBackgroundJob: false),
+            .toolStarted(callID: "second", parentCallID: "", name: "delegate_task", detail: "", command: "", purpose: "",
+                         arguments: #"{"continue_worker":"w1","task":"Fix it"}"#),
+            .toolStarted(callID: "message", parentCallID: "", name: "manage_worker", detail: "", command: "", purpose: "",
+                         arguments: #"{"worker_id":"w1","action":"message","text":"Keep formatting"}"#),
+            .toolSummary(callID: "second", parentCallID: "", name: "delegate_task", detail: "", command: "",
+                         failed: false, elapsedSeconds: 3, error: "", result: "Fixed", isBackgroundJob: false),
+        ]
+        for event in events { store.apply(event) }
+        let first = try #require(store.agent(for: "first"))
+        let second = try #require(store.agent(for: "second"))
+        #expect(store.conversationAgents(for: second).map(\.id) == ["first", "second"])
+        let messages = store.conversation(for: first)
+        #expect(messages.map(\.text) == ["Audit docs", "Which file?", "README", "One typo", "Fix it", "Keep formatting", "Fixed"])
+        #expect(messages.map(\.author) == ["Parent", "Worker", "Parent", "Worker", "Parent", "Parent", "Worker"])
+        #expect(messages.map(\.agentID) == ["first", "first", "first", "first", "second", "second", "second"])
+        #expect(messages.filter(\.isReport).map(\.text) == ["One typo", "Fixed"])
+        #expect(Set(messages.map(\.id)).count == messages.count)
+        store.apply(.history(events))
+        #expect(store.conversation(for: second) == messages)
+        store.reset()
+        #expect(store.conversation(for: first).isEmpty)
+    }
+
+    @Test @MainActor
+    func workerConversationPublishesSteeringAndHandlesLateWorkerIdentity() throws {
+        let store = PCodeInspectorAgentsStore()
+        store.apply(.toolStarted(callID: "a", parentCallID: "", name: "delegate_task", detail: "", command: "",
+                                 purpose: "Check docs"))
+        let agent = try #require(store.agent(for: "a"))
+        store.apply(.toolStarted(callID: "m", parentCallID: "", name: "manage_worker", detail: "", command: "", purpose: "",
+                                 arguments: #"{"worker_id":"w3","action":"message","text":"Check links"}"#))
+        store.apply(.workerStatus(callID: "a", workerID: "w3", question: "All links?", answered: nil, status: "waiting"))
+        var changes = 0
+        let observation = store.objectWillChange.sink { changes += 1 }
+        store.recordUserMessage(agentID: "a", text: "Yes")
+        observation.cancel()
+        #expect(changes == 1)
+        let messages = store.conversation(for: agent)
+        #expect(messages.map(\.text) == ["Check docs", "Check links", "All links?", "Yes"])
+        #expect(messages.last?.author == "You")
+    }
+
+    @Test @MainActor
     func delegateTaskLifecycleAndOrdering() {
         let store = PCodeInspectorAgentsStore()
         let t1 = Date(timeIntervalSince1970: 1_000)

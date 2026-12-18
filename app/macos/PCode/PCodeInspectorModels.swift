@@ -485,6 +485,15 @@ struct PCodeDiffSelection: Equatable, Hashable, Sendable {
     }
 }
 
+/// A message belongs to a particular delegation, even when the worker resumes.
+struct PCodeAgentMessage: Identifiable, Equatable, Sendable {
+    let id: String
+    let author: String
+    let text: String
+    let agentID: String
+    var isReport = false
+}
+
 /// One delegated sub-agent displayed in the Inspector's Activity tab.
 struct PCodeInspectorAgentItem: Identifiable, Equatable, Sendable {
     enum Status: String, Equatable, Hashable, Sendable {
