@@ -702,6 +702,9 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         }
     }
 
+    /// Nothing left below the viewport (also true when everything fits).
+    var isScrolledToBottom: Bool { !canScrollInner(deltaY: -1) }
+
     /// Whether a vertical scroll by `deltaY` (positive scrolls toward the top) moves this view.
     private func canScrollInner(deltaY: CGFloat) -> Bool {
         let clip = contentView.bounds

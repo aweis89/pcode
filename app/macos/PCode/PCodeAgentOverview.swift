@@ -83,7 +83,7 @@ final class PCodeAgentOverviewState: ObservableObject {
 
 struct PCodeAgentOverviewSize {
     static let bar: CGFloat = 36
-    static let minimum: CGFloat = bar + PCodeOverviewLayout.minimumCard.height + PCodeOverviewLayout.gap
+    static let minimum: CGFloat = bar + PCodeOverviewLayout.minimumCardHeight + PCodeOverviewLayout.gap
     let height: CGFloat
     let maximum: CGFloat
     let docked: CGFloat
@@ -121,6 +121,8 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
     @AppStorage("PCodeAgentOverviewFraction") private var fraction = 0.46
     @State private var dragStart: CGFloat?
     @State private var dragHeight: CGFloat?
+    /// How much of the collapsed tray a scroll-down pull has revealed above the bar.
+    @State private var pullHeight: CGFloat?
     @State private var hovering = false
     @State private var previousPane: UUID?
 
@@ -130,8 +132,10 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                 height: geometry.size.height, shell: pane.shellVisible, fraction: fraction)
             let expanded = state.mode == .expanded
             let docked = state.mode == .docked && size.fits
-            let collapsed = !(expanded || docked)
-            let height = docked ? dragHeight ?? size.docked : size.visibleHeight(state.mode)
+            let pulling = state.mode == .collapsed && size.fits ? pullHeight : nil
+            let collapsed = !(expanded || docked) && pulling == nil
+            let height = docked ? dragHeight ?? size.docked
+                : pulling.map { PCodeAgentOverviewSize.bar + $0 } ?? size.visibleHeight(state.mode)
             ZStack(alignment: .bottom) {
                 conversation()
                     .environment(\.pcodeTranscriptPausePolicy, .coverage(covered: covered || expanded))
@@ -142,13 +146,30 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                 if state.mode != .hidden {
                     tray(collapsed: collapsed, expanded: expanded)
                         .id(pane.id)
+                        // A pull reveals the docked layout rather than relaying it out per event.
+                        .frame(height: pulling == nil ? height : size.docked, alignment: .top)
                         .frame(height: height, alignment: .top)
+                        .clipped()
                         .background(background)
                         .overlay(alignment: .top) { divider(size, draggable: docked) }
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .clipped()
+            .background {
+                PCodeAgentOverviewPullRouter(
+                    enabled: state.mode == .collapsed && size.fits && !covered
+                        && !state.cards(in: store.agents).isEmpty,
+                    distance: size.docked - PCodeAgentOverviewSize.bar,
+                    onTrack: { pullHeight = $0 },
+                    onRelease: { open in
+                        withAnimation(PCodeMotion.panel(reduceMotion: reduceMotion)) {
+                            pullHeight = nil
+                            if open { state.open(callID: state.focusedID) }
+                        }
+                    })
+                    .id(pane.id)
+            }
             .background {
                 // Reset geometry and focus on a pane switch, even between two expanded
                 // grids of equal size, without remounting the conversation.
@@ -174,7 +195,9 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             previousPane = id
             dragStart = nil
             dragHeight = nil
+            pullHeight = nil
         }
+        .onChange(of: state.mode) { _, _ in pullHeight = nil }
     }
 
     private func tray(collapsed: Bool, expanded: Bool) -> some View {
