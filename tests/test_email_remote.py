@@ -404,11 +404,10 @@ def test_authentication_results_accepts_headerless_and_passing_sent_and_rejects_
         "gm3": "auth-failed",
         "gm4": "accepted",
     }
-    assert [text for _, text in sessions.sent] == [
-        "Task\n\nfrom gmail web",
-        "Task\n\npassing auth",
-        "Task\n\nneutral auth",
-    ]
+    # The first two sessions attach concurrently. Only the second poll is ordered.
+    texts = [text for _, text in sessions.sent]
+    assert sorted(texts[:2]) == ["Task\n\nfrom gmail web", "Task\n\npassing auth"]
+    assert texts[2:] == ["Task\n\nneutral auth"]
     assert "3" not in mailbox.fetched
 
 
