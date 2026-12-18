@@ -119,31 +119,39 @@ enum DebugSnapshot {
                                cornerHeight: layer.cornerRadius, transform: nil))
             ctx.clip()
         }
-        if let mask = layer.mask {
-            if let image = maskImage(mask, flipped: flipped) {
-                // The image's first row is the mask's visual top; in y-down space
-                // that edge is the rect's minY, so flip around the clip.
-                let frame = mask.frame
-                if flipped {
-                    ctx.translateBy(x: 0, y: frame.minY + frame.maxY)
-                    ctx.scaleBy(x: 1, y: -1)
-                }
-                ctx.clip(to: frame, mask: image)
-                if flipped {
-                    ctx.scaleBy(x: 1, y: -1)
-                    ctx.translateBy(x: 0, y: -(frame.minY + frame.maxY))
-                }
-            } else {
-                let radius = mask.cornerRadius
-                ctx.addPath(CGPath(roundedRect: mask.frame, cornerWidth: radius, cornerHeight: radius, transform: nil))
-                ctx.clip()
-            }
-        }
         var childFlipped = flipped
         if layer.isGeometryFlipped {
             ctx.translateBy(x: 0, y: bounds.minY + bounds.maxY)
             ctx.scaleBy(x: 1, y: -1)
             childFlipped.toggle()
+        }
+        if let mask = layer.mask {
+            if let shape = mask as? CAShapeLayer, let path = shape.path {
+                // SwiftUI clips hosted NSViews with a zero-bounds CAShapeLayer whose path
+                // holds the clip rect; maskImage sees 0x0 and mask.frame is empty.
+                var shift = CGAffineTransform(translationX: shape.frame.minX, y: shape.frame.minY)
+                if let moved = path.copy(using: &shift) {
+                    ctx.addPath(moved)
+                    ctx.clip(using: shape.fillRule == .evenOdd ? .evenOdd : .winding)
+                }
+            } else if let image = maskImage(mask, flipped: childFlipped) {
+                // The image's first row is the mask's visual top; in y-down space
+                // that edge is the rect's minY, so flip around the clip.
+                let frame = mask.frame
+                if childFlipped {
+                    ctx.translateBy(x: 0, y: frame.minY + frame.maxY)
+                    ctx.scaleBy(x: 1, y: -1)
+                }
+                ctx.clip(to: frame, mask: image)
+                if childFlipped {
+                    ctx.scaleBy(x: 1, y: -1)
+                    ctx.translateBy(x: 0, y: -(frame.minY + frame.maxY))
+                }
+            } else if !mask.frame.isEmpty {
+                let radius = mask.cornerRadius
+                ctx.addPath(CGPath(roundedRect: mask.frame, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                ctx.clip()
+            }
         }
         if !CATransform3DIsIdentity(layer.sublayerTransform),
            CATransform3DIsAffine(layer.sublayerTransform) {

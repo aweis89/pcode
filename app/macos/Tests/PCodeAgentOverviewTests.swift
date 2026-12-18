@@ -38,7 +38,8 @@ struct PCodeAgentOverviewTests {
         pane.showAgentOverview(callID: "old")
         #expect(pane.inspectorState.isOpen) // A side-by-side file stays visible.
         #expect(overview.focusedID == "old")
-        #expect(overview.cards(in: store.agents).map(\.id) == ["old", "first", "second"])
+        // Live workers stay ahead of finished ones (creation order within each group).
+        #expect(overview.cards(in: store.agents).map(\.id) == ["first", "old", "second"])
         overview.inspectorOverlays = true
         pane.showAgentOverview()
         #expect(!pane.inspectorState.isOpen)
@@ -290,39 +291,116 @@ struct PCodeAgentOverviewTests {
         #expect(visible(second), "\(scroll.documentVisibleRect) / \(document.convert(second.bounds, from: second))")
     }
 
-    @Test func gridIsAlwaysTwoByTwoCellsWhateverTheTeamSize() {
-        let viewport = CGSize(width: 1100, height: 600)
-        let cell = CGSize(width: 545, height: 295)
-        // One, two, odd or even: every card is the same quarter of the grid, and a short
-        // last row leaves its second cell empty instead of widening the odd card.
-        for count in 1...9 {
-            let layout = PCodeOverviewLayout(viewport: viewport, count: count)
-            #expect(layout.columns == 2)
-            #expect(layout.cardSize == cell)
-            for index in 0..<count {
-                #expect(layout.frame(at: index).size == cell)
-                #expect(layout.frame(at: index).minX == (index.isMultiple(of: 2) ? 0 : 555))
-            }
-        }
-        let four = PCodeOverviewLayout(viewport: viewport, count: 4)
-        #expect(four.frame(at: 3).maxX == 1100)
-        #expect(four.frame(at: 3).maxY == 600)
-        #expect(four.contentSize == viewport)
+    @Test func gridAdaptsColumnsToCountAndWidthAndFitsContentHeights() {
+        let wide = CGSize(width: 960, height: 600)
+        // 1 card takes full width; 2 split evenly in one row; 3 fill 3 columns on wide panes;
+        // 4 form a balanced 2×2; 5 split 3 + 2 with the short last row filling the full width.
+        let one = PCodeOverviewLayout(viewport: wide, heights: [220], limit: 400)
+        #expect(one.columns == 1)
+        #expect(one.frame(at: 0) == CGRect(x: 0, y: 0, width: 960, height: 220))
+        #expect(one.fittedHeight == 220)
+
+        let two = PCodeOverviewLayout(viewport: wide, heights: [300, 90], limit: 400)
+        #expect(two.columns == 2)
+        #expect(two.frame(at: 0) == CGRect(x: 0, y: 0, width: 475, height: 300))
+        #expect(two.frame(at: 1) == CGRect(x: 485, y: 0, width: 475, height: 90))
+        #expect(two.fittedHeight == 300)
+
+        let three = PCodeOverviewLayout(viewport: wide, heights: [260, 140, 90], limit: 400)
+        #expect(three.columns == 3)
+        #expect(three.rows == 1)
+        #expect(three.frame(at: 2).maxX == 960)
+
+        // On a narrower pane (< 3 columns), 3 cards lay out 2 + 1 with the 3rd spanning full width.
+        let narrow = CGSize(width: 620, height: 400)
+        let threeNarrow = PCodeOverviewLayout(viewport: narrow, heights: [180, 150, 120], limit: 400)
+        #expect(threeNarrow.columns == 2)
+        #expect(threeNarrow.rows == 2)
+        #expect(threeNarrow.frame(at: 2).width == 620)
+        #expect(threeNarrow.frame(at: 2).minY == 190)
+
+        let four = PCodeOverviewLayout(viewport: wide, heights: [180, 180, 160, 160], limit: 500)
+        #expect(four.columns == 2)
+        #expect(four.rows == 2)
+        #expect(four.frame(at: 3).maxX == 960)
         #expect(!four.frame(at: 1).intersects(four.frame(at: 3)))
-        #expect(PCodeOverviewLayout(viewport: viewport, count: 1).contentSize == viewport)
-        // Past four, rows keep their size and the rest scrolls.
-        let many = PCodeOverviewLayout(viewport: viewport, count: 9)
-        #expect(many.rows == 5)
-        #expect(many.frame(at: 8) == CGRect(x: 0, y: 4 * 305, width: 545, height: 295))
-        #expect(many.contentSize.height > viewport.height)
-        // A short tray keeps rows readable and scrolls instead of squeezing them.
-        let short = PCodeOverviewLayout(viewport: CGSize(width: 800, height: 200), count: 4)
-        #expect(short.cardSize.height == PCodeOverviewLayout.minimumRowHeight)
-        #expect(short.contentSize.height > 200)
-        let wide = PCodeOverviewLayout(viewport: CGSize(width: 1180, height: 300), count: 5)
-        let zoom = PCodeOverviewLayout(viewport: wide.viewport, count: 5, focus: 4)
-        #expect(zoom.frame(at: 4) == CGRect(origin: .zero, size: wide.viewport))
-        #expect(zoom.contentSize == wide.viewport)
+
+        let five = PCodeOverviewLayout(viewport: wide, heights: [200, 120, 200, 100, 220], limit: 350)
+        #expect(five.columns == 3)
+        #expect(five.rows == 2)
+        #expect(five.frame(at: 3).width == 475)
+        #expect(five.frame(at: 4).maxX == 960)
+        // Water-filling shares the 350pt limit evenly across two tall rows (170pt each + 10pt gap).
+        #expect(five.frame(at: 0).height == 170)
+        #expect(five.frame(at: 4).height == 170)
+        #expect(five.fittedHeight == 350)
+
+        // Folded finished cards group into compact rows below open live cards with zero empty columns.
+        let mixed = PCodeOverviewLayout(
+            viewport: wide,
+            heights: [240, 220, 32],
+            folded: [false, false, true],
+            limit: 340)
+        #expect(mixed.rows == 2)
+        #expect(mixed.frame(at: 0).width == 475)
+        #expect(mixed.frame(at: 1).width == 475)
+        #expect(mixed.frame(at: 2) == CGRect(x: 0, y: 250, width: 960, height: 32))
+        #expect(mixed.fittedHeight == 282)
+
+        // A short folded row keeps its full height while the tall live row takes everything left.
+        let mixedCapped = PCodeOverviewLayout(
+            viewport: wide,
+            heights: [500, 32],
+            folded: [false, true],
+            limit: 300)
+        #expect(mixedCapped.frame(at: 1).height == 32)
+        #expect(mixedCapped.frame(at: 0).height == 258)
+        #expect(mixedCapped.fittedHeight == 300)
+
+        // Past readable row height, rows keep minimumRowHeight and the grid scrolls.
+        let many = PCodeOverviewLayout(viewport: wide, heights: Array(repeating: 300, count: 9), limit: 350)
+        #expect(many.rows == 3)
+        #expect(many.frame(at: 0).height == PCodeOverviewLayout.minimumRowHeight)
+        #expect(many.contentSize.height > 350)
+
+        // Zooming a card fills the viewport and asks for the full tray ceiling.
+        let zoom = PCodeOverviewLayout(viewport: wide, heights: [200, 200, 200], limit: 350, focus: 2)
+        #expect(zoom.frame(at: 2) == CGRect(origin: .zero, size: wide))
+        #expect(zoom.contentSize == wide)
+        #expect(zoom.fittedHeight == .infinity)
+    }
+
+    @Test func finishedCardsFoldWhileOthersRunAndComposerHidesByDefaultWhenDocked() {
+        let state = PCodeAgentOverviewState()
+        let live = PCodeInspectorAgentItem(id: "live", role: "Run", status: .running, createdSequence: 2)
+        let done = PCodeInspectorAgentItem(id: "done", role: "Done", status: .completed, createdSequence: 1)
+        state.workersChanged([done, live])
+        #expect(state.mode == .docked)
+        #expect(state.hidesComposerWhenDocked)
+        let ordered = state.cards(in: [done, live])
+        #expect(ordered.map(\.id) == ["live", "done"])
+        #expect(state.folded(live, in: ordered) == nil)
+        #expect(state.folded(done, in: ordered) == true)
+
+        // Manual unfold sticks until the worker is gone or all workers finish.
+        state.setFolded("done", false)
+        #expect(state.folded(done, in: ordered) == false)
+
+        // Toggling the composer button reveals it; collapsing resets back to hidden on next dock.
+        state.composerVisibleWhileDocked = true
+        #expect(!state.hidesComposerWhenDocked)
+        state.collapse()
+        #expect(!state.hidesComposerWhenDocked)
+        #expect(!state.composerVisibleWhileDocked)
+        state.open()
+        #expect(state.hidesComposerWhenDocked)
+
+        // Once all workers finish, folding no longer applies.
+        let bothDone = [
+            PCodeInspectorAgentItem(id: "done", role: "Done", status: .completed, createdSequence: 1),
+            PCodeInspectorAgentItem(id: "live", role: "Run", status: .completed, createdSequence: 2),
+        ]
+        #expect(state.folded(bothDone[0], in: bothDone) == nil)
     }
 
     @Test func scrollRouterHoldsUndecidedGesturesAndRoutesCleanly() {
@@ -372,11 +450,24 @@ struct PCodeAgentOverviewTests {
         #expect(tall.visibleHeight(.docked) == 400)
         #expect(tall.visibleHeight(.expanded) == 1000)
         #expect(tall.visibleHeight(.hidden) == 0)
+        // Fitted height shrinks to short cards and caps at the docked ceiling.
+        #expect(tall.fitted(90) == PCodeAgentOverviewSize.bar + 90 + PCodeOverviewLayout.gap)
+        #expect(tall.fitted(20) == PCodeAgentOverviewSize.bar + PCodeOverviewLayout.floor + PCodeOverviewLayout.gap)
+        #expect(tall.fitted(900) == 400)
+        #expect(tall.fitted(.infinity) == 400)
+        // Dragging a short fitted tray slightly up preserves the higher ceiling; dragging down lowers it.
+        let shortStart = tall.fitted(90)
+        #expect(tall.ceiling(afterDragFrom: shortStart, to: shortStart + 40) == 400)
+        #expect(tall.ceiling(afterDragFrom: shortStart, to: 520) == 520)
+        #expect(tall.ceiling(afterDragFrom: 400, to: 260) == 260)
+
         let shell = PCodeAgentOverviewSize(height: 800, shell: true, fraction: 1.2)
         #expect(shell.docked == 500)
-        let short = PCodeAgentOverviewSize(height: 450, shell: false, fraction: 0.4)
+        let hiddenComposer = PCodeAgentOverviewSize(height: 800, shell: false, fraction: 1.2, composerHidden: true)
+        #expect(hiddenComposer.maximum == 660)
+        let short = PCodeAgentOverviewSize(height: 360, shell: false, fraction: 0.4)
         #expect(short.visibleHeight(.docked) == PCodeAgentOverviewSize.bar)
-        #expect(short.visibleHeight(.expanded) == 450)
+        #expect(short.visibleHeight(.expanded) == 360)
     }
 
     @Test func scrollingDownPastTheComposerPullsTheCollapsedDrawerOpen() {

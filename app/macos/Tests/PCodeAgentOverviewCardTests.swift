@@ -64,4 +64,18 @@ struct PCodeAgentOverviewCardTests {
         #expect(prompts == ["Answer worker w1.2 (Review): Continue", "Message worker w1 (Plan): Pause"])
         #expect(steering.draft.isEmpty)
     }
+
+    @Test func naturalHeightAndLiveQuantizationStayCalmAndExact() {
+        #expect(PCodeAgentOverviewCard.naturalHeight(header: 0, content: 100, footer: 0, folded: false) == 0)
+        #expect(PCodeAgentOverviewCard.naturalHeight(header: 32, content: 0, footer: 0, folded: false) == 0)
+        #expect(PCodeAgentOverviewCard.naturalHeight(header: 32, content: 120, footer: 0, folded: true) == 32)
+        #expect(PCodeAgentOverviewCard.naturalHeight(header: 32, content: 120, footer: 40, folded: false) == 193)
+
+        // Live streaming heights respect the 64pt floor, step in 48pt chunks, and never shrink.
+        let first = PCodeAgentOverviewCard.quantizedLiveHeight(20, previous: 0)
+        #expect(first == PCodeAgentOverviewCard.minimumLiveContentHeight)
+        let grown = PCodeAgentOverviewCard.quantizedLiveHeight(100, previous: first)
+        #expect(grown == 144)
+        #expect(PCodeAgentOverviewCard.quantizedLiveHeight(50, previous: grown) == grown)
+    }
 }
