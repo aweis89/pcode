@@ -4,6 +4,48 @@ import Testing
 @testable import Ghostty
 
 struct PCodeNotificationsTests {
+    @Test func inboxIncludesFirstObservedWaitsWithoutNotificationDelivery() {
+        var live = PCodeInboxProjection.Live()
+        live.observe(id: "focused", title: "Open", workspace: "/repo", activity: .waiting)
+        live.observe(id: "", title: "Starting", workspace: "", activity: .waiting)
+        for waiting in [false, true] {
+            let host = PCodeHostStatus(hostID: "h", pid: 1, sessionID: waiting ? "detached" : "busy",
+                                       state: "working", title: "Host", outcome: "failed", turns: 1,
+                                       unseen: false, updated: 0, waitingForUser: waiting)
+            live.observe(host: host, workspace: "/repo")
+        }
+        let inbox = PCodeInboxProjection(history: [], resolved: [], persisted: [:], queue: [], live: live)
+        #expect(inbox.count == 2)
+        #expect(inbox.requests.map(\.sessionID) == ["detached", "focused"])
+        #expect(inbox.requests.allSatisfy { $0.kind == "approval" && $0.workspace == "/repo" })
+    }
+
+    @Test func inboxApprovalsFollowCurrentWaitNotHistory() {
+        let approval = PCodeSessionAttention(id: "a", sessionID: "s", kind: "approval", message: "Approve?")
+        let failure = PCodeSessionAttention(id: "f", sessionID: "s", kind: "failed", message: "Earlier failure")
+        let question = PCodeSessionAttention(id: "q", sessionID: "s", kind: "question", message: "Which?")
+        var live = PCodeInboxProjection.Live()
+        live.observe(id: "s", title: "Open", workspace: "", activity: .waiting)
+        let inbox = PCodeInboxProjection(history: [failure, approval], resolved: [], persisted: [:], queue: [], live: live)
+        #expect(inbox.requests == [approval])
+        let explicit = PCodeInboxProjection(history: [approval], resolved: [], persisted: ["s": question], queue: [], live: live)
+        #expect(explicit.requests == [question])
+        let resumed = PCodeInboxProjection(history: [approval, question], resolved: ["q"], persisted: [:], queue: [])
+        #expect(resumed.requests.isEmpty)
+    }
+
+    @Test func inboxOnlyAddsCurrentUnacknowledgedPaneFailures() {
+        var live = PCodeInboxProjection.Live()
+        live.observe(id: "old", title: "Restored", workspace: "", activity: .failed)
+        live.observe(id: "s", title: "Focused", workspace: "", activity: .failed, currentFailure: true)
+        let inbox = PCodeInboxProjection(history: [], resolved: [], persisted: [:], queue: [], live: live)
+        #expect(inbox.requests.map(\.sessionID) == ["s"])
+        #expect(inbox.requests.first?.kind == "failed")
+        let failure = PCodeSessionAttention(id: "f", sessionID: "s", kind: "failed", message: "Failed")
+        let resolved = PCodeInboxProjection(history: [failure], resolved: ["f"], persisted: [:], queue: [], live: live)
+        #expect(resolved.requests.isEmpty)
+    }
+
     @Test func attentionRoundTripAndClear() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("pcode-attn-test-\(UUID().uuidString)", isDirectory: true)

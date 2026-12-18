@@ -185,9 +185,9 @@ extension PCodeWorkspace {
             guard let session = card.session else { continue }
             let sid = session.sessionID
             let manual = policy.requirement == .manual && policy.mode(for: sid) == .automatic
-            if card.column != .done, let prior = decisions[card.id], prior.work != nil,
-               prior.reason.isEmpty, manual || monitorPolicyChanged(sid) {
-                decisions.removeValue(forKey: card.id)
+            if card.column != .done, let prior = decisions[card.id], prior.reason.isEmpty,
+               let work = prior.work, work.status != .manual, manual || monitorPolicyChanged(sid) {
+                decisions[card.id] = prior.awaitingRecheck()
                 forgetWork(sid)
             }
             let decision = decisions[card.id]

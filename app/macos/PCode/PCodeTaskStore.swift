@@ -1131,6 +1131,15 @@ struct PCodeBoardDecision: Codable, Equatable, Sendable {
     var work: PCodeWorkSnapshot? = nil
     var reviewedDelivery: String? = nil
 
+    /// A read, closed session with no task may only be on the Board because
+    /// this decision exists. Retain that link across policy changes and failed
+    /// probes, but discard the old actions and receipt. Unlike a manual reopen,
+    /// the placeholder still permits a fresh probe.
+    func awaitingRecheck() -> Self {
+        Self(sessionID: sessionID, date: date, reason: "",
+             work: PCodeWorkSnapshot(sessionID: sessionID, status: .manual, reason: "Awaiting verification"))
+    }
+
     /// A confirmed merge may still need a push or CI. Only a later verified
     /// delivery of the very same work can consume that human decision. Never
     /// authorize another merge, or re-use feedback as a review receipt.
@@ -1143,13 +1152,18 @@ struct PCodeBoardDecision: Codable, Equatable, Sendable {
             row.status = .done
             row.canAccept = false
         }
-        let pending = reviewed && (row.status == .waiting || row.status == .blocked)
+        // An unavailable provider can return a partial identity (e.g. no PR
+        // number or viewer). Retain the receipt, never apply it on that basis.
+        let unknown = row.deliveryID == nil || (row.source == .pullRequest && row.number == 0)
+        let pending = (reviewed || unknown) && !row.canMerge && !row.canAccept
+            && (row.status == .waiting || row.status == .blocked)
         return Self(sessionID: row.sessionID, date: date, reason: row.status == .done ? row.reason : "",
                     work: row, reviewedDelivery: pending ? receipt : nil)
     }
 
     func currentWork(for session: PCodeBoardSessionSnapshot?) -> PCodeWorkSnapshot? {
-        guard let session, applies(to: session), session.canAutoComplete, work?.sessionID == sessionID else { return nil }
+        guard let session, applies(to: session), session.canAutoComplete,
+              work?.sessionID == sessionID, work?.status != .manual else { return nil }
         return work
     }
 

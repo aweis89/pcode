@@ -120,6 +120,8 @@ private struct NotificationCard: View {
     @FocusState private var focused: Bool
 
     private var resolved: Bool { watcher.resolvedIDs.contains(event.id) }
+    // Projection-only rows have no notification to mark read or cancel a reminder for.
+    private var liveOnly: Bool { event.id.hasPrefix("live:") }
     private var muted: Bool { watcher.mutedSessions.contains(event.sessionID) }
     private var source: String {
         let project = (event.workspace as NSString).lastPathComponent
@@ -132,7 +134,7 @@ private struct NotificationCard: View {
             HStack(spacing: 6) {
                 Image(systemName: event.symbolName).foregroundStyle(event.tintColor)
                     .accessibilityLabel(event.label)
-                if !toast && !watcher.readIDs.contains(event.id) {
+                if !toast && !liveOnly && !watcher.readIDs.contains(event.id) {
                     Circle().fill(Color.accentColor).frame(width: 6, height: 6).accessibilityLabel("Unread")
                 }
                 Text(source.isEmpty ? event.label : source)
@@ -232,7 +234,7 @@ private struct NotificationCard: View {
             Button("Peek") { watcher.peek(event) }
             Button("Open") { watcher.open(event) }
             Spacer()
-            if !resolved {
+            if !resolved && !liveOnly {
                 Menu("Snooze") {
                     ForEach([5, 15, 60], id: \.self) { minutes in
                         Button("\(minutes) minutes") { watcher.snooze(event, minutes: minutes) }
@@ -262,11 +264,64 @@ struct PCodeInboxProjection {
     let work: [PCodeReviewItem]
     var count: Int { requests.count + work.count }
 
+    // Use the pane's actual input signal, not sidebar .waiting (which also
+    // includes persisted questions and paused browser tabs). No watcher delivery.
+    struct Live {
+        private(set) var requests: [String: PCodeSessionAttention] = [:]
+
+        mutating func observe(id: String, title: String, workspace: String,
+                              activity: PCodeSessionPane.Activity, currentFailure: Bool = false) {
+            guard !id.isEmpty, activity == .waiting || (activity == .failed && currentFailure) else { return }
+            let approval = activity == .waiting
+            let kind = approval ? "approval" : "failed"
+            requests[id] = PCodeSessionAttention(
+                id: "live:\(kind):\(id)", sessionID: id, kind: kind,
+                message: approval ? "Waiting for your input." : "The turn failed.",
+                workspace: workspace, title: title)
+        }
+
+        mutating func observe(host: PCodeHostStatus, workspace: String) {
+            guard host.waitingForUser else { return }
+            observe(id: host.sessionID, title: host.title, workspace: workspace, activity: .waiting)
+        }
+    }
+
+    @MainActor
+    init(watcher: PCodeNotificationWatcher, workspace: PCodeWorkspace) {
+        var live = Live()
+        for pane in workspace.panes {
+            guard let id = pane.sessionID else { continue }
+            // Only a turn observed finishing in this pane, never a restored disk/host error.
+            let failed = pane.activity == .failed && pane.lastResponseDate != nil
+                && !pane.paneErrorDismissed && workspace.activity(for: .pane(pane)) == .failed
+            live.observe(id: id, title: pane.title, workspace: workspace.info(for: pane)?.workspace ?? "",
+                         activity: pane.activity, currentFailure: failed)
+        }
+        for host in workspace.detachedHostStatuses.values where host.waitingForUser {
+            live.observe(host: host, workspace: workspace.savedSessionInfo(host.sessionID)?.workspace ?? "")
+        }
+        // Dormant rows are excluded from the detached set even if a host is still attached elsewhere.
+        for info in workspace.dormant {
+            if let host = workspace.hostStatus(forSession: info.id) {
+                live.observe(host: host, workspace: info.workspace)
+            }
+        }
+        self.init(history: watcher.history, resolved: watcher.resolvedIDs,
+                  persisted: workspace.sessionAttention, queue: workspace.reviewQueue, live: live)
+    }
+
     init(history: [PCodeSessionAttention], resolved: Set<String>,
-         persisted: [String: PCodeSessionAttention], queue: [PCodeReviewItem]) {
+         persisted: [String: PCodeSessionAttention], queue: [PCodeReviewItem], live: Live = Live()) {
         var seen = Set<String>()
         let remaining = persisted.values.sorted { $0.createdAt > $1.createdAt }
-        requests = (history + remaining).filter { event in
+        var fallback = live.requests
+        // A real failure alert owns its lifecycle, including explicit resolution.
+        for event in history where event.kind == "failed" && fallback[event.sessionID]?.kind == "failed" {
+            fallback.removeValue(forKey: event.sessionID)
+        }
+        requests = (history + remaining + fallback.values.sorted { $0.id < $1.id }).filter { event in
+            let waiting = live.requests[event.sessionID]?.kind == "approval"
+            if event.kind == "approval" && !waiting || event.kind == "failed" && waiting { return false }
             guard event.isActionable, !resolved.contains(event.id),
                   persisted[event.sessionID].map({ $0.id == event.id }) ?? true else { return false }
             return seen.insert(event.sessionID).inserted
@@ -280,8 +335,7 @@ struct PCodeNotificationBell: View {
     @ObservedObject var workspace: PCodeWorkspace
 
     var body: some View {
-        let inbox = PCodeInboxProjection(history: watcher.history, resolved: watcher.resolvedIDs,
-                                         persisted: workspace.sessionAttention, queue: workspace.reviewQueue)
+        let inbox = PCodeInboxProjection(watcher: watcher, workspace: workspace)
         let count = inbox.count
         Button { watcher.showHistory.toggle() } label: {
             Image(systemName: count > 0 ? "bell.fill" : "bell")
@@ -352,8 +406,7 @@ private struct NotificationHistory: View {
     @State private var expanded = false
 
     private var inbox: PCodeInboxProjection {
-        PCodeInboxProjection(history: watcher.history, resolved: watcher.resolvedIDs,
-                             persisted: workspace.sessionAttention, queue: workspace.reviewQueue)
+        PCodeInboxProjection(watcher: watcher, workspace: workspace)
     }
 
     private var events: [PCodeSessionAttention] {

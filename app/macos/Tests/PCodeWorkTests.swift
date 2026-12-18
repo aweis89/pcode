@@ -88,6 +88,24 @@ struct PCodeWorkTests {
         }
     }
 
+    @Test func policyRecheckKeepsClosedReadSessionDiscoverableEvenIfFirstProbeFails() throws {
+        let pending = PCodeBoardDecision(sessionID: "s", date: date, reason: "", work: work(.review),
+                                         reviewedDelivery: "old-policy")
+        let key = "session:s"
+        let oldCard = try #require(PCodeTaskBoard.buildColumns(tasks: [], sessions: [session()],
+                                                               decisions: [key: pending])[.needsYou]?.first)
+        let data = try JSONEncoder().encode(pending.awaitingRecheck())
+        let retry = try JSONDecoder().decode(PCodeBoardDecision.self, from: data)
+        #expect(retry.currentWork(for: session()) == nil && retry.reviewedDelivery == nil)
+        #expect(retry.work?.status == .manual && retry.reason.isEmpty)
+        let board = PCodeTaskBoard.buildColumns(tasks: [], sessions: [session()], decisions: [key: retry])
+        let stillEligible = try #require(board[.needsYou]?.first)
+        #expect(oldCard.canApplyProbe(to: stillEligible))
+        let verified = PCodeBoardDecision.verified(work(.done), at: date, previous: retry, finished: false)
+        let refreshed = PCodeTaskBoard.buildColumns(tasks: [], sessions: [session()], decisions: [key: verified])
+        #expect(refreshed[.done]?.first?.id == key)
+    }
+
     @Test func backgroundProbeIgnoresReadStateButNotNewWork() throws {
         let linked = PCodeTask(id: "linked01", title: "Task", sessionID: "s")
         func card(_ snapshot: PCodeBoardSessionSnapshot) throws -> PCodeBoardCard {
@@ -131,6 +149,23 @@ struct PCodeWorkTests {
         unmerged.canMerge = true
         let again = PCodeBoardDecision.verified(unmerged, at: date, previous: restored, finished: false)
         #expect(again.work == unmerged && again.reviewedDelivery == nil)
+    }
+
+    @Test func githubOutagePreservesButCannotConsumeMergeReceipt() {
+        var pr = PCodeWorkSnapshot(sessionID: "s", status: .waiting, reason: "Pending CI", source: .pullRequest,
+                                   head: "abc", number: 21, viewer: "owner", deliveryID: "original")
+        let pending = PCodeBoardDecision.verified(pr, at: date, previous: nil, finished: true)
+        let outage = PCodeWorkSnapshot(sessionID: "s", status: .blocked, reason: "Offline", source: .pullRequest,
+                                      head: "abc", deliveryID: "no-pr-identity")
+        let blocked = PCodeBoardDecision.verified(outage, at: date, previous: pending, finished: false)
+        #expect(blocked.work == outage && blocked.reviewedDelivery == "original")
+        var changed = pr
+        changed.deliveryID = "other-viewer"
+        #expect(PCodeBoardDecision.verified(changed, at: date, previous: blocked, finished: false).reviewedDelivery == nil)
+        pr.status = .review
+        pr.canAccept = true
+        #expect(PCodeBoardDecision.verified(pr, at: date, previous: blocked, finished: false).work?.status == .done)
+        #expect(PCodeBoardDecision.verified(pr, at: date, previous: blocked.awaitingRecheck(), finished: false).work == pr)
     }
 
     @Test func sidebarKeepsUnreadSeparateFromReview() {

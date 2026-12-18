@@ -247,8 +247,16 @@ private struct PCodeFocusedReview: View {
                         Text("Since last review · \(delta.since.prefix(8))").tag(true)
                     }.pickerStyle(.segmented).labelsHidden().fixedSize().padding(8)
                 }
-                PCodeReviewFiles(files: patch.files, feedback: $feedback, delivered: delivered)
-                    .id(showDelta)
+                PCodeReviewFiles(files: patch.files) { reference in
+                    // The AppKit diff also accepts ⌘L independently of SwiftUI's
+                    // disabled controls. Freeze the draft until submission returns.
+                    guard !submitting else { return }
+                    if delivered { PCodeWorkspace.copy(reference); return }
+                    if !feedback.isEmpty { feedback += "\n" }
+                    feedback += reference
+                }
+                .disabled(submitting)
+                .id(showDelta)
             }
         } else {
             VStack(spacing: 8) {
@@ -348,8 +356,7 @@ private struct PCodeFocusedReview: View {
 
 private struct PCodeReviewFiles: View {
     let files: [PCodeFileDiff]
-    @Binding var feedback: String
-    let delivered: Bool
+    let insertReference: @MainActor (String) -> Void
     @State private var index = 0
     @State private var raw = false
     @StateObject private var inspector = PCodeInspectorState()
@@ -436,11 +443,7 @@ private struct PCodeReviewFiles: View {
                     .background(Color(nsColor: .textBackgroundColor)).id(index)
             } else {
                 PCodeDiffViewer(state: inspector, diffs: [file], actions: PCodeInspectorActions(
-                    insertIntoComposer: { reference in
-                        if delivered { PCodeWorkspace.copy(reference); return }
-                        if !feedback.isEmpty { feedback += "\n" }
-                        feedback += reference
-                    }
+                    insertIntoComposer: insertReference
                 ), showsFileHeaders: false).id(index)
             }
         }
