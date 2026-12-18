@@ -53,14 +53,14 @@
 
 ## Board
 
-### Failed task session stays stuck in "Running" with a spinner on the Board while sidebar shows error  [severity: high] [confirmed]
+### Failed task session stays stuck in "Running" with a spinner on the Board while sidebar shows error  [severity: high] [fixed 22e8f32b]
 - Where: Task Board (`proj` throwaway repo initialized with `git init` and no commits yet) -> create a task (`"Fix login redirect"`) -> click `▶ Start` -> return to `View > Task Board`.
 - Seen: Starting the task fails immediately with `session host failed: git worktree failed: fatal: invalid reference: main`, and the Sessions sidebar accurately moves it to `Needs You 1` with a red error dot. However, the Board places the card in `Running 1` with a spinning progress indicator and shows `● 1 running` in the Board header, staying stuck there indefinitely (re-verified >40s later after creating 15 more tasks).
 - Expected: A task whose session host failed to launch should move to `Inbox` (Needs You) or display a clear failure/retry state rather than spinning indefinitely in `Running`.
 - Evidence: `tmp/ui-audit/shots/bt-8-board-failed-stuck-running.png`, `tmp/ui-audit/shots/bt-9-board-start-failed-session.png`
 - Likely source: `PCodeBoardView.swift` / `PCodeWorkspace.boardColumns(for:)` status-to-column mapping when a started task's session host exits with an error.
 
-### New Task modal truncates "Default model" pill to "Default mo..." despite ample empty horizontal space  [severity: medium] [confirmed]
+### New Task modal truncates "Default model" pill to "Default mo..." despite ample empty horizontal space  [severity: medium] [fixed 22e8f32b]
 - Where: `File > New Task…` (or `+ New Task` button on Board).
 - Seen: In the 480pt-wide New Task dialog, the model picker pill reads `Default mo... default ⌄` with roughly 120pt of unused space right beside it before `⏎ Add` and `Add Task`. Contrast with the Task Detail sheet, where the same pill renders `"Default model default ⌄"` cleanly without truncation.
 - Expected: Do not clamp `PCodeTaskModelPill` to `maxWidth: 150` when the dialog row has plenty of room; let `"Default model"` display in full.
