@@ -287,7 +287,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             return
         }
         changesStore.setDefersHunkParsing(!inspectorState.isOpen)
-        changesStore.apply(event)
+        changesStore.apply(event, sessionID: sessionID)
         noteSessionEditsIfAny()
         if inspectorState.isOpen || agentsStore.overview.mode != .hidden {
             flushDeferredInspectorEvents()

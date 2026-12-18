@@ -432,8 +432,9 @@ extension PCodeWorkspace {
         case .quickAddTask: openQuickAddTask()
         case .reviewChanges:
             if let pane = selectedPane, let id = pane.sessionID, inspectInProgress(pane, sessionID: id) { return }
-            let current = selectedPane?.sessionID.flatMap { reviewItems[$0] }
-            let next = reviewQueue.first { $0.snapshot.status == .review } ?? reviewQueue.first
+            let available = reviewQueue.filter { inProgressPane(sessionID: $0.id) == nil }
+            let current = available.first { $0.id == selectedPane?.sessionID }
+            let next = available.first { $0.snapshot.status == .review } ?? available.first
             if let item = current?.snapshot.status.needsAction == true ? current : next {
                 showReview(sessionID: item.id)
             } else {

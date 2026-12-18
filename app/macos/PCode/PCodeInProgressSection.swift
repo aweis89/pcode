@@ -12,6 +12,14 @@ extension PCodeWorkspace {
     }
 
     @MainActor
+    func ownsSessionEdits(_ pane: PCodeSessionPane, sessionID: String) -> Bool {
+        pane.sessionID == sessionID && panes.contains { $0 === pane }
+            && pane.changesStore.editSessionID == sessionID
+            && PCodeInProgressSnapshot.matchesIdentity(sessionID, composerID: pane.composer?.state.sessionID,
+                                                       hostSessionID: pane.hostStatus?.sessionID)
+    }
+
+    @MainActor
     fileprivate func isInProgress(_ pane: PCodeSessionPane, sessionID: String) -> Bool {
         let project = projectPath(for: pane)
         guard PCodeInProgressSnapshot.eligible(
@@ -39,6 +47,10 @@ struct PCodeInProgressSnapshot: Identifiable, Equatable {
         activity: PCodeSessionPane.Activity, hidden: Bool, archived: Bool
     ) -> Bool {
         guard !sessionID.isEmpty, activity == .running, !hidden, !archived else { return false }
+        return matchesIdentity(sessionID, composerID: composerID, hostSessionID: hostSessionID)
+    }
+
+    static func matchesIdentity(_ sessionID: String, composerID: String?, hostSessionID: String?) -> Bool {
         // During a handoff a pane and its host can temporarily name different sessions.
         return [composerID, hostSessionID].allSatisfy { $0 == nil || $0 == "" || $0 == sessionID }
     }
@@ -80,8 +92,9 @@ final class PCodeInProgressFeed: ObservableObject {
                 && lhs.project == rhs.project && lhs.projectName == rhs.projectName && lhs.store === rhs.store
         }
 
-        func snapshot(_ files: [PCodeFileDiff]) -> PCodeInProgressSnapshot? {
-            PCodeInProgressSnapshot(sessionID: sessionID, title: title, project: project,
+        @MainActor func snapshot(_ files: [PCodeFileDiff]) -> PCodeInProgressSnapshot? {
+            guard store.editSessionID == sessionID else { return nil }
+            return PCodeInProgressSnapshot(sessionID: sessionID, title: title, project: project,
                                     projectName: projectName, files: files)
         }
     }
@@ -95,6 +108,7 @@ final class PCodeInProgressFeed: ObservableObject {
         for source in sources {
             current[source.paneID] = source.snapshot(source.store.sessionFiles)
             source.store.$sessionFiles.dropFirst()
+                .map { files in source.store.editSessionID == source.sessionID ? files : [] }
                 .throttle(for: .milliseconds(100), scheduler: DispatchQueue.main, latest: true)
                 .map { source.snapshot($0) }
                 .removeDuplicates()

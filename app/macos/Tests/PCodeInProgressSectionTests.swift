@@ -44,7 +44,7 @@ struct PCodeInProgressSectionTests {
         feed.observe([.init(paneID: paneID, sessionID: "s", title: PCodeSessionInfo.newSessionLabel,
                             project: "/work/app", projectName: "app", store: store)])
         #expect(feed.snapshots.isEmpty)
-        store.apply(.editPreview(callID: "edit-preview:0", path: "main.swift", text: "-old\n+new", kind: "edit"))
+        store.apply(.editPreview(callID: "edit-preview:0", path: "main.swift", text: "-old\n+new", kind: "edit"), sessionID: "s")
         try await waitUntil { feed.snapshots[paneID]?.streaming == true }
         #expect(feed.snapshots[paneID]?.title == "Editing main.swift")
         store.apply(.editCompleted(callID: "done", parentCallID: "", path: "main.swift", operation: "edit",
@@ -62,13 +62,18 @@ struct PCodeInProgressSectionTests {
         let store = PCodeSessionChangesStore()
         let paneID = UUID()
         store.apply(.editCompleted(callID: "done", parentCallID: "", path: "file", operation: "edit",
-                                   patch: "", added: 0, removed: 0, truncated: false))
+                                   patch: "", added: 0, removed: 0, truncated: false), sessionID: "s")
         feed.observe([.init(paneID: paneID, sessionID: "s", title: "Move file",
                             project: "/work/app", projectName: "app", store: store)])
         #expect(feed.snapshots[paneID]?.paths == ["file"])
         feed.observe([.init(paneID: paneID, sessionID: "next", title: "Another task",
-                            project: "/work/app", projectName: "app", store: PCodeSessionChangesStore())])
+                            project: "/work/app", projectName: "app", store: store)])
         #expect(feed.snapshots.isEmpty)
+        store.apply(.sessionState(PCodeHostSessionDelta(busy: true)), sessionID: "next")
+        #expect(store.editSessionID == "s")
+        store.apply(.history([]), sessionID: "next")
+        #expect(store.editSessionID == "next")
+        #expect(store.sessionFiles.isEmpty)
     }
 
     @MainActor private func waitUntil(_ condition: () -> Bool) async throws {

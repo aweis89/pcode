@@ -280,7 +280,8 @@ struct PCodeInProgressTarget: Identifiable {
 extension PCodeWorkspace {
     @discardableResult
     func inspectInProgress(_ pane: PCodeSessionPane, sessionID: String) -> Bool {
-        guard inProgressPane(sessionID: sessionID) === pane, !pane.changesStore.sessionFiles.isEmpty else { return false }
+        guard inProgressPane(sessionID: sessionID) === pane, ownsSessionEdits(pane, sessionID: sessionID),
+              !pane.changesStore.sessionFiles.isEmpty else { return false }
         inProgressTarget = PCodeInProgressTarget(id: sessionID, pane: pane)
         return true
     }

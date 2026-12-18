@@ -268,7 +268,14 @@ final class PCodeSessionChangesStore: ObservableObject {
         body()
     }
 
-    func apply(_ event: PCodeHostEvent, now: Date = Date()) {
+    // A composer can report a new ID before the transcript replaces the old files.
+    private(set) var editSessionID: String?
+
+    func apply(_ event: PCodeHostEvent, now: Date = Date(), sessionID: String? = nil) {
+        switch event {
+        case .history, .conversationReset: editSessionID = sessionID
+        default: if editSessionID == nil { editSessionID = sessionID }
+        }
         applyInternal(event, now: now, replayingHistory: false)
     }
 

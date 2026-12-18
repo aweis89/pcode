@@ -70,13 +70,13 @@ struct PCodeInProgressView: View {
         self.workspace = workspace
         self.pane = pane
         self.sessionID = sessionID
-        let valid = pane.sessionID == sessionID && workspace.panes.contains { $0 === pane }
+        let valid = workspace.ownsSessionEdits(pane, sessionID: sessionID)
         _title = State(initialValue: valid ? workspace.displayTitle(for: pane) : sessionID)
         _snapshot = State(initialValue: PCodeInProgressDiffSnapshot(store: valid ? pane.changesStore : nil))
     }
 
     private var attached: Bool {
-        pane.sessionID == sessionID && workspace.panes.contains { $0 === pane }
+        workspace.ownsSessionEdits(pane, sessionID: sessionID)
     }
 
     private var running: Bool {
