@@ -727,4 +727,53 @@ struct PCodeSidebarRowPropsTests {
         #expect(ageText == "1m elapsed")
         #expect(subtitle == "pcode · 1m elapsed")
     }
+
+    @Test func titleDetailDisambiguatesUntitledAndCollidingTitlesOnly() {
+        struct Row { let id: String?; let title: String; let project: String }
+        let rows = [
+            Row(id: "aaaaaaaa1111", title: PCodeSessionInfo.untitledLabel, project: "/p"),
+            Row(id: "bbbbbbbb2222", title: "Record harness", project: "/p"),
+            Row(id: "cccccccc3333", title: "Record harness", project: "/p"),
+            // The same title in another project, and a twin row of one session, don't collide.
+            Row(id: "dddddddd4444", title: "Fix CI", project: "/p"),
+            Row(id: "eeeeeeee5555", title: "Fix CI", project: "/q"),
+            Row(id: "ffffffff6666", title: "Solo", project: "/p"),
+            Row(id: "ffffffff6666", title: "Solo", project: "/p"),
+            Row(id: nil, title: PCodeSessionInfo.untitledLabel, project: "/p"),
+        ]
+        let details = PCodeSidebarTitleDetail.details(
+            rows, sessionID: \.id, title: \.title, project: \.project)
+        #expect(details == [
+            "aaaaaaaa1111": "aaaaaaaa",
+            "bbbbbbbb2222": "bbbbbbbb",
+            "cccccccc3333": "cccccccc",
+        ])
+    }
+
+    @Test func titleDetailIsCarriedInStateSoTheRowRedraws() throws {
+        let source = FakeSource()
+        let row = PCodeSidebarRow.recent(try makeInfo("s"))
+        let plain = make(row, source)
+        let detailed = PCodeSidebarRowProps.make(
+            row: row, source: source, isPeeked: { _, _ in false }, now: now, titleDetail: "s1234567")
+        #expect(plain.state.titleDetail == nil)
+        #expect(detailed.state.titleDetail == "s1234567")
+        #expect(plain != detailed)
+    }
+
+    @Test func untitledSessionsShareOneLabel() throws {
+        let json = #"{"id":"u","workspace":"/tmp/proj","updated":"2027-01-15T07:00:00+00:00","turns":0}"#
+        let info = try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
+        #expect(info.label == PCodeSessionInfo.untitledLabel)
+    }
+
+    @Test func titleDetailFollowsTheProjectAndJoinsTheSpokenLabel() {
+        typealias Row = PCodeSessionRow<EmptyView>
+        #expect(Row.metadataText(folderName: "pcode", titleDetail: "a1b2c3d4") == "pcode · a1b2c3d4")
+        #expect(Row.metadataText(folderName: "pcode", titleDetail: nil) == "pcode")
+        #expect(Row.metadataText(folderName: nil, titleDetail: "a1b2c3d4") == "a1b2c3d4")
+        #expect(Row.accessibilityTitle(title: "Untitled session", titleDetail: "a1b2c3d4", subtitle: "pcode · 3d")
+            == "Untitled session, a1b2c3d4, pcode · 3d")
+        #expect(Row.accessibilityTitle(title: "Fix CI", titleDetail: nil, subtitle: "") == "Fix CI")
+    }
 }

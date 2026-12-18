@@ -39,7 +39,7 @@ Use the options button above the session list to switch views. Pcode remembers y
 4. **Unread** shows unpinned finished replies, newest first. As soon as a reply is marked read, the session moves to Idle, even if it's still selected. Idle uses the time you opened the reply. Revisiting a read session doesn't change its order.
 5. **Idle** shows drafts, then the 12 most recent sessions. Choose **Show more** to see older work. The selected session stays visible even if it is older.
 
-**Projects** gives each project a folder. Collapse a folder to see activity counts, or drag it to reorder it within its section. Under **Sort Within Projects**, choose **Status** to keep pinned sessions near the top and bring work needing attention above running and idle sessions. Forks stay with their parent. Choose **Recent** for open sessions followed by recent history. **View > Sort Sessions by Status** also switches between these orders.
+**Projects** gives each project a folder. Collapse a folder to see activity counts, or drag it to reorder it within its section. Under **Sort Within Projects**, choose **Status** to keep pinned sessions near the top and bring work needing attention above running and idle sessions. Forks stay with their parent. Choose **Recent** for open sessions followed by recent history. **View > Sort Within Projects by Status** also switches between these orders.
 
 **Recent** shows one chronological list across projects, newest first, with drafts at the top. Use it to find a conversation without remembering which project it belonged to.
 

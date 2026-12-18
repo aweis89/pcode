@@ -124,9 +124,8 @@ private struct NotificationCard: View {
     private var liveOnly: Bool { event.id.hasPrefix("live:") }
     private var muted: Bool { watcher.mutedSessions.contains(event.sessionID) }
     private var source: String {
-        let project = (event.workspace as NSString).lastPathComponent
-        let session = event.title.isEmpty ? String(event.sessionID.prefix(8)) : event.title
-        return [project, session].filter { !$0.isEmpty }.joined(separator: " · ")
+        let label = watcher.sessionLabel?(event.sessionID)
+        return event.cardSource(project: label?.project, sessionTitle: label?.title)
     }
 
     var body: some View {
@@ -490,5 +489,24 @@ private struct NotificationHistory: View {
         }
         .padding(14).frame(width: expanded ? 650 : 428, height: expanded ? 650 : 508)
         .onAppear { workspace.refreshSessionWork() }
+    }
+}
+
+extension PCodeWorkspace {
+    /// The project and title the sidebar shows for `sessionID`, from memory only (a card
+    /// header reads it on every redraw, so no disk reads).
+    @MainActor
+    func notificationCardLabel(sessionID: String) -> (project: String?, title: String?) {
+        guard !sessionID.isEmpty else { return (nil, nil) }
+        if let pane = panes.first(where: { $0.sessionID == sessionID }) {
+            return (projectName(for: pane), displayTitle(for: pane))
+        }
+        guard let info = savedSessionInfo(sessionID) else { return (nil, nil) }
+        let profiles = PCodeProfileStore.shared.profiles
+        let project = PCodeProjectGroup.displayName(
+            forPath: info.projectPath,
+            profileName: { id in profiles.first { $0.id == id }?.name })
+        let host = hostStatus(forSession: sessionID)
+        return (project, Self.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label))
     }
 }

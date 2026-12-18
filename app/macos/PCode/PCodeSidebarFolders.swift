@@ -355,6 +355,12 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
     var body: some View {
         let renderItems = transitionState.resolve(displayItems, reduceMotion: reduceMotion)
         let selected = workspace.selected
+        let titleDetails = PCodeSidebarTitleDetail.details(
+            renderItems.compactMap { renderItem -> PCodeSidebarRow? in
+                if case .row(let entry, _) = renderItem.item { return entry.row }
+                return nil
+            },
+            workspace: workspace, row: { $0 }, project: { _ in group.abbreviatedPath })
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(renderItems.enumerated()), id: \.element.id) { index, renderItem in
                 let prevEndsFamily: Bool = {
@@ -397,7 +403,8 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                             pendingRowKey: pendingSelection.rowKey,
                             now: now,
                             folderPath: group.abbreviatedPath,
-                            forkEntry: entry
+                            forkEntry: entry,
+                            titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] }
                         ),
                         onToggleForkCollapse: toggleAction,
                         menu: rowMenu

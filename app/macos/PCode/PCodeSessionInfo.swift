@@ -133,10 +133,12 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         return false
     }
 
+    static let untitledLabel = "Untitled session"
+
     var label: String {
         if let name, !name.isEmpty { return name }
         if let title, !title.isEmpty { return title }
-        return "Untitled session"
+        return Self.untitledLabel
     }
 
     var directoryName: String { (workspace as NSString).lastPathComponent }

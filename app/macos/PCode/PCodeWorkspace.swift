@@ -744,6 +744,9 @@ final class PCodeWorkspace: ObservableObject {
                 self.peek.peekFromMenu(self.peekTarget(for: info))
             }
         }
+        notificationWatcher.sessionLabel = { [weak self] sessionID in
+            self?.notificationCardLabel(sessionID: sessionID) ?? (nil, nil)
+        }
         notificationWatcher.onSendReply = { [weak self] event, answer, inline in
             await self?.replyToSessionAttention(event, answer: answer, inline: inline) ?? false
         }

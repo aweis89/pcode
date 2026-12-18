@@ -85,6 +85,8 @@ struct PCodeSidebarRowProps: Equatable {
         var activitySince: Date? = nil
         /// Non-nil for Status. Recent also supplies a project, but has no section.
         var flatSection: PCodeSidebarFlatSectionKind? = nil
+        /// Short id drawn beside a title that can't tell the row apart (`PCodeSidebarTitleDetail`).
+        var titleDetail: String? = nil
     }
 
     /// Carried for the row's actions and menu; compared by `isSameRow`.
@@ -159,6 +161,7 @@ struct PCodeSidebarRowProps: Equatable {
         folderPath: String? = nil,
         forkEntry: PCodeSidebarForkTree.Entry? = nil,
         flatSection: PCodeSidebarFlatSectionKind? = nil,
+        titleDetail: String? = nil,
         currentDate: () -> Date = Date.init
     ) -> PCodeSidebarRowProps {
         let resolution = source.statusResolution(for: row)
@@ -229,7 +232,8 @@ struct PCodeSidebarRowProps: Equatable {
             scheduleTitle: source.scheduleTitle(forSession: sessionID),
             forkLayout: forkEntry.map(forkLayout(of:)),
             activitySince: activitySince,
-            flatSection: flatSection)
+            flatSection: flatSection,
+            titleDetail: titleDetail)
         return PCodeSidebarRowProps(row: row, forkEntry: forkEntry, state: state)
     }
 
@@ -247,5 +251,47 @@ struct PCodeSidebarRowProps: Equatable {
             isCollapsed: entry.isCollapsed,
             collapseControl: entry.collapseControl,
             parentTitle: entry.parentTitle)
+    }
+}
+
+/// A short session id drawn beside a row's title when the title alone can't tell the
+/// row apart: an untitled session, or a title another row of the same project shares.
+/// Rows with unique titles get nothing, so the common case stays uncluttered.
+enum PCodeSidebarTitleDetail {
+    /// The same prefix the task board shows for a session (`PCodeTaskSourceLabel`).
+    static func shortID(_ sessionID: String) -> String { String(sessionID.prefix(8)) }
+
+    private struct Key: Hashable { let project: String; let title: String }
+
+    /// Session id -> detail for each listed row that needs one. A session listed twice
+    /// (a duplicated fork row) doesn't collide with itself.
+    static func details<Row>(
+        _ rows: [Row],
+        sessionID: (Row) -> String?,
+        title: (Row) -> String,
+        project: (Row) -> String
+    ) -> [String: String] {
+        var sessions: [Key: Set<String>] = [:]
+        for row in rows {
+            guard let id = sessionID(row), !id.isEmpty else { continue }
+            sessions[Key(project: project(row), title: title(row)), default: []].insert(id)
+        }
+        var details: [String: String] = [:]
+        for (key, ids) in sessions where key.title == PCodeSessionInfo.untitledLabel || ids.count > 1 {
+            for id in ids { details[id] = shortID(id) }
+        }
+        return details
+    }
+
+    /// `details` for sidebar rows, titled as the rows draw them.
+    @MainActor
+    static func details<Row>(
+        _ rows: [Row], workspace: PCodeWorkspace, row: (Row) -> PCodeSidebarRow, project: (Row) -> String
+    ) -> [String: String] {
+        details(
+            rows,
+            sessionID: { row($0).sessionID },
+            title: { workspace.displayTitle(for: row($0)) },
+            project: project)
     }
 }

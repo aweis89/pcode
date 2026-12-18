@@ -217,79 +217,92 @@ struct PCodeSidebarView: View {
 
     private var sessionList: some View {
         PCodeSidebarAgeClock { now in
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if workspace.unreadFilterOn {
-                        unreadList(now: now)
-                    } else if workspace.sidebarGroupMode == .status {
-                        flatList(now: now)
-                    } else if workspace.sidebarGroupMode == .none {
-                        let rows = workspace.ungroupedSidebarRows
-                        let selectedKey = workspace.selectedRowKey
-                        let visible = PCodeSidebarPreview.rows(
-                            rows, budget: workspace.sidebarHistoryLimit,
-                            priority: { _ in false }, selected: { $0.row.key == selectedKey })
-                        PCodeCrossFolderRowsView(
-                            workspace: workspace,
-                            peekTarget: workspace.peekTargetMirror,
-                            pendingSelection: workspace.pendingSelection,
-                            rows: visible,
-                            now: now,
-                            rowMenu: { rowMenu($0) }
-                        )
-                        if visible.count < rows.count || workspace.olderSidebarCount > 0 {
-                            PCodeSidebarHistoryButton(title: "Show older sessions", action: workspace.showOlderSidebarSessions)
-                        }
-                    } else {
-                        let layout = sidebarFolderLayoutSnapshot()
-                        let activePaths = layout.activeGroups.map(\.path)
-                        // Animate auto-fit expanded folders at the folder-list level so section-header
-                        // changes glide the resize divider and lower folders in sync. Suppress the
-                        // spring when folders collapse/expand or switch to/from custom heights.
-                        VStack(alignment: .leading, spacing: 2) {
-                            if !layout.activeGroups.isEmpty {
-                                // No "Active" label: active folders lead the list, and the
-                                // `Inactive · N` line below marks the boundary.
-                                ForEach(layout.activeGroups) { group in
-                                    folderSection(
-                                        group,
-                                        displayItems: layout.itemsByPath[group.path] ?? [],
-                                        orderKeys: layout.orderKeysByPath[group.path] ?? [],
-                                        sectionPaths: activePaths,
-                                        now: now
-                                    )
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if workspace.unreadFilterOn {
+                            unreadList(now: now)
+                        } else if workspace.sidebarGroupMode == .status {
+                            flatList(now: now)
+                        } else if workspace.sidebarGroupMode == .none {
+                            let rows = workspace.ungroupedSidebarRows
+                            let selectedKey = workspace.selectedRowKey
+                            let visible = PCodeSidebarPreview.rows(
+                                rows, budget: workspace.sidebarHistoryLimit,
+                                priority: { _ in false }, selected: { $0.row.key == selectedKey })
+                            PCodeCrossFolderRowsView(
+                                workspace: workspace,
+                                peekTarget: workspace.peekTargetMirror,
+                                pendingSelection: workspace.pendingSelection,
+                                rows: visible,
+                                now: now,
+                                rowMenu: { rowMenu($0) }
+                            )
+                            if visible.count < rows.count || workspace.olderSidebarCount > 0 {
+                                PCodeSidebarHistoryButton(title: "Show older sessions", action: workspace.showOlderSidebarSessions)
+                            }
+                        } else {
+                            let layout = sidebarFolderLayoutSnapshot()
+                            let activePaths = layout.activeGroups.map(\.path)
+                            // Animate auto-fit expanded folders at the folder-list level so section-header
+                            // changes glide the resize divider and lower folders in sync. Suppress the
+                            // spring when folders collapse/expand or switch to/from custom heights.
+                            VStack(alignment: .leading, spacing: 2) {
+                                if !layout.activeGroups.isEmpty {
+                                    // No "Active" label: active folders lead the list, and the
+                                    // `Inactive · N` line below marks the boundary.
+                                    ForEach(layout.activeGroups) { group in
+                                        folderSection(
+                                            group,
+                                            displayItems: layout.itemsByPath[group.path] ?? [],
+                                            orderKeys: layout.orderKeysByPath[group.path] ?? [],
+                                            sectionPaths: activePaths,
+                                            now: now
+                                        )
+                                    }
+                                }
+                                if !layout.inactiveGroups.isEmpty {
+                                    PCodeInactiveFolderList(
+                                        groups: layout.inactiveGroups,
+                                        collapsible: PCodeInactiveFolders.isCollapsible(
+                                            activeCount: layout.activeGroups.count,
+                                            inactiveCount: layout.inactiveGroups.count),
+                                        expanded: workspace.inactiveFoldersExpanded,
+                                        onToggle: { workspace.toggleInactiveFolders() }
+                                    ) { group, sectionPaths in
+                                        folderSection(
+                                            group,
+                                            displayItems: layout.itemsByPath[group.path] ?? [],
+                                            orderKeys: layout.orderKeysByPath[group.path] ?? [],
+                                            sectionPaths: sectionPaths,
+                                            now: now,
+                                            inactiveStyle: true
+                                        )
+                                    }
                                 }
                             }
-                            if !layout.inactiveGroups.isEmpty {
-                                PCodeInactiveFolderList(
-                                    groups: layout.inactiveGroups,
-                                    collapsible: PCodeInactiveFolders.isCollapsible(
-                                        activeCount: layout.activeGroups.count,
-                                        inactiveCount: layout.inactiveGroups.count),
-                                    expanded: workspace.inactiveFoldersExpanded,
-                                    onToggle: { workspace.toggleInactiveFolders() }
-                                ) { group, sectionPaths in
-                                    folderSection(
-                                        group,
-                                        displayItems: layout.itemsByPath[group.path] ?? [],
-                                        orderKeys: layout.orderKeysByPath[group.path] ?? [],
-                                        sectionPaths: sectionPaths,
-                                        now: now,
-                                        inactiveStyle: true
-                                    )
-                                }
-                            }
+                            // Inner `.animation(nil, value:)` modifiers override the outer spring so
+                            // collapsing/expanding folders or toggling custom heights stays instant.
+                            .animation(nil, value: layout.collapsed)
+                            .animation(nil, value: layout.customHeightPaths)
+                            .animation(reduceMotion ? nil : PCodeSidebarMotion.reorder, value: layout.autoFitOrderSignature)
                         }
-                        // Inner `.animation(nil, value:)` modifiers override the outer spring so
-                        // collapsing/expanding folders or toggling custom heights stays instant.
-                        .animation(nil, value: layout.collapsed)
-                        .animation(nil, value: layout.customHeightPaths)
-                        .animation(reduceMotion ? nil : PCodeSidebarMotion.reorder, value: layout.autoFitOrderSignature)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.top, 4)
+                    .padding(.bottom, 12)
+                }
+                // The rebuilt list keeps the old pixel offset, which can leave the selected
+                // row off screen: bring it back into view in the new grouping.
+                .onChange(of: workspace.sidebarGroupMode) { _ in
+                    guard PCodeSidebarScrollTarget.shouldReveal(
+                        unreadFilterOn: workspace.unreadFilterOn,
+                        hasSelection: workspace.selectedPane != nil) else { return }
+                    // Two hops: the new list mounts, then reveals a folded selected section.
+                    DispatchQueue.main.async {
+                        DispatchQueue.main.async { proxy.scrollTo(PCodeSidebarScrollTarget.selectedRowID) }
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.top, 4)
-                .padding(.bottom, 12)
             }
         }
     }
@@ -722,6 +735,8 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         // Track membership, not recency or hover updates. Keep the two queues distinct
         // so pinning the only unread session still triggers a move.
         let movingQueues = [rowKeys(in: .pinned), rowKeys(in: .unread)]
+        let titleDetails = PCodeSidebarTitleDetail.details(
+            sections.flatMap { $0.entries }, workspace: workspace, row: { $0.row }, project: { $0.folderPath })
         VStack(alignment: .leading, spacing: 10) {
             ForEach(sections, id: \.kind) { section in
                 let folded = collapsed(section.kind).wrappedValue
@@ -747,7 +762,8 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                                 now: now,
                                 folderName: entry.folder,
                                 folderPath: entry.folderPath,
-                                flatSection: section.kind
+                                flatSection: section.kind,
+                                titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] }
                             ),
                             menu: rowMenu
                         )
@@ -809,6 +825,8 @@ private struct PCodeCrossFolderRowsView<RowMenu: View>: View {
 
     var body: some View {
         let selected = workspace.selected
+        let titleDetails = PCodeSidebarTitleDetail.details(
+            rows, workspace: workspace, row: { $0.row }, project: { $0.folderPath })
         VStack(alignment: .leading, spacing: 2) {
             ForEach(rows, id: \.row.id) { entry in
                 PCodeSidebarRowView(
@@ -820,7 +838,8 @@ private struct PCodeCrossFolderRowsView<RowMenu: View>: View {
                         pendingRowKey: pendingSelection.rowKey,
                         now: now,
                         folderName: entry.folder,
-                        folderPath: entry.folderPath
+                        folderPath: entry.folderPath,
+                        titleDetail: entry.row.sessionID.flatMap { titleDetails[$0] }
                     ),
                     menu: rowMenu
                 )
@@ -875,6 +894,12 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
                 onArchive: { workspace.archive(info: info) },
                 peekTarget: { workspace.peekTarget(for: info) }
             ).transition(.identity)
+            }
+        }
+        .background {
+            // A scroll target only, so the row's own identity is untouched.
+            if state.isSelected {
+                Color.clear.id(PCodeSidebarScrollTarget.selectedRowID)
             }
         }
     }
@@ -940,6 +965,7 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             scheduleTitle: state.scheduleTitle,
             forkEntry: props.forkEntry,
             flatSection: state.flatSection,
+            titleDetail: state.titleDetail,
             onSelect: clicked,
             // Read the id on click: closures aren't compared by the row's `==`.
             onTogglePin: sessionID.map { _ in { if let id = pane.sessionID { workspace.toggleStar(id) } } },
@@ -987,6 +1013,7 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             scheduleTitle: state.scheduleTitle,
             forkEntry: props.forkEntry,
             flatSection: state.flatSection,
+            titleDetail: state.titleDetail,
             onSelect: onSelect,
             onTogglePin: onTogglePin,
             onToggleForkCollapse: onToggleForkCollapse,

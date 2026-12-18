@@ -892,10 +892,14 @@ struct PCodeSessionSearchScrim: View {
     @ObservedObject var peek: PCodePeekTargetMirror
     let onDismiss: () -> Void
 
+    /// Strong enough that the transcript lines and composer the panel cuts off read as
+    /// set aside, not as content clipped mid-word.
+    static let dimming: Double = 0.4
+
     var body: some View {
         if peek.target == nil {
             Rectangle()
-                .fill(Color.black.opacity(0.28))
+                .fill(Color.black.opacity(Self.dimming))
                 // An edge gradient avoids rendering the entire sidebar into a shadow.
                 .overlay(alignment: .leading) {
                     LinearGradient(colors: [.black.opacity(0.22), .clear], startPoint: .leading, endPoint: .trailing)

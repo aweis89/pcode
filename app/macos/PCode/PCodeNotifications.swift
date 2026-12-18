@@ -148,6 +148,25 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
         return "Agent session"
     }
 
+    /// A notification card's header: the project, then the session's title.
+    ///
+    /// The event's `workspace` is often a worktree (`pcode-d2a8557e`) and its `title`
+    /// empty, which named the session by id twice. Prefer the live title and project the
+    /// sidebar shows, then the event's title, and only then a short id.
+    func cardSource(project: String? = nil, sessionTitle: String? = nil) -> String {
+        let placeholders: Set<String> = [PCodeSessionInfo.untitledLabel, "New session", ""]
+        let session: String
+        if let sessionTitle, !placeholders.contains(sessionTitle) {
+            session = sessionTitle
+        } else if !title.isEmpty {
+            session = title
+        } else {
+            session = String(sessionID.prefix(8))
+        }
+        let place = project.flatMap { $0.isEmpty ? nil : $0 } ?? (workspace as NSString).lastPathComponent
+        return [place, session].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
     static let attentionFilename = "attention.json"
 
     static func notificationRoot(
@@ -311,6 +330,9 @@ final class PCodeNotificationWatcher: ObservableObject {
     var onOpenSession: ((PCodeSessionAttention) -> Void)?
     var onSendReply: (@MainActor (PCodeSessionAttention, String, Bool) async -> Bool)?
     var onPeek: ((PCodeSessionAttention) -> Void)?
+    /// The session's project and current title as the sidebar shows them, for card headers
+    /// (`PCodeSessionAttention.cardSource`); nil parts fall back to the event's own fields.
+    var sessionLabel: (@MainActor (String) -> (project: String?, title: String?))?
 
     private let queue = DispatchQueue(label: "com.pcode.notifications.watcher", qos: .utility)
     private var dirSource: DispatchSourceFileSystemObject?

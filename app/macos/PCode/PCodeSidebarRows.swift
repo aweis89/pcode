@@ -229,6 +229,7 @@ struct PCodePaneRow<Actions: View>: View {
     var scheduleTitle: String? = nil
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
     var flatSection: PCodeSidebarFlatSectionKind? = nil
+    var titleDetail: String? = nil
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
@@ -277,6 +278,7 @@ struct PCodePaneRow<Actions: View>: View {
                 scheduleTitle: scheduleTitle,
                 forkEntry: forkEntry,
                 flatSection: flatSection,
+                titleDetail: titleDetail,
                 browserPane: pane,
                 onSelect: onSelect,
                 onTogglePin: onTogglePin,
@@ -372,6 +374,9 @@ struct PCodeSessionRow<Actions: View>: View {
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
     /// A Status section, including Needs You. Recent has no section.
     var flatSection: PCodeSidebarFlatSectionKind? = nil
+    /// Short id telling apart an untitled row or one whose title another row shares
+    /// (`PCodeSidebarTitleDetail`): after the project in Status/Recent, else after the title.
+    var titleDetail: String? = nil
     var browserPane: PCodeSessionPane? = nil
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
@@ -507,6 +512,16 @@ struct PCodeSessionRow<Actions: View>: View {
         return "\(title)\n\(location)"
     }
 
+    /// VoiceOver label: the title, any detail that tells it apart, then the subtitle.
+    static func accessibilityTitle(title: String, titleDetail: String?, subtitle: String) -> String {
+        [title, titleDetail ?? "", subtitle].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    /// The Status/Recent metadata line: the project, then any title detail.
+    static func metadataText(folderName: String?, titleDetail: String?) -> String {
+        [folderName, titleDetail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
     /// What VoiceOver says of the row's state, e.g. "Unread, running".
     static func stateDescription(
         unread: Bool, activity: PCodeSessionPane.Activity?, attention: PCodeSessionAttention? = nil,
@@ -578,7 +593,7 @@ struct PCodeSessionRow<Actions: View>: View {
                                     .truncationMode(.tail)
                                 HStack(spacing: 5) {
                                     // Fits the row's 15pt metadata line, so no taller row.
-                                    Text(folderName ?? "")
+                                    Text(Self.metadataText(folderName: folderName, titleDetail: titleDetail))
                                         .font(.system(size: 11))
                                         .foregroundStyle(Color.secondary)
                                         .lineLimit(1)
@@ -592,11 +607,21 @@ struct PCodeSessionRow<Actions: View>: View {
                                 .frame(minHeight: 15)
                             }
                         } else {
-                            Text(title)
-                                .font(titleFont)
-                                .foregroundStyle(titleColor)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                            HStack(spacing: 4) {
+                                Text(title)
+                                    .font(titleFont)
+                                    .foregroundStyle(titleColor)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                // The title truncates first so the detail always shows.
+                                if let titleDetail {
+                                    Text(titleDetail)
+                                        .font(.system(size: isNested ? 10 : 11).monospacedDigit())
+                                        .foregroundStyle(Color.secondary)
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                }
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -682,7 +707,7 @@ struct PCodeSessionRow<Actions: View>: View {
         // A click opens the session; it must not pull the keyboard off the composer or add
         // every sidebar row to the Tab focus graph.
         .focusable(false)
-        .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
+        .accessibilityLabel(Self.accessibilityTitle(title: title, titleDetail: titleDetail, subtitle: subtitleText))
         .accessibilityValue(
             Self.stateDescription(
                 unread: unread, activity: activity, attention: attention,
