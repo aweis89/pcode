@@ -40,6 +40,8 @@ from pathlib import Path
 from pcode import remote_profile
 from pcode.controller import COMMAND_MODE, INTENTS, SESSION_FIELDS, SessionController
 from pcode.error_report import error_message
+from pcode.host_mirror import FLUSH_SECONDS as MIRROR_FLUSH_SECONDS
+from pcode.host_mirror import MirrorSource, mirror_first
 from pcode.host_protocol import (
     LINE_LIMIT,
     NOTHING_TO_RESUME,
@@ -421,9 +423,25 @@ class _Client:
         # all of them. Pcode.app's composer draws no transcript (its observer connection
         # does), so it skips the per-delta encode and send of every streamed event.
         self.notifications: frozenset[str] | None = None
+        # Set when the terminal cannot read this host's disk (`hello`'s `mirror`):
+        # what of the journal and job state it has been sent (`pcode.host_mirror`).
+        self.mirror: MirrorSource | None = None
 
     def wants(self, method: str) -> bool:
         return self.notifications is None or method in self.notifications
+
+    def mirror_delta(self) -> dict | None:
+        if self.mirror is None:
+            return None
+        state = self.host._state
+        return self.mirror.delta(
+            state.get("session_directory") or "", state.get("jobs_directory") or ""
+        )
+
+    def flush_mirror(self) -> None:
+        """Send what changed on disk, so the view call sent next reads a current copy."""
+        if self.peer is not None and (delta := self.mirror_delta()) is not None:
+            self.peer.notify("mirror", delta)
 
     # Intents: the controller's, with commands tagged by who sent them.
 
@@ -825,6 +843,7 @@ class HostView:
         if client is None:
             self._host.emit("note", (f"{method} needs an attached terminal.",), {})
             return None
+        client.flush_mirror()
         try:
             return await client.peer.request(method, *args)
         except ConnectionError:
@@ -1081,6 +1100,7 @@ class SessionHost:
         self.keep_worktree = False
         self.server: asyncio.AbstractServer | None = None
         self.tasks: list[asyncio.Task] = []
+        self._mirror_timer: asyncio.Task | None = None
         # When the host last had a terminal or work; the idle clock starts here.
         self.active_at = time.monotonic()
         # Stopped for being idle, not asked to: an unseen result is remembered.
@@ -1204,6 +1224,18 @@ class SessionHost:
         self.controller._persist_session_context()
         self.push_state()
 
+    def _start_mirror_timer(self) -> None:
+        if self._mirror_timer is None:
+            self._mirror_timer = asyncio.create_task(self._flush_mirrors())
+            self.tasks.append(self._mirror_timer)
+
+    async def _flush_mirrors(self) -> None:
+        """Keep mirroring terminals current between view calls: job logs, mostly."""
+        while True:
+            await asyncio.sleep(MIRROR_FLUSH_SECONDS)
+            for client in list(self.clients.values()):
+                client.flush_mirror()
+
     def start(self) -> None:
         """Run the controller's loops: turns, commands, and background jobs."""
         controller = self.controller
@@ -1252,6 +1284,9 @@ class SessionHost:
         client = _Client(self, next(self._numbers))
         client.prompt_source = bool(hello.get("prompt_source"))
         client.notifications = _hello_notifications(hello)
+        if hello.get("mirror"):
+            client.mirror = MirrorSource()
+            self._start_mirror_timer()
         client.peer = Peer(reader, writer, client, allowed=INTENTS | HOST_CALLS)
         try:
             await client.peer.serve()
@@ -1517,6 +1552,8 @@ class SessionHost:
         return {
             "id": self.entry.id,
             "pid": os.getpid(),
+            # Before `session`, which names the journal the terminal reads.
+            "mirror": client.mirror_delta(),
             "session": self._state,
             "activity": self.activity.session_fields(),
             "asides": [self.aside_state(aside) for aside in self.controller.asides.items],
@@ -1710,9 +1747,12 @@ class SessionHost:
                     workspace=Path(self.entry.workspace) if self.entry.workspace else None,
                 )
             self.own_jobs()
+        first = mirror_first(method, args)
         for client in list(self.clients.values()):
             if not client.wants(method):
                 continue
+            if first:
+                client.flush_mirror()
             client_kwargs = _client_kwargs(method, kwargs, prompt_source=client.prompt_source)
             client.peer.notify(method, *args, **client_kwargs)
         if method in REPLAYS:
@@ -1910,6 +1950,8 @@ class SessionHost:
         if state != self._state:
             self._state = state
             for client in list(self.clients.values()):
+                # A new journal (`/new`, `/resume`) is copied before the state names it.
+                client.flush_mirror()
                 client.peer.notify("session_state", state)
         metadata = {
             "model": state.get("model") or "",
