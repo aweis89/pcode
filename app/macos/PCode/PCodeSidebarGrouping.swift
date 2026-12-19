@@ -440,7 +440,7 @@ enum PCodeSidebarGrouping {
         case .idle:
             if workStatus?.needsAction == true { return .init(key: key, reason: .review, arrivedAt: date) }
             // Projects mix unread and actionable items. Exclude shipped work and running checks.
-            guard isUnread, !inProject || (workStatus != .done && workStatus != .waiting) else { return nil }
+            guard isUnread, !inProject || (workStatus != .done && workStatus?.pendingVerification != true) else { return nil }
             return .init(key: key, reason: .unread, arrivedAt: date)
         }
     }

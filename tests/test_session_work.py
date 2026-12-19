@@ -36,7 +36,7 @@ def test_native_batch_separates_delivery_from_attention(repo, sessions, capsys):
     assert [(item["sessionID"], item["status"]) for item in rows] == [
         ("session", "review"),
         ("read", "done"),
-        ("edit", "blocked"),
+        ("edit", "unverified"),
         ("unknown", "manual"),
     ]
     assert rows[0]["head"] == sessions["session"].commits[0]
@@ -47,6 +47,46 @@ def test_native_batch_separates_delivery_from_attention(repo, sessions, capsys):
     assert review.perform(repo, committed, "probe", "session")["status"] == "done"
     held = committed | {"overrides": {"session": "local"}}
     assert review.perform(repo, held, "probe", "session")["status"] == "review"
+
+
+def test_missing_receipt_is_not_a_blocker_unless_dirty_or_review_required(repo, sessions):
+    row = review.perform(repo, AUTO, "probe", "edit")
+    assert row["status"] == "unverified" and not row["canMerge"] and not row["canAccept"]
+    with pytest.raises(_Blocked, match="not ready"):
+        review.perform(repo, AUTO, "finish", "edit", row["revision"])
+    assert review.perform(repo, LOCAL, "probe", "edit")["status"] == "blocked"
+    (repo / "unfinished").write_text("new")
+    assert review.perform(repo, AUTO, "probe", "edit")["status"] == "blocked"
+
+
+def test_exact_rewrite_counts_for_delivery_but_not_merge_authority(repo, sessions, monkeypatch):
+    session = sessions["session"]
+    commit(repo, "concurrent")
+    git(repo, "cherry-pick", session.commits[0])
+    landed = git(repo, "rev-parse", "HEAD")
+    assert landed != session.commits[0]
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert row["status"] == "done" and not row["canMerge"] and not row["canAccept"]
+    git(session.workspace, "switch", "--detach", "main")
+    assert review.perform(repo, AUTO, "probe", "session")["status"] == "done"
+    push = review.perform(repo, AUTO | {"requirePush": True}, "probe", "session")
+    assert push["status"] == "blocked" and not push["canMerge"]
+
+    def pending(*args):
+        raise review._Pending("CI running")
+
+    monkeypatch.setattr(_Checks, "ci", pending)
+    ci = review.perform(repo, AUTO | {"requireCI": True}, "probe", "session")
+    assert ci["status"] == "waiting" and not ci["canMerge"]
+
+
+def test_already_landed_tip_does_not_prove_other_receipts(repo, sessions):
+    session = sessions["session"]
+    commit(repo, "change", " x\n")  # Whitespace-only difference from the original patch.
+    git(session.workspace, "switch", "--detach", "main")
+    row = review.perform(repo, AUTO, "probe", "session")
+    assert row["status"] == "unverified" and not row["canMerge"]
+    assert review.perform(repo, LOCAL, "probe", "session")["status"] == "blocked"
 
 
 def test_one_click_merge_and_later_acknowledgement_are_distinct(repo, sessions):

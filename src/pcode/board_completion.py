@@ -32,6 +32,7 @@ def check(project: Path, session_id: str, policy: dict[str, object]) -> str | No
         session_id=session_id,
         merge_candidates=session.merge_candidates,
         withdrawn=session.withdrawn,
+        start_commit=session.start_commit,
     )
 
 

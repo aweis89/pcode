@@ -381,6 +381,58 @@ struct PCodeBrowserRegistryTests {
         #expect(background.allSatisfy { !$0.hasWebView })
     }
 
+    @Test func restoreWithHiddenBrowserDefersActiveTabAndContentBlockerUntilShown() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: PCodeBrowserRegistry.spacesFile(for: file))
+        }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        await saveThreeTabs(to: file, settings: settings)
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        defer { global.teardown() }
+
+        var browserVisible = false
+        var contentBlockerPrepared = 0
+        let registry = PCodeBrowserRegistry(file: file, isGlobalBrowserVisible: { browserVisible })
+        registry.prepareContentBlocker = { contentBlockerPrepared += 1 }
+        registry.sync(global: global, sessions: [])
+        registry.restore()
+        defer { registry.stop() }
+
+        #expect(global.tabs.count == 3)
+        #expect(global.activeTab.currentURLString == "https://example.org/three")
+        #expect(!global.activeTab.hasWebView)
+        #expect(global.activeTab.isUnloaded)
+        #expect(global.activeTab.deferredURL?.absoluteString == "https://example.org/three")
+        #expect(global.tabs.allSatisfy { !$0.hasWebView })
+        #expect(contentBlockerPrepared == 0)
+        #expect(Set(registry.entries.map(\.url)) == [
+            "https://example.org/one", "https://example.org/two", "https://example.org/three",
+        ])
+
+        // Flushing while hidden keeps all tabs deferred without creating any WebViews.
+        await settle()
+        registry.flush()
+        #expect(global.tabs.allSatisfy { !$0.hasWebView })
+        #expect(contentBlockerPrepared == 0)
+
+        // Showing the Browser prepares content blocking and hydrates only the active tab on demand.
+        browserVisible = true
+        registry.globalBrowserVisibilityDidChange()
+        #expect(contentBlockerPrepared == 1)
+        #expect(global.activeTab.hasWebView)
+        #expect(!global.activeTab.isUnloaded)
+        if let wait = global.activeTab.extensionWait { await wait.value }
+        #expect(global.activeTab.deferredURL == nil)
+        #expect(global.activeTab.webView.isLoading
+            || global.activeTab.webView.url?.absoluteString == "https://example.org/three")
+
+        let background = global.tabs.filter { $0.id != global.activeTabID }
+        #expect(background.count == 2)
+        #expect(background.allSatisfy { !$0.hasWebView })
+    }
+
     @Test func showingARestoredTabLoadsItsSavedURL() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer {
@@ -480,5 +532,100 @@ struct PCodeBrowserRegistryTests {
         let entry = try #require(registry.entries.first { $0.id == tab.id })
         #expect(entry.url == failedURL.absoluteString)
         #expect(entry.title == "unreachable.invalid")
+    }
+
+    @Test func coldLaunchDirectOpenPathsPrepareContentBlockerBeforeLoading() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        defer { global.teardown() }
+
+        let registry = PCodeBrowserRegistry(file: nil, isGlobalBrowserVisible: { false })
+        var prepareTabCounts: [Int] = []
+        registry.prepareContentBlocker = {
+            prepareTabCounts.append(global.tabs.count)
+        }
+        registry.sync(global: global, sessions: [])
+        defer { registry.stop() }
+
+        // Seed a favorite, a dormant pinned tab, and an archived tab while Browser stays hidden.
+        let favURL = try #require(URL(string: "https://example.org/fav"))
+        let favorite = try #require(registry.addFavorite(url: favURL, profileID: PCodeBrowserProfile.defaultID))
+
+        let pinnedTab = global.newTab()
+        pinnedTab.currentURLString = "https://example.org/pinned"
+        await settle()
+        registry.togglePin(pinnedTab.id)
+        global.closeTab(pinnedTab.id)
+        await settle()
+        let dormantID = try #require(registry.dormant.first?.id)
+
+        let toArchive = global.newTab()
+        toArchive.currentURLString = "https://example.org/archived"
+        await settle()
+        #expect(registry.archive([toArchive.id]) == 1)
+        let archivedID = try #require(registry.archive.first?.id)
+
+        // Reset spy after seeding so we measure only the cold-launch direct-open calls.
+        prepareTabCounts.removeAll()
+        #expect(settings.contentBlocking.enabled)
+
+        // 1. openExternalLink
+        let extURL = try #require(URL(string: "https://example.org/ext"))
+        let beforeExternal = global.tabs.count
+        let extTab = try #require(registry.openExternalLink(extURL, profileID: PCodeBrowserProfile.defaultID))
+        #expect(prepareTabCounts == [beforeExternal])
+        #expect(extTab.hasWebView)
+
+        // 2. open(favorite:)
+        let beforeFavorite = global.tabs.count
+        let favEntry = try #require(registry.open(favorite: favorite.id))
+        #expect(prepareTabCounts == [beforeExternal, beforeFavorite])
+        #expect(favEntry.tab.hasWebView)
+
+        // 3. reopen (dormant pinned tab)
+        let beforeReopen = global.tabs.count
+        let reopenedTab = try #require(registry.reopen(dormantID))
+        #expect(prepareTabCounts == [beforeExternal, beforeFavorite, beforeReopen])
+        #expect(reopenedTab.hasWebView)
+
+        // 4. restoreArchived
+        let beforeRestore = global.tabs.count
+        let restoredTab = try #require(registry.restoreArchived(archivedID))
+        #expect(prepareTabCounts == [beforeExternal, beforeFavorite, beforeReopen, beforeRestore])
+        #expect(restoredTab.hasWebView)
+
+        // Invalid / rejected calls do not spuriously trigger preparation.
+        let countBeforeInvalid = prepareTabCounts.count
+        let fileURL = try #require(URL(string: "file:///tmp/x.html"))
+        #expect(registry.openExternalLink(fileURL, profileID: PCodeBrowserProfile.defaultID) == nil)
+        #expect(registry.open(favorite: UUID()) == nil)
+        #expect(registry.reopen(UUID()) == nil)
+        #expect(registry.restoreArchived(UUID()) == nil)
+        #expect(prepareTabCounts.count == countBeforeInvalid)
+
+        // When content blocking is disabled, none of the direct-open paths invoke `prepareContentBlocker`.
+        settings.setContentBlockingEnabled(false)
+        let fav2URL = try #require(URL(string: "https://example.org/fav2"))
+        let fav2 = try #require(registry.addFavorite(url: fav2URL, profileID: PCodeBrowserProfile.defaultID))
+        let pin2 = global.newTab()
+        pin2.currentURLString = "https://example.org/pinned2"
+        await settle()
+        registry.togglePin(pin2.id)
+        global.closeTab(pin2.id)
+        await settle()
+        let dormant2ID = try #require(registry.dormant.first?.id)
+        let arch2 = global.newTab()
+        arch2.currentURLString = "https://example.org/archived2"
+        await settle()
+        #expect(registry.archive([arch2.id]) == 1)
+        let archived2ID = try #require(registry.archive.first?.id)
+
+        prepareTabCounts.removeAll()
+        let ext2URL = try #require(URL(string: "https://example.org/ext2"))
+        #expect(registry.openExternalLink(ext2URL, profileID: PCodeBrowserProfile.defaultID) != nil)
+        #expect(registry.open(favorite: fav2.id) != nil)
+        #expect(registry.reopen(dormant2ID) != nil)
+        #expect(registry.restoreArchived(archived2ID) != nil)
+        #expect(prepareTabCounts.isEmpty)
     }
 }

@@ -340,11 +340,19 @@ async def summarize(messages, *, model, focus=None, usage=None, window=None, par
         if usage is not None
         else None
     )
+    from pcode.claude_sdk import session_pool
+
+    # Summary runs are one-shot and may be invoked from AutoCompaction inside a
+    # parent request; keep them from inheriting parent run_id or staying warm.
+    run_token = session_pool.bind_run(None)
+    warm_token = session_pool.bind_keep_warm(False)
     try:
         candidate = await compact_now(
             strategy, deepcopy(messages), model=model, focus=focus, usage=usage
         )
     finally:
+        session_pool.unbind_keep_warm(warm_token)
+        session_pool.unbind_run(run_token)
         if usage is not None and before_usage is not None:
             delta_in = usage.input_tokens - before_usage[0]
             delta_out = usage.output_tokens - before_usage[1]

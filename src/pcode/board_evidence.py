@@ -22,6 +22,7 @@ class Evidence:
     unscoped: bool = False
     merge_candidates: tuple[str, ...] = ()
     withdrawn: tuple[str, ...] = ()
+    start_commit: str | None = None
 
 
 _KINDS = (
@@ -179,12 +180,12 @@ def evidence(project: Path, session_id: str) -> Evidence | None:
         scope = Path(info.project).resolve() if info.project else project_path(workspace)
         if scope != project.resolve():
             return None
-        return _extract(workspace, session_records(info, root, kinds=_KINDS))
+        return _extract(workspace, session_records(info, root, kinds=_KINDS), info.start_commit)
     except OSError, ValueError:
         return None
 
 
-def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
+def _extract(workspace: Path, records: Iterable[dict], start_commit: str | None) -> Evidence | None:
     commits: dict[str, None] = {}
     paths: dict[str, None] = {}
     merge_candidates: dict[str, None] = {}
@@ -292,4 +293,5 @@ def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
         unscoped,
         tuple(merge_candidates),
         tuple(sorted(withdrawn)),
+        start_commit,
     )

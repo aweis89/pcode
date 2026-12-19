@@ -64,7 +64,9 @@ struct PCodeReviewViewTests {
         }
         let start = PCodeReviewSelection(item: target(.review, merge: true), full: comparison(patch))
         let blocked = try #require(start.followingDelivery(target(.blocked)))
-        let waiting = try #require(blocked.followingDelivery(target(.waiting)))
+        let unverified = try #require(blocked.followingDelivery(target(.unverified)))
+        #expect(!unverified.canFinish(current: unverified.item))
+        let waiting = try #require(unverified.followingDelivery(target(.waiting)))
         let done = try #require(waiting.followingDelivery(target(.done)))
         #expect(done.full?.files.count == 2)
         #expect(!done.canFinish(current: done.item))
