@@ -30,7 +30,7 @@ final class PCodeSystemURLHandler: NSObject {
 
     /// Overridable for tests.
     var workspaceModeEnabled: () -> Bool = { PCodeWorkspaceMode.enabled }
-    var workspace: () -> PCodeWorkspace? = { PCodeWorkspaceController.existing?.workspace }
+    var workspace: () -> PCodeWorkspace? = { PCodeWorkspaceController.navigationWorkspace() }
     var route: (PCodeOpenURLServer.Request, PCodeWorkspace) -> PCodeOpenURLServer.Response = { request, workspace in
         PCodeOpenURLServer.handleWorkspaceRequest(request, workspace: workspace)
     }
@@ -83,7 +83,7 @@ final class PCodeSystemURLHandler: NSObject {
     }
 
     func flushPending() {
-        guard let workspace = workspace() else { return }
+        guard !pending.isEmpty || pendingSpace != nil, let workspace = workspace() else { return }
         let requests = pending
         pending.removeAll()
         for request in requests { deliver(request, to: workspace) }

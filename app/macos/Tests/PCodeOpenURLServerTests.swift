@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import Testing
@@ -142,19 +143,34 @@ struct PCodeOpenURLServerTests {
             checkOnly: true
         )
 
+        var lookups = 0
+        func reopen() -> PCodeWorkspace? {
+            lookups += 1
+            return nil
+        }
+
         // Default Browser: rejected with fallback.
-        let systemResp = PCodeOpenURLServer.handleWorkspaceRequest(req, settings: settings, workspace: nil)
+        let systemResp = PCodeOpenURLServer.handleWorkspaceRequest(req, settings: settings, workspace: reopen())
         #expect(!systemResp.ok && systemResp.fallback)
 
         // Pcode Browser with routeTerminalOpen off: shim check rejected with fallback.
         settings.setOpenLinksIn(.pcode)
-        let offResp = PCodeOpenURLServer.handleWorkspaceRequest(req, settings: settings, workspace: nil)
+        let offResp = PCodeOpenURLServer.handleWorkspaceRequest(req, settings: settings, workspace: reopen())
         #expect(!offResp.ok && offResp.fallback)
 
         // Pcode Browser with routeTerminalOpen on: check_only succeeds without needing a workspace.
         settings.setRouteTerminalOpen(true)
-        let onResp = PCodeOpenURLServer.handleWorkspaceRequest(req, settings: settings, workspace: nil)
+        let onResp = PCodeOpenURLServer.handleWorkspaceRequest(req, settings: settings, workspace: reopen())
         #expect(onResp.ok && !onResp.fallback)
+        let invalid = PCodeOpenURLServer.handleWorkspaceRequest(
+            .init(url: URL(string: "file:///tmp/test")!), settings: settings, workspace: reopen())
+        #expect(!invalid.ok && invalid.fallback)
+        #expect(lookups == 0)
+
+        let accepted = PCodeOpenURLServer.handleWorkspaceRequest(
+            .init(url: req.url), settings: settings, workspace: reopen())
+        #expect(accepted.error == "no workspace window")
+        #expect(lookups == 1)
     }
 
     /// A link macOS hands Pcode as the default browser opens whatever Open
@@ -231,6 +247,32 @@ struct PCodeOpenURLServerTests {
         #expect(space("pcode://space/board/extra") == nil)
         #expect(space("pcode://palette/board") == nil)
         #expect(space("https://space/board") == nil)
+    }
+
+    @Test @MainActor func onlyAcceptedSystemLinksResolveWorkspaceBeforeRouting() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let restored = PCodeWorkspace(ghostty: ghostty)
+        defer { restored.browserRegistry.stop() }
+        let handler = PCodeSystemURLHandler()
+        var steps: [String] = []
+        handler.workspace = { steps.append("restore"); return restored }
+        handler.route = { request, workspace in
+            #expect(workspace === restored)
+            #expect(request.fromSystem)
+            steps.append(request.url.absoluteString)
+            return .init(ok: true)
+        }
+        handler.showSpace = { surface, workspace in
+            #expect(workspace === restored)
+            steps.append(surface.rawValue)
+        }
+        handler.flushPending()
+        handler.open(URL(string: "mailto:someone@example.com")!, fromSelf: false)
+        handler.open(URL(string: "pcode://space/unknown")!, fromSelf: false)
+        #expect(steps.isEmpty)
+        handler.open(URL(string: "https://example.com/a")!, fromSelf: false)
+        handler.open(URL(string: "pcode://space/board")!, fromSelf: false)
+        #expect(steps == ["restore", "https://example.com/a", "restore", "board"])
     }
 
     @Test @MainActor func appURLQueuesLatestSpaceUntilWorkspaceExists() {

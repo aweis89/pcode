@@ -12,6 +12,13 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
 
     static var existing: PCodeWorkspaceController? { windows.current }
 
+    /// Only for accepted user navigation. Restore before choosing a destination,
+    /// not when it becomes key. On cold launch the URL handler still queues.
+    static func navigationWorkspace() -> PCodeWorkspace? {
+        guard let existing else { return nil }
+        return windows.open.isEmpty ? shared(existing.workspace.ghostty).workspace : existing.workspace
+    }
+
     static func shared(_ ghostty: Ghostty.App) -> PCodeWorkspaceController {
         windows.shared(ghostty)
     }

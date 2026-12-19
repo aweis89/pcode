@@ -135,7 +135,7 @@ final class PCodeWorkspaceWindows: NSObject {
     }
 
     func becameKey(_ controller: Controller) {
-        // A URL or notification can order the last closed window front directly.
+        // Backstop for AppKit ordering the retained window front directly.
         if open.isEmpty, controller === root { _ = shared(controller.workspace.ghostty) }
         guard let index = open.firstIndex(where: { $0 === controller }) else { return }
         let previous = open.first

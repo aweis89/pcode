@@ -78,7 +78,7 @@ extension PCodeWorkspace {
         _ = revealBrowserTab(id, beside: pane)
     }
 
-    private func revealBrowserTab(_ id: UUID, beside pane: PCodeSessionPane? = nil) -> PCodeWorkspace? {
+    func revealBrowserTab(_ id: UUID, beside pane: PCodeSessionPane? = nil) -> PCodeWorkspace? {
         guard let entry = browserRegistry.entries.first(where: { $0.id == id }),
               entry.store.tabs.contains(where: { $0.id == id }) else { return nil }
         let host: PCodeWorkspace
