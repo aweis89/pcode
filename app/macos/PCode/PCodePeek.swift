@@ -747,24 +747,11 @@ struct PCodePeekTurn: Identifiable {
     var fromSide: Bool { promptSource == "side" }
 }
 
-/// Lock-free, cached reader for `~/.local/state/pcode/sessions/<id>/transcript.jsonl`.
+/// Parser for `~/.local/state/pcode/sessions/<id>/transcript.jsonl` into Peek turns.
 ///
 /// Mirrors `sessions.session_turns()` in pcode: pre-filters lines by the 6 turn-level
 /// record markers before JSON parsing so streaming deltas are skipped at raw byte speed.
-final class PCodeTranscriptLoader {
-    static let shared = PCodeTranscriptLoader()
-
-    private struct CacheEntry {
-        let mtime: Date
-        let size: UInt64
-        let turns: [PCodePeekTurn]
-    }
-
-    private let lock = NSLock()
-    private var cache: [String: CacheEntry] = [:]
-    private var cacheOrder: [String] = []
-    private static let maxCacheEntries = 32
-
+enum PCodeTranscriptLoader {
     private static let kindMarkers: [Data] = [
         Data("\"turn_started\"".utf8),
         Data("\"steering\"".utf8),
@@ -777,88 +764,6 @@ final class PCodeTranscriptLoader {
         Data("\"turn_cancelled\"".utf8),
         Data("\"turn_failed\"".utf8),
     ]
-
-    private init() {}
-
-    func load(sessionID: String, completion: @escaping (Result<[PCodePeekTurn], Error>) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            let result = self.loadSync(sessionID: sessionID)
-            DispatchQueue.main.async { completion(result) }
-        }
-    }
-
-    private enum LoadError: LocalizedError {
-        case invalidSessionID
-        case missingTranscript
-        case symlinkedSession
-
-        var errorDescription: String? {
-            switch self {
-            case .invalidSessionID: return "Invalid session ID."
-            case .missingTranscript: return "No transcript file found for this session."
-            case .symlinkedSession: return "Refusing to read a symlinked session."
-            }
-        }
-    }
-
-    private func loadSync(sessionID: String) -> Result<[PCodePeekTurn], Error> {
-        guard PCode.valid(sessionID, length: 1...64) else {
-            return .failure(LoadError.invalidSessionID)
-        }
-        let dir = PCodeSessionInfo.root.appendingPathComponent(sessionID)
-        let path = dir.appendingPathComponent("transcript.jsonl")
-
-        if isSymlink(dir) || isSymlink(path) {
-            return .failure(LoadError.symlinkedSession)
-        }
-
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path.path),
-              let mtime = attrs[.modificationDate] as? Date,
-              let size = (attrs[.size] as? NSNumber)?.uint64Value
-        else {
-            return .failure(LoadError.missingTranscript)
-        }
-
-        if let cached = cachedTurns(for: sessionID, mtime: mtime, size: size) {
-            return .success(cached)
-        }
-
-        do {
-            let data = try Data(contentsOf: path, options: .mappedIfSafe)
-            let turns = Self.parseTranscript(data)
-            storeCache(sessionID: sessionID, mtime: mtime, size: size, turns: turns)
-            return .success(turns)
-        } catch {
-            return .failure(error)
-        }
-    }
-
-    private func isSymlink(_ url: URL) -> Bool {
-        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey]) else { return false }
-        return values.isSymbolicLink == true
-    }
-
-    private func cachedTurns(for sessionID: String, mtime: Date, size: UInt64) -> [PCodePeekTurn]? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let entry = cache[sessionID], entry.mtime == mtime, entry.size == size else {
-            return nil
-        }
-        return entry.turns
-    }
-
-    private func storeCache(sessionID: String, mtime: Date, size: UInt64, turns: [PCodePeekTurn]) {
-        lock.lock()
-        defer { lock.unlock() }
-        cache[sessionID] = CacheEntry(mtime: mtime, size: size, turns: turns)
-        cacheOrder.removeAll { $0 == sessionID }
-        cacheOrder.append(sessionID)
-        while cacheOrder.count > Self.maxCacheEntries {
-            let evicted = cacheOrder.removeFirst()
-            cache.removeValue(forKey: evicted)
-        }
-    }
 
     static func parseTranscript(_ data: Data) -> [PCodePeekTurn] {
         var turns: [PCodePeekTurn] = []

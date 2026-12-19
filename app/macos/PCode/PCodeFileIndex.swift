@@ -153,6 +153,26 @@ final class PCodeFileIndex: @unchecked Sendable {
         return index
     }
 
+    /// Forget the indexes nothing else holds (their workspaces' composers all closed), so their
+    /// listings are freed under memory pressure; one in use stays shared. Returns how many went.
+    @discardableResult
+    static func releaseUnusedSharedIndexes() -> Int {
+        sharedLock.withLock {
+            var released = 0
+            for key in Array(sharedIndexes.keys) where isKnownUniquelyReferenced(&sharedIndexes[key]!) {
+                sharedIndexes.removeValue(forKey: key)
+                released += 1
+            }
+            return released
+        }
+    }
+
+    /// Whether `workspace` has a shared index (for tests).
+    static func hasSharedIndex(for workspace: String) -> Bool {
+        let path = canonical(URL(fileURLWithPath: workspace)).path
+        return sharedLock.withLock { sharedIndexes[path] != nil }
+    }
+
     // MARK: Listing
 
     /// The cached listing, possibly empty before the first refresh lands.

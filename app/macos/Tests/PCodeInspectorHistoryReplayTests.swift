@@ -603,6 +603,31 @@ struct PCodeParkedTranscriptTests {
         parked.forEach { $0.controller.detach() }
     }
 
+    /// Memory pressure lets parked transcripts go: all but the newest few on a warning, every
+    /// one when critical, each controller detached as when it falls out past capacity.
+    @Test @MainActor func memoryPressureLetsParkedTranscriptsGo() async throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = PCodeParkedTranscripts()
+        var sessions: [PCodeComposerSession] = []
+        defer { sessions.forEach { $0.stop() } }
+        var parked: [Parkable] = []
+        for _ in 0..<PCodeParkedTranscripts.capacity {
+            let next = try await Self.parkable(root, sessions: &sessions)
+            #expect(cache.park(next.entry))
+            parked.append(next)
+        }
+        defer { parked.forEach { $0.controller.detach() } }
+        let keep = PCodeParkedTranscripts.capacity / 4
+        cache.trim(for: .warning)
+        #expect(cache.entries.count == keep)
+        #expect(parked.prefix(parked.count - keep).allSatisfy { $0.controller.isAttached(to: nil) })
+        #expect(parked.suffix(keep).allSatisfy { $0.controller.isParked })
+        cache.trim(for: .critical)
+        #expect(cache.entries.isEmpty)
+        #expect(parked.allSatisfy { !$0.controller.isParked })
+    }
+
     /// A parked view is handed back only for the session and host it shows, with its journal
     /// unchanged; otherwise it is let go and the pane starts a fresh view (never old rows).
     @Test @MainActor func cacheGivesAFreshViewWhenTheParkedOneShowsSomethingElse() async throws {
@@ -648,8 +673,8 @@ struct PCodeParkedTranscriptTests {
         #expect(cache.take(for: p.pane, sessionID: p.sessionID, hostID: nil)?.scrollView === p.scroll)
     }
 
-    /// Parking drops the parked view's parsed-text caches, and a width change it saw off screen
-    /// waits until it joins a window again.
+    /// Parking drops the parked view's row views and the parsed text of rows not on screen, and
+    /// a width change it saw off screen waits until it joins a window again.
     @Test @MainActor func parkingReleasesCachesAndWidthSettlesOnlyInAWindow() async throws {
         let root = try Self.tempRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -657,15 +682,20 @@ struct PCodeParkedTranscriptTests {
         var sessions: [PCodeComposerSession] = []
         defer { sessions.forEach { $0.stop() } }
         let p = try await Self.parkable(
-            root, prompts: (0..<12).map { "question \($0)" }, sessions: &sessions)
+            root, prompts: (0..<40).map { "question \($0)" }, sessions: &sessions)
         defer { p.controller.detach() }
         let doc = p.scroll.transcriptDocumentView
         p.scroll.layoutSubtreeIfNeeded()
         doc.measureOffscreenRows(budget: 10)
-        #expect(doc.attributedCacheCost > 0)
+        let cachedCost = doc.attributedCacheCost
+        #expect(cachedCost > 0)
+        let shownIDs = Set(doc.items.map(\.id).filter { doc.mountedRow(forItemID: $0) != nil })
+        #expect(!shownIDs.isEmpty && shownIDs.count < doc.items.count)
 
         #expect(cache.park(p.entry))
-        #expect(doc.attributedCacheCost == 0)
+        #expect(doc.attributedCacheCost < cachedCost)
+        #expect(doc.mountedRowCount == 0)
+        #expect(doc.items.allSatisfy { shownIDs.contains($0.id) || doc.cachedAttributedString(for: $0.id) == nil })
 
         p.scroll.frame.size.width = 560
         p.scroll.layoutSubtreeIfNeeded()
@@ -679,6 +709,7 @@ struct PCodeParkedTranscriptTests {
         defer { window.close() }
         window.isReleasedWhenClosed = false
         window.contentView?.addSubview(p.scroll)
+        #expect(doc.mountedRowCount > 0, "rows mount again in a window")
         try await Self.waitUntil { !doc.isWidthSettling }
         #expect(!doc.isWidthSettling)
         p.scroll.removeFromSuperview()

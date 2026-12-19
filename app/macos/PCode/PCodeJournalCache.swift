@@ -270,6 +270,21 @@ final class PCodeJournalCache {
         }
     }
 
+    /// Under memory pressure: keep the newest quarter of the byte budget on a warning, nothing on
+    /// a critical one. A transcript on screen holds its own rows, so only a later Peek or pane
+    /// wake re-reads from disk.
+    func trim(for level: PCodeMemoryPressure.Level) {
+        lock.lock()
+        defer { lock.unlock() }
+        // A warning still keeps the newest entry, however large, as `store` does.
+        let keepBytes: Int64 = level == .critical ? -1 : maxBytes / 4
+        let keepCount = level == .critical ? 0 : 1
+        while order.count > keepCount, totalBytes > keepBytes {
+            let evicted = order.removeFirst()
+            if let entry = entries.removeValue(forKey: evicted) { totalBytes -= entry.stamp.size }
+        }
+    }
+
     /// Session IDs held, oldest first (for tests).
     var cachedSessionIDsForTesting: [String] {
         lock.lock()
@@ -409,5 +424,14 @@ final class PCodeParkedTranscripts {
 
     private func release(_ entry: Entry) {
         if entry.isReusable { entry.controller?.detach() }
+    }
+
+    /// Under memory pressure: let go of all but the newest few on a warning, all on a critical
+    /// one. None of them is on screen; showing one again just builds a fresh view.
+    func trim(for level: PCodeMemoryPressure.Level) {
+        let keep = level == .critical ? 0 : Self.capacity / 4
+        while entries.count > keep {
+            release(entries.removeFirst())
+        }
     }
 }

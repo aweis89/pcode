@@ -1191,16 +1191,11 @@ final class PCodeBrowserRegistry: ObservableObject {
     }
 
     static let memoryPressureIdle: TimeInterval = 5 * 60
-    private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     private func watchMemoryPressure() {
-        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
-        source.setEventHandler { [weak self, weak source] in
-            guard let event = source?.data else { return }
-            MainActor.assumeIsolated { self?.handleMemoryPressure(critical: event.contains(.critical)) }
+        PCodeMemoryPressure.shared.addObserver(self) { [weak self] level in
+            self?.handleMemoryPressure(critical: level == .critical)
         }
-        source.activate()
-        memoryPressureSource = source
     }
 
     /// Test seam: pretend a tab was last used at `date`.

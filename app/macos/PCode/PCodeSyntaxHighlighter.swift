@@ -341,7 +341,8 @@ final class PCodePrismSyntaxHighlighter: PCodeSyntaxHighlighter, @unchecked Send
     private var inFlight: [String: Task<[PCodeSyntaxToken], Never>] = [:]
     private static let maxCacheEntries = 512
 
-    private init() {}
+    /// Use `shared`; tests make their own so trimming one never touches the app's cache.
+    init() {}
 
     func cachedTokens(code: String, language: String?) -> [PCodeSyntaxToken]? {
         let lang = Self.normalizeLanguage(language)
@@ -389,6 +390,30 @@ final class PCodePrismSyntaxHighlighter: PCodeSyntaxHighlighter, @unchecked Send
         lock.lock()
         defer { lock.unlock() }
         return cache[key]
+    }
+
+    /// Entries a critical memory warning keeps: the most recently highlighted, usually the code
+    /// blocks just shown, so their next reconfigure is less likely to flash plain text. (Order is
+    /// by insertion; a hit doesn't refresh an entry.)
+    static let criticalPressureKeep = 32
+
+    /// Under memory pressure: keep the newest half on a warning, the newest few on a critical one.
+    func trim(for level: PCodeMemoryPressure.Level) {
+        lock.lock()
+        defer { lock.unlock() }
+        let keep = level == .critical ? Self.criticalPressureKeep : Self.maxCacheEntries / 2
+        guard cacheOrder.count > keep else { return }
+        for key in cacheOrder.prefix(cacheOrder.count - keep) {
+            cache.removeValue(forKey: key)
+        }
+        cacheOrder.removeFirst(cacheOrder.count - keep)
+    }
+
+    /// Cached token lists (for tests).
+    var cachedEntryCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return cache.count
     }
 
     private func storeCache(_ key: String, tokens: [PCodeSyntaxToken]) {
