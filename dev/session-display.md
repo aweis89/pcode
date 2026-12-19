@@ -132,3 +132,17 @@ The session is the authoritative place to understand that session. The Inbox is 
 
 - The terminal `pcode` transcript. It keeps its own scrollback toggles.
 - Replacing the Inbox or the Board. They stay as cross-session views.
+
+## Implementation notes
+
+Phase 1 (build order step 1) is in `app/macos/PCode`:
+
+- `PCodeSessionViewMode.swift`: `PCodeSessionViewMode` (`activity`, `results`); `PCodeSessionViewModePolicy`, the pure reducer for the Switching table; `PCodeSessionViewModeStore`, manual choices by session ID in `UserDefaults`; `PCodeSessionViewModeState`, the per-pane observable (`pane.viewMode`). Phase 2 should observe `pane.viewMode.$mode`.
+- `PCodeSessionResults.swift`: `PCodeSessionResults`, the value model, with `build(tree:plan:isRunning:review:reviewable:attention:approval:agents:changes:)`. It reads the existing stores and keeps no state.
+- `PCodeSessionResultsView.swift`: `PCodeSessionViewSwitcher`, `PCodeSessionViewSwitcherPlacement` (which panes switch views), `PCodeSessionResultsView`, and `PCodeSessionResultsUIState` (`pane.resultsUI`: expanded answers and scroll offset).
+- `PCodeConversationTurnNode.finalAnswer` (`PCodeConversationTree.swift`) is the answer source. It applies the transcript's rule for the row that gets the copy button: the last top-level message of a completed turn with no tool call or edit after it (`toolAfterResponse`). `endedAt` carries the journal time.
+- `PCodeSessionPane` feeds the state: `resolve()` reports turn start and end, `composer.userSubmits` reports prompts, `noteOpenedForViewMode()` is called from `PCodeWorkspace.select`.
+- `PCodeNativeSessionPaneContent` (`PCodeComposerView.swift`) mounts the switcher and lays Results over the transcript, which stays mounted at zero opacity. Results itself is mounted only while shown.
+- Tests: `app/macos/Tests/PCodeSessionResultsTests.swift` (`PCodeSessionViewModePolicyTests`, `PCodeSessionResultsTests`).
+
+Not built yet: opening a review notification at its work item, opening a worker question at that worker, branch and fork actions on an answer, several work items per session, worker outcomes and verification under "Completed and remaining".

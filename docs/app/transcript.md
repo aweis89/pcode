@@ -7,6 +7,19 @@ The transcript renders your conversation natively with Swift and AppKit: no Elec
 
 *A finished turn in the native transcript: full-bleed prompt band, muted thinking block, collapsed tool groups, rich Markdown, and syntax-highlighted code with Copy.*
 
+## Activity and Results
+
+A session has two views, switched with **Activity | Results** at the top of its pane. **Activity** is the transcript described on this page: what the session is doing, in the order it happened. **Results** is what came out of it:
+
+- **Needs you** lists anything waiting on you (a question, an approval, a sub-agent's question, work that is ready for review or blocked), each with its action.
+- **Current work** shows the session's pull request with its checks and review state, its branch, and how many files it changed, with links to the review and to the diff in [Files](files.md).
+- **Answer** is the latest final answer in full, exactly as the model wrote it, with **Copy** and **Show in transcript**. Earlier answers are listed below it, newest first, each named by the prompt that produced it.
+- **Plan steps** lists what the model marked completed and what remains. These are the model's own claims; pull request and check status come from GitHub.
+
+Pcode picks the view for you. Sending a prompt or opening a running session shows Activity. Opening an idle session shows Results, and so does a turn finishing while you are following along. If you have scrolled up to read earlier activity when a turn finishes, the view stays where it is and offers **View results**. When you switch by hand, your choice is kept for that session until the next prompt or the end of the next turn. Each view keeps its own scroll position.
+
+While a turn is running, Results keeps showing the last finished answer and marks the session as working; a half-written reply is never shown as the answer.
+
 ## Native rendering, smooth reveal, and layout stability
 
 Visible answer text on screen never jumps upward because a row above it changed height on its own. When a tool call finishes, a live output line clears, or consecutive rows fold above the prose you are reading, the transcript holds the text in place until it scrolls out of view. Only expanding or collapsing a row yourself moves content below it.
