@@ -167,6 +167,17 @@ struct PCodeWorkTests {
         #expect(!monitor.due(session(), now: date, changed: true))
     }
 
+    @Test func onlyUnchangedNoEvidenceSessionsBackOff() {
+        let monitor = PCodeWorkMonitor()
+        monitor.checked["s"] = date
+        #expect(monitor.due(session(), now: date.addingTimeInterval(60), changed: false))
+        monitor.noEvidence.insert("s")
+        #expect(!monitor.due(session(), now: date.addingTimeInterval(60), changed: false))
+        #expect(monitor.due(session(), now: date.addingTimeInterval(300), changed: false))
+        #expect(monitor.due(session(later: true), now: date.addingTimeInterval(2), changed: false))
+        #expect(monitor.due(session(), now: date, changed: true))
+    }
+
     @Test func aPendingMergeOnlyClearsItsOwnVerifiedAcknowledgement() throws {
         var waiting = work(.waiting)
         waiting.deliveryID = "turn+range+policy"

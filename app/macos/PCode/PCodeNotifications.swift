@@ -349,7 +349,9 @@ final class PCodeNotificationWatcher: ObservableObject {
     private var dismissTimers: [String: DispatchWorkItem] = [:]
     private var hoveredToastIDs: Set<String> = []
     private let startTime: Date
-    private static let pollInterval: TimeInterval = 2.0
+    private var scanned: [String: PCodeJournalStamp] = [:]
+    private var directoryStamp: PCodeJournalStamp?
+    private var lastScan = Date.distantPast
 
     init(directory: URL = PCodeSessionAttention.notificationRoot(), defaults: UserDefaults = .standard,
          escalationDelay: TimeInterval = 60) {
@@ -389,13 +391,16 @@ final class PCodeNotificationWatcher: ObservableObject {
                      NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
             NotificationCenter.default.publisher(for: name)
                 .receive(on: DispatchQueue.main)
-                .sink { [weak self] _ in self?.focusChanged() }
+                .sink { [weak self] note in
+                    self?.focusChanged()
+                    if note.name == NSApplication.didBecomeActiveNotification { self?.scanDirectoryNow() }
+                }
                 .store(in: &focusObservers)
         }
         queue.async { [weak self] in
             guard let self else { return }
-            self.seedExisting()
             self.openDirectorySourceIfNeeded()
+            self.scanDirectory(seeding: true)
             self.startPollTimer()
         }
     }
@@ -625,42 +630,33 @@ final class PCodeNotificationWatcher: ObservableObject {
 
     // MARK: Filesystem Watcher
 
-    private func seedExisting() {
-        let fm = FileManager.default
-        guard let urls = try? fm.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else { return }
-        for url in urls where url.pathExtension == "json" {
-            if let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
-               let modified = values.contentModificationDate,
-               modified >= startTime
-            {
-                continue
-            }
-            if let data = try? Data(contentsOf: url),
-               let parsed = try? JSONDecoder().decode(PCodeSessionAttention.self, from: data),
-               !parsed.id.isEmpty
-            {
-                seenIDs.insert(parsed.id)
-            } else {
-                seenIDs.insert(url.lastPathComponent)
-            }
-        }
+    // Keep the fallback below the six-second lifetime of traffic cues. A single
+    // directory stat catches missed atomic writes without enumerating old files.
+    private func schedulePoll() {
+        let delay: TimeInterval = dirSource == nil ? 2 : 4
+        pollTimer?.schedule(deadline: .now() + delay, leeway: .milliseconds(300))
+    }
+
+    private func currentStamp() -> PCodeJournalStamp? {
+        var st = stat()
+        guard lstat(directory.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        return PCodeJournalStamp(stat: st)
     }
 
     private func startPollTimer() {
         guard pollTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + Self.pollInterval, repeating: Self.pollInterval, leeway: .milliseconds(300))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
             self.openDirectorySourceIfNeeded()
-            self.scanDirectory()
+            if self.dirSource == nil || self.directoryStamp != self.currentStamp() || abs(self.lastScan.timeIntervalSinceNow) >= 30 {
+                self.scanDirectory()
+            }
+            self.schedulePoll()
         }
-        timer.resume()
         pollTimer = timer
+        schedulePoll()
+        timer.resume()
     }
 
     private func openDirectorySourceIfNeeded() {
@@ -677,6 +673,8 @@ final class PCodeNotificationWatcher: ObservableObject {
             if let flags = source?.data, !flags.isDisjoint(with: [.delete, .rename]) {
                 source?.cancel()
                 self.dirSource = nil
+                self.openDirectorySourceIfNeeded()
+                self.schedulePoll()
             }
             self.scanDirectory()
         }
@@ -691,26 +689,36 @@ final class PCodeNotificationWatcher: ObservableObject {
         }
     }
 
-    private func scanDirectory() {
-        guard !PCodeSessionAttention.isSymlink(directory) else { return }
+    private func scanDirectory(seeding: Bool = false) {
+        guard let stamp = currentStamp() else { return }
         let fm = FileManager.default
         guard let urls = try? fm.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey],
+            includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         ) else { return }
 
         let sorted = urls
-            .filter { $0.pathExtension == "json" && !PCodeSessionAttention.isSymlink($0) }
+            .filter { $0.pathExtension == "json" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
 
         var fresh: [PCodeSessionAttention] = []
+        var next: [String: PCodeJournalStamp] = [:]
         for url in sorted {
-            if url.lastPathComponent.hasSuffix(".traffic.json") {
-                guard seenIDs.insert(url.lastPathComponent).inserted,
-                      let data = try? Data(contentsOf: url),
+            let name = url.lastPathComponent
+            guard let stamp = PCodeJournalStamp(path: url.path) else { continue }
+            if scanned[name] == stamp {
+                next[name] = stamp
+                continue
+            }
+            let modified = Double(stamp.mtimeSec) + Double(stamp.mtimeNsec) / 1e9
+            let stale = seeding && modified < startTime.timeIntervalSince1970
+            if name.hasSuffix(".traffic.json") {
+                guard let data = try? Data(contentsOf: url),
                       let event = try? JSONDecoder().decode(PCodeSessionTraffic.self, from: data)
                 else { continue }
+                next[name] = stamp
+                guard seenIDs.insert(name).inserted, !stale else { continue }
                 DispatchQueue.main.async { [weak self] in self?.onTraffic?(event) }
                 continue
             }
@@ -718,10 +726,14 @@ final class PCodeNotificationWatcher: ObservableObject {
                   let parsed = try? JSONDecoder().decode(PCodeSessionAttention.self, from: data),
                   !parsed.message.isEmpty
             else { continue }
-            let key = parsed.id.isEmpty ? url.lastPathComponent : parsed.id
-            guard seenIDs.insert(key).inserted else { continue }
+            next[name] = stamp
+            let key = parsed.id.isEmpty ? name : parsed.id
+            guard seenIDs.insert(key).inserted, !stale else { continue }
             fresh.append(parsed.identified(by: key))
         }
+        scanned = next
+        directoryStamp = next.count == sorted.count ? stamp : nil
+        lastScan = Date()
         guard !fresh.isEmpty else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }

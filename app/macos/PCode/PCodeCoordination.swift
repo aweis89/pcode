@@ -490,11 +490,77 @@ struct PCodeCoordinationLedger: Sendable {
 actor PCodeCoordinationReader {
     static let shared = PCodeCoordinationReader()
     typealias Item = PCodeCoordinationItem
+    private struct Subscription {
+        var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
+        var stamps: [PCodeJournalStamp?] = []
+        var refreshed = Date.distantPast
+    }
+    private var subscriptions: [UUID: Subscription] = [:]
+    private var timer: Task<Void, Never>?
     private var cache: [UUID: (until: Date, rows: [Item])] = [:]
     private let environment: [String: String]
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.environment = environment
+    }
+
+    /// One metadata check per profile, not one SQLite poll per mounted folder.
+    /// Keep collapsed and background subscribers live: their badges still matter.
+    func changes(profileID: UUID) -> AsyncStream<Void> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.remove(profileID, id: id) }
+        }
+        subscriptions[profileID, default: Subscription()].listeners[id] = continuation
+        if !check(profileID) { continuation.yield(()) }
+        if timer == nil {
+            timer = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(3), tolerance: .milliseconds(300)) } catch { return }
+                    guard let self, !Task.isCancelled else { return }
+                    await self.tick()
+                }
+            }
+        }
+        return stream
+    }
+
+    private func remove(_ profileID: UUID, id: UUID) {
+        subscriptions[profileID]?.listeners.removeValue(forKey: id)
+        if subscriptions[profileID]?.listeners.isEmpty == true {
+            subscriptions.removeValue(forKey: profileID)
+            cache.removeValue(forKey: profileID)
+        }
+        if subscriptions.isEmpty {
+            timer?.cancel()
+            timer = nil
+        }
+    }
+
+    func projectPath(for path: String) -> String {
+        PCodeFolderTrust.shared.resolveScope(for: path).path
+    }
+
+    private func tick() {
+        for profileID in subscriptions.keys { _ = check(profileID) }
+    }
+
+    /// Include WAL commits. A forced refresh also retries busy reads and detects
+    /// changes with identical metadata (or a changed worktree association).
+    func check(_ profileID: UUID, now: Date = Date()) -> Bool {
+        guard var subscription = subscriptions[profileID] else { return false }
+        let ledger = PCodeCoordinationLedger(profileID: profileID, environment: environment)
+        let stamps = [ledger.requestsPath, ledger.resourcesPath].flatMap {
+            [PCodeJournalStamp(path: $0), PCodeJournalStamp(path: $0 + "-wal")]
+        }
+        guard stamps != subscription.stamps || abs(now.timeIntervalSince(subscription.refreshed)) >= 30 else { return false }
+        subscription.stamps = stamps
+        subscription.refreshed = now
+        subscriptions[profileID] = subscription
+        cache.removeValue(forKey: profileID)
+        for listener in subscription.listeners.values { listener.yield(()) }
+        return true
     }
 
     /// `detail` reads closed rows back to `PCodeProjectActivity.readSince` (a day, or
@@ -513,7 +579,7 @@ actor PCodeCoordinationReader {
             cache[profileID] = (Date().addingTimeInterval(2.9), all)
         }
         guard detail || !all.isEmpty || !watching.isEmpty else { return [] }
-        let project = PCodeFolderTrust.shared.resolveScope(for: path).path
+        let project = projectPath(for: path)
         let active = all.filter { $0.project == project }
         guard detail || !watching.isSubset(of: active.map(\.id)) else { return active }
         let since = detail
@@ -613,14 +679,17 @@ struct PCodeCoordinationView: View {
         .foregroundStyle(.secondary)
         .task(id: TaskKey(profileID: profileID, path: path, detail: detail, history: history)) {
             if detail {
-                let resolved = PCodeFolderTrust.shared.resolveScope(for: path).path
+                let resolved = await PCodeCoordinationReader.shared.projectPath(for: path)
+                guard !Task.isCancelled else { return }
                 if project != resolved || loadedProfileID != profileID {
                     project = resolved
                     loadedProfileID = profileID
                     dismissals = .load(profileID: profileID, project: resolved)
                 }
             }
-            while !Task.isCancelled {
+            let changes = await PCodeCoordinationReader.shared.changes(profileID: profileID)
+            for await _ in changes {
+                guard !Task.isCancelled else { return }
                 let selected = workspace.selectedPane?.sessionID
                 let watching = Set(items.filter {
                     !detail && $0.kind == .request && $0.active && $0.session == selected
@@ -636,7 +705,6 @@ struct PCodeCoordinationView: View {
                 let visible = detail ? next : next.filter(\.active)
                 if items != visible { items = visible }
                 if loadedHistory != history { loadedHistory = history }
-                try? await Task.sleep(for: .seconds(3))
             }
         }
     }

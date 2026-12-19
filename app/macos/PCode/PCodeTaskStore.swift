@@ -644,7 +644,8 @@ enum PCodeTaskStore {
     }
 
     /// The tasks in a project directory already resolved by `projectDirectory`.
-    static func list(in dir: URL, includeDone: Bool = true) -> [PCodeTask] {
+    static func list(in dir: URL, includeDone: Bool = true,
+                     cache: PCodeSnapshotCache<PCodeJournalStamp, PCodeTask>? = nil) -> [PCodeTask] {
         let fm = FileManager.default
         guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
             return []
@@ -657,9 +658,14 @@ enum PCodeTaskStore {
             var st = stat()
             guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { continue }
             let stem = url.deletingPathExtension().lastPathComponent
-            guard let text = try? String(contentsOf: url, encoding: .utf8),
-                  let task = try? parse(text, fallbackID: stem)
-            else { continue }
+            func read() -> PCodeTask? {
+                guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+                return try? parse(text, fallbackID: stem)
+            }
+            let parsed = if let cache {
+                cache.value(url.path, version: PCodeJournalStamp(stat: st), load: read)
+            } else { read() }
+            guard let task = parsed else { continue }
             // Deduplicate if two files declare the same ID on disk (e.g., manual copy).
             guard seenIDs.insert(task.id).inserted else { continue }
             if includeDone || !task.done {
@@ -830,6 +836,32 @@ enum PCodeTaskStore {
 }
 
 // MARK: - Directory Watcher
+
+/// Reuse successful parses, never the result of a failed or partial read. The
+/// caller still checks file safety, presence and liveness on every reconciliation.
+final class PCodeSnapshotCache<Version: Equatable, Value> {
+    private final class Entry {
+        let version: Version
+        let loaded = Date()
+        let value: Value
+        init(_ version: Version, _ value: Value) {
+            self.version = version
+            self.value = value
+        }
+    }
+    private let entries = NSCache<NSString, Entry>()
+
+    init(limit: Int = 1024) { entries.countLimit = limit }
+
+    func value(_ key: String, version: Version, load: () -> Value?) -> Value? {
+        // Bound staleness even if an in-place edit restores the original mtime.
+        if let hit = entries.object(forKey: key as NSString), hit.version == version,
+           abs(hit.loaded.timeIntervalSinceNow) < 300 { return hit.value }
+        guard let result = load() else { return nil }
+        entries.setObject(Entry(version, result), forKey: key as NSString)
+        return result
+    }
+}
 
 /// Watches one directory per project off the main thread and publishes what `list` reads
 /// from it, so views update the moment the CLI, an agent, or the app writes a file.
@@ -1056,11 +1088,12 @@ typealias PCodeProjectFilesWatcher<Item: Equatable> = PCodeProjectSnapshotWatche
 /// immediately when the CLI, an agent, or the app writes a card.
 final class PCodeTaskWatcher: PCodeProjectFilesWatcher<PCodeTask> {
     init(root: URL? = nil) {
+        let cache = PCodeSnapshotCache<PCodeJournalStamp, PCodeTask>()
         super.init(
             label: "pcode.task.watcher",
             root: root ?? PCodeTaskStore.tasksRoot(),
             directory: { PCodeTaskStore.projectDirectory(for: $0, root: root) },
-            list: { PCodeTaskStore.list(in: $0, includeDone: true) }
+            list: { PCodeTaskStore.list(in: $0, includeDone: true, cache: cache) }
         )
     }
 }
@@ -1243,9 +1276,13 @@ struct PCodeBoardDecision: Codable, Equatable, Sendable {
         "PCodeBoardDecisions." + PCodeTaskStore.projectKey(for: project)
     }
 
+    private static let cache = PCodeSnapshotCache<Data, [String: PCodeBoardDecision]>(limit: 64)
+
     static func load(_ project: String) -> [String: Self] {
         guard let data = UserDefaults.standard.data(forKey: key(project)) else { return [:] }
-        return (try? JSONDecoder().decode([String: Self].self, from: data)) ?? [:]
+        return cache.value(project, version: data) {
+            try? JSONDecoder().decode([String: Self].self, from: data)
+        } ?? [:]
     }
 }
 

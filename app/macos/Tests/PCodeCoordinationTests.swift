@@ -14,6 +14,30 @@ struct PCodeCoordinationTests {
         try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
     }
 
+    @Test func idleFoldersShareOneLedgerInvalidationIncludingWALAndBackstop() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let environment = ["XDG_STATE_HOME": root.path]
+        let reader = PCodeCoordinationReader(environment: environment)
+        let profile = UUID()
+        let ledger = PCodeCoordinationLedger(profileID: profile, environment: environment)
+        let streams = [await reader.changes(profileID: profile), await reader.changes(profileID: profile)]
+        let now = Date()
+        var invalidations = 0
+        for tick in 1...9 {
+            if await reader.check(profile, now: now.addingTimeInterval(Double(3 * tick))) { invalidations += 1 }
+        }
+        #expect(invalidations == 0)
+        let wal = URL(fileURLWithPath: ledger.requestsPath + "-wal")
+        try fm.createDirectory(at: wal.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: wal)
+        #expect(await reader.check(profile, now: now))
+        #expect(await !reader.check(profile, now: now))
+        #expect(await reader.check(profile, now: now.addingTimeInterval(31)))
+        withExtendedLifetime(streams) {}
+    }
+
     @Test func scopeOwnershipAndRecentResults() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()

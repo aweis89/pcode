@@ -69,13 +69,27 @@ final class PCodeWorkMonitor {
     var policies: [String: PCodeCompletionPolicy] = [:]
     var generation: [String: UInt64] = [:]
     var lastProjectCheck: [String: Date] = [:]
+    var nextProjectCheck: [String: Date] = [:]
+    var noEvidence = Set<String>()
 
     func start(_ workspace: PCodeWorkspace) {
-        Timer.publish(every: 15, tolerance: 2, on: .main, in: .common).autoconnect()
+        // Keep the background Inbox live. Only a due project (including a skipped
+        // batch or failed probe) needs a board rebuild on the retry tick.
+        workspace.resources.$tasksByProject.map(\.isEmpty).removeDuplicates()
+            .map { empty -> AnyPublisher<Date, Never> in
+                if empty { return Empty().eraseToAnyPublisher() }
+                return Timer.publish(every: 15, tolerance: 2, on: .main, in: .common)
+                    .autoconnect().eraseToAnyPublisher()
+            }.switchToLatest()
+            .sink { [weak workspace] now in workspace?.refreshSessionWork(dueBy: now) }
+            .store(in: &subscriptions)
+        workspace.resources.$tasksByProject
+            .combineLatest(workspace.resources.$trackedWorkIndex,
+                           PCodeHostWatcher.shared.$statuses.map { $0.mapValues(\.state) }.removeDuplicates())
+            .debounce(for: .milliseconds(200), scheduler: DispatchQueue.main)
             .sink { [weak workspace] _ in workspace?.refreshSessionWork() }
             .store(in: &subscriptions)
-        workspace.resources.$tasksByProject.map { Set($0.keys) }.removeDuplicates()
-            .combineLatest(workspace.resources.$trackedWorkIndex.map(\.loadedProjects).removeDuplicates())
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak workspace] _ in workspace?.refreshSessionWork() }
             .store(in: &subscriptions)
@@ -91,14 +105,24 @@ final class PCodeWorkMonitor {
         // Let the host flush its final records before probing.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak workspace] in
             guard let workspace, let project = workspace.reviewProject(id) else { return }
+            workspace.workMonitor.generation[id, default: 0] &+= 1
+            workspace.workMonitor.checked.removeValue(forKey: id)
+            workspace.workMonitor.noEvidence.remove(id)
             workspace.refreshBoardCompletion(project: project)
         }
+    }
+
+    // No delivery evidence is common for ordinary chat. Retry after the host
+    // flushes, then back off; real reviews and pending PRs keep minute checks.
+    func retryDate(_ id: String) -> Date {
+        guard let last = checked[id] else { return .distantPast }
+        return last.addingTimeInterval(noEvidence.contains(id) ? 300 : 60)
     }
 
     func due(_ session: PCodeBoardSessionSnapshot, now: Date, changed: Bool) -> Bool {
         guard !session.sessionID.isEmpty, !processing.contains(session.sessionID) else { return false }
         guard !changed, let last = checked[session.sessionID] else { return true }
-        return last < (session.updatedDate ?? .distantPast) || now.timeIntervalSince(last) >= 60
+        return last < (session.updatedDate ?? .distantPast) || now >= retryDate(session.sessionID)
     }
 }
 
@@ -145,17 +169,21 @@ extension PCodeWorkspace {
         guard !sid.isEmpty else { return }
         workMonitor.generation[sid, default: 0] &+= 1
         workMonitor.checked.removeValue(forKey: sid)
+        workMonitor.noEvidence.remove(sid)
         if reviewItems[sid] != nil { reviewItems.removeValue(forKey: sid) }
     }
 
-    func refreshSessionWork() {
+    func refreshSessionWork(dueBy now: Date? = nil) {
         let projects = Set(tasksByProject.keys)
+        workMonitor.nextProjectCheck = workMonitor.nextProjectCheck.filter { projects.contains($0.key) }
         for item in reviewItems.values where !projects.contains(item.project) { forgetWork(item.id) }
-        let oldest = projects.sorted {
+        let oldest = projects.filter { project in
+            guard let now else { return true }
+            return (workMonitor.nextProjectCheck[project] ?? .distantPast) <= now
+        }.sorted {
             (workMonitor.lastProjectCheck[$0] ?? .distantPast) < (workMonitor.lastProjectCheck[$1] ?? .distantPast)
         }
         for project in oldest {
-            if workMonitor.projects.count >= 2 { break }
             refreshBoardCompletion(project: project)
         }
     }
@@ -164,6 +192,7 @@ extension PCodeWorkspace {
     /// card is intentionally pinned and never closed by a background probe.
     func refreshBoardCompletion(project: String) {
         let monitor = workMonitor
+        monitor.nextProjectCheck.removeValue(forKey: project)
         guard !project.isEmpty, tasksByProject[project] != nil, !monitor.projects.contains(project),
               monitor.projects.count < 2 else { return }
         let now = Date()
@@ -182,6 +211,10 @@ extension PCodeWorkspace {
         let columns = boardColumns(for: project)
         var decisions = PCodeBoardDecision.load(project)
         let previous = decisions
+        // A non-hosted running pane may not post a host transition. Keep the
+        // short fallback while work is live, even if no card is probeable yet.
+        let live = columns[.running]?.contains { $0.session?.activity == .running } == true
+        var nextCheck = now.addingTimeInterval(live ? 15 : 120)
         var candidates: [PCodeBoardCard] = []
         var visible = Set<String>()
         for card in [.running, .needsYou, .done].flatMap({ columns[$0] ?? [] }) {
@@ -217,15 +250,21 @@ extension PCodeWorkspace {
                     decisions.removeValue(forKey: card.id)
                 }
             }
-            guard !manual, session.canAutoComplete, !card.isBlocked, card.task?.done != true,
-                  monitor.due(session, now: now, changed: changed) else { continue }
+            guard !manual, session.canAutoComplete, !card.isBlocked, card.task?.done != true else { continue }
+            guard monitor.due(session, now: now, changed: changed) else {
+                nextCheck = min(nextCheck, monitor.retryDate(sid))
+                continue
+            }
             candidates.append(card)
         }
         for item in reviewItems.values where item.project == project && !visible.contains(item.id) {
             forgetWork(item.id)
         }
         if decisions != previous { saveBoardDecisions(decisions, project: project) }
-        guard !candidates.isEmpty else { return }
+        guard !candidates.isEmpty else {
+            monitor.nextProjectCheck[project] = nextCheck
+            return
+        }
         candidates.sort { (monitor.checked[$0.sessionID ?? ""] ?? .distantPast) < (monitor.checked[$1.sessionID ?? ""] ?? .distantPast) }
         let batch = Array(candidates.prefix(12))
         let generation = monitor.generation
@@ -244,6 +283,11 @@ extension PCodeWorkspace {
                       generation[sid] == monitor.generation[sid], !monitor.processing.contains(sid),
                       latest[card.id] == decisions[card.id],
                       let live = eligible.first(where: { $0.id == card.id }), card.canApplyProbe(to: live) else { continue }
+                if row.status == .manual, monitor.checked[sid] != nil, self.reviewItems[sid] == nil {
+                    monitor.noEvidence.insert(sid)
+                } else {
+                    monitor.noEvidence.remove(sid)
+                }
                 monitor.checked[sid] = now
                 self.record(row, card: live, project: project, date: now, decisions: &latest)
             }
