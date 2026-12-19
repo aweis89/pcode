@@ -3541,7 +3541,8 @@ final class PCodeWorkspace: ObservableObject {
             profileName: { profileNames[$0] })
     }
 
-    /// Projects offered by the Command Center: current project first, then all known projects.
+    /// The current project first, then known projects in this Space. The
+    /// launcher still accepts any typed, dropped or browsed directory.
     var pickerCandidates: [PCodeDirectoryCandidate] {
         let currentProject = selectedPane.map { projectPath(for: $0) }
         let pinnedSet = Set(pinnedFolders).subtracting(hiddenFolders)
@@ -3577,9 +3578,9 @@ final class PCodeWorkspace: ObservableObject {
         for group in groups {
             append(group, isCurrent: group.path == currentProject)
         }
-        // Also offer projects hidden from the sidebar so ⌘⇧N can still find and reopen them.
+        // Hidden from the sidebar isn't the same as excluded from this Space.
         let profileNames = Self.currentProfileNames()
-        for path in recentOrder where seen.insert(path).inserted {
+        for path in recentOrder where seen.insert(path).inserted && includesProject(path) {
             result.append(PCodeDirectoryCandidate(
                 path: path,
                 name: PCodeProjectGroup.displayName(forPath: path, profileName: { profileNames[$0] }),
@@ -3591,7 +3592,7 @@ final class PCodeWorkspace: ObservableObject {
                 isRawPath: false))
         }
         let home = Self.normalizePath(NSHomeDirectory())
-        if seen.insert(home).inserted {
+        if seen.insert(home).inserted, includesProject(home) {
             result.append(PCodeDirectoryCandidate(
                 path: home,
                 name: "~",

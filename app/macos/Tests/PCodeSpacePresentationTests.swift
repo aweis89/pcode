@@ -116,6 +116,24 @@ struct PCodeSpacePresentationTests {
         #expect(first.allProjectGroups.contains { $0.path == root })
     }
 
+    @Test @MainActor func projectPickerScopesHistoryAndHomeEvenWhenTheSidebarIsEmpty() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        defer { workspace.browserRegistry.stop() }
+        let id = workspace.browserRegistry.activeSpaceID
+        let root = PCodeWorkspace.normalizePath("/tmp/launcher-\(UUID())")
+        let saved = try PCodeSessionSearchTests.info("aa000001", name: "Saved", workspace: root + "/.worktrees/a", project: root)
+        workspace.resources.allHistory = [saved, try PCodeSessionSearchTests.info("aa000002", name: "Other", workspace: "/other")]
+        workspace.resources.hiddenFolders = [root]
+        workspace.updateProjectScope(.explicit([]), in: id)
+        #expect(workspace.pickerCandidates.isEmpty)
+        workspace.updateProjectScope(.explicit([root]), in: id)
+        #expect(workspace.pickerCandidates.map(\.path) == [root])
+        #expect(workspace.pickerCandidates.first?.recentCount == 1)
+        workspace.updateProjectScope(.all, in: id)
+        #expect(workspace.pickerCandidates.contains { $0.path == PCodeWorkspace.normalizePath(NSHomeDirectory()) })
+    }
+
     @Test func damagedLayoutCannotMountTheSameSurfaceTwice() throws {
         let data = Data(#"{"left":"terminal","right":"terminal","focused":"board","maximized":true}"#.utf8)
         let layout = try JSONDecoder().decode(PCodeSpaceLayout.self, from: data)

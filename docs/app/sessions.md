@@ -21,6 +21,8 @@ With the sidebar hidden, use **Window > Spaces** to create, edit, or switch Spac
 
 Click **+** in the footer to create a Space, or click its name and choose **Edit Space and Projects…**. **All Projects** includes future projects too. Use **Clear Selection** to start empty, then check individual projects or automatically include projects by profile or under a directory. Uncheck a match to exclude it. A project's worktrees stay together.
 
+The project picker lists projects in this Space. To add another folder, type its path, drop it on the picker, or click **Browse…**. Opening or pinning the folder adds it to the current Space without removing it from any others.
+
 Right-click a project to **Add to Space** (keep it in both), **Move to Space** (remove it from this one), or **Remove from This Space**. These choices don't move files, change sign-ins, grant access, unpin sessions, or stop running turns. **Delete Space…** leaves projects and sessions intact and moves tabs, pins, favourites, and archived tabs to a neighbouring Space.
 
 ### Put Work and Personal in separate windows

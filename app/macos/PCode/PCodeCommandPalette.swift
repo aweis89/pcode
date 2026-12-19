@@ -512,7 +512,7 @@ extension PCodeWorkspace {
                     worktreeName: info.worktreeName, updated: info.updatedDate),
                 isOpen: open.contains(info.id))
         }
-        let projects = pickerCandidates.filter { includesProject($0.path) }.map {
+        let projects = pickerCandidates.map {
             PCodeCommandPalette.Project(path: $0.path, name: $0.name, abbreviatedPath: $0.abbreviatedPath)
         }
         var tasks: [PCodeCommandPalette.TaskRow] = []

@@ -80,12 +80,6 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
         workspace.window = window
-        // Keep Mission Control and the Window menu useful even though the
-        // custom title bar hides AppKit's title inside the window.
-        titleSubscription = workspace.$presentedSpaceID.combineLatest(workspace.browserRegistry.$state)
-            .map { id, state in state.spaces.first { $0.id == id }?.name ?? "pcode" }
-            .removeDuplicates()
-            .sink { [weak window] title in window?.title = title }
         lastWindowWasCompact = PCodeInspectorState.isCompactWindow(width: window.frame.width)
         syncTitlebarMetrics(for: window)
         workspace.followAppearance()
@@ -163,7 +157,6 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private var titleSubscription: AnyCancellable?
     private var configSubscription: AnyCancellable?
     private var fontSizeKeyMonitor: Any?
     private weak var windowActivityMonitor: PCodeWindowActivityMonitor?
