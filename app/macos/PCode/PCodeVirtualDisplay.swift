@@ -76,6 +76,7 @@ final class PCodeVirtualDisplay {
     private var terminateObserver: NSObjectProtocol?
     private var screensObserver: NSObjectProtocol?
     private var lingerTimer: Timer?
+    private var renewTimer: Timer?
 
     init(backend: PCodeVirtualDisplayBackend, linger: TimeInterval = 0) {
         self.backend = backend
@@ -127,6 +128,9 @@ final class PCodeVirtualDisplay {
             return .success(id)
         }
         if providerWait > 0, backend.requestFromProvider(), let id = waitForExisting(timeout: providerWait) {
+            // The provider lists the display before it has placed it; its lock is held
+            // until it has, so wait that out rather than read pre-move geometry.
+            backend.withCreationLock {}
             adopt(id, holder: holder)
             return .success(id)
         }
@@ -161,6 +165,27 @@ final class PCodeVirtualDisplay {
         state = .active(id)
         holders.insert(holder)
         observeScreens()
+        startRenewing()
+    }
+
+    /// The owner only counts its own holders, so while this process uses an adopted
+    /// display it keeps renewing the owner's linger (a no-op when the owner is not the
+    /// provider app).
+    private func startRenewing() {
+        guard renewTimer == nil, linger > 0 else { return }
+        let timer = Timer(timeInterval: min(linger / 3, 5 * 60), repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isActive, !self.ownsDisplay, !self.holders.isEmpty else { return }
+                _ = self.backend.requestFromProvider()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        renewTimer = timer
+    }
+
+    private func stopRenewing() {
+        renewTimer?.invalidate()
+        renewTimer = nil
     }
 
     /// `holder` is done. When the last one leaves, an owned display waits out `linger`
@@ -234,20 +259,25 @@ final class PCodeVirtualDisplay {
     }
 
     /// Stop using an adopted display without touching it.
-    private func forget() {
+    private func forget(keepingHolders: Bool = false) {
         cancelLinger()
+        stopRenewing()
         handle = nil
         state = .idle
-        holders.removeAll()
+        if !keepingHolders { holders.removeAll() }
         if let screensObserver { NotificationCenter.default.removeObserver(screensObserver) }
         screensObserver = nil
     }
 
     /// The system tore the display down under us (its termination handler), or the
     /// process we adopted it from let it go.
+    ///
+    /// Holders stay: they still have windows to place, and the next `acquire` (any of
+    /// them) brings a display back for all of them, so one session's release can't take
+    /// it from another that is still using it.
     func displayVanished(_ id: CGDirectDisplayID) {
         guard displayID == id else { return }
-        forget()
+        forget(keepingHolders: true)
     }
 
     private func observeTermination() {
@@ -412,16 +442,24 @@ final class PCodeCGVirtualDisplayBackend: PCodeVirtualDisplayBackend {
         return true
     }
 
-    /// A per-user lock file (`flock`); held only across the check-and-create, which is
-    /// quick, and released if the process dies.
+    /// A per-user lock file (`flock`); held only across the check-and-create and released
+    /// if the process dies. Never waited on for more than `timeout`: this runs on the
+    /// main thread, and a holder stuck in a debugger (or in a WindowServer reconfigure
+    /// that is itself waiting on this app) must not freeze it. Past the deadline the body
+    /// runs unlocked, which at worst risks a second display.
     func withCreationLock<T>(_ body: () -> T) -> T {
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("pcode-virtual-display.lock").path
         let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else { return body() }
         defer { close(fd) }
-        flock(fd, LOCK_EX)
-        defer { flock(fd, LOCK_UN) }
+        let deadline = Date().addingTimeInterval(2)
+        var locked = flock(fd, LOCK_EX | LOCK_NB) == 0
+        while !locked, Date() < deadline {
+            usleep(20_000)
+            locked = flock(fd, LOCK_EX | LOCK_NB) == 0
+        }
+        defer { if locked { flock(fd, LOCK_UN) } }
         return body()
     }
 }

@@ -294,15 +294,24 @@ struct PCodeGUISandboxLifecycleTests {
         #expect(backend.created == 0)
     }
 
-    @Test @MainActor func adoptedDisplayVanishingResetsState() {
+    @Test @MainActor func vanishedDisplayComesBackForEveryHolder() {
         let backend = FakeBackend()
         backend.existing = 77
-        let display = PCodeVirtualDisplay(backend: backend)
+        let display = PCodeVirtualDisplay(backend: backend, linger: 600)
         _ = display.acquire("a")
+        _ = display.acquire("b")
         backend.existing = nil
         display.displayVanished(77)
         #expect(display.state == .idle)
-        #expect(display.holders.isEmpty)
+        // Still placing windows: the next acquire brings a display back for both, so
+        // "a" leaving can't take it from "b".
+        #expect(display.holders == ["a", "b"])
+        guard case .success = display.acquire("a") else { Issue.record("no display"); return }
+        #expect(backend.created == 1)
+        display.release("a")
+        #expect(display.isActive)
+        #expect(!display.isLingering)
+        display.teardown()
     }
 
     @Test @MainActor func testProcessesAskTheProviderBeforeCreating() {
@@ -384,6 +393,8 @@ struct PCodeGUISandboxLifecycleTests {
         #expect(display.isActive)
         display.displayVanished(id)
         #expect(display.state == .idle)
+        #expect(display.holders == ["a"])
+        display.release("a")
         #expect(display.holders.isEmpty)
     }
 

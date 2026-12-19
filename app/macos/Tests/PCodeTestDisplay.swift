@@ -35,26 +35,28 @@ enum PCodeTestDisplay {
         ProcessInfo.processInfo.environment["PCODE_TESTS_VISIBLE"] == "1"
     }
 
-    private static var cachedScreen: NSScreen??
+    /// The display could not be had at all (CI, an old system): stop asking.
+    private static var unavailable = false
 
-    /// The virtual display's screen, created on first use and kept for the whole process
-    /// (exit removes it); nil when visible tests were asked for, the display can't be
-    /// made, or macOS took it away mid-run.
+    /// The virtual display's screen, got on first use and held for the whole process;
+    /// nil when visible tests were asked for or the display can't be had.
+    ///
+    /// Looked up by display ID each time rather than cached, so it reflects the frame
+    /// after the owner moves it. If the display goes away mid-run (its owner quit), the
+    /// next call gets one again rather than letting windows fall onto real screens.
     ///
     /// Never released early: on release macOS moves any window a test leaked onto a real
     /// screen, which is exactly the pop-up this avoids.
     static var screen: NSScreen? {
-        if let cached = cachedScreen {
-            return PCodeVirtualDisplay.shared.isActive ? cached : nil
+        guard !isVisibleRequested, !unavailable else { return nil }
+        let display = PCodeVirtualDisplay.shared
+        if display.isActive, let screen = display.screen { return screen }
+        if case .success = display.acquire(holder, providerWait: 5), let screen = display.waitForScreen() {
+            return screen
         }
-        var made: NSScreen?
-        if !isVisibleRequested, case .success = PCodeVirtualDisplay.shared.acquire(holder, providerWait: 5) {
-            lastLease = Date()
-            made = PCodeVirtualDisplay.shared.waitForScreen()
-            if made == nil { PCodeVirtualDisplay.shared.release(holder) }
-        }
-        cachedScreen = .some(made)
-        return made
+        display.release(holder)
+        unavailable = true
+        return nil
     }
 
     /// Whether `frame` already sits on `screen` (its centre does; a sliver of overlap
@@ -76,22 +78,12 @@ enum PCodeTestDisplay {
     }
 
     private static var shown = 0
-    private static var lastLease = Date.distantPast
-
-    /// A long run keeps renewing Pcode.app's linger, so the display it adopted isn't
-    /// taken away mid-run.
-    private static func renewLease() {
-        guard !PCodeVirtualDisplay.shared.ownsDisplay, Date().timeIntervalSince(lastLease) > 60 else { return }
-        lastLease = Date()
-        _ = PCodeCGVirtualDisplayBackend().requestFromProvider()
-    }
 
     /// Put `window` on the test display (no-op when there is none, or when it is already
     /// there). A child window moves with its whole parent chain, so anchored panels and
     /// popups keep their position relative to their parent.
     static func place(_ window: NSWindow) {
         guard let screen, !isOn(screen, window.frame) else { return }
-        renewLease()
         var root = window
         while let parent = root.parent { root = parent }
         if root !== window, isOn(screen, root.frame) {

@@ -1533,6 +1533,7 @@ class SessionHost:
                     encode(_client_kwargs(name, kwargs, prompt_source=client.prompt_source)),
                 ]
                 for name, args, kwargs in self.buffer
+                if client.wants(name)
             ],
         }
 

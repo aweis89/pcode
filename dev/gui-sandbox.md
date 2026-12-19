@@ -23,7 +23,12 @@ Python tools (`src/pcode/gui_sandbox.py`) and Pcode.app
   - Test processes (`PCodeTestDisplay`) post the distributed notification
     `com.pcode.virtualDisplay.request`; the installed production app
     (`com.pcode.terminal`) makes or keeps the display, and the test adopts it.
-    A test only creates its own when no Pcode.app answers within 5 s.
+    A test only creates its own when no Pcode.app answers within 5 s (so an
+    installed app older than the provider costs each test process that wait,
+    and a test-owned display still dies with its test). A process using an
+    adopted display renews the owner's linger every 5 minutes, since the owner
+    counts only its own holders. If the display vanishes, holders are kept and
+    the next `acquire` brings one back for all of them.
     `TEST_RUNNER_PCODE_TESTS_VISIBLE=1` skips the display entirely.
 - Its origin sits diagonally off the bottom-right corner of the union of the
   physical displays, so the pointer can only reach it through a single corner
