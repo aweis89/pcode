@@ -15,9 +15,6 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     let orderKeys: [String]
     let sectionPaths: [String]
     let now: Date
-    /// In the Inactive list: a tighter header without the profile chip (its tag group
-    /// names the profile once).
-    var inactiveStyle = false
     let sidebarBackground: Color
     @ViewBuilder var folderMenu: () -> FolderMenu
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
@@ -53,7 +50,6 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
             PCodeFolderHeader(
                 group: group,
                 isCollapsed: collapsed,
-                compact: inactiveStyle,
                 unreadCount: group.unreadCount(workspace.unseenIDs),
                 onToggle: { workspace.toggleCollapsed(group.path) },
                 onOpenConductor: { workspace.openConductor(forProject: group.path) },
@@ -64,10 +60,10 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 folderMenu: folderMenu
             )
             .padding(.horizontal, 4)
-            .opacity(folderDrag.dragging?.path == group.path ? 0.45 : 1)
+            .opacity(folderDrag.dragging == group.path ? 0.45 : 1)
             .onDrag {
                 workspace.peek.clearHoverAndUnpinned()
-                folderDrag.begin(path: group.path, isActive: group.isActive)
+                folderDrag.begin(path: group.path)
                 return NSItemProvider(
                     item: Data(group.path.utf8) as NSData,
                     typeIdentifier: PCodeFolderOrdering.dragType.identifier
@@ -189,12 +185,11 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
             of: [PCodeFolderOrdering.dragType],
             delegate: PCodeFolderDropDelegate(
                 targetPath: group.path,
-                targetIsActive: group.isActive,
                 sectionPaths: sectionPaths,
                 dragState: folderDrag,
-                onMove: { moving, target, edge, isActive in
+                onMove: { moving, target, edge in
                     withAnimation(PCodeMotion.listReorder(reduceMotion: reduceMotion)) {
-                        workspace.moveFolder(moving, relativeTo: target, edge: edge, isActive: isActive)
+                        workspace.moveFolder(moving, relativeTo: target, edge: edge)
                     }
                 }
             )
@@ -513,95 +508,12 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
     }
 }
 
-/// The inactive folders under the active ones: a quiet `Inactive · N ›` line that
-/// unfolds them, grouped by profile tag (untagged first, then each tag named once).
-/// With no active folders there's no line; the folders show directly.
-struct PCodeInactiveFolderList<Folder: View>: View {
-    @ObservedObject private var profileStore = PCodeProfileStore.shared
-    let groups: [PCodeProjectGroup]
-    let collapsible: Bool
-    let expanded: Bool
-    let onToggle: () -> Void
-    /// A folder section, given the paths it may be reordered among (its tag group).
-    @ViewBuilder var folder: (PCodeProjectGroup, [String]) -> Folder
-
-    var body: some View {
-        let visible = Set(PCodeInactiveFolders.visiblePaths(
-            groups.map(\.path), collapsible: collapsible, expanded: expanded))
-        let byPath = Dictionary(groups.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-        let tagGroups = PCodeInactiveFolders.grouped(groups.map(\.path)) { profileStore.tag(forProject: $0) }
-
-        VStack(alignment: .leading, spacing: 2) {
-            if collapsible {
-                PCodeInactiveFoldersLine(count: groups.count, expanded: expanded, onToggle: onToggle)
-            }
-            ForEach(tagGroups, id: \.tag) { tagGroup in
-                let shown = tagGroup.paths.filter(visible.contains)
-                if !shown.isEmpty {
-                    if let tag = tagGroup.tag {
-                        Text(tag)
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .padding(.leading, 10)
-                            .padding(.top, 5)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    ForEach(shown, id: \.self) { path in
-                        if let group = byPath[path] {
-                            folder(group, tagGroup.paths)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// `Inactive · 14 ›`: folds and unfolds the inactive folders.
-private struct PCodeInactiveFoldersLine: View {
-    let count: Int
-    let expanded: Bool
-    let onToggle: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: onToggle) {
-            HStack(spacing: 4) {
-                Text("Inactive")
-                Text("·")
-                Text("\(count)")
-                    .monospacedDigit()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8, weight: .semibold))
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
-                Spacer(minLength: 0)
-            }
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(hovering ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
-            .lineLimit(1)
-            .padding(.leading, 10)
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.top, 6)
-        .onHover { hovering = $0 }
-        .help(expanded ? "Hide inactive folders" : "Show inactive folders")
-        .accessibilityLabel("Inactive folders, \(count)")
-        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-    }
-}
-
 /// A project folder header in the sidebar: disclosure chevron, name, live status dots,
 /// unread count, and hover search / Conductor / + / … buttons.
 private struct PCodeFolderHeader<FolderMenu: View>: View {
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     let group: PCodeProjectGroup
     let isCollapsed: Bool
-    /// Tighter rows and no profile chip (the Inactive list groups folders by profile).
-    var compact = false
     let unreadCount: Int
     let onToggle: () -> Void
     let onOpenConductor: () -> Void
@@ -622,7 +534,6 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var nonDefaultProfileName: String? {
-        guard !compact else { return nil }
         return profileStore.tag(forProject: group.path)
     }
 
@@ -824,7 +735,7 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
             }
         }
         .textCase(nil)
-        .padding(.vertical, compact ? 2.5 : 5)
+        .padding(.vertical, 5)
         // The header sits 4pt in from the section edge; widen the hover pill (and the area
         // that responds to the pointer) by that much so it lines up with the row pills.
         .padding(.horizontal, 4)
