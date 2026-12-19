@@ -289,7 +289,7 @@ struct PCodeSidebarView: View {
                             .animation(reduceMotion ? nil : PCodeSidebarMotion.reorder, value: layout.autoFitOrderSignature)
                         }
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 6)
                     .padding(.top, 4)
                     .padding(.bottom, 12)
                 }

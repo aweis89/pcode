@@ -25,7 +25,7 @@ enum PCodeSidebarLayout {
     /// A session row's horizontal padding, status-dot slot, and gap before the title.
     static let rowPadding: CGFloat = 6
     static let rowStatusSlot: CGFloat = 12
-    static let rowStatusGap: CGFloat = 6
+    static let rowStatusGap: CGFloat = 5
     /// Where a row's title starts; "Show more" and the Backlog footer align to it.
     static let rowTitleInset: CGFloat = rowPadding + rowStatusSlot + rowStatusGap
 

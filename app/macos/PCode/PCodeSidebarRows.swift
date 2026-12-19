@@ -182,6 +182,8 @@ private struct PCodeRunningArc: NSViewRepresentable {
 
 /// Sits outside the hover overlay so it won't move or turn into Archive
 /// when the pointer reaches it. The leading activity mark stays independent.
+/// Icon only, so the title keeps the width; the status, PR number and reason
+/// are in the tooltip and accessibility label.
 struct PCodeSidebarReviewButton: View {
     let badge: PCodeSidebarRowProps.ReviewBadge
     var compact = false
@@ -189,25 +191,16 @@ struct PCodeSidebarReviewButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 3) {
-                Image(systemName: badge.status.symbol).foregroundStyle(badge.status.tint)
-                if let number = badge.number {
-                    Text(verbatim: "#\(number)").monospacedDigit()
-                } else if !compact {
-                    Text(badge.status.label)
-                }
-            }
-            .font(.system(size: compact ? 9 : 10, weight: .medium))
-            .foregroundStyle(.primary.opacity(0.8))
-            .lineLimit(1)
-            .padding(.horizontal, 4)
-            .frame(height: compact ? 14 : 16)
-            .background(badge.status.tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
-            .contentShape(Rectangle())
+            Image(systemName: badge.status.symbol)
+                .font(.system(size: compact ? 9.5 : 11, weight: .medium))
+                .foregroundStyle(badge.status.tint)
+                .frame(width: compact ? 12 : 14, height: compact ? 14 : 16)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .focusable(false)
         .help("\(badge.help)\nClick to open review")
+        .accessibilityLabel(badge.number.map { "PR #\($0) \(badge.status.label)" } ?? badge.status.label)
     }
 }
 
