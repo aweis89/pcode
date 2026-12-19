@@ -171,6 +171,9 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
     private enum Outcome: String { case completed, cancelled, failed }
     private var recent: [String] = []
     private var completed = 0
+    /// Opaque transfer IDs started in this tab (no paths, names, or URLs stored here),
+    /// used to match this session's downloads in `list.items` for Results.
+    private(set) var recordedTransferIDs: Set<String> = []
 
     private func record(
         _ transfer: Transfer,
@@ -298,6 +301,7 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
     func start(_ download: WKDownload, triggeredByAgent: Bool = false, allowAutoSave: Bool = false) {
         let transfer = Transfer(download, triggeredByAgent: triggeredByAgent, allowAutoSave: allowAutoSave && !triggeredByAgent)
         transfers[ObjectIdentifier(download)] = transfer
+        recordedTransferIDs.insert(transfer.id)
         download.delegate = self
         list.started(id: transfer.id, progress: download.progress) { [weak self, weak download] in
             guard let download else { return }

@@ -39,6 +39,10 @@ enum PCodeSessionViewModePolicy {
         /// `hasAnswer`: the session has an answer to show. `failed`: the turn did not complete.
         case turnEnded(followingLive: Bool, hasAnswer: Bool, failed: Bool)
         case manualSwitch(PCodeSessionViewMode)
+        /// Opened from a review notification or PR work item: lands on Results.
+        case openedForReview
+        /// Opened from a worker question: lands on Activity at that worker.
+        case openedForWorkerQuestion
     }
 
     static func reduce(_ state: State, _ event: Event) -> State {
@@ -86,6 +90,16 @@ enum PCodeSessionViewModePolicy {
         case .manualSwitch(let mode):
             next.mode = mode
             next.isManual = true
+            next.offersResults = false
+
+        case .openedForReview:
+            next.mode = .results
+            next.isManual = false
+            next.offersResults = false
+
+        case .openedForWorkerQuestion:
+            next.mode = .activity
+            next.isManual = false
             next.offersResults = false
         }
         return next
@@ -204,6 +218,21 @@ final class PCodeSessionViewModeState: ObservableObject {
         guard self.mode != mode else { return }
         self.mode = mode
         if offersResults, mode == .results { offersResults = false }
+    }
+
+    /// Opened from a review item or past PR row: always land on Results without saving a manual choice.
+    func openForReview(sessionID: String? = nil) {
+        awaitsHistory = false
+        hasOpened = true
+        apply(.openedForReview)
+    }
+
+    /// Opened from a worker question (Results "Needs you" or a notification): land on Activity
+    /// without saving a manual choice.
+    func openForWorkerQuestion(sessionID: String? = nil) {
+        awaitsHistory = false
+        hasOpened = true
+        apply(.openedForWorkerQuestion)
     }
 
     func turnEnded(sessionID: String?, followingLive: Bool, hasAnswer: Bool, failed: Bool) {

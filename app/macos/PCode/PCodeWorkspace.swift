@@ -737,7 +737,10 @@ final class PCodeWorkspace: ObservableObject {
         }
         notificationWatcher.onOpenSession = { [weak self] event in
             MainActor.assumeIsolated {
-                self?.openSessionFromNotification(sessionID: event.sessionID, workspacePath: event.workspace)
+                self?.openSessionFromNotification(
+                    sessionID: event.sessionID,
+                    workspacePath: event.workspace,
+                    event: event)
             }
         }
         notificationWatcher.onPeek = { [weak self] event in
@@ -2251,24 +2254,67 @@ final class PCodeWorkspace: ObservableObject {
     func openSessionFromNotification(
         sessionID: String,
         workspacePath: String = "",
-        allowWorkspaceFallback: Bool = true
+        allowWorkspaceFallback: Bool = true,
+        event: PCodeSessionAttention? = nil
     ) -> PCodeSessionPane? {
         defer { if isConductorSplitOverlay { dismissConductor(recordHistory: false) } }
         if isGlobalBrowserFullWidth { dismissGlobalBrowser() }
         guard !sessionID.isEmpty else { return allowWorkspaceFallback ? selectedPane : nil }
+        let openedPane: PCodeSessionPane?
         if let pane = panes.first(where: { $0.sessionID == sessionID }) {
             select(pane)
-            return pane
-        }
-        if let info = notificationInfo(sessionID: sessionID) { return open(info, select: true) }
-        if allowWorkspaceFallback, !workspacePath.isEmpty {
+            openedPane = pane
+        } else if let info = notificationInfo(sessionID: sessionID) {
+            openedPane = open(info, select: true)
+        } else if allowWorkspaceFallback, !workspacePath.isEmpty {
             let norm = Self.normalizePath(workspacePath)
             if let pane = panes.first(where: { self.projectPath(for: $0) == norm }) {
                 select(pane)
-                return pane
+                openedPane = pane
+            } else {
+                openedPane = nil
             }
+        } else {
+            openedPane = nil
         }
-        return nil
+        if let pane = openedPane, let event {
+            applyNotificationViewModeRoute(event, to: pane)
+        }
+        return openedPane
+    }
+
+    /// Open a session from a review sheet, review notification, or past PR row, landing on Results.
+    @MainActor
+    @discardableResult
+    func openSessionForReview(
+        sessionID: String,
+        allowWorkspaceFallback: Bool = false
+    ) -> PCodeSessionPane? {
+        guard let pane = openSessionFromNotification(
+            sessionID: sessionID,
+            allowWorkspaceFallback: allowWorkspaceFallback
+        ) else { return nil }
+        pane.openForReview()
+        return pane
+    }
+
+    @MainActor
+    private func applyNotificationViewModeRoute(_ event: PCodeSessionAttention, to pane: PCodeSessionPane) {
+        switch event.kind {
+        case "worker_question":
+            pane.openForWorkerQuestion()
+        case "question":
+            pane.flushDeferredInspectorEvents()
+            if let waitingWorker = pane.agentsStore.agents.first(where: {
+                $0.isActive && !($0.pendingQuestion?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            }) {
+                pane.openForWorkerQuestion(agentID: waitingWorker.id)
+            }
+        case "review":
+            pane.openForReview()
+        default:
+            break
+        }
     }
 
     private func notificationInfo(sessionID: String) -> PCodeSessionInfo? {

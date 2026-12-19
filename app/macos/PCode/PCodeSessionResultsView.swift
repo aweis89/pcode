@@ -10,6 +10,9 @@ import SwiftUI
 /// while shown, so a hidden one costs a streaming session nothing.
 final class PCodeSessionResultsUIState: ObservableObject {
     @Published var expandedAnswerIDs: Set<String> = []
+    @Published var changedFilesExpanded = false
+    @Published var expandedVerificationIDs: Set<String> = []
+    @Published var expandedWorkerIDs: Set<String> = []
     /// Where the reader left Results scrolled.
     var scrollY: CGFloat = 0
 }
@@ -127,7 +130,7 @@ struct PCodeSessionViewSwitcher: View {
     }
 }
 
-/// The outcome of a session: what needs the user, the work, the answers, the plan.
+/// The outcome of a session: what needs the user, the work, the answers, completed artifacts and evidence.
 struct PCodeSessionResultsView: View {
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
@@ -141,9 +144,19 @@ struct PCodeSessionResultsView: View {
     var body: some View {
         if let workspace {
             PCodeSessionResultsBody(
-                pane: pane, session: session, workspace: workspace, viewMode: pane.viewMode,
-                treeStore: pane.treeStore, agentsStore: pane.agentsStore, changesStore: pane.changesStore,
-                ui: pane.resultsUI, theme: theme, contentWidth: contentWidth,
+                pane: pane,
+                session: session,
+                workspace: workspace,
+                viewMode: pane.viewMode,
+                treeStore: pane.treeStore,
+                agentsStore: pane.agentsStore,
+                changesStore: pane.changesStore,
+                commandsStore: pane.commandsStore,
+                browserStore: pane.browserStore,
+                downloadList: pane.browserStore.settings.downloadList,
+                ui: pane.resultsUI,
+                theme: theme,
+                contentWidth: contentWidth,
                 canOpenInspector: canOpenInspector)
         }
     }
@@ -157,6 +170,9 @@ private struct PCodeSessionResultsBody: View {
     @ObservedObject var treeStore: PCodeConversationTreeStore
     @ObservedObject var agentsStore: PCodeInspectorAgentsStore
     @ObservedObject var changesStore: PCodeSessionChangesStore
+    @ObservedObject var commandsStore: PCodeInspectorCommandsStore
+    @ObservedObject var browserStore: PCodeInspectorBrowserStore
+    @ObservedObject var downloadList: PCodeBrowserDownloadList
     @ObservedObject var ui: PCodeSessionResultsUIState
     @ObservedObject private var typography = PCodeTypography.shared
     let theme: PCodeTranscriptTheme
@@ -169,6 +185,13 @@ private struct PCodeSessionResultsBody: View {
     @State private var userScrolled = false
     @State private var restoredScroll = false
     @State private var copiedAnswerID: String?
+    @State private var copiedDocID: String?
+    @State private var isRefreshingReview = false
+    @State private var refreshReviewError: String?
+    @State private var pastPRs: [PCodePastPR] = []
+    @State private var pastPRChecks: [PCodePastPR.CheckID: PCodePastPR.Check] = [:]
+    @State private var isLoadingPastPRs = false
+    @State private var pastPRRevision = 0
 
     private var isDark: Bool { colorScheme == .dark }
 
@@ -177,19 +200,51 @@ private struct PCodeSessionResultsBody: View {
         max(0, min(contentWidth, PCodeTranscriptDocumentView.readingMeasures(for: typography.snapshot).prose))
     }
 
+    private var reviewItem: PCodeReviewItem? {
+        pane.sessionID.flatMap { workspace.reviewItems[$0] }
+    }
+
+    private var savedSession: PCodeSessionInfo? {
+        guard let sessionID = pane.sessionID, !sessionID.isEmpty else { return nil }
+        return workspace.savedSession(sessionID) ?? workspace.allHistory.first(where: { $0.id == sessionID })
+    }
+
+    private struct PastPRTaskKey: Equatable {
+        let sessionID: String?
+        let updated: String
+        let livePRID: String?
+        let revision: Int
+    }
+
+    private var pastPRTaskKey: PastPRTaskKey {
+        PastPRTaskKey(
+            sessionID: pane.sessionID,
+            updated: savedSession?.updated ?? "",
+            livePRID: reviewItem.flatMap { PCodePastPR.liveID($0.snapshot) },
+            revision: pastPRRevision)
+    }
+
     private var results: PCodeSessionResults {
         let sessionID = pane.sessionID
-        let review = sessionID.flatMap { workspace.reviewItems[$0]?.snapshot }
+        let item = reviewItem
+        let review = item?.snapshot
+        let browserSnapshot = PCodeSessionResults.browserSnapshot(from: browserStore)
         return PCodeSessionResults.build(
             tree: treeStore.tree,
             plan: session.state.plan,
             isRunning: pane.isTurnInFlight,
             review: review,
+            reviewCheckedAt: item?.checkedAt,
             reviewable: review?.showsChange ?? false,
             attention: sessionID.flatMap { workspace.attention(for: $0) },
             approval: session.pendingApproval.map { ($0.title, $0.message) },
             agents: agentsStore.agents,
-            changes: changesStore.sessionFiles)
+            changes: changesStore.sessionFiles,
+            commands: commandsStore.commands,
+            pastPRs: pastPRs,
+            pastPRChecks: pastPRChecks,
+            browserPages: browserSnapshot.pages,
+            browserDownloads: browserSnapshot.downloads)
     }
 
     var body: some View {
@@ -202,8 +257,10 @@ private struct PCodeSessionResultsBody: View {
                 if !results.needsYou.isEmpty {
                     needsYouSection(results.needsYou)
                 }
+                // Compact primary work area above the Answer. Tracked work items
+                // (`PCodeTrackedWorkList`) can slot cleanly inside/beside `currentWorkSection`.
                 if let work = results.work {
-                    workSection(work)
+                    currentWorkSection(work)
                 }
                 if let pending = results.pending {
                     pendingRow(pending)
@@ -216,6 +273,23 @@ private struct PCodeSessionResultsBody: View {
                 }
                 if !results.previous.isEmpty {
                     previousSection(results.previous)
+                }
+                // Secondary & historical artifacts and evidence stay below the Answer so the
+                // Answer is always reachable without scrolling past a wall of cards.
+                if !results.pastPullRequests.isEmpty {
+                    pastPullRequestsSection(results.pastPullRequests)
+                }
+                if !results.verifications.isEmpty {
+                    verificationSection(results.verifications)
+                }
+                if !results.workerOutcomes.isEmpty {
+                    workerOutcomesSection(results.workerOutcomes)
+                }
+                if !results.documents.isEmpty {
+                    documentsSection(results.documents)
+                }
+                if let browser = results.browser {
+                    browserSection(browser)
                 }
                 if !results.completedSteps.isEmpty || !results.remainingSteps.isEmpty {
                     planSection(results)
@@ -242,6 +316,9 @@ private struct PCodeSessionResultsBody: View {
             }
         }
         .onAppear {
+            // Hydrate agents, commands, and files stores for idle sessions even when Inspector
+            // is closed, without disturbing deferred replay on unselected/background panes.
+            pane.flushDeferredInspectorEvents()
             let saved = ui.scrollY
             guard saved > 0 else {
                 restoredScroll = true
@@ -253,6 +330,18 @@ private struct PCodeSessionResultsBody: View {
                 DispatchQueue.main.async { restoredScroll = true }
             }
         }
+        .onChange(of: pane.sessionID) { _, _ in
+            pane.flushDeferredInspectorEvents()
+            refreshReviewError = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: PCodeFolderTrust.didChangeNotification)
+            .receive(on: DispatchQueue.main)) { _ in
+            pastPRChecks.removeAll()
+            pastPRRevision &+= 1
+        }
+        .task(id: pastPRTaskKey) {
+            await loadPastPullRequests(key: pastPRTaskKey)
+        }
         .background(Color(nsColor: theme.background))
     }
 
@@ -262,6 +351,30 @@ private struct PCodeSessionResultsBody: View {
     }
 
     private static let contentSpace = "PCodeSessionResultsContent"
+
+    @MainActor
+    private func loadPastPullRequests(key: PastPRTaskKey) async {
+        guard let session = savedSession, !workspace.hiddenFolders.contains(session.normalizedProjectPath) else {
+            pastPRs = []
+            pastPRChecks = [:]
+            isLoadingPastPRs = false
+            return
+        }
+        isLoadingPastPRs = true
+        defer { isLoadingPastPRs = false }
+        let scanned = await PCodePRHistory.shared.scan(session: session)
+        guard !Task.isCancelled, pastPRTaskKey == key else { return }
+        pastPRs = scanned.rows
+        let visible = scanned.rows.filter { $0.id != key.livePRID }
+        let visibleIDs = Set(visible.map(\.checkID))
+        pastPRChecks = pastPRChecks.filter { visibleIDs.contains($0.key) }
+        let missing = visible.filter { pastPRChecks[$0.checkID] == nil }
+        guard !missing.isEmpty else { return }
+        await PCodePRHistory.shared.check(missing, current: { pastPRTaskKey == key }) { update in
+            guard !Task.isCancelled, pastPRTaskKey == key else { return }
+            pastPRChecks.merge(update) { _, new in new }
+        }
+    }
 
     // MARK: Sections
 
@@ -292,6 +405,26 @@ private struct PCodeSessionResultsBody: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder((tint ?? Color.primary).opacity(tint == nil ? (isDark ? 0.08 : 0.07) : 0.3), lineWidth: 1)
             )
+    }
+
+    private func listCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            content()
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(isDark ? 0.05 : 0.035))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.primary.opacity(isDark ? 0.08 : 0.07), lineWidth: 1)
+        )
+    }
+
+    private var hairline: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(isDark ? 0.07 : 0.07))
+            .frame(height: 1)
     }
 
     private var emptyState: some View {
@@ -335,14 +468,13 @@ private struct PCodeSessionResultsBody: View {
                         symbol: "questionmark.bubble.fill", tint: .orange,
                         title: "Question from \(worker)", text: question
                     ) {
-                        if canOpenInspector {
-                            Button("Answer") {
-                                pane.flushDeferredInspectorEvents()
-                                pane.inspectorState.openAgent(callID: agentID, focusAnswer: true)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
+                        Button("Answer") {
+                            // Route straight to Activity with this worker selected so the
+                            // reader answers inline without opening the Inspector.
+                            pane.openForWorkerQuestion(agentID: agentID)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                     }
                 case .work(let status, let reason):
                     needsYouRow(
@@ -386,72 +518,245 @@ private struct PCodeSessionResultsBody: View {
         }
     }
 
-    // MARK: Current work
+    // MARK: Current work (git/PR artifacts; tracked work list slots beside this)
 
-    private func workSection(_ work: PCodeSessionResults.Work) -> some View {
+    private func currentWorkSection(_ work: PCodeSessionResults.Work) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             sectionTitle("Current work")
             card {
-                VStack(alignment: .leading, spacing: 7) {
+                VStack(alignment: .leading, spacing: 8) {
                     if let pr = work.pullRequest {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Image(systemName: "arrow.triangle.pull")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            Text(verbatim: "#\(pr.number)")
-                                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                            Text(pr.title)
-                                .font(.system(size: 12.5))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 8)
-                            statusChip(pr.status)
-                        }
-                        let facts = [pr.checksLabel, pr.reviewLabel].filter { !$0.isEmpty }
-                        if !facts.isEmpty {
-                            Text(facts.joined(separator: "  ·  "))
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                        }
+                        livePullRequestBlock(pr, canReview: work.canReview)
                     }
-                    HStack(spacing: 10) {
-                        if !work.branch.isEmpty {
-                            Label(work.branch, systemImage: "arrow.triangle.branch")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        if let changes = work.changes {
-                            Button {
-                                pane.flushDeferredInspectorEvents()
-                                pane.inspectorState.openChanges(scope: .session)
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "doc.text")
-                                        .font(.system(size: 10.5))
-                                    Text("\(changes.fileCount) file\(changes.fileCount == 1 ? "" : "s") changed")
-                                    Text(verbatim: "+\(changes.added)").foregroundStyle(Color.green.opacity(0.9))
-                                    Text(verbatim: "−\(changes.removed)").foregroundStyle(Color.red.opacity(0.9))
-                                }
-                                .font(.system(size: 11.5).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .contentShape(Rectangle())
+                    if let changes = work.changes {
+                        if work.pullRequest != nil { hairline }
+                        localChangesBlock(
+                            changes,
+                            branchSummary: work.pullRequest == nil ? work.branchSummary : "",
+                            canReview: work.pullRequest == nil && work.canReview)
+                    } else if work.pullRequest == nil {
+                        HStack(spacing: 10) {
+                            if !work.branchSummary.isEmpty {
+                                branchLabel(work.branchSummary)
                             }
-                            .buttonStyle(.plain)
-                            .disabled(!canOpenInspector)
-                            .help("Show this session's changes in Files")
-                        }
-                        Spacer(minLength: 8)
-                        if work.canReview {
-                            actionButton("Review", systemImage: "eye") { openReview() }
-                        }
-                        if let url = work.pullRequest?.url {
-                            actionButton("Open PR", systemImage: "arrow.up.right") { NSWorkspace.shared.open(url) }
+                            Spacer(minLength: 8)
+                            if work.canReview {
+                                actionButton("Review", systemImage: "eye") { openReview() }
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    private func livePullRequestBlock(_ pr: PCodeSessionResults.PullRequest, canReview: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "arrow.triangle.pull")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(verbatim: "#\(pr.number)")
+                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                Text(pr.title)
+                    .font(.system(size: 12.5))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
+                statusChip(pr.status)
+            }
+
+            if !pr.branchSummary.isEmpty {
+                branchLabel(pr.branchSummary)
+            }
+
+            let facts = [pr.checksLabel, pr.reviewLabel].filter { !$0.isEmpty }
+            if !facts.isEmpty {
+                Text(facts.joined(separator: "  ·  "))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                if let checkedAt = pr.checkedAt {
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        Text("Checked \(Self.relativeTime(checkedAt, now: context.date) ?? "just now")")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .help(checkedAt.formatted())
+                    }
+                }
+                Spacer(minLength: 8)
+                if let item = reviewItem {
+                    refreshReviewButton(item)
+                }
+                if canReview {
+                    actionButton("Review", systemImage: "eye") { openReview() }
+                }
+                if let url = pr.url {
+                    actionButton("Open PR", systemImage: "arrow.up.right") { NSWorkspace.shared.open(url) }
+                }
+            }
+
+            if let error = refreshReviewError, !error.isEmpty {
+                Text(error)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    private func refreshReviewButton(_ item: PCodeReviewItem) -> some View {
+        Button {
+            refreshLiveReview(item)
+        } label: {
+            HStack(spacing: 4) {
+                if isRefreshingReview {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.75)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10, weight: .medium))
+                }
+                Text("Refresh")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(isDark ? 0.08 : 0.06))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isRefreshingReview)
+        .help("Refresh pull request and check status from GitHub")
+    }
+
+    private func refreshLiveReview(_ item: PCodeReviewItem) {
+        guard !isRefreshingReview else { return }
+        isRefreshingReview = true
+        refreshReviewError = nil
+        Task { @MainActor in
+            defer { isRefreshingReview = false }
+            do {
+                try await workspace.refreshReview(item)
+            } catch {
+                refreshReviewError = error.localizedDescription
+            }
+        }
+    }
+
+    private func localChangesBlock(
+        _ changes: PCodeSessionResults.LocalChanges,
+        branchSummary: String,
+        canReview: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    ui.changedFilesExpanded.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(ui.changedFilesExpanded ? 90 : 0))
+                        Image(systemName: "doc.text")
+                            .font(.system(size: 10.5))
+                        Text("\(changes.fileCount) file\(changes.fileCount == 1 ? "" : "s") changed")
+                        Text(verbatim: "+\(changes.added)").foregroundStyle(Color.green.opacity(0.9))
+                        Text(verbatim: "−\(changes.removed)").foregroundStyle(Color.red.opacity(0.9))
+                    }
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(ui.changedFilesExpanded ? "Hide changed files" : "Show changed files")
+
+                if !branchSummary.isEmpty {
+                    branchLabel(branchSummary)
+                }
+
+                Spacer(minLength: 8)
+
+                if canOpenInspector {
+                    actionButton("Files", systemImage: "sidebar.right") {
+                        pane.flushDeferredInspectorEvents()
+                        pane.inspectorState.openChanges(scope: .session)
+                    }
+                    .help("Show this session's changes in Inspector Files")
+                }
+                if canReview {
+                    actionButton("Review", systemImage: "eye") { openReview() }
+                }
+            }
+
+            if ui.changedFilesExpanded, !changes.files.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(changes.files) { file in
+                        Button {
+                            guard canOpenInspector else { return }
+                            pane.flushDeferredInspectorEvents()
+                            pane.inspectorState.openChanges(filePath: file.path, scope: .session)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(file.kind.badge)
+                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(fileKindColor(file.kind))
+                                    .frame(width: 14, alignment: .center)
+                                Text(file.path)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 6)
+                                HStack(spacing: 4) {
+                                    if file.added > 0 {
+                                        Text(verbatim: "+\(file.added)").foregroundStyle(Color.green.opacity(0.9))
+                                    }
+                                    if file.removed > 0 {
+                                        Text(verbatim: "−\(file.removed)").foregroundStyle(Color.red.opacity(0.9))
+                                    }
+                                }
+                                .font(.system(size: 11).monospacedDigit())
+                            }
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canOpenInspector)
+                        .help("Open \(file.path) diff in Inspector Files")
+                    }
+                }
+                .padding(.top, 2)
+                .padding(.leading, 4)
+            }
+        }
+    }
+
+    private func branchLabel(_ text: String) -> some View {
+        Label(text, systemImage: "arrow.triangle.branch")
+            .font(.system(size: 11.5, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(text)
+    }
+
+    private func fileKindColor(_ kind: PCodeFileChangeKind) -> Color {
+        switch kind {
+        case .added: return .green
+        case .deleted: return .red
+        case .renamed: return .blue
+        case .modified: return .orange
         }
     }
 
@@ -507,7 +812,7 @@ private struct PCodeSessionResultsBody: View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle(isLatest ? "Answer" : "Latest finished answer", detail: Self.relativeTime(answer.endedAt))
             promptLine(answer)
-            markdown(answer)
+            markdownView(answer.markdown)
             answerActions(answer)
         }
     }
@@ -526,9 +831,9 @@ private struct PCodeSessionResultsBody: View {
         .help(answer.isContinuation ? "Continued from: \(answer.title)" : answer.title)
     }
 
-    private func markdown(_ answer: PCodeSessionResults.Answer) -> some View {
+    private func markdownView(_ markdown: String) -> some View {
         PCodeSessionResultsMarkdown(
-            markdown: answer.markdown,
+            markdown: markdown,
             typography: typography.snapshot,
             background: theme.background,
             foreground: theme.foreground,
@@ -555,35 +860,39 @@ private struct PCodeSessionResultsBody: View {
                 }
             }
             .help("Copy the answer as Markdown")
+
             actionButton("Show in transcript", systemImage: "arrow.turn.down.right") {
                 showActivity()
                 pane.revealTurn(answer.transcriptTurnID)
             }
             .help("Switch to Activity at this turn")
+
+            if answer.canBranch {
+                actionButton("Branch", systemImage: "arrow.triangle.branch") {
+                    branchFromTurn(answer.id)
+                }
+                .disabled(pane.isTurnInFlight || treeStore.isNavigatingTree)
+                .help("Rewind context to this turn and continue on a new branch")
+            }
+
+            if answer.canFork, pane.sessionID != nil {
+                actionButton("Fork", systemImage: "square.on.square") {
+                    forkFromTurn(answer)
+                }
+                .help("Launch a separate forked session starting from this turn")
+            }
         }
     }
 
     private func previousSection(_ answers: [PCodeSessionResults.Answer]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             sectionTitle("Previous answers", detail: "\(answers.count)")
-            VStack(spacing: 0) {
+            listCard {
                 ForEach(Array(answers.enumerated()), id: \.element.id) { index, answer in
                     previousRow(answer)
-                    if index < answers.count - 1 {
-                        Rectangle()
-                            .fill(Color.primary.opacity(isDark ? 0.07 : 0.07))
-                            .frame(height: 1)
-                    }
+                    if index < answers.count - 1 { hairline }
                 }
             }
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(isDark ? 0.05 : 0.035))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(isDark ? 0.08 : 0.07), lineWidth: 1)
-            )
         }
     }
 
@@ -625,13 +934,533 @@ private struct PCodeSessionResultsBody: View {
 
             if expanded {
                 VStack(alignment: .leading, spacing: 8) {
-                    markdown(answer)
+                    markdownView(answer.markdown)
                     answerActions(answer)
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 2)
                 .padding(.bottom, 10)
             }
+        }
+    }
+
+    // MARK: Past pull requests
+
+    private func pastPullRequestsSection(_ prs: [PCodeSessionResults.PastPullRequest]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                sectionTitle("Past pull requests", detail: "\(prs.count)")
+                Spacer(minLength: 8)
+                if isLoadingPastPRs {
+                    ProgressView().controlSize(.mini).scaleEffect(0.75)
+                } else {
+                    Button {
+                        pastPRChecks.removeAll()
+                        pastPRRevision &+= 1
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Refresh past pull request status")
+                }
+            }
+            listCard {
+                ForEach(Array(prs.enumerated()), id: \.element.id) { index, pr in
+                    pastPRRow(pr)
+                    if index < prs.count - 1 { hairline }
+                }
+            }
+        }
+    }
+
+    private func pastPRRow(_ pr: PCodeSessionResults.PastPullRequest) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Button {
+                    NSWorkspace.shared.open(pr.url)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.triangle.pull")
+                            .font(.system(size: 10.5))
+                        Text(verbatim: "\(pr.repo)#\(pr.number)")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 9.5))
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(pr.url.absoluteString)
+
+                if !pr.title.isEmpty {
+                    Text(pr.title)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Spacer(minLength: 8)
+
+                pastPRStatusChip(pr.check)
+            }
+
+            HStack(spacing: 8) {
+                if !pr.branchSummary.isEmpty {
+                    Text(pr.branchSummary)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 4)
+                if let when = Self.relativeTime(pr.recorded) {
+                    Text(when)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private func pastPRStatusChip(_ check: PCodePastPR.Check?) -> some View {
+        let label = check?.label ?? "Checking…"
+        let tint: Color
+        switch check?.status?.state {
+        case .merged: tint = .purple
+        case .open where check?.status?.isDraft == false: tint = .green
+        case .closed: tint = .red
+        default: tint = .secondary
+        }
+        return Text(label)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 7)
+            .frame(height: 18)
+            .background(Capsule().fill(tint.opacity(isDark ? 0.18 : 0.12)))
+            .fixedSize()
+    }
+
+    // MARK: Verification (observed command results)
+
+    private func verificationSection(_ items: [PCodeSessionResults.VerificationResult]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionTitle("Verification", detail: "observed command results · \(items.count)")
+            listCard {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    verificationRow(item)
+                    if index < items.count - 1 { hairline }
+                }
+            }
+        }
+    }
+
+    private func verificationRow(_ item: PCodeSessionResults.VerificationResult) -> some View {
+        let expanded = ui.expandedVerificationIDs.contains(item.id)
+        let hasDetails = !item.outputSnippet.isEmpty || canOpenInspector
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                guard hasDetails else { return }
+                if expanded {
+                    ui.expandedVerificationIDs.remove(item.id)
+                } else {
+                    ui.expandedVerificationIDs.insert(item.id)
+                }
+            } label: {
+                HStack(alignment: .center, spacing: 7) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .opacity(hasDetails ? 1 : 0)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+
+                    verificationStatusGlyph(item.status)
+
+                    Text(item.kind.label)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .frame(height: 18)
+                        .background(
+                            Capsule().fill(Color.primary.opacity(isDark ? 0.08 : 0.06))
+                        )
+                        .fixedSize()
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.command)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if let turnTitle = item.turnTitle {
+                            Text(turnTitle)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if case .failed(let code) = item.status, let code {
+                        Text("exit \(code)")
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.red)
+                            .fixedSize()
+                    }
+                    if let elapsed = item.elapsedSeconds, elapsed >= 0.1 {
+                        Text(PCodeComposerStatus.formatElapsed(elapsed))
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                            .fixedSize()
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !item.outputSnippet.isEmpty {
+                        Text(item.outputSnippet)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.primary.opacity(isDark ? 0.06 : 0.04))
+                            )
+                    }
+                    if canOpenInspector {
+                        actionButton("Open in Inspector", systemImage: "terminal") {
+                            pane.flushDeferredInspectorEvents()
+                            pane.inspectorState.openCommand(callID: item.id)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 9)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func verificationStatusGlyph(_ status: PCodeSessionResults.VerificationResult.Status) -> some View {
+        switch status {
+        case .running:
+            PCodeInspectorPulseDot(pulsing: true)
+        case .passed:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.green)
+        case .failed:
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.red)
+        }
+    }
+
+    // MARK: Worker outcomes
+
+    private func workerOutcomesSection(_ outcomes: [PCodeSessionResults.WorkerOutcome]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionTitle("Worker outcomes", detail: "\(outcomes.count)")
+            listCard {
+                ForEach(Array(outcomes.enumerated()), id: \.element.id) { index, outcome in
+                    workerOutcomeRow(outcome)
+                    if index < outcomes.count - 1 { hairline }
+                }
+            }
+        }
+    }
+
+    private func workerOutcomeRow(_ outcome: PCodeSessionResults.WorkerOutcome) -> some View {
+        let expanded = ui.expandedWorkerIDs.contains(outcome.id)
+        let hasDetails = !outcome.reportMarkdown.isEmpty || outcome.error != nil || canOpenInspector
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                guard hasDetails else { return }
+                if expanded {
+                    ui.expandedWorkerIDs.remove(outcome.id)
+                } else {
+                    ui.expandedWorkerIDs.insert(outcome.id)
+                }
+            } label: {
+                HStack(alignment: .center, spacing: 7) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .opacity(hasDetails ? 1 : 0)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+
+                    workerStatusGlyph(outcome.status)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 6) {
+                            Text(outcome.title)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            if let verdict = outcome.reviewVerdict {
+                                Text(verdict)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .frame(height: 17)
+                                    .background(
+                                        Capsule().fill(Color.primary.opacity(isDark ? 0.09 : 0.07))
+                                    )
+                                    .lineLimit(1)
+                            }
+                        }
+                        if let turnTitle = outcome.turnTitle {
+                            Text(turnTitle)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if let elapsed = outcome.elapsedSeconds, elapsed >= 1 {
+                        Text(PCodeComposerStatus.formatElapsed(elapsed))
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                            .fixedSize()
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let error = outcome.error {
+                        Text(error)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.red)
+                            .textSelection(.enabled)
+                    }
+                    if !outcome.reportMarkdown.isEmpty {
+                        markdownView(outcome.reportMarkdown)
+                    }
+                    if canOpenInspector {
+                        actionButton("Open in Inspector", systemImage: "person.2") {
+                            pane.flushDeferredInspectorEvents()
+                            pane.inspectorState.openAgent(callID: outcome.id)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func workerStatusGlyph(_ status: PCodeSessionResults.WorkerOutcome.Status) -> some View {
+        switch status {
+        case .completed:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.green)
+        case .failed:
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.red)
+        case .cancelled:
+            Image(systemName: "stop.circle")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: Generated documents
+
+    private func documentsSection(_ docs: [PCodeSessionResults.DocumentArtifact]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionTitle("Documents", detail: "\(docs.count)")
+            listCard {
+                ForEach(Array(docs.enumerated()), id: \.element.id) { index, doc in
+                    documentRow(doc)
+                    if index < docs.count - 1 { hairline }
+                }
+            }
+        }
+    }
+
+    private func documentRow(_ doc: PCodeSessionResults.DocumentArtifact) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: documentSymbol(for: doc.fileExtension))
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(doc.name)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if doc.path != doc.name {
+                    Text(doc.path)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: 8)
+            if doc.addedLines > 0 {
+                Text("+\(doc.addedLines)")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(Color.green.opacity(0.9))
+            }
+            if canOpenInspector {
+                actionButton("Open", systemImage: "doc.text") {
+                    pane.openFileInInspector(path: doc.path)
+                }
+                .help("Open \(doc.path) in Inspector")
+            }
+            actionButton(
+                copiedDocID == doc.id ? "Copied" : "Copy path",
+                systemImage: copiedDocID == doc.id ? "checkmark" : "doc.on.doc"
+            ) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(doc.absolutePath ?? doc.path, forType: .string)
+                copiedDocID = doc.id
+                let id = doc.id
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                    if copiedDocID == id { copiedDocID = nil }
+                }
+            }
+            .help("Copy path to clipboard")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+    }
+
+    private func documentSymbol(for ext: String) -> String {
+        switch ext {
+        case "png", "jpg", "jpeg", "webp", "svg": return "photo"
+        case "html", "htm": return "globe"
+        case "pdf": return "doc.richtext"
+        default: return "doc.text"
+        }
+    }
+
+    // MARK: Browser artifacts
+
+    private func browserSection(_ browser: PCodeSessionResults.BrowserArtifacts) -> some View {
+        let parts = [
+            browser.pages.isEmpty ? nil : "\(browser.pages.count) page\(browser.pages.count == 1 ? "" : "s")",
+            browser.downloads.isEmpty ? nil : "\(browser.downloads.count) download\(browser.downloads.count == 1 ? "" : "s")",
+        ].compactMap { $0 }
+        return VStack(alignment: .leading, spacing: 6) {
+            sectionTitle("Browser", detail: parts.joined(separator: " · "))
+            listCard {
+                ForEach(Array(browser.pages.enumerated()), id: \.element.id) { index, page in
+                    browserPageRow(page)
+                    if index < browser.pages.count - 1 || !browser.downloads.isEmpty { hairline }
+                }
+                ForEach(Array(browser.downloads.enumerated()), id: \.element.id) { index, download in
+                    browserDownloadRow(download)
+                    if index < browser.downloads.count - 1 { hairline }
+                }
+            }
+        }
+    }
+
+    private func browserPageRow(_ page: PCodeSessionResults.BrowserPage) -> some View {
+        Button {
+            browserStore.selectTab(page.id)
+            if canOpenInspector {
+                pane.inspectorState.openBrowser()
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "globe")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(page.title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text(page.url)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canOpenInspector)
+        .help("Open this tab in Inspector Browser")
+    }
+
+    private func browserDownloadRow(_ download: PCodeSessionResults.BrowserDownload) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.down.circle")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(download.name)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(downloadStatusText(download))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 8)
+            if download.state == .completed, let destination = download.destination {
+                actionButton("Reveal", systemImage: "folder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([destination])
+                }
+                .help("Reveal in Finder")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+    }
+
+    private func downloadStatusText(_ download: PCodeSessionResults.BrowserDownload) -> String {
+        switch download.state {
+        case .completed:
+            if let bytes = download.byteCount {
+                return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+            }
+            return "Downloaded"
+        case .downloading, .waiting:
+            return "Downloading…"
+        case .failed:
+            return "Failed"
+        case .interrupted:
+            return "Interrupted"
+        case .cancelled:
+            return "Cancelled"
         }
     }
 
@@ -700,6 +1529,45 @@ private struct PCodeSessionResultsBody: View {
         workspace.showReview(sessionID: sessionID)
     }
 
+    private func branchFromTurn(_ turnID: String) {
+        guard !pane.isTurnInFlight, !treeStore.isNavigatingTree else { return }
+        treeStore.isNavigatingTree = true
+        PCodeHostControlRPC.navigateTree(
+            nodeID: turnID,
+            edit: false,
+            sessionID: pane.sessionID,
+            hostID: pane.controlHostID
+        ) { [weak pane] result in
+            guard let pane else { return }
+            pane.treeStore.isNavigatingTree = false
+            switch result {
+            case .success:
+                pane.showActivityForReveal()
+                if let surface = pane.surface {
+                    DispatchQueue.main.async { Ghostty.moveFocus(to: surface) }
+                } else {
+                    DispatchQueue.main.async { pane.focusInput() }
+                }
+            case .failure(let error):
+                if let composer = pane.composer {
+                    composer.showToast(error.localizedDescription)
+                } else {
+                    NSSound.beep()
+                }
+            }
+        }
+    }
+
+    private func forkFromTurn(_ answer: PCodeSessionResults.Answer) {
+        guard let target = workspace.forkTarget(
+            for: pane,
+            turnID: answer.id,
+            turnNumber: answer.turnNumber,
+            turnPromptExcerpt: answer.title.isEmpty ? nil : answer.title
+        ) else { return }
+        workspace.presentForkSheet(target)
+    }
+
     static func relativeTime(_ date: Date?, now: Date = Date()) -> String? {
         guard let date else { return nil }
         if now.timeIntervalSince(date) < 60 { return "just now" }
@@ -709,9 +1577,9 @@ private struct PCodeSessionResultsBody: View {
     }
 }
 
-/// An answer drawn by the app's Markdown reader (the transcript's parser, prose layout,
-/// code blocks and tables). Equatable so a Results view re-evaluated for an unrelated
-/// change (a tool call, a status tick) does not lay its answers out again.
+/// An answer or worker report drawn by the app's Markdown reader (the transcript's parser,
+/// prose layout, code blocks and tables). Equatable so a Results view re-evaluated for an
+/// unrelated change (a tool call, a status tick) does not lay its Markdown out again.
 private struct PCodeSessionResultsMarkdown: View, Equatable {
     let markdown: String
     let typography: PCodeTypographySnapshot

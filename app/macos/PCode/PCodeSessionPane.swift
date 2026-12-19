@@ -1130,6 +1130,27 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         viewMode.reveal(.activity)
     }
 
+    /// Opened from a review notification, review sheet, or past PR row: land on Results.
+    func openForReview() {
+        guard composer != nil else { return }
+        viewMode.openForReview(sessionID: sessionID)
+    }
+
+    /// Opened from a worker question (Results "Needs you" or a notification): switch to Activity
+    /// with the waiting worker selected so the reader can answer inline without opening Inspector.
+    @MainActor
+    func openForWorkerQuestion(agentID: String? = nil) {
+        guard composer != nil else { return }
+        flushDeferredInspectorEvents()
+        let targetID = agentID ?? agentsStore.agents.first(where: {
+            $0.isActive && !($0.pendingQuestion?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        })?.id
+        if let targetID {
+            activeAgentsUI.select(targetID)
+        }
+        viewMode.openForWorkerQuestion(sessionID: sessionID)
+    }
+
     /// Dismiss the startup overlay once pcode is live.
     func markReady(via reason: String = "direct") {
         guard !isReady else { return }
