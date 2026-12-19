@@ -36,6 +36,10 @@ class Work:
     reviews: str = ""
     viewer: str = ""
     origin_id: str = ""  # Local gates only; never expose the configured URL.
+    pr_author: str = ""
+    pr_state: str = ""
+    pr_draft: bool | None = None
+    remote_base_oid: str = ""
 
 
 class Delivery(Protocol):

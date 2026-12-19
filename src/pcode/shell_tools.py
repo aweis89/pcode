@@ -17,6 +17,7 @@ therefore never the right move, and the instructions say so.
 from __future__ import annotations
 
 import codecs
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,7 +39,9 @@ from pydantic_ai_harness.shell import (
 # Private: pcode's job tools turn errors into retries exactly as Harness's do.
 from pydantic_ai_harness.shell._policy import recoverable
 
+from pcode import change_events
 from pcode.jobs import OUTPUT_TAIL_BYTES, Job, JobRegistry, format_duration, registry
+from pcode.review_bot import BotShell
 from pcode.steering import steering_pending
 
 # Long enough for a real build or test suite, short enough that the tool call
@@ -66,6 +69,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
     def __init__(self, *, jobs: JobRegistry, workdir: Path, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._jobs = jobs
+        self._bot = BotShell()
         # Jobs run on this host through `pcode.jobs`, not `ctx.workspace`, so
         # the toolset keeps its own start directory (upstream's is deprecated).
         self._workdir = workdir
@@ -159,14 +163,23 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         self._check_command(command)
         wait = self._wait_seconds(timeout)
         try:
+            env = await anyio.to_thread.run_sync(
+                self._bot.environment, self._workdir, self._resolve_env()
+            )
+            receipt = change_events.prepare_commit(
+                command, self._workdir, env, ctx.tool_call_id or ""
+            )
+            if receipt and receipt.marker:
+                env = dict(os.environ if env is None else env, GIT_REFLOG_ACTION=receipt.marker)
             job = self._jobs.launch(
                 command,
                 cwd=self._workdir,
-                env=self._resolve_env(),
+                env=env,
                 background=background,
                 purpose=purpose,
                 resource=resource,
             )
+            job.receipt = receipt
         except ValueError as exc:
             raise ModelRetry(str(exc)) from exc
         if not background:

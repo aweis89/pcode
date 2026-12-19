@@ -52,6 +52,7 @@ def resolve_change(
     if any(not p or Path(p).is_absolute() or ".." in Path(p).parts for p in paths):
         raise _Blocked("Invalid session path")
     commits = evidence.commits.copy()
+    commits += [c for c in checks.integrated(evidence.integrations) if c not in commits]
     if paths and evidence.merge_candidates and not workspace.exists():
         merges = checks.session_merges(session_id, evidence.merge_candidates)
         if merges:

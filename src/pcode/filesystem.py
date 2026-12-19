@@ -12,11 +12,13 @@ of a spilled transcript; see `grep_summary`.
 accepts; see `viewable`.
 """
 
+import asyncio
 import posixpath
 import re
 from collections import Counter
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from pydantic_ai import CapabilityEvent
 from pydantic_ai.messages import BinaryContent, BinaryImage
@@ -25,6 +27,7 @@ from pydantic_ai_harness.file_system import FileSystemToolset
 # Private, but the edit preview must apply replacements exactly as the edit did.
 from pydantic_ai_harness.file_system._content import apply_replacements
 
+from pcode import change_events
 from pcode.edits import MAX_SOURCE, completed_change
 from pcode.images import unsendable
 from pcode.runtime import EditCompleted
@@ -105,6 +108,7 @@ class _Snapshot:
     """What `_request` saw of one write or edit, for the event sent after it."""
 
     display_path: str = ""
+    real_path: str = ""
     before: str | None = None
     existed: bool = True
     omitted: str = ""
@@ -186,6 +190,7 @@ class DisplayFileSystemToolset(FileSystemToolset):
             real = await scope.workspace.realpath(resolved)
         except OSError:
             real = resolved
+        snapshot.real_path = real
         snapshot.display_path = self._display_path(scope, real)
         try:
             raw = await scope.workspace.read_bytes(real)
@@ -217,6 +222,9 @@ class DisplayFileSystemToolset(FileSystemToolset):
             _snapshot.reset(token)
         succeeded = isinstance(result, str) and result.startswith(("Wrote ", "Edited "))
         if ctx is not None and snapshot.taken and succeeded:
+            await asyncio.to_thread(
+                change_events.record_edit, Path(snapshot.real_path), ctx.tool_call_id or ""
+            )
             await self._emit_change(
                 ctx,
                 snapshot.display_path,

@@ -124,7 +124,12 @@ private struct PCodeFocusedReview: View {
             toolbar.padding(.horizontal, 16).padding(.vertical, 10)
             Divider()
             if let selection {
-                summary(selection.item.snapshot).padding(.horizontal, 16).padding(.vertical, 10)
+                VStack(alignment: .leading, spacing: 8) {
+                    summary(selection.item.snapshot)
+                    PCodeHumanReviewControls(workspace: workspace, selection: selection, current: current,
+                                             showingDelta: showDelta, unavailable: loading || mustRefresh || stale,
+                                             submitting: $submitting)
+                }.padding(.horizontal, 16).padding(.vertical, 10)
             }
             if let errorMessage {
                 warning(errorMessage, refresh: mustRefresh || stale)
@@ -226,7 +231,10 @@ private struct PCodeFocusedReview: View {
             if !work.checks.isEmpty || !work.reviews.isEmpty || work.viewer?.isEmpty == false {
                 HStack(spacing: 16) {
                     if let viewer = work.viewer, !viewer.isEmpty {
-                        Label("@\(viewer)", systemImage: "person.crop.circle").help("GitHub account for this project")
+                        Label("Viewer: @\(viewer)", systemImage: "person.crop.circle").help("GitHub account for this project")
+                    }
+                    if let author = work.prAuthor, !author.isEmpty {
+                        Text("Author: @\(author)")
                     }
                     if !work.checks.isEmpty { Label(work.checksLabel, systemImage: "checklist").help(work.checks) }
                     if !work.reviews.isEmpty { Label(work.githubReviewLabel, systemImage: "person.2").help(work.reviews) }

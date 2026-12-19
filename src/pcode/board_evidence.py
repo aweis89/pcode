@@ -6,9 +6,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from pcode.change_events import ChangeEvent, read_events
 from pcode.conversation_tree import side_record
 from pcode.history import project_path
 from pcode.notifications import ATTENTION_FILE
+from pcode.worktree import WORKTREES_DIR
 from pcode.sessions import read_info, session_records, session_root
 
 
@@ -23,6 +25,8 @@ class Evidence:
     merge_candidates: tuple[str, ...] = ()
     withdrawn: tuple[str, ...] = ()
     start_commit: str | None = None
+    # Isolated worker results merged by this session: (base, head) receipts.
+    integrations: tuple[tuple[str, str], ...] = ()
 
 
 _KINDS = (
@@ -150,14 +154,22 @@ def _relative_path(workspace: Path, value: object) -> str | None:
         path = path.relative_to(workspace)
     if not path.parts or ".." in path.parts or ".git" in path.parts:
         return None
+    # Sessions recorded before structured receipts: an edit through a sibling
+    # Pcode worktree is that worktree's file, the same repository path in Git.
+    if path.parts[0] == WORKTREES_DIR:
+        return str(Path(*path.parts[2:])) if len(path.parts) > 2 else None
     return str(path)
 
 
-def evidence(project: Path, session_id: str) -> Evidence | None:
+def evidence(
+    project: Path, session_id: str, since: str = "", start: str | None = None
+) -> Evidence | None:
     """Read settled local work in file order. Unknown tools are *not* proof of Q&A.
 
     Commit IDs may be abbreviated; paths are relative to the saved workspace,
-    even when the linked worktree has since been removed.
+    even when the linked worktree has since been removed. `since` names the
+    last turn of an already delivered change: only work after it counts, from
+    `start` (the baseline that delivery landed on).
     """
     if not re.fullmatch(r"[\w-]+", session_id):
         return None
@@ -180,12 +192,32 @@ def evidence(project: Path, session_id: str) -> Evidence | None:
         scope = Path(info.project).resolve() if info.project else project_path(workspace)
         if scope != project.resolve():
             return None
-        return _extract(workspace, session_records(info, root, kinds=_KINDS), info.start_commit)
+        records = list(session_records(info, root, kinds=_KINDS))
+        runs = {r["run_id"] for r in records if isinstance(r.get("run_id"), str) and r["run_id"]}
+        events = read_events(project, session_id, runs) if runs else []
+        return _extract(workspace, records, start or info.start_commit, events=events, since=since)
     except OSError, ValueError:
         return None
 
 
-def _extract(workspace: Path, records: Iterable[dict], start_commit: str | None) -> Evidence | None:
+def _extract(
+    workspace: Path,
+    records: Iterable[dict],
+    start_commit: str | None,
+    *,
+    events: Iterable[ChangeEvent] = (),
+    since: str = "",
+) -> Evidence | None:
+    # Structured receipts recorded while the tools ran. Edits in another worktree
+    # of the same repository map to repository paths, not the session checkout's.
+    edited: dict[str, str] = {}
+    receipts: dict[str, list[ChangeEvent]] = {}
+    for event in events:
+        if event.kind == "edit" and event.call_id and len(event.paths) == 1:
+            edited[event.call_id] = event.paths[0]
+        elif event.kind in ("commit", "integration") and event.head:
+            receipts.setdefault(event.run_id, []).append(event)
+    integrations: dict[tuple[str, str], None] = {}
     commits: dict[str, None] = {}
     paths: dict[str, None] = {}
     merge_candidates: dict[str, None] = {}
@@ -211,6 +243,20 @@ def _extract(workspace: Path, records: Iterable[dict], start_commit: str | None)
             complete = False
         elif kind in {"turn_completed", "turn_failed", "turn_cancelled"}:
             complete = kind == "turn_completed" and run == revision
+            for event in receipts.pop(run, ()):
+                read_only = False
+                if event.kind == "commit":
+                    commits[event.head] = None
+                elif event.base:
+                    integrations[(event.base, event.head)] = None
+            if since and run == since:
+                # Delivered: later turns start a new change in the same session.
+                commits.clear()
+                paths.clear()
+                merge_candidates.clear()
+                withdrawn.clear()
+                integrations.clear()
+                read_only, unscoped = True, False
         elif kind == "Message" and (not run or run == revision):
             text = record.get("markdown")
             answer = (
@@ -226,7 +272,9 @@ def _extract(workspace: Path, records: Iterable[dict], start_commit: str | None)
             )
         elif kind == "EditCompleted":
             read_only = False
-            if path := _relative_path(workspace, record.get("path")):
+            call = record.get("call_id")
+            path = edited.get(call) if isinstance(call, str) else None
+            if path := path or _relative_path(workspace, record.get("path")):
                 merge_candidates.clear()
                 paths[path] = None
                 withdrawn.discard(path)
@@ -294,4 +342,5 @@ def _extract(workspace: Path, records: Iterable[dict], start_commit: str | None)
         tuple(merge_candidates),
         tuple(sorted(withdrawn)),
         start_commit,
+        tuple(integrations),
     )

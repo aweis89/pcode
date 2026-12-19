@@ -49,6 +49,9 @@ struct PCodeCompletionPolicy: Codable, Equatable, Sendable {
     // Optional so projects saved before review holds keep their existing gates.
     var review: PCodeReviewMode?
     var overrides: [String: PCodeReviewMode]?
+    // Public logins only. The host receives this entire policy.
+    var botLogin: String?
+    var humanLogin: String?
 
     func mode(for id: String) -> PCodeReviewMode {
         overrides?[id] ?? review ?? .automatic
@@ -74,6 +77,7 @@ struct PCodeCompletionPolicy: Codable, Equatable, Sendable {
 
     func save(project: String) throws {
         guard !project.isEmpty else { throw CocoaError(.fileWriteInvalidFileName) }
+        guard validReviewLogins else { throw PCodeGitHubHumanError.invalidInput }
         let data = try JSONEncoder().encode(self)
         // The host reads this projection on each turn and at automatic exit.
         // Don't tell the UI a hold is active if it never reached the host.
@@ -90,6 +94,7 @@ struct PCodeCompletionSettings: View {
     @Environment(\.dismiss) private var dismiss
     @State private var policy: PCodeCompletionPolicy
     @State private var saveError: String?
+    @State private var managingCredential = false
 
     init(project: String) {
         self.project = project
@@ -142,10 +147,14 @@ struct PCodeCompletionSettings: View {
                 Text("Local review cannot open a PR. Choose a different target or review GitHub PRs instead.")
                     .font(.callout).foregroundStyle(.orange)
             }
+            Divider()
+            DisclosureGroup("GitHub identities (optional)") {
+                PCodeHumanReviewSettings(policy: $policy, busy: $managingCredential)
+            }
             if let saveError { Text(saveError).font(.caption).foregroundStyle(.red) }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { dismiss() }.disabled(managingCredential)
                 Button("Save") {
                     policy.baseline = policy.baseline.trimmingCharacters(in: .whitespacesAndNewlines)
                     do {
@@ -154,12 +163,13 @@ struct PCodeCompletionSettings: View {
                         dismiss()
                     } catch { saveError = error.localizedDescription }
                 }
-                .disabled(policy.review == .local && policy.requirement == .pr)
+                .disabled(managingCredential || !policy.validReviewLogins || (policy.review == .local && policy.requirement == .pr))
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(16)
-        .frame(width: 350)
+        .frame(width: 380)
+        .interactiveDismissDisabled(managingCredential)
     }
 }
 

@@ -42,7 +42,7 @@ from pydantic_ai.messages import (
     repair_messages,
 )
 
-from pcode import retries
+from pcode import change_events, retries
 from pcode.antigravity_tools import BridgedToolFinished, BridgedToolStarted
 from pcode.background_delegation import DelegationDelivered, DelegationDetached
 from pcode.cache_warnings import CacheBustEvent
@@ -149,11 +149,8 @@ class DelegationReporting(AbstractCapability):
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
         if call.tool_name != "delegate_task":
             return await handler(args)
-        token = _parent.set(ctx)
-        try:
+        with _parent.set(ctx), change_events.worker(ctx.tool_call_id or ""):
             return await handler(args)
-        finally:
-            _parent.reset(token)
 
 
 def _tried_model_specs(model) -> list[str]:

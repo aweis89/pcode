@@ -42,6 +42,7 @@ class _Checks:
     def __init__(self, project: Path):
         self.project = project
         self.deadline = time.monotonic() + 15
+        self.gh_token: str | None = None
 
     def run(self, *args: str, cwd: Path | None = None) -> str:
         remaining = self.deadline - time.monotonic()
@@ -57,6 +58,8 @@ class _Checks:
         )
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GH_REPO"):
             env.pop(key, None)
+        if args[0] == "gh" and self.gh_token:
+            env.update(GH_TOKEN=self.gh_token, GH_HOST="github.com")
         try:
             result = subprocess.run(
                 args,
@@ -263,6 +266,25 @@ class _Checks:
         self.git("check-ref-format", f"refs/heads/{name}")
         return name
 
+    def integrated(self, integrations: tuple[tuple[str, str], ...]) -> list[str]:
+        """Commits of isolated worker results this session merged, oldest first.
+
+        Each receipt names a recorded base and head. An unbounded or rewritten
+        range proves nothing, so it contributes no commits.
+        """
+        commits: list[str] = []
+        for base, head in integrations[-8:]:
+            if not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for oid in (base, head)):
+                continue
+            try:
+                rows = self.git("rev-list", "--reverse", "--max-count=65", f"{base}..{head}")
+            except _Blocked:
+                continue
+            found = rows.splitlines()
+            if 0 < len(found) <= 64 and found[-1] == head:
+                commits.extend(oid for oid in found if oid not in commits)
+        return commits
+
     def contains(self, tip: str, commits: list[str]) -> bool:
         return not self.git("rev-list", "--max-count=1", *commits, "--not", tip)
 
@@ -467,10 +489,13 @@ def completion_reason(
     withdrawn: tuple[str, ...] = (),
     start_commit: str | None = None,
     report_gates: bool = False,
+    integrations: tuple[tuple[str, str], ...] = (),
 ) -> str | None:
     """Return a positive completion reason only when all checks succeeded."""
     try:
         checks = _Checks(project)
+        if integrations:
+            commits = commits + [c for c in checks.integrated(integrations) if c not in commits]
         if policy.get("requirement", "merged") == "merged" and merge_candidates and paths:
             merges = checks.session_merges(session_id, merge_candidates)
             if merges and withdrawn and not workspace.exists():

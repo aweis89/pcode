@@ -47,7 +47,7 @@ from pydantic_ai_harness.step_persistence import ContinuableSnapshot, StepPersis
 from pydantic_ai_harness.sub_agents import SubAgents
 from pydantic_ai_harness.tool_output_limits import ToolOutputLimits
 
-from pcode import retries
+from pcode import change_events, retries
 from pcode.agent import SideModel, is_unknown_model, worker_toolsets
 from pcode.aside import SideReply
 from pcode.background_delegation import AbandonedDelegations
@@ -2277,7 +2277,7 @@ class AgentRuntime:
             worker_toolsets([self.mcp.live()]),
             enabled_servers(self.mcp.servers, self.mcp.unavailable),
         ):
-            with continuation_ctx:
+            with continuation_ctx, change_events.capture(self.session, context.run_id):
                 async with agent.run_stream_events(
                     content,
                     message_history=_for_run(history_for_run),

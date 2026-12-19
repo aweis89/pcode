@@ -204,3 +204,35 @@ def test_private_or_blocked_session(project):
     assert evidence(project, "../sessions/session") is None
     (directory / "attention.json").write_text('{"kind":"question"}')
     assert evidence(project, "session") is None
+
+
+def test_structured_receipts_follow_other_worktrees_and_checkpoints(tmp_path):
+    from pcode.board_evidence import _extract
+    from pcode.change_events import ChangeEvent
+
+    repo = tmp_path / "repo"
+    other = repo / ".worktrees" / "feature"
+    head, base = "a" * 40, "b" * 40
+    events = [
+        ChangeEvent("one", "edit", other, repo / ".git", ("src/x.py",), call_id="e1"),
+        ChangeEvent("one", "commit", other, repo / ".git", base=base, head=head),
+        ChangeEvent("one", "integration", other, repo / ".git", base=base, head="c" * 40),
+    ]
+    edit = dict(kind="EditCompleted", call_id="e1", path=str(other / "src/x.py"), run_id="one")
+    found = _extract(repo, turn(edit, run="one"), None, events=events)
+    assert found.paths == ["src/x.py"] and found.commits == [head]
+    assert found.integrations == ((base, "c" * 40),) and not found.read_only
+    # Delivered through "one": only the later question counts, so nothing is pending.
+    later = _extract(
+        repo, turn(edit, run="one") + turn(run="two"), None, events=events, since="one"
+    )
+    assert later.paths == [] and later.commits == [] and later.integrations == ()
+    assert later.revision == "two" and later.read_only
+
+
+def test_legacy_edit_through_sibling_worktree_maps_to_repository_path(tmp_path):
+    from pcode.board_evidence import _extract
+
+    repo = tmp_path / "repo"
+    edit = dict(kind="EditCompleted", call_id="e", path=str(repo / ".worktrees/x/app/a.swift"))
+    assert _extract(repo, turn(edit), None).paths == ["app/a.swift"]

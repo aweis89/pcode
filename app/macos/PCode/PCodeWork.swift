@@ -70,6 +70,15 @@ struct PCodeWorkSnapshot: Codable, Equatable, Sendable {
     var deliveryID: String?
     var canMerge = false
     var canAccept = false
+    var changeID: String?
+    var workItemID: String?
+    var paths: [String]?
+    var prAuthor: String?
+    var prState: String?
+    var prDraft: Bool?
+    var remoteBaseOID: String?
+    var changedAt: Double?
+    var changes: [PCodeWorkSnapshot]?
 
     var showsChange: Bool { source != .session || status.needsAction || status == .unverified }
 
@@ -112,6 +121,7 @@ struct PCodeReviewItem: Equatable, Identifiable, Sendable {
     let snapshot: PCodeWorkSnapshot
     let checkedAt: Date
     var id: String { snapshot.sessionID }
+    var changeKey: String { snapshot.changeID.map { "\(id):\($0)" } ?? id }
 }
 
 struct PCodeReviewDetail: Decodable, Sendable {

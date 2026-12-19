@@ -26,6 +26,7 @@ class Fake(_Checks):
         self.pr: dict[str, Any] = dict(
             number=42,
             title="Test",
+            author={"login": "Reviewer"},
             state="OPEN",
             headRefName="topic",
             headRefOid=HEAD,
@@ -76,6 +77,7 @@ class Fake(_Checks):
         assert args[:4] == ("gh", "api", "--hostname", "github.com")
         if args[4] == "graphql":
             assert "viewer { login }" in args[6]
+            assert "author { login }" in args[6]
             assert ("known=true" if "branch=topic" in args else "known=false") in args
             assert {"owner=example", "name=repo", f"head={HEAD}", "base=refs/heads/main"} <= set(
                 args
@@ -113,6 +115,51 @@ def test_unverified_viewer_blocks_even_local_fallback(viewer):
     assert DELIVERY.inspect(fake, CHANGE, {}).status == "blocked"
     del fake.response["data"]["viewer"]
     assert DELIVERY.inspect(fake, CHANGE, {}).status == "blocked"
+
+
+@pytest.mark.parametrize("state,draft", [("CLOSED", False), ("OPEN", True), ("MERGED", False)])
+def test_pr_metadata_survives_blocked_reviews(state, draft):
+    fake = Fake()
+    fake.pr.update(state=state, isDraft=draft)
+    work = DELIVERY.inspect(fake, CHANGE, {})
+    assert (work.pr_author, work.pr_state, work.pr_draft, work.remote_base_oid) == (
+        "Reviewer",
+        state,
+        draft,
+        BASE,
+    )
+
+
+def test_pin_requires_explicit_credential_and_verified_viewer_even_on_miss(monkeypatch):
+    fake = Fake()
+    policy = {"botLogin": "reviewer"}
+    monkeypatch.setenv("GH_TOKEN", "ambient")
+    monkeypatch.delenv("PCODE_BOT_GH_TOKEN", raising=False)
+    assert "PCODE_BOT_GH_TOKEN" in DELIVERY.inspect(fake, CHANGE, policy).reason
+    monkeypatch.setenv("PCODE_BOT_GH_TOKEN", "dedicated")
+    fake.results["nodes"] = []
+    fake.response["data"]["viewer"]["login"] = "someone-else"
+    assert "account" in DELIVERY.inspect(fake, CHANGE, policy).reason
+    assert fake.gh_token == "dedicated"
+    assert not fake.writes
+
+
+@pytest.mark.parametrize("author", [None, {"login": "someone-else"}, {"login": 12}])
+def test_author_must_match_pin_before_completion_or_merge(monkeypatch, author):
+    fake = Fake()
+    monkeypatch.setenv("PCODE_BOT_GH_TOKEN", "dedicated")
+    policy = {"botLogin": "REVIEWER"}
+    reviewed = DELIVERY.inspect(fake, CHANGE, policy)
+    assert reviewed.can_merge
+
+    def switch():
+        fake.pr["author"] = author
+
+    with pytest.raises(_Blocked, match="author"):
+        DELIVERY.merge(fake, CHANGE, reviewed, policy, switch)
+    assert not fake.writes
+    automatic = dict(policy, review="automatic", requirement="pr")
+    assert DELIVERY.inspect(fake, CHANGE, automatic).status == "blocked"
 
 
 def test_other_repository_cannot_authorize_local_fallback():

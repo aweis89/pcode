@@ -94,11 +94,20 @@ struct PCodeSidebarRowPropsTests {
         #expect(Badge(blocked, activity: .failed) == nil)
         #expect(Badge(blocked, activity: .idle)?.status == .blocked)
         let local = PCodeWorkSnapshot(sessionID: "s", status: .done, reason: "Merged", source: .local)
-        let badge = try #require(Badge(local, activity: .failed))
-        #expect(badge.help == "Local changes · Done\nMerged")
+        #expect(Badge(local, activity: .failed) == nil)
+        for source in [PCodeWorkSnapshot.Source.session, .local, .pullRequest] {
+            for status in [PCodeWorkSnapshot.Status.done, .unverified] {
+                let quiet = PCodeWorkSnapshot(sessionID: "s", status: status, reason: "", source: source)
+                #expect(Badge(quiet, activity: .idle) == nil)
+            }
+        }
+        let review = PCodeWorkSnapshot(sessionID: "s", status: .review, reason: "Inspect diff", source: .local)
+        let badge = try #require(Badge(review, activity: .failed))
+        #expect(badge.help == "Local changes · Review\nInspect diff")
+        #expect(Badge(blocked, activity: .idle)?.help.contains("Needs intervention") == true)
         let value = PCodeSessionRow<EmptyView>.stateDescription(
             unread: true, activity: .failed, reviewHelp: badge.help)
-        #expect(value == "Unread, Failed, Local changes · Done\nMerged")
+        #expect(value == "Unread, Failed, Local changes · Review\nInspect diff")
     }
 
     @Test func trafficChangesOnlyTheTwoEndpointRowsAndExpires() throws {

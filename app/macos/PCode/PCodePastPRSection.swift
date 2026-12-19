@@ -20,16 +20,10 @@ struct PCodePastPRSection: View {
     }
 
     private var inputs: Inputs {
-        var excluded = Set(workspace.tasksByProject.values.joined().filter(\.archived).map(\.sessionID))
-        for pane in workspace.panes {
-            let activity = workspace.activity(for: .pane(pane))
-            if let id = pane.sessionID, activity == .running || activity == .waiting { excluded.insert(id) }
-        }
-        for (id, host) in workspace.detachedHostStatuses where host.isWorking || host.waitingForUser {
-            excluded.insert(id)
-        }
+        // A running turn does not invalidate evidence from previous turns.
+        let excluded = Set(workspace.tasksByProject.values.joined().filter(\.archived).map(\.sessionID))
         return Inputs(revision: revision, hidden: workspace.hiddenFolders, excluded: excluded,
-                      live: Set(workspace.reviewItems.values.compactMap { PCodePastPR.liveID($0.snapshot) }))
+                      live: Set(workspace.deliveryItems.compactMap { PCodePastPR.liveID($0.snapshot) }))
     }
 
     private func refresh() {
@@ -107,7 +101,7 @@ struct PCodePastPRSection: View {
 private extension PCodePastPR {
     func matches(_ query: String, check: Check?) -> Bool {
         let status = check?.status
-        return [label, project, id, status?.title, status?.branch, status?.base, check?.label]
+        return [sessionID, label, project, id, url.absoluteString, status?.title, status?.branch, status?.base, check?.label]
             .contains { $0?.localizedCaseInsensitiveContains(query) == true }
     }
 }

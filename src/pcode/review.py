@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from pcode import deliveries
 from pcode.board_evidence import Evidence, evidence
 from pcode.board_git import _Blocked, _Checks, _Pending, _Unverified, completion_reason
 from pcode.review_github import GitHubDelivery, NoPullRequest, check_viewer, github_project
@@ -48,6 +49,10 @@ class Projection:
             "checks": work.checks,
             "reviews": work.reviews,
             "viewer": work.viewer,
+            "prAuthor": work.pr_author,
+            "prState": work.pr_state,
+            "prDraft": work.pr_draft,
+            "remoteBaseOID": work.remote_base_oid,
         }
         if change:
             # Unlike the click revision this survives a moving baseline and CI
@@ -86,7 +91,7 @@ def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, obj
     mode = policy["review"]
     if requirement == "manual" and mode == "automatic":
         return Projection(Work("manual", "Manual completion"))
-    if not session.commits and not session.merge_candidates:
+    if not session.commits and not session.merge_candidates and not session.integrations:
         if session.read_only and not session.paths and policy.get("readOnly") is True:
             return Projection(Work("done", "Read-only session"))
         if session.paths:
@@ -108,10 +113,13 @@ def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, obj
         # A failed push/CI gate is not a request to merge into the baseline.
         origin = origin_id(checks, policy)
         try:
-            if not session.commits:
+            commits = session.commits + [
+                c for c in checks.integrated(session.integrations) if c not in session.commits
+            ]
+            if not commits:
                 raise _Blocked("No verified session commits")
             reason = checks.check(
-                session.workspace, session.commits, set(session.paths), policy, session.unscoped
+                session.workspace, commits, set(session.paths), policy, session.unscoped
             )
             work = Work("done", reason, "local")
         except _Unverified:
@@ -135,6 +143,7 @@ def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, obj
             withdrawn=session.withdrawn,
             start_commit=session.start_commit,
             report_gates=True,
+            integrations=session.integrations,
         )
         if reason:
             return _with_range(checks, sid, session, policy, Work("done", reason, "local"), origin)
@@ -225,8 +234,22 @@ def _check_policy(path: Path, sid: str, policy: dict[str, object], *, required: 
     return True
 
 
-def inspect(checks: _Checks, sid: str, policy: dict[str, object]) -> Projection:
-    session = evidence(checks.project, sid)
+def _delivered_since(session: Evidence) -> bool:
+    """Nothing new since the last delivered change: follow-up questions, not work."""
+    return not (
+        session.commits or session.paths or session.merge_candidates or session.integrations
+    )
+
+
+def _current(project: Path, sid: str, entries: list[dict]) -> tuple[Evidence | None, str]:
+    since, start = deliveries.checkpoint(entries)
+    return evidence(project, sid, since, start), since
+
+
+def inspect(
+    checks: _Checks, sid: str, policy: dict[str, object], session: Evidence | None = None
+) -> Projection:
+    session = session or evidence(checks.project, sid)
     if session is None:
         return Projection(Work("manual", "Session not ready or evidence unavailable"))
     try:
@@ -290,21 +313,35 @@ def perform(
 ) -> dict[str, object]:
     policy = _policy(raw, sid)
     checks = _Checks(project)
+    entries = deliveries.load(sid)
     if action == "receipt":
         # A completed review is a historical receipt. The baseline may have
         # advanced, and a fresh probe would ask for human review all over again.
         # Reconstruct only the recorded session head, never a client-supplied ref.
-        session = evidence(project, sid)
+        session, _ = _current(project, sid, entries)
+        for index, entry in enumerate(entries):
+            if entry["row"].get("head") == expected:
+                start = deliveries.checkpoint(entries[:index])[1]
+                session = evidence(project, sid, entry["since"], start)
+                break
         if session is None:
             raise _Blocked("This session is no longer available for inspection.")
         change = resolve_change(checks, sid, session, policy)
         if change.head != expected:
             raise _Blocked("The session has changed since this delivery.")
         return _detail(checks, change, since)
-    current = inspect(checks, sid, policy)
-    row = current.snapshot(sid, policy)
-    if action == "probe":
+    session, mark = _current(project, sid, entries)
+    if entries and session is not None and _delivered_since(session):
+        # The last change stays delivered. There is nothing to act on.
+        if action != "probe":
+            raise _Blocked("This work is not ready to complete")
+        row = dict(entries[-1]["row"])
+        row["changes"] = deliveries.history(entries[:-1])
         return row
+    current = inspect(checks, sid, policy, session)
+    row = _annotate(current.snapshot(sid, policy), sid, session, mark, entries)
+    if action == "probe":
+        return _remember(row, sid, current, session, mark)
     if action == "finish":
         check_viewer(viewer, current.work.viewer)
     if expected != row["revision"]:
@@ -322,7 +359,7 @@ def perform(
     def validate() -> None:
         # Run after the provider's potentially slow checks, under the local
         # operation locks where applicable, immediately before the write.
-        if evidence(project, sid) != change.evidence:
+        if _current(project, sid, deliveries.load(sid))[0] != change.evidence:
             raise _Blocked("Session changed; refresh before completing")
         _check_policy(policy_path, sid, policy, required=persisted)
 
@@ -346,7 +383,9 @@ def perform(
         fresh = _Checks(project)
         landed = resolve_change(fresh, sid, change.evidence, policy)
         result = provider.inspect(fresh, landed, policy)
-        updated = Projection(result, landed).snapshot(sid, policy)
+        updated = _annotate(
+            Projection(result, landed).snapshot(sid, policy), sid, session, since, entries
+        )
     except _Blocked, OSError, ValueError, TypeError, subprocess.SubprocessError:
         raise _Blocked(submitted) from None
     if (
@@ -355,7 +394,33 @@ def perform(
         or result.status not in ("done", "waiting", "blocked")
     ):
         raise _Blocked(submitted)
-    return updated
+    return _remember(updated, sid, Projection(result, landed), session, mark)
+
+
+def _annotate(
+    row: dict[str, object], sid: str, session: Evidence | None, since: str, entries: list[dict]
+) -> dict[str, object]:
+    """Identify the change within its session, after the click revision is bound."""
+    row["changeID"] = deliveries.change_id(sid, since)
+    row["paths"] = list(session.paths[:200]) if session else []
+    row["changes"] = deliveries.history(entries)
+    return row
+
+
+def _remember(
+    row: dict[str, object], sid: str, current: Projection, session: Evidence | None, since: str
+) -> dict[str, object]:
+    # Only a delivered change is a checkpoint; a read-only result depends on policy.
+    if row["status"] == "done" and session is not None and not _delivered_since(session):
+        change = current.change
+        deliveries.record(
+            sid,
+            row,
+            since=since,
+            revision=session.revision,
+            landed=change.base_oid if change else "",
+        )
+    return row
 
 
 def main(args: list[str]) -> int:

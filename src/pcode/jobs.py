@@ -37,6 +37,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from pcode import change_events
+
 # Logs of finished jobs are kept so the model can re-read output it already
 # summarized, but not forever: each job owns a directory, and a long session
 # runs hundreds. Evicting the oldest finished job bounds the disk cost without
@@ -135,6 +137,7 @@ class Job:
     position: int | None = None
     holder: str = ""
     submitted_at: float | None = None
+    receipt: change_events.CommitReceipt | None = field(default=None, repr=False)
 
     @property
     def queued(self) -> bool:
@@ -545,6 +548,8 @@ class JobRegistry:
                 continue
             job.exit_code = status["exit_code"]
             job.ended_at = status.get("ended_at") or time.time()
+            if job.receipt is not None:
+                job.receipt.finish(job.exit_code)
             finished.append(job)
         if new_ticket:
             self._save()
@@ -841,14 +846,11 @@ def isolated_registry():
     or stop a parent's jobs, and are torn down before their Git result is recorded.
     """
     jobs = JobRegistry()
-    token = _WORKER_REGISTRY.set(jobs)
-    try:
-        yield jobs
-    finally:
+    with _WORKER_REGISTRY.set(jobs), change_events.capture(None, ""):
         try:
-            jobs.reset()
+            yield jobs
         finally:
-            _WORKER_REGISTRY.reset(token)
+            jobs.reset()
 
 
 def registry() -> JobRegistry:

@@ -83,7 +83,18 @@ Done cards show why they moved and keep their unread badge. Starting a new turn 
 
 If the revision changed, refresh with `⌘R` and inspect it again. Partial diffs, binary changes and submodule updates require review outside the app. If the merge succeeded but delivery isn't verified, check the reason before retrying. You may still need to push the baseline or wait for CI.
 
-PR and CI checks need an authenticated `gh` in the project's environment. For PR review, use a GitHub.com `origin` and one same-repository PR matching the exact session commit and baseline. Merging requires write access, an up-to-date local baseline and a clean, mergeable PR. Resolve drafts, failing checks and required approvals on GitHub. Check the GitHub account shown before merging. Pcode uses the project's configured identity, not a separate bot, and never submits a GitHub approval. GitHub can lock the merge to the reviewed head commit but [not the base](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request). Pcode checks the target again before merging. Use branch protection to enforce repository rules.
+PR and CI checks need an authenticated `gh` in the project's environment. For PR review, use a GitHub.com `origin` and one same-repository PR matching the exact session commit and baseline. Merging requires write access, an up-to-date local baseline and a clean, mergeable PR. Resolve drafts, failing checks and required approvals on GitHub. Check the GitHub account shown before merging. GitHub can lock the merge to the reviewed head commit but [not the base](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request). Pcode checks the target again before merging. Use branch protection to enforce repository rules.
+
+### Agent and human GitHub identities
+
+By default, sessions use the project's configured `gh` account. To keep agent work and your reviews apart, open **Review & completion** for the project:
+
+1. Enter a **Bot login**: a GitHub machine user for the agents. Export its token as `PCODE_BOT_GH_TOKEN` in the project's environment (for example its `.envrc`). Pcode checks the token belongs to that login before each session's first command, then makes agent commits and `gh` calls (including opening PRs) as the bot. If the token is missing or belongs to someone else, commands fail instead of falling back to another account. Pcode also refuses to merge a PR written or viewed by a different account.
+2. To review those PRs as yourself, enter a different **Human reviewer login**. Then **Verify & Store** a fine-grained token with *Pull requests: Read and write*. The token is stored in your Keychain behind a Secure Enclave key, never in the project or its environment, so agents can't use it.
+
+A pinned bot's PR then shows **Approve…** and **Request Changes on GitHub…** in the review sheet. They're available only for an open, non-draft PR when you're looking at its full current diff. Pcode asks for Touch ID or your password every time, rechecks the PR's author, branches and exact commit, then submits the review for that commit. Requested changes also go to the session that wrote the PR. Approving doesn't merge the PR or complete the task.
+
+These defaults guide agent commands. They're not a sandbox: a command can still switch accounts on purpose. Agents launched through Claude Code, Codex or Antigravity run their own shells and don't get the bot identity. **Remove…** deletes the stored token from this Mac; revoke it on GitHub as well.
 
 ## Starting tasks, taking them here, or launching in batches
 

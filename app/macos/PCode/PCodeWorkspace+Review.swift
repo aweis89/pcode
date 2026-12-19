@@ -322,6 +322,48 @@ extension PCodeWorkspace {
         return detail
     }
 
+    /// Every change the Inbox can show: each session's current change plus the
+    /// changes it already delivered. Earlier ones are receipts, never actions.
+    var deliveryItems: [PCodeReviewItem] {
+        reviewItems.values.flatMap { item -> [PCodeReviewItem] in
+            let earlier = (item.snapshot.changes ?? []).map { change in
+                PCodeReviewItem(project: item.project, title: change.title.isEmpty ? item.title : change.title,
+                                snapshot: change,
+                                checkedAt: change.changedAt.map(Date.init(timeIntervalSince1970:)) ?? item.checkedAt)
+            }
+            return [item] + earlier
+        }
+    }
+
+    /// Open the current change for review; an earlier delivered change opens
+    /// its PR, or the session that made it.
+    func showReview(_ item: PCodeReviewItem) {
+        if reviewItems[item.id]?.changeKey == item.changeKey { return showReview(sessionID: item.id) }
+        if let url = item.snapshot.prURL { NSWorkspace.shared.open(url); return }
+        if let saved = savedSession(item.id), saved.normalizedProjectPath == item.project { _ = open(saved) }
+    }
+
+    /// Recheck the exact PR revision the reader inspected right before a human
+    /// GitHub decision: same project, trust, idle session, Board work and checks.
+    func validateHumanReview(_ item: PCodeReviewItem) async throws {
+        let work = item.snapshot
+        guard work.source == .pullRequest, work.number > 0, work.status != .done, work.status != .unverified,
+              !work.head.isEmpty else { throw PCodeReviewError.changed }
+        _ = try liveCard(item)
+        try await refreshReview(item)
+        guard reviewItems[item.id]?.snapshot == work else { throw PCodeReviewError.changed }
+        _ = try liveCard(item)
+    }
+
+    /// After a human decision on GitHub: hand requested changes to the session
+    /// that made the PR, then let the monitor read the new review state.
+    func humanReviewSubmitted(_ item: PCodeReviewItem, feedback: String?) async throws {
+        defer { refreshBoardCompletion(project: item.project) }
+        let text = feedback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty else { return forgetWork(item.id) }
+        try await requestChanges(item, feedback: "Changes requested on GitHub PR #\(item.snapshot.number):\n\n\(text)")
+    }
+
     func refreshReview(_ item: PCodeReviewItem) async throws {
         try await updateReview(item, finish: false)
     }

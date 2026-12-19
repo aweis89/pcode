@@ -26,7 +26,11 @@ def sessions(repo, monkeypatch):
         "read": Evidence(repo, [], [], True, "first"),
         "edit": Evidence(repo, [], ["unfinished"], False, "first"),
     }
-    monkeypatch.setattr(review, "evidence", lambda project, sid: result.get(sid))
+    root = repo.parent / "session-state"
+    monkeypatch.setenv("PCODE_SESSION_DIR", str(root))
+    for sid in result:
+        (root / sid).mkdir(parents=True)
+    monkeypatch.setattr(review, "evidence", lambda project, sid, *checkpoint: result.get(sid))
     return result
 
 
@@ -443,3 +447,25 @@ def test_inflight_ci_not_an_inbox_request(repo, sessions, monkeypatch):
     assert review.perform(repo, policy, "probe", "session")["status"] == "blocked"
     run["conclusion"] = "success"
     assert review.perform(repo, policy, "probe", "session")["canMerge"]
+
+
+def test_delivered_change_stays_done_and_next_edit_starts_a_new_change(repo, sessions):
+    git(repo, "merge", "--ff-only", "topic")
+    first = review.perform(repo, AUTO, "probe", "session")
+    assert first["status"] == "done" and first["changes"] == []
+    # A follow-up question after delivery: nothing new to verify or reopen.
+    session = sessions["session"]
+    sessions["session"] = replace(session, commits=[], paths=[], revision="question")
+    again = review.perform(repo, AUTO, "probe", "session")
+    assert again["status"] == "done" and again["changeID"] == first["changeID"]
+    assert not again["canMerge"] and not again["revision"]
+    with pytest.raises(_Blocked, match="not ready"):
+        review.perform(repo, AUTO, "finish", "session", again["revision"])
+    # New work in the same session is a separate change; the first stays delivered.
+    commit(session.workspace, "next")
+    head = git(session.workspace, "rev-parse", "HEAD")
+    sessions["session"] = replace(session, commits=[head], paths=["next"], revision="next")
+    second = review.perform(repo, AUTO, "probe", "session")
+    assert second["changeID"] != first["changeID"] and second["status"] == "review"
+    assert [c["changeID"] for c in second["changes"]] == [first["changeID"]]
+    assert second["changes"][0]["status"] == "done" and second["paths"] == ["next"]

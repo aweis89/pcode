@@ -1,6 +1,7 @@
 """GitHub.com delivery for session reviews. All requests are pinned to origin."""
 
 import json
+import os
 import re
 from collections.abc import Callable
 from dataclasses import replace
@@ -8,6 +9,8 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from pcode.board_git import _Blocked, _Checks, _Pending
+from pcode.review_bot import bot_token
+from pcode.review_policy import bot_login, project_policy
 from pcode.review_types import Change, Work
 from pcode.trust import is_folder_trusted
 
@@ -42,13 +45,22 @@ query($owner:String!, $name:String!, $head:String!,
 fragment Results on PullRequestConnection {
   pageInfo { hasNextPage }
   nodes {
-    number title repository { nameWithOwner viewerPermission }
+    number title author { login } repository { nameWithOwner viewerPermission }
     headRefName headRefOid headRepository { nameWithOwner }
     baseRefName baseRefOid state isDraft mergeable mergeStateStatus reviewDecision
     mergeCommit { oid }
   }
 }
 """
+
+
+def _select_account(checks: _Checks, policy: dict[str, object]) -> str:
+    try:
+        login = bot_login(policy)
+        checks.gh_token = bot_token(os.environ) if login else None
+        return login
+    except ValueError as exc:
+        raise _Blocked(str(exc)) from exc
 
 
 def _api(checks: _Checks, *args: str) -> dict[str, Any]:
@@ -74,6 +86,7 @@ def history_status(args: list[str]) -> int:
         if not Path.cwd().samefile(project) or not is_folder_trusted(project):
             return 1
         checks = _Checks(project)
+        login = _select_account(checks, project_policy(project))
         origin = checks.github_origin()
         if origin.lower() != repo.lower():
             return 1
@@ -81,14 +94,18 @@ def history_status(args: list[str]) -> int:
         # Query exactly these PRs, including old or closed ones on deleted branches.
         aliases = " ".join(f"pr{n}: pullRequest(number:{n}) {{ ...Saved }}" for n in numbers)
         query = (
-            "query($owner:String!, $name:String!) { repository(owner:$owner, name:$name) { "
+            "query($owner:String!, $name:String!) { viewer { login } "
+            "repository(owner:$owner, name:$name) { "
             f"nameWithOwner {aliases}"
             " } } fragment Saved on PullRequest { number title state isDraft createdAt "
             "branch: headRefName base: baseRefName }"
         )
-        result = _api(
+        data = _api(
             checks, "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"
-        )["data"]["repository"]
+        )["data"]
+        if login and data["viewer"]["login"].lower() != login.lower():
+            return 1
+        result = data["repository"]
         if (
             result["nameWithOwner"].lower() != origin.lower()
             or not is_folder_trusted(project)
@@ -121,7 +138,7 @@ class _Observation(NamedTuple):
     viewer: str
 
 
-def _lookup(checks: _Checks, repo: str, change: Change) -> _Observation:
+def _lookup(checks: _Checks, repo: str, change: Change, login: str) -> _Observation:
     owner, name = repo.split("/")
     data = _api(
         checks,
@@ -144,6 +161,8 @@ def _lookup(checks: _Checks, repo: str, change: Change) -> _Observation:
     viewer = data["viewer"]["login"]
     if not isinstance(viewer, str) or not viewer or any(c.isspace() for c in viewer):
         raise _Blocked("Could not verify the GitHub account")
+    if login and viewer.lower() != login.lower():
+        raise _Blocked(f"GitHub account does not match project bot @{login}")
     result = data["repository"]
     if result["nameWithOwner"].lower() != repo.lower():
         raise _Blocked("GitHub repository does not match origin")
@@ -183,8 +202,17 @@ def _lookup(checks: _Checks, repo: str, change: Change) -> _Observation:
         or pr["headRepository"]["nameWithOwner"].lower() != repo.lower()
     ):
         raise _Blocked("Pull request repository, revision or branch does not match this review")
+    if login and _author(pr).lower() != login.lower():
+        raise _Blocked(f"Pull request author does not match project bot @{login}")
     rollup = commit["statusCheckRollup"]
     return _Observation(repo, pr, base, "NONE" if rollup is None else rollup["state"], viewer)
+
+
+def _author(pr: dict[str, Any]) -> str:
+    # Deleted authors are nullable. A missing login can never satisfy a pin.
+    author = pr.get("author")
+    name = author.get("login") if isinstance(author, dict) else None
+    return name if isinstance(name, str) else ""
 
 
 def _observe(
@@ -196,7 +224,7 @@ def _observe(
     if expected_repo and repo != expected_repo:
         raise _Blocked("GitHub origin changed; refresh before merging")
     try:
-        return _lookup(checks, repo, change)
+        return _lookup(checks, repo, change, _select_account(checks, policy))
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise _Blocked("Could not verify GitHub pull request") from exc
 
@@ -234,6 +262,8 @@ class GitHubDelivery:
             decision = pr["reviewDecision"]
             if (
                 not isinstance(pr["title"], str)
+                or pr["state"] not in ("OPEN", "MERGED", "CLOSED")
+                or type(pr["isDraft"]) is not bool
                 or not isinstance(status, str)
                 or decision not in (None, "APPROVED", "REVIEW_REQUIRED", "CHANGES_REQUESTED")
             ):
@@ -246,6 +276,10 @@ class GitHubDelivery:
                 checks=status,
                 reviews=decision or "NONE",
                 viewer=viewer,
+                pr_author=_author(pr),
+                pr_state=pr["state"],
+                pr_draft=pr["isDraft"],
+                remote_base_oid=base,
             )
             merged = pr["state"] == "MERGED"
             # For an automatic PR-opened target the PR is the deliverable, not

@@ -49,19 +49,23 @@ struct PCodeSidebarRowProps: Equatable {
         let help: String
 
         init?(_ work: PCodeWorkSnapshot, activity: PCodeSessionPane.Activity) {
+            guard work.status.needsAction || (work.source == .pullRequest && work.status == .waiting) else {
+                return nil
+            }
             let source: String
             switch work.source {
             case .session:
                 // No change to show for read-only turns, or for an ordinary
                 // failure/question already represented by the activity mark.
-                guard work.status != .done, work.status != .manual, activity == .idle else { return nil }
+                guard activity == .idle else { return nil }
                 source = "Session"
             case .local: source = "Local changes"
             case .pullRequest: source = work.number > 0 ? "PR #\(work.number)" : "Pull request"
             }
             status = work.status
             number = work.source == .pullRequest && work.number > 0 ? work.number : nil
-            help = ["\(source) · \(work.status.label)", work.title, work.reason]
+            let label = work.status == .blocked ? "Needs intervention" : work.status.label
+            help = ["\(source) · \(label)", work.title, work.reason]
                 .filter { !$0.isEmpty }.joined(separator: "\n")
         }
     }

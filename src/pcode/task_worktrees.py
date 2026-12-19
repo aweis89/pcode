@@ -21,6 +21,7 @@ from pathlib import Path
 
 import psutil
 
+from pcode import change_events
 from pcode import worktree as wt
 
 # Records `settle` never needs to look at.
@@ -356,6 +357,7 @@ class TaskWorktrees:
                 ) from error
             record.status, record.dirty = "integrated", False
             self._save(record)
+            change_events.record_integration(record)
             return record
 
     def discard(self, task_id: str, confirm: bool = False) -> TaskRecord:

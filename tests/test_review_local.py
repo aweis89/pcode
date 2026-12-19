@@ -202,3 +202,15 @@ def test_dedicated_worktree_requires_matching_paths_and_session(repo, session):
     git(session.workspace, "branch", "-m", "pcode-aaaaaaaa")
     result = LocalDelivery().inspect(_Checks(repo), resolve(repo, session), {})
     assert result.status == "blocked" and "another session" in result.reason
+
+
+def test_worker_integration_expands_only_its_recorded_range(repo):
+    base = head(repo)
+    commit(repo, "one")
+    commit(repo, "two")
+    tip = head(repo)
+    checks = _Checks(repo)
+    found = checks.integrated(((base, tip),))
+    assert found == git(repo, "rev-list", "--reverse", f"{base}..{tip}").splitlines()
+    assert checks.integrated(((tip, base),)) == []  # Rewritten or reversed: no proof.
+    assert checks.integrated((("x" * 40, tip),)) == []

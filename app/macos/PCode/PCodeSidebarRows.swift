@@ -202,8 +202,8 @@ struct PCodeSidebarReviewButton: View {
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .help("\(badge.help)\nClick to open review")
-        .accessibilityLabel(badge.number.map { "PR #\($0) \(badge.status.label)" } ?? badge.status.label)
+        .help("\(badge.help)\nClick to inspect change")
+        .accessibilityLabel(badge.help)
     }
 
     /// Without its label the badge is just a glyph, so it avoids the ones the

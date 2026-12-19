@@ -330,7 +330,19 @@ struct PCodeInboxProjection {
                   persisted[event.sessionID].map({ $0.id == event.id }) ?? true else { return false }
             return seen.insert(event.sessionID).inserted
         }
-        work = queue.filter { !seen.contains($0.id) && $0.snapshot.status.needsAction }
+        let tracked = Set(trackedRequests.map(\.id))
+        // Don't resurrect a superseded decision through another session's copy of the PR.
+        var superseded = Set<String>()
+        let candidates = queue.filter { item in
+            guard item.snapshot.status.needsAction else { return false }
+            let linked = item.snapshot.workItemID.map(tracked.contains) ?? false
+            if seen.contains(item.id) || linked {
+                if let pr = PCodePastPR.liveID(item.snapshot) { superseded.insert(pr) }
+                return false
+            }
+            return true
+        }
+        work = PCodeChangeDashboard.unique(candidates, excludingPRs: superseded)
     }
 }
 
@@ -373,6 +385,12 @@ private struct PCodeInboxWorkCard: View {
 
     private var work: PCodeWorkSnapshot { item.snapshot }
 
+    private var prSummary: String {
+        let state = work.prDraft == true ? "Draft" : work.prState?.capitalized
+        return [state, work.prAuthor, work.checksLabel, work.githubReviewLabel]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
     var body: some View {
         Button(action: open) {
             HStack(spacing: 10) {
@@ -387,9 +405,17 @@ private struct PCodeInboxWorkCard: View {
                     }.font(.caption.weight(.medium)).lineLimit(1)
                     Text(work.title.isEmpty ? item.title : work.title)
                         .font(.system(size: 13, weight: .semibold)).lineLimit(2)
+                    if !work.title.isEmpty, work.title != item.title {
+                        Text(item.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                     Text(work.reason).foregroundStyle(.secondary).lineLimit(2)
-                    if work.source == .pullRequest, !work.checksLabel.isEmpty || !work.reviews.isEmpty {
-                        Text([work.checksLabel, work.githubReviewLabel].filter { !$0.isEmpty }.joined(separator: " · "))
+                    if let paths = work.paths, !paths.isEmpty {
+                        Text(paths.prefix(3).joined(separator: ", ") + (paths.count > 3 ? " +\(paths.count - 3)" : ""))
+                            .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                            .help(paths.joined(separator: "\n"))
+                    }
+                    if work.source == .pullRequest, !prSummary.isEmpty {
+                        Text(prSummary)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                     if !work.branch.isEmpty {
@@ -405,16 +431,6 @@ private struct PCodeInboxWorkCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).help("Inspect session work · \(item.title)")
-    }
-}
-
-extension PCodeReviewItem {
-    func matchesSessionWork(_ query: String) -> Bool {
-        guard snapshot.showsChange else { return false }
-        return query.isEmpty || [title, project, snapshot.title, snapshot.reason, snapshot.branch,
-                                 snapshot.status.label, snapshot.checksLabel, snapshot.githubReviewLabel,
-                                 "#\(snapshot.number)", PCodePastPR.liveID(snapshot) ?? ""]
-            .contains { $0.localizedCaseInsensitiveContains(query) }
     }
 }
 
@@ -444,19 +460,28 @@ private struct NotificationHistory: View {
         case .activity: return []
         case .work:
             return workspace.trackedWorkIndex.inbox.filter { item in
-                item.matches(query) || workspace.savedSessionInfo(item.sessionID)?.projectPath.localizedCaseInsensitiveContains(query) == true
+                item.matches(query) || item.sessionID.localizedCaseInsensitiveContains(query)
+                    || workspace.savedSessionInfo(item.sessionID)?.projectPath.localizedCaseInsensitiveContains(query) == true
             }
         }
     }
 
-    private var work: [PCodeReviewItem] {
-        switch filter {
-        case .needs: return inbox.work
-        case .activity: return []
-        case .work:
-            return workspace.reviewItems.values.filter { item in
-                item.matchesSessionWork(query) && workspace.inProgressPane(sessionID: item.id) == nil
-            }.sorted { $0.checkedAt > $1.checkedAt }
+    @ViewBuilder
+    private func cards(_ items: [PCodeReviewItem]) -> some View {
+        ForEach(items, id: \.changeKey) { item in
+            PCodeInboxWorkCard(item: item) {
+                watcher.setHistoryPresented(false, by: workspace)
+                DispatchQueue.main.async { workspace.openInboxReview(item) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func section(_ group: PCodeChangeDashboard.Group, in dashboard: PCodeChangeDashboard) -> some View {
+        let items = dashboard[group]
+        if !items.isEmpty {
+            Text("\(group.rawValue) (\(items.count))").font(.headline)
+            cards(items)
         }
     }
 
@@ -482,10 +507,10 @@ private struct NotificationHistory: View {
                 ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.labelsHidden().pickerStyle(.segmented)
             if filter == .work {
-                TextField("Filter by project, file, branch, status or PR…", text: $query).textFieldStyle(.roundedBorder)
+                TextField("Filter by session, project, file, branch, status or PR…", text: $query).textFieldStyle(.roundedBorder)
             }
             let messages = events
-            let items = work
+            let items = filter == .needs ? inbox.work : []
             let outcomes = tracked
             if filter != .work && messages.isEmpty && items.isEmpty && outcomes.isEmpty {
                 VStack(spacing: 6) {
@@ -495,7 +520,25 @@ private struct NotificationHistory: View {
                 }.foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(messages) { event in
+                            NotificationCard(watcher: watcher, event: event, toast: false)
+                        }
+                        if filter == .work, !outcomes.isEmpty { Text("Tracked work").font(.headline) }
+                        PCodeTrackedWorkList(items: outcomes) { id in
+                            watcher.setHistoryPresented(false, by: workspace)
+                            DispatchQueue.main.async {
+                                workspace.openSessionFromNotification(sessionID: id, allowWorkspaceFallback: false)
+                            }
+                        }
+                        cards(items)
+                    }
                     if filter == .work {
+                        let dashboard = PCodeChangeDashboard(items: workspace.deliveryItems, query: query)
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            section(.review, in: dashboard)
+                            section(.intervention, in: dashboard)
+                        }
                         PCodeInProgressSection(workspace: workspace, query: query) { pane in
                             guard let id = pane.sessionID else { return }
                             watcher.setHistoryPresented(false, by: workspace)
@@ -507,28 +550,14 @@ private struct NotificationHistory: View {
                                 target.inspectInProgress(pane, sessionID: id)
                             }
                         }
-                    }
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(messages) { event in
-                            NotificationCard(watcher: watcher, event: event, toast: false)
-                        }
-                        PCodeTrackedWorkList(items: outcomes) { id in
-                            watcher.setHistoryPresented(false, by: workspace)
-                            DispatchQueue.main.async {
-                                workspace.openSessionFromNotification(sessionID: id, allowWorkspaceFallback: false)
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            section(.waiting, in: dashboard)
+                            section(.delivered, in: dashboard)
+                            let quiet = dashboard[.unverified]
+                            if !quiet.isEmpty {
+                                DisclosureGroup("Unverified (\(quiet.count))") { cards(quiet) }
                             }
                         }
-                        if filter == .work, !items.isEmpty {
-                            Text("Current work").font(.headline)
-                        }
-                        ForEach(items) { item in
-                            PCodeInboxWorkCard(item: item) {
-                                watcher.setHistoryPresented(false, by: workspace)
-                                DispatchQueue.main.async { workspace.openInboxReview(item) }
-                            }
-                        }
-                    }
-                    if filter == .work {
                         PCodePastPRSection(workspace: workspace, query: query) { row in
                             guard let saved = workspace.savedSession(row.sessionID),
                                   saved.normalizedProjectPath == row.project else { return }
@@ -547,8 +576,8 @@ private struct NotificationHistory: View {
 extension PCodeWorkspace {
     @MainActor
     func openInboxReview(_ item: PCodeReviewItem) {
-        guard reviewItems[item.id]?.project == item.project else { return }
-        revealProject(item.project).showReview(sessionID: item.id)
+        guard deliveryItems.contains(where: { $0.changeKey == item.changeKey && $0.project == item.project }) else { return }
+        revealProject(item.project).showReview(item)
     }
 
     /// The project and title the sidebar shows for `sessionID`, from memory only (a card
