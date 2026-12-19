@@ -1,0 +1,34 @@
+# Sidebar direction: stable workspace, predictable queues
+
+Accepted product direction for Pcode.app. This is a rollout plan, not a description of everything already shipped. See [the user guide](../docs/app/sessions.md#sidebar-views) for current behavior.
+
+The test: leave ten agents working across five projects. A minute later you should be able to reach for a particular conversation without searching again, and tell at a glance who needs you.
+
+## Interaction contract
+
+- Show state immediately (counts, dots, spinners, errors, approval requests). Position is a separate decision. Selecting, reading, renaming, streaming, tool progress, hydrating history or reconnecting a host must not by themselves promote a session or a project.
+- One session, one address. Explicit pin, archive, drag, create and view changes can change the layout. A selected session in a queue may retain a temporary place after its state changes; release it on navigation. Never let this suppress a new blocker.
+- Keep project expansion, manual order and sort choices across restarts. Don't reveal a selection on every refresh. Preserve the viewport when changes occur above it. Protect a pressed row, open menu or drag first, a visible selection second, otherwise the first fully visible row. Don't freeze live updates indefinitely under a parked pointer.
+- Explain moves locally: immediate indicator changes, short insert/remove transitions, roughly 180–220 ms for intentional moves, coalesce bursts, crossfade view changes. Respect Reduce Motion.
+
+## Views
+
+**Projects is a workspace.** One draggable folder list, not an automatic active/inactive split. New folders append. Preserve existing order on migration. Keep collapsed folders closed, show compact attention/running/unread counts, offer Hide inactive projects rather than automatic reshuffling.
+
+- **Stable** is the new default within Projects. Respect an explicit existing sort. Pins first, new conversations just below, forks under their parent. Keep relative positions through every state change. Support manual ordering, including pins. Keep a draft's identity when it becomes a saved session.
+- **Status** is an opt-in local queue. Use the same vocabulary as global Status, with compact separators where useful, keeping pins and fork families together.
+- **Recent** should use the same conversational clock as global Recent, scoped to a project.
+- Separate Earlier sessions from Backlog. Prefer explicit put-away; if adding cleanup later, only on launch and never for unread, active, blocked, pinned, selected or draft rows.
+
+**Status remains the global default.** Needs You (blocking requests first, then failures and reviews, longest waiting first within a reason), Running (oldest start first), Pinned (manual order), Unread (oldest reply first), Idle (drafts, then latest meaningful work). New arrivals append to queues. Keep pins in place even while active once there's a reliable cross-section attention control. Never hide urgent work just to keep a pin still.
+
+**Recent is a timeline.** Order by creation, message submission or a new response, not opening, reading, background saves or host state. **Unread Only** is a temporary oldest-first filter; retain the opened item until navigating away. Keep keyboard navigation in visible order.
+
+## Delivery and verification
+
+1. Remove project promotion. Protect selected rows on automatic read, completion and resolution. Avoid selection reveal on unrelated changes.
+2. Ship Stable and migrate preferences. Follow with persistent manual session order, pin order and Earlier sessions.
+3. Align queue order and recency clocks. Add a fixed activity summary above the list if needed for discoverability; it should navigate or filter and restore the previous viewport. Only then retire pin promotion for urgent work.
+4. Protect pointer targets and viewport anchors during bursts, refine motion, and test with dozens of sessions. Exercise menu clicks during completions, keyboard triage, last unread in a section, new approvals, collapsed folders, draft saves, forks, app restart and Reduce Motion. Verify both logical order and on-screen coordinates in an isolated app.
+
+Keep completed slices and remaining gaps below as this rolls out. Don't treat an unchecked interaction as verified by a sorting unit test.
