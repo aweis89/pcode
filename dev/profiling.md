@@ -184,6 +184,43 @@ python -m pstats /tmp/pcode-functions/cpu.pstats
   account names. Inspect artifacts before sharing, and never commit real captures.
   `--no-save` controls conversations, not explicitly requested profiling output.
 
+## Five-session CPU and battery checks
+
+Run the same workload on both revisions. Keep builds and other benchmarks out of
+these windows. Use at least three samples and compare medians, not the best run.
+
+```sh
+uv run --no-sync python dev/session_bench.py idle --sessions 5 --seconds 30
+uv run --no-sync python dev/session_bench.py stream --sessions 5 --deltas 2000
+uv run --no-sync python dev/session_bench.py live --seconds 30
+```
+
+- `idle` starts five real offline hosts, gives each a turn with the test model,
+  attaches an editor-only client to each, drains the PTYs and measures after
+  startup. It uses disposable state, not your sessions. It excludes the Mac app.
+- `stream` interleaves five host pipelines in **one** process, each with 2,000
+  thinking and 2,000 text deltas, two terminal peers and a transcript observer.
+  It includes translation, journaling, encoding and catch-up. It discards the
+  encoded frames before transport. Compare CPU seconds for the fixed work, not
+  wall time or percent CPU. This stresses fan-out; the app normally subscribes
+  its composer to fewer notifications.
+- `live` samples existing hosts and the app. It neither starts turns nor changes
+  focus. Record which sessions are working, whether the window is visible, and
+  the app build. Keep the process set stable. Provider subprocesses and commands
+  are separate costs: check them in Activity Monitor too. ColorSync services
+  are reported separately to avoid blaming their CPU time on Pcode.
+
+100% means **one core**. On macOS the native counters are process footprint,
+package idle wakeups and the kernel's process energy estimate (`ri_energy_nj`
+over elapsed time). Unsupported or restricted processes can lack counters.
+These numbers aren't whole-machine discharge, GPU cost or hours of battery life.
+Measure battery drain unplugged under otherwise matching conditions.
+
+For end-to-end testing, take `live` samples with five sessions: idle, waiting
+for responses, one streaming, all streaming, and all streaming with the window
+hidden. Initial app + host CPU goals for those cases are <1%, <2%, <5%, <10%
+and <5% respectively. Treat these as investigative targets, not CI thresholds.
+
 ## Reproducible offline streaming benchmark
 
 This runs the real `TerminalOutput` Markdown streaming/rendering path with a dummy
