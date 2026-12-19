@@ -33,6 +33,10 @@ from pathlib import Path
 
 # Bytes of one append-only file sent per flush; the rest follows next flush.
 CHUNK = 4 * 1024 * 1024
+# Chunks gathered into one delta at most (256 MiB of journal), so the attach
+# reply carries a long conversation whole, yet a log that never stops growing
+# cannot hold the host's loop.
+MAX_CHUNKS = 64
 # A job log is mirrored from this far before its end the first time it is seen.
 LOG_TAIL = 256 * 1024
 # Set to "1" for a terminal to mirror even a host on this machine: tests, and

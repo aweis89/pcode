@@ -41,6 +41,7 @@ from pcode import remote_profile
 from pcode.controller import COMMAND_MODE, INTENTS, SESSION_FIELDS, SessionController
 from pcode.error_report import error_message
 from pcode.host_mirror import FLUSH_SECONDS as MIRROR_FLUSH_SECONDS
+from pcode.host_mirror import MAX_CHUNKS as MIRROR_MAX_CHUNKS
 from pcode.host_mirror import MirrorSource, mirror_first
 from pcode.host_protocol import (
     LINE_LIMIT,
@@ -431,12 +432,22 @@ class _Client:
         return self.notifications is None or method in self.notifications
 
     def mirror_delta(self) -> dict | None:
+        """Everything written since the last delta, however many chunks that takes."""
         if self.mirror is None:
             return None
         state = self.host._state
-        return self.mirror.delta(
-            state.get("session_directory") or "", state.get("jobs_directory") or ""
-        )
+        directories = (state.get("session_directory") or "", state.get("jobs_directory") or "")
+        merged = None
+        # Bounded: a log that never stops growing must not hold the loop.
+        for _ in range(MIRROR_MAX_CHUNKS):
+            delta = self.mirror.delta(*directories)
+            if delta is None:
+                break
+            if merged is None:
+                merged = delta
+            else:
+                merged["files"] += delta["files"]
+        return merged
 
     def flush_mirror(self) -> None:
         """Send what changed on disk, so the view call sent next reads a current copy."""

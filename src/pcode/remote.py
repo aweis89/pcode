@@ -19,7 +19,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -701,8 +701,22 @@ class HostLaunch:
     resume: str | None = None
     # Existing host's PID when attaching, so respawn waits for it to release `.lock`.
     pid: int | None = None
+    # A host whose socket this machine cannot reach (`pcode.envs`): opens the
+    # channel to it, and the terminal reads its journal from a mirror.
+    opener: Callable[[], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]] | None = None
+    # Where the host runs, for messages ("in gce-dev").
+    where: str = ""
 
     async def connect(self, view, activity) -> tuple[RemoteController, dict]:
+        if self.opener is not None:
+            try:
+                reader, writer = await self.opener()
+            except OSError as error:
+                raise HostError(f"Cannot reach the session host {self.where}: {error}") from error
+            mirror = MirrorSink(mirror_root(self.id))
+            return await RemoteController.attach_stream(
+                reader, writer, view, activity, mirror=mirror, label=self.where or self.id
+            )
         return await wait_for_host(
             self.id, view, activity, self.process, self.log, directory=self.directory
         )

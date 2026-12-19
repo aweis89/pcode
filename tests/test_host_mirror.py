@@ -84,6 +84,27 @@ def test_job_state_and_the_tail_of_each_log_are_copied(tmp_path):
     assert view.read_output(job)[0].endswith("end more")
 
 
+def test_a_long_journal_reaches_a_terminal_whole_in_one_delta(tmp_path, monkeypatch):
+    """The attach reply carries it all, so replaying it never shows half a conversation."""
+    from types import SimpleNamespace
+
+    from pcode import host_mirror
+    from pcode.host import _Client
+
+    monkeypatch.setattr(host_mirror, "CHUNK", 16)
+    session = tmp_path / "20261219-abc"
+    session.mkdir()
+    records = b"".join(b'{"kind": "r%d"}\n' % i for i in range(20))
+    (session / "transcript.jsonl").write_bytes(records)
+    client = _Client(SimpleNamespace(_state={"session_directory": str(session)}), 1)
+    client.mirror = MirrorSource()
+    sink = MirrorSink(tmp_path / "mirror")
+    sink.apply(json.loads(json.dumps(client.mirror_delta())))
+    copy = Path(sink.session_dir(str(session))) / "transcript.jsonl"
+    assert copy.read_bytes() == records
+    assert client.mirror_delta() is None
+
+
 def test_a_host_cannot_write_outside_the_mirror(tmp_path):
     sink = MirrorSink(tmp_path / "mirror")
     for path in ("../escape", "session/../../escape", "/etc/passwd", "session/.hidden"):
@@ -117,9 +138,7 @@ def test_a_mirroring_terminal_reads_the_conversation_from_its_copy(tmp_path, hos
             journal = terminal.runtime.session
             assert journal.directory != saved.directory
             assert journal.directory.is_relative_to(terminal.mirror.root)
-            assert [node.prompt for node in journal.tree.nodes.values() if node.prompt] == [
-                "hello"
-            ]
+            assert [node.prompt for node in journal.tree.nodes.values() if node.prompt] == ["hello"]
             # A second turn reaches the copy before the terminal hears it ended.
             terminal.submit("again", "queue")
             await until(lambda: view.count("after_turn") == 2)
