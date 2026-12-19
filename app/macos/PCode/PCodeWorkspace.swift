@@ -2849,23 +2849,27 @@ final class PCodeWorkspace: ObservableObject {
     /// How many more each "Show more…" click reveals.
     static let recentPageSize = 50
 
-    /// Re-slice `allHistory` into `history` (in memory, no disk), publishing
-    /// only what changed: the usual periodic reload doesn't redraw the sidebar.
     /// Unseen, running, and unacknowledged-failed sessions always show, so their
     /// folder's indicators always have a row to point at.
-    private func publishHistory() {
+    private var requiredHistoryIDs: Set<String> {
         // A hosted session with no turn is listed only because it is hosted;
         // others are open, detached (`detachedHostStatuses`), or plain recents.
         let open = openSessionIDs
         let hostedOnly = allHistory.lazy.filter { $0.turns == 0 && self.resources.hostedAtLastLoad.contains($0.id) }.map(\.id)
         let activeDisk = activeDiskSessionIDs(open: open)
-        let keep = starredSessionIDs
+        return starredSessionIDs
             .union(unseenIDs)
             .union(open)
             .union(detachedHostStatuses.keys)
             .union(hostedOnly)
             .union(activeDisk)
             .union(resources.actionableReviewIDs)
+    }
+
+    /// Re-slice `allHistory` into `history` (in memory, no disk), publishing
+    /// only what changed: the usual periodic reload doesn't redraw the sidebar.
+    private func publishHistory() {
+        let keep = requiredHistoryIDs
         // A Stable project window and a Recent window can coexist. Derive both
         // pages from the same global snapshot, regardless of who refreshed it.
         let stableIDs = resources.stableSessionOrder.page(
@@ -2874,15 +2878,27 @@ final class PCodeWorkspace: ObservableObject {
         let stable = Self.sliceHistory(allHistory, keep: stableIDs, recentLimits: [:], defaultLimit: 0)
         if stable.sessions != resources.stableHistory { resources.stableHistory = stable.sessions }
         if stable.remaining != resources.stableRemaining { resources.stableRemaining = stable.remaining }
-        // Preserve the project slice for folder discovery, but also load the newest
-        // global page. A busy project's 13th row can outrank every other project's first.
-        let slice = Self.sliceHistory(
-            allHistory, keep: keep, recentLimits: recentLimits, defaultLimit: Self.initialRecentLimit,
-            globalLimit: presentations.map(\.sidebarHistoryLimit).max() ?? sidebarHistoryLimit, hidden: hiddenFolders)
-        if slice.sessions != history { history = slice.sessions }
-        if slice.remaining != remainingRecentCounts { remainingRecentCounts = slice.remaining }
+        publishRecentHistory(keep: keep)
         syncActivityTracker()
         syncFolderOrder()
+    }
+
+    /// Changing Space membership only affects cross-project pages, not Stable
+    /// ordering, activity, or folder discovery.
+    func refreshScopedHistory() {
+        guard sidebarHistoryLimit > 0, !allHistory.isEmpty else { return }
+        publishRecentHistory(keep: requiredHistoryIDs)
+    }
+
+    private func publishRecentHistory(keep: Set<String>) {
+        let pages = presentations.filter { $0.sidebarHistoryLimit > 0 }.map {
+            (limit: $0.sidebarHistoryLimit, scope: $0.activeSpace.projectScope)
+        }
+        let slice = Self.sliceHistory(
+            allHistory, keep: keep, recentLimits: recentLimits, defaultLimit: Self.initialRecentLimit,
+            pages: pages, hidden: hiddenFolders)
+        if slice.sessions != history { history = slice.sessions }
+        if slice.remaining != remainingRecentCounts { remainingRecentCounts = slice.remaining }
     }
 
     /// Saved sessions whose `session.json` (with held locks and acknowledgments) reads as
@@ -2987,13 +3003,30 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Of `all` (newest first), every session in `keep` plus each project's
     /// newest `recentLimits[project]` (else `defaultLimit`) others, in order,
-    /// plus the first `globalLimit` visible non-kept rows across projects.
+    /// plus the union of each window's page of visible non-kept rows.
     /// Return the exact count of the others left out per project.
     static func sliceHistory(
         _ all: [PCodeSessionInfo], keep: Set<String>, recentLimits: [String: Int], defaultLimit: Int,
-        globalLimit: Int = 0, hidden: Set<String> = []
+        pages: [(limit: Int, scope: PCodeProjectScope)] = [], hidden: Set<String> = []
     ) -> (sessions: [PCodeSessionInfo], remaining: [String: Int]) {
-        var globalRemaining = globalLimit
+        var budgets = pages.map(\.limit)
+        var eligible: [String: [Int]] = [:]
+        func takePageSlot(_ project: String) -> Bool {
+            guard budgets.contains(where: { $0 > 0 }), !hidden.contains(project) else { return false }
+            if eligible[project] == nil {
+                // Resolve profile rules at most once per project, even across windows.
+                lazy var profile = MainActor.assumeIsolated { PCodeProfileStore.shared.profile(forProject: project).id }
+                eligible[project] = pages.indices.filter { index in
+                    budgets[index] > 0 && pages[index].scope.includesProject(project) { _ in profile }
+                }
+            }
+            var included = false
+            for index in eligible[project, default: []] where budgets[index] > 0 {
+                budgets[index] -= 1
+                included = true
+            }
+            return included
+        }
         var sessions: [PCodeSessionInfo] = []
         var shown: [String: Int] = [:]
         var remaining: [String: Int] = [:]
@@ -3004,9 +3037,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             let project = info.normalizedProjectPath
             let count = shown[project, default: 0]
-            let inPage = globalRemaining > 0 && !hidden.contains(project)
-            if inPage { globalRemaining -= 1 }
-            if inPage || count < (recentLimits[project] ?? defaultLimit) {
+            if takePageSlot(project) || count < (recentLimits[project] ?? defaultLimit) {
                 shown[project] = count + 1
                 sessions.append(info)
             } else {
