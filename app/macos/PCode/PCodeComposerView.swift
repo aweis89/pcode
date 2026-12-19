@@ -314,7 +314,8 @@ struct PCodeNativeSessionPaneContent: View {
                 if switchesViews {
                     PCodeSessionViewSwitcher(
                         viewMode: viewMode, sessionID: pane.sessionID,
-                        isRunning: pane.isTurnInFlight, background: baseBackgroundColor)
+                        isRunning: pane.isTurnInFlight, background: baseBackgroundColor,
+                        supportsSplit: canOpenInspector && workspace != nil)
                 }
                 // Upper region: transcript, ending cleanly above the composer tray.
                 ZStack(alignment: .bottom) {

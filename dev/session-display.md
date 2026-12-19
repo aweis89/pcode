@@ -89,7 +89,9 @@ The agent finishing is not the work finishing. A turn can end while checks run; 
 
 ## Switching
 
-Defaults do the work, and an explicit choice always wins.
+Split is a manual layout for viewing both projections together. Activity stays mounted above the sub-agent tray slot, which shows a live grid of work and evidence cards plus the latest completed answer. Its height preference is independent of the worker grid. Keep Split across turns and follow-ups until the reader switches views or docks the worker grid. Do not auto-open it.
+
+Outside Split, the defaults are:
 
 | Event | Behaviour |
 |---|---|

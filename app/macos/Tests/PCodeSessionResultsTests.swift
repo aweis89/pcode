@@ -11,6 +11,24 @@ struct PCodeSessionViewModePolicyTests {
         events.reduce(state) { Policy.reduce($0, $1) }
     }
 
+    @Test func splitStaysVisibleAcrossFollowUpsUntilClosed() {
+        let split = reduce(.init(), .manualSwitch(.split))
+        for following in [true, false] {
+            #expect(reduce(split, .promptSubmitted, .turnStarted,
+                .turnEnded(followingLive: following, hasAnswer: true, failed: false)) == split)
+        }
+        #expect(reduce(split, .manualSwitch(.activity)).mode == .activity)
+        #expect(reduce(split, .openedForReview).mode == .results)
+    }
+
+    @Test func resultsTrayReservesSpaceForActivityAndWorkers() {
+        let large = PCodeAgentOverviewSize(height: 900, shell: false, fraction: 0.5)
+        #expect(large.resultsHeight(half: false, barHeight: 30) == 300)
+        #expect(large.resultsHeight(half: true, barHeight: 0) == 450)
+        let small = PCodeAgentOverviewSize(height: 400, shell: true, fraction: 0.5)
+        #expect(small.resultsHeight(half: true, barHeight: 30) == 70)
+    }
+
     @Test func startingAPromptShowsActivity() {
         let results = Policy.State(mode: .results)
         #expect(reduce(results, .promptSubmitted).mode == .activity)
