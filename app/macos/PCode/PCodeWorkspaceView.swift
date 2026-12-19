@@ -503,6 +503,9 @@ struct PCodeWorkspaceView: View {
             workspace.peek.stopMonitoring()
             sidebar.stopMonitoring()
         }
+        .onReceive(NotificationCenter.default.publisher(for: PCodeSpaceMenu.showEditor, object: workspace)) { note in
+            spaceEditor = note.userInfo?["draft"] as? PCodeSpaceDraft
+        }
         // Anchor outside the auto-hiding sidebar so moving to the sheet can't dismiss it.
         .sheet(item: $spaceEditor) { draft in
             PCodeSpaceEditor(workspace: workspace, draft: draft)

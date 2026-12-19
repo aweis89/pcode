@@ -15,6 +15,8 @@ If you already used Browser Spaces, they're now available across all four surfac
 
 Click a Space icon, choose a name from the footer menu, or swipe sideways with two fingers over the footer. Press `⌃⌥Tab` (Control-Option-Tab) to return to the previous Space. The menu shows unread counts. The Inbox covers all Spaces: an alert won't switch you away, but opening it takes you to the work.
 
+With the sidebar hidden, use **Window > Spaces** to create, edit, or switch Spaces, or choose **Open Space in New Window** from the same menu.
+
 ### Choose projects
 
 Click **+** in the footer to create a Space, or click its name and choose **Edit Space and Projects…**. **All Projects** includes future projects too. Use **Clear Selection** to start empty, then check individual projects or automatically include projects by profile or under a directory. Uncheck a match to exclude it. A project's worktrees stay together.

@@ -446,6 +446,47 @@ struct PCodeMenuTests {
     }
 
     @Test @MainActor
+    func spacesMenuInstallsOnceInWorkspaceWindowMenuOnly() throws {
+        let main = Self.makeMainMenu()
+        PCodeMenu.configureMainMenu(main, replacesTerminalWindows: true)
+        PCodeMenu.configureMainMenu(main, replacesTerminalWindows: true)
+        let window = try #require(main.item(withTitle: "Window")?.submenu)
+        #expect(window.items.filter { $0.title == "Spaces" }.count == 1)
+        let spaces = try #require(window.item(withTitle: "Spaces")?.submenu)
+        #expect(spaces.delegate === PCodeSpaceMenu.shared)
+        #expect(spaces.item(withTitle: "New Space…")?.keyEquivalent == "")
+        #expect(spaces.item(withTitle: "Edit Space and Projects…") != nil)
+        let previous = try #require(spaces.item(withTitle: "Previous Space"))
+        #expect(previous.keyEquivalent == "\t")
+        #expect(previous.keyEquivalentModifierMask == [.control, .option])
+        Self.assertCleanSeparators(in: window)
+
+        let terminal = Self.makeMainMenu()
+        PCodeMenu.configureMainMenu(terminal, replacesTerminalWindows: false)
+        #expect(!Self.allTitles(in: terminal).contains("Spaces"))
+    }
+
+    @Test @MainActor
+    func spacesMenuRebuildsBothListsAndMarksCurrentSpaceByID() throws {
+        let menu = NSMenu()
+        let first = PCodeSpace(name: "Work")
+        let second = PCodeSpace(name: "Personal")
+        PCodeSpaceMenu.shared.populate(menu, spaces: [first, second], activeID: second.id)
+        let choices = menu.items.filter { $0.representedObject is UUID }
+        #expect(choices.map(\.title) == [first.name, second.name])
+        #expect(choices.map(\.state) == [.off, .on])
+        let open = try #require(menu.item(withTitle: "Open Space in New Window")?.submenu)
+        #expect(open.items.compactMap { $0.representedObject as? UUID } == [first.id, second.id])
+        #expect(open.items.first?.action != choices.first?.action)
+
+        PCodeSpaceMenu.shared.populate(menu, spaces: [first], activeID: first.id)
+        #expect(menu.item(withTitle: first.name)?.state == .on)
+        #expect(!Self.allTitles(in: menu).contains(second.name))
+        #expect(menu.item(withTitle: "Previous Space")?.isEnabled == false)
+        Self.assertCleanSeparators(in: menu)
+    }
+
+    @Test @MainActor
     func mainMenuAddsNewBrowserWindowAfterSessionItemsOnce() throws {
         let menu = Self.makeMainMenu()
         PCodeMenu.configureMainMenu(menu, replacesTerminalWindows: true)
