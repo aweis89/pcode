@@ -455,21 +455,9 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             stopJob: { jobID in
                 PCodeHostControlRPC.stopJobs([jobID], sessionID: sessionID, hostID: hostID)
             },
-            manageWorker: { [weak agentsStore] action, workerID, text, completion in
-                let target = agentsStore?.agents.first { $0.isActive && $0.workerID == workerID }?.id
-                PCodeHostControlRPC.manageWorker(
-                    action: action,
-                    workerID: workerID,
-                    text: text,
-                    sessionID: sessionID,
-                    hostID: hostID,
-                    completion: { result in
-                        if case .success = result, let target, action == "message" || action == "answer" {
-                            agentsStore?.recordUserMessage(agentID: target, text: text)
-                        }
-                        completion(result)
-                    }
-                )
+            manageWorker: { [weak pane] action, workerID, text, completion in
+                guard let pane else { return }
+                pane.manageWorker(action: action, workerID: workerID, text: text, completion: completion)
             },
             scrollToTurn: { turnID in
                 if state.isExpanded {
@@ -487,6 +475,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 if isOverlay {
                     closePanel()
                 }
+                pane.showActivityForReveal()
                 _ = pane.onRevealTranscriptItem?(callID)
             }
         )

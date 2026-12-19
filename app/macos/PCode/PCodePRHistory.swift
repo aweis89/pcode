@@ -1,7 +1,7 @@
 import Foundation
 
 /// Only construct links from a checked identity, never from transcript text.
-struct PCodePastPR: Identifiable, Sendable {
+struct PCodePastPR: Identifiable, Equatable, Sendable {
     let sessionID: String
     let label: String
     let project: String
@@ -50,7 +50,7 @@ struct PCodePastPR: Identifiable, Sendable {
         return "\(path[1])/\(path[2])#\(work.number)".lowercased()
     }
 
-    struct Status: Decodable, Sendable {
+    struct Status: Decodable, Equatable, Sendable {
         enum State: String, Decodable, Sendable { case open = "OPEN", merged = "MERGED", closed = "CLOSED" }
         let repo: String
         let number: Int
@@ -62,11 +62,24 @@ struct PCodePastPR: Identifiable, Sendable {
         var label: String { state == .open && isDraft ? "Draft" : state.rawValue.capitalized }
     }
 
-    enum Check: Sendable {
+    enum Check: Equatable, Sendable {
         case untrusted, unavailable, live(Status)
         var status: Status? {
             if case .live(let status) = self { return status }
             return nil
+        }
+
+        var isSavedLink: Bool {
+            if case .untrusted = self { return true }
+            return false
+        }
+
+        var label: String {
+            switch self {
+            case .untrusted: return "Saved link"
+            case .unavailable: return "Status unavailable"
+            case .live(let status): return status.label
+            }
         }
     }
 }
@@ -98,23 +111,68 @@ actor PCodePRHistory {
         var failed = false
     }
 
+    private static func isEligible(_ session: PCodeSessionInfo) -> Bool {
+        session.status == "complete" && !session.isArchived && session.forkedFrom == nil &&
+            !session.id.hasPrefix("-") && PCode.valid(session.id, length: 1...64)
+    }
+
+    private static func gitConfigStamp(for project: String) -> PCodeJournalStamp? {
+        guard project.hasPrefix("/") else { return nil }
+        var info = stat()
+        let git = project + "/.git"
+        guard lstat(git, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+        return PCodeJournalStamp(path: git + "/config")
+    }
+
+    /// Look up past PR receipts for a single session without evicting other sessions from the
+    /// shared cache (used by the session Results view).
+    func scan(session: PCodeSessionInfo) async -> (rows: [PCodePastPR], failed: Bool) {
+        guard !Task.isCancelled, Self.isEligible(session) else { return ([], false) }
+        let config = Self.gitConfigStamp(for: session.normalizedProjectPath)
+        let entry: Entry
+        if let cached = cache[session.id],
+           cached.updated == session.updated,
+           cached.project == session.normalizedProjectPath,
+           cached.config == config {
+            entry = cached
+        } else {
+            let result = run(["--pr-history", session.id], NSHomeDirectory())
+            guard !Task.isCancelled else { return ([], false) }
+            guard result.status == 0 else { return ([], true) }
+            var loaded = Entry(updated: session.updated, project: session.normalizedProjectPath, config: config)
+            let decoder = JSONDecoder()
+            for line in result.output.split(separator: "\n") {
+                if let receipt = try? decoder.decode(PCodePastPR.Receipt.self, from: Data(line.utf8)),
+                   receipt.sessionID == session.id {
+                    loaded.receipts.append(receipt)
+                }
+            }
+            cache[session.id] = loaded
+            entry = loaded
+        }
+        var found: [String: PCodePastPR] = [:]
+        for receipt in entry.receipts {
+            guard let row = PCodePastPR(receipt, session: session) else { continue }
+            if let old = found[row.id], old.recorded <= row.recorded { continue }
+            found[row.id] = row
+        }
+        let rows = found.values.sorted { $0.recorded == $1.recorded ? $0.id < $1.id : $0.recorded > $1.recorded }
+        return (rows, false)
+    }
+
     func scan(_ history: [PCodeSessionInfo], hidden: Set<String>, excluded: Set<String>,
               publish: @MainActor @Sendable (Progress) -> Void) async {
         guard !Task.isCancelled else { return }
         let sessions = history.filter {
-            $0.status == "complete" && !$0.isArchived && $0.forkedFrom == nil &&
-                !hidden.contains($0.normalizedProjectPath) && !excluded.contains($0.id) &&
-                !$0.id.hasPrefix("-") && PCode.valid($0.id, length: 1...64)
+            Self.isEligible($0) && !hidden.contains($0.normalizedProjectPath) && !excluded.contains($0.id)
         }
         // Local discovery also depends on the current origin. Check each checkout
         // once per scan, so restoring it or changing origin invalidates both hits
         // and misses without rereading every transcript on a status refresh.
         var configs: [String: PCodeJournalStamp] = [:]
-        for project in Set(sessions.map(\.normalizedProjectPath)) where project.hasPrefix("/") {
-            var info = stat()
-            let git = project + "/.git"
-            if lstat(git, &info) == 0, info.st_mode & S_IFMT == S_IFDIR {
-                configs[project] = PCodeJournalStamp(path: git + "/config")
+        for project in Set(sessions.map(\.normalizedProjectPath)) {
+            if let stamp = Self.gitConfigStamp(for: project) {
+                configs[project] = stamp
             }
         }
         let ids = Set(sessions.map(\.id))

@@ -786,6 +786,18 @@ struct PCodeHostClientState: Equatable {
         return phase.isEmpty ? "Thinking" : phase
     }
 
+    /// What the running tool is working on, which the host writes after the phase
+    /// ("Running command · make test…"): the command's purpose or text, the file being read.
+    /// Empty when the status has no such part or is not a turn's.
+    var phaseTarget: String {
+        guard !startupPending, promptState == "running", promptKind == "user" else { return "" }
+        let text = status.trimmingCharacters(in: .whitespaces)
+        guard let separator = text.range(of: " · ") else { return "" }
+        var target = String(text[separator.upperBound...])
+        if target.hasSuffix("…") { target.removeLast() }
+        return target.trimmingCharacters(in: .whitespaces)
+    }
+
     /// Messages waiting while a turn runs: steering ones and the rest.
     var pendingCounts: (steering: Int, queued: Int) {
         guard busy else { return (0, 0) }

@@ -520,15 +520,18 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
     }
 }
 
-// MARK: - Thinking Row (Muted Inline Reasoning)
+// MARK: - Thinking Row (Inline Reasoning)
 
-/// Thinking renders as quiet prose in the answer's column, not a card: the full text,
-/// slightly smaller and in the secondary colour, behind a hairline rule that pulses while
-/// it streams. No label; the styling says what it is. pcode's `show_thinking` decides
-/// whether these rows show at all.
+/// Thinking renders as prose in the answer's column, not a card: the full text, a little
+/// smaller and a step back from the answer's colour, behind a rule that pulses while it
+/// streams. No label; the rule and the tone say what it is. It is meant to be read while
+/// the work happens (`dev/session-display.md`), so it is set back from the answer, not
+/// muted. pcode's `show_thinking` decides whether these rows show at all.
 final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
-    static let verticalPadding: CGFloat = 3
-    static let bodyScale: CGFloat = 0.9
+    static let verticalPadding: CGFloat = 4
+    static let bodyScale: CGFloat = 0.94
+    /// How much of the answer's ink thinking keeps (the secondary colour keeps 0.68).
+    static let foregroundAlpha: CGFloat = 0.84
     /// Matches `PCodeProseRowView`'s left inset so thinking lines up with the answer.
     private static let leadingInset: CGFloat = 4
     /// Body text indent past the hairline rule.
@@ -646,7 +649,7 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
     ) -> NSAttributedString {
         let trimmed = thinking.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return NSAttributedString() }
-        let muted = mutedTheme(theme)
+        let muted = thinkingTheme(theme)
         let caption = caption(trimmed)
         if caption == nil && !thinking.isStreaming {
             return PCodeTranscriptMarkdown.attributedString(
@@ -677,8 +680,27 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
             ])
     }
 
-    /// The transcript theme with prose pushed back to the secondary colour (also used by
-    /// demoted notes, `PCodeNarrationRowView`).
+    /// The transcript theme for thinking: the answer's colours a step back, still easy to
+    /// read at length.
+    static func thinkingTheme(_ theme: PCodeTranscriptTheme) -> PCodeTranscriptTheme {
+        let ink = theme.foreground.withAlphaComponent(foregroundAlpha)
+        return PCodeTranscriptTheme(
+            isDark: theme.isDark,
+            background: theme.background,
+            foreground: ink,
+            secondaryForeground: theme.secondaryForeground,
+            accent: theme.accent,
+            linkColor: theme.linkColor,
+            promptBackground: theme.promptBackground,
+            codeBackground: theme.codeBackground,
+            inlineCodeFill: theme.inlineCodeFill,
+            inlineCodeForeground: ink,
+            toolBackground: theme.toolBackground,
+            toolFailureForeground: theme.toolFailureForeground)
+    }
+
+    /// The transcript theme with prose pushed back to the secondary colour (dimmed notes,
+    /// `PCodeNarrationRowView`).
     static func mutedTheme(_ theme: PCodeTranscriptTheme) -> PCodeTranscriptTheme {
         PCodeTranscriptTheme(
             isDark: theme.isDark,
@@ -751,7 +773,7 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
             } else if isCaption {
                 ruleColor = theme.foreground.withAlphaComponent(0.36)
             } else {
-                ruleColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.14 : 0.12)
+                ruleColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.24 : 0.2)
             }
             rule.layer?.backgroundColor = ruleColor.cgColor
         }

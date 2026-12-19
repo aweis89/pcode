@@ -113,19 +113,6 @@ private extension PCodePastPR {
 }
 
 private extension PCodePastPR.Check {
-    var isSavedLink: Bool {
-        if case .untrusted = self { return true }
-        return false
-    }
-
-    var label: String {
-        switch self {
-        case .untrusted: return "Saved link"
-        case .unavailable: return "Status unavailable"
-        case .live(let status): return status.label
-        }
-    }
-
     var tint: Color {
         switch status?.state {
         case .merged: return .purple
