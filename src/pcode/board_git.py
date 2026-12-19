@@ -116,7 +116,7 @@ class _Checks:
         )
         dirty = set()
         if status:
-            if not (shared and unscoped and paths and (merged or delivery_base)):
+            if not (shared and unscoped and paths):
                 raise _Blocked("Uncommitted changes remain in the workspace")
             # Match both sides of renames as separate repo-relative paths (XY path\0).
             dirty = {entry[3:] for entry in status.split("\0") if entry}
