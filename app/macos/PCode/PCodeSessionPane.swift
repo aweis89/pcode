@@ -386,9 +386,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         case .history(let events):
             // Applying `.history` resets `commandsStore`, including any post-turn failed job pill.
             commandsStore.clearPostTurnFailedJobs()
-            // Activity's agents strip shows the latest turn's sub-agents with the Inspector
-            // shut, so a history whose latest turn has any is applied now.
-            if Self.latestTurnHasSubAgents(events) {
+            // Activity's agents strip shows an in-progress turn's sub-agents with the
+            // Inspector shut, so a history ending inside an open turn with workers is
+            // applied now. Settled histories stay deferred until the Inspector opens.
+            if Self.latestOpenTurnHasSubAgents(events) {
                 pendingDeferredInspectorEvents = nil
                 filesStore.apply(event)
                 agentsStore.apply(event, now: now)
@@ -431,21 +432,39 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         }
     }
 
-    /// Whether the last main turn in `events` delegated to a sub-agent. Walks back from the
-    /// end and stops at that turn's start.
-    static func latestTurnHasSubAgents(_ events: [PCodeHostEvent]) -> Bool {
-        for event in events.reversed() {
+    /// Whether `events` ends inside an open main turn that delegated to a sub-agent.
+    /// Completed histories stay deferred while the Inspector is shut; an open turn needs
+    /// `agentsStore` hydrated now so Activity's agents strip has its workers after a relaunch.
+    static func latestOpenTurnHasSubAgents(_ events: [PCodeHostEvent]) -> Bool {
+        var mainOpen = false
+        var sideOpen = false
+        var mainHasSubAgents = false
+        for event in events {
             switch event {
+            case .turnStarted(_, let isSide, _, _, _):
+                if isSide {
+                    sideOpen = true
+                } else {
+                    mainOpen = true
+                    mainHasSubAgents = false
+                }
+            case .turnEnded:
+                if sideOpen {
+                    sideOpen = false
+                } else {
+                    mainOpen = false
+                    mainHasSubAgents = false
+                }
             case .toolStarted(_, _, let name, _, _, _, _, _, _, _, _, _, _, _),
                  .toolSummary(_, _, let name, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
-                if PCodeToolGrouper.isDelegateTool(name) { return true }
-            case .turnStarted(_, let isSide, _, _, _):
-                if !isSide { return false }
+                if mainOpen && !sideOpen && PCodeToolGrouper.isDelegateTool(name) {
+                    mainHasSubAgents = true
+                }
             default:
                 break
             }
         }
-        return false
+        return mainOpen && mainHasSubAgents
     }
 
     /// The overview and the composer's job pills need live data even with the inspector shut.

@@ -123,28 +123,35 @@ struct PCodeActiveAgentsTests {
         #expect(model.entries.last?.operation == "Editing · Writing tests")
     }
 
-    /// A history whose latest turn delegated is applied to the worker store with the
-    /// Inspector shut, so the strip has its agents after the app attaches mid-turn.
-    @Test func onlyTheLatestMainTurnDecidesWhetherHistoryHasSubAgents() {
-        let earlier: [PCodeHostEvent] = [
+    /// A history ending inside an open turn that delegated is applied to the worker store
+    /// with the Inspector shut, so the strip has its agents after the app attaches mid-turn.
+    /// Settled histories stay deferred.
+    @Test func onlyAnOpenLatestMainTurnHydratesSubAgentsWithInspectorShut() {
+        let completed: [PCodeHostEvent] = [
             .turnStarted(prompt: "one", isSide: false, runID: "r1"),
             .toolStarted(callID: "d0", parentCallID: "", name: "delegate_task", detail: "old", command: "", purpose: ""),
             .turnEnded(status: .complete),
         ]
-        let later: [PCodeHostEvent] = earlier + [
+        let openWithSubAgent: [PCodeHostEvent] = [
+            .turnStarted(prompt: "one", isSide: false, runID: "r1"),
+            .toolStarted(callID: "d0", parentCallID: "", name: "delegate_task", detail: "live", command: "", purpose: ""),
+        ]
+        let openWithoutSubAgent: [PCodeHostEvent] = completed + [
             .turnStarted(prompt: "two", isSide: false, runID: "r2"),
             .toolStarted(callID: "c1", parentCallID: "", name: "shell", detail: "make test", command: "make test", purpose: ""),
         ]
-        #expect(PCodeSessionPane.latestTurnHasSubAgents(earlier))
-        #expect(!PCodeSessionPane.latestTurnHasSubAgents(later))
-        // A side turn in between does not end the search.
-        #expect(PCodeSessionPane.latestTurnHasSubAgents(earlier + [
+        #expect(!PCodeSessionPane.latestOpenTurnHasSubAgents(completed))
+        #expect(PCodeSessionPane.latestOpenTurnHasSubAgents(openWithSubAgent))
+        #expect(!PCodeSessionPane.latestOpenTurnHasSubAgents(openWithoutSubAgent))
+        // A completed side turn while the main turn is still open does not close the main turn.
+        #expect(PCodeSessionPane.latestOpenTurnHasSubAgents(openWithSubAgent + [
             .turnStarted(prompt: "aside", isSide: true, runID: "s1"),
+            .turnEnded(status: .complete),
         ]))
-        #expect(PCodeSessionPane.latestTurnHasSubAgents(later + [
+        #expect(PCodeSessionPane.latestOpenTurnHasSubAgents(openWithoutSubAgent + [
             .toolStarted(callID: "d1", parentCallID: "", name: "delegate_task", detail: "new", command: "", purpose: ""),
         ]))
-        #expect(!PCodeSessionPane.latestTurnHasSubAgents([]))
+        #expect(!PCodeSessionPane.latestOpenTurnHasSubAgents([]))
     }
 
     @Test func hostStatusSplitsIntoPhaseAndTarget() {
