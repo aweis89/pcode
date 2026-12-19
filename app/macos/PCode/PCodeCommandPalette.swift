@@ -436,9 +436,9 @@ extension PCodeWorkspace {
             let current = available.first { $0.id == selectedPane?.sessionID }
             let next = available.first { $0.snapshot.status == .review } ?? available.first
             if let item = current?.snapshot.status.needsAction == true ? current : next {
-                showReview(sessionID: item.id)
+                openInboxReview(item)
             } else {
-                notificationWatcher.showHistory = true
+                notificationWatcher.setHistoryPresented(true, by: self)
             }
         case .openInEditor: openSelectedInEditor()
         case .quickOpenFile: openQuickFilePicker()
@@ -501,7 +501,7 @@ extension PCodeWorkspace {
         )
         let profileName: (UUID) -> String? = { profileNames[$0] }
         let open = openSessionIDs
-        let sessions = allHistory.map { info in
+        let sessions = allHistory.filter { includesProject($0.normalizedProjectPath) }.map { info in
             PCodeCommandPalette.Session(
                 id: info.id,
                 title: info.label,
@@ -512,12 +512,12 @@ extension PCodeWorkspace {
                     worktreeName: info.worktreeName, updated: info.updatedDate),
                 isOpen: open.contains(info.id))
         }
-        let projects = pickerCandidates.map {
+        let projects = pickerCandidates.filter { includesProject($0.path) }.map {
             PCodeCommandPalette.Project(path: $0.path, name: $0.name, abbreviatedPath: $0.abbreviatedPath)
         }
         var tasks: [PCodeCommandPalette.TaskRow] = []
         if PCodeTaskBoardVisibility.shared.enabled {
-            for (path, list) in tasksByProject.sorted(by: { $0.key < $1.key }) {
+            for (path, list) in tasksByProject.sorted(by: { $0.key < $1.key }) where includesProject(path) {
                 let project = PCodeProjectGroup.displayName(forPath: path, profileName: profileName)
                 tasks += list.filter { !$0.archived }.map {
                     PCodeCommandPalette.TaskRow(id: $0.id, projectPath: path, title: $0.title, project: project,
@@ -532,7 +532,7 @@ extension PCodeWorkspace {
         }
         return PCodeCommandPalette.Sources(
             sessions: sessions, projects: projects, tasks: tasks,
-            tabs: browserRegistry.entries.map { PCodeBrowserPalette.Tab($0) },
+            tabs: browserRegistry.entries.filter { $0.belongs(to: activeSpace) }.map { PCodeBrowserPalette.Tab($0) },
             commands: commands, settings: PCodeSettingsSearch.entries, currentSessionID: selectedPane?.sessionID)
     }
 
@@ -581,7 +581,7 @@ extension PCodeWorkspace {
             PCodeSettingsController.shared.show(entry)
         case .searchContent(let text):
             beginSessionSearch()
-            sessionSearch.scope = .all
+            sessionSearch.scope = .space
             sessionSearch.query = text
         }
     }

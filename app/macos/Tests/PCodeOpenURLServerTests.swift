@@ -176,6 +176,20 @@ struct PCodeOpenURLServerTests {
         #expect(systemResp.error == "no workspace window")
     }
 
+    @Test func destinationUsesCanonicalProjectsAndIgnoresUnrelatedShellDirectories() throws {
+        let url = try #require(URL(string: "https://example.com"))
+        let history = [try PCodeSessionSearchTests.info("s", name: "Work", workspace: "/tree", project: "/repo")]
+        func project(_ cwd: String?, explicit: String? = nil) -> String? {
+            PCodeOpenURLServer.Request(url: url, cwd: cwd, projectPath: explicit)
+                .destinationProject(history: history, projects: ["/repo", "/repo/nested"])
+        }
+        #expect(project(nil) == nil)
+        #expect(project("/repo-other") == nil)
+        #expect(project("/repo/nested/src") == "/repo/nested")
+        #expect(project("/tree") == "/repo")
+        #expect(project("/repo", explicit: "/elsewhere") == "/elsewhere")
+    }
+
     @Test func socketRequestsCannotClaimSystemOrigin() throws {
         let line = Data(#"{"url":"https://example.com","from_system":true}"#.utf8)
         let req = try #require(PCodeOpenURLServer.parseRequest(line))

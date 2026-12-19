@@ -4,6 +4,22 @@ import Testing
 @testable import Ghostty
 
 struct PCodeNotificationsTests {
+    @Test @MainActor func inboxCollectsAcrossProjectsAndNavigatesOnlyOnOpen() {
+        let watcher = PCodeNotificationWatcher(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        var opened: [String] = []
+        watcher.onOpenSession = { opened.append($0.sessionID) }
+        watcher.postNative = { _ in }
+        for id in ["personal", "work"] {
+            watcher.deliver(.init(id: id, sessionID: id, kind: "question", message: "Choose",
+                                  workspace: "/\(id)"), isAppActive: false)
+        }
+        let inbox = PCodeInboxProjection(history: watcher.history, resolved: [], persisted: [:], queue: [])
+        #expect(inbox.requests.map(\.sessionID) == ["work", "personal"])
+        #expect(opened.isEmpty && watcher.historyOwner == nil)
+        watcher.open(inbox.requests[1])
+        #expect(opened == ["personal"])
+    }
+
     @Test func inboxIncludesFirstObservedWaitsWithoutNotificationDelivery() {
         var live = PCodeInboxProjection.Live()
         live.observe(id: "focused", title: "Open", workspace: "/repo", activity: .waiting)

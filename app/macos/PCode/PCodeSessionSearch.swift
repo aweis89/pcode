@@ -180,8 +180,9 @@ struct PCodeSessionSearchRow: Identifiable, Equatable {
 @MainActor
 final class PCodeSessionSearchModel: ObservableObject {
     enum Scope: String, CaseIterable {
-        case project = "This Project"
-        case all = "All Projects"
+        case project = "Project"
+        case space = "This Space"
+        case all = "All Spaces"
     }
 
     /// Content search starts at this many characters; fewer match half the index.
@@ -192,8 +193,14 @@ final class PCodeSessionSearchModel: ObservableObject {
     @Published var query = "" {
         didSet { if query != oldValue { queryChanged() } }
     }
-    @Published var scope: Scope = .project {
-        didSet { if scope != oldValue { queryChanged() } }
+    @Published var scope: Scope = .space {
+        didSet {
+            guard scope != oldValue else { return }
+            // Keep old hits while typing, but never across a scope change.
+            hits = []
+            pending = 0
+            queryChanged()
+        }
     }
     @Published private(set) var hits: [PCodeHistorySearchHit] = []
     @Published private(set) var searching = false
@@ -206,8 +213,10 @@ final class PCodeSessionSearchModel: ObservableObject {
     @Published private(set) var focusRequest = 0
     /// Whether the field has the keyboard: only then do ↑/↓, Return and Esc drive the list.
     var fieldFocused = false
-    /// The selected session's project, which `.project` scope searches; nil searches all.
     private(set) var projectPath: String?
+    private var spaceID: UUID?
+    /// Canonical project roots; nil includes every project, [] includes none.
+    private var projects: Set<String>?
 
     private lazy var client = PCodeHistorySearchClient(
         onReply: { [weak self] reply in Task { @MainActor in self?.received(reply) } },
@@ -237,30 +246,31 @@ final class PCodeSessionSearchModel: ObservableObject {
         /// The selected row's `Rows.Target.id`, reselected once it is listed again.
         let selectedID: String?
     }
-    private(set) var memory: Memory?
+    private var memories: [UUID: Memory] = [:]
     /// A remembered row to reselect when the rows first list it; cleared by any typing
     /// or keyboard movement.
     private(set) var pendingSelectionID: String?
 
-    func begin(projectPath: String?) {
+    func begin(projectPath: String?, spaceID: UUID, projects: Set<String>?, explicitProject: Bool = false) {
+        self.spaceID = spaceID
+        self.projects = projects
         self.projectPath = projectPath
-        if let restored = Self.restoring(memory, projectPath: projectPath) {
+        if let restored = Self.restoring(memories[spaceID], projectPath: projectPath),
+           !explicitProject || restored.scope == .project {
             scope = restored.scope
             query = restored.query
             pendingSelectionID = restored.selectedID
         } else {
-            // Each search starts in the selected session's project, if there is one.
-            scope = projectPath == nil ? .all : .project
+            // Only the folder magnifier starts narrower than the current Space.
+            scope = explicitProject && projectPath != nil ? .project : .space
         }
         focusRequest += 1
     }
 
-    /// `memory` when it belongs to the search being opened, else nil: an All Projects
-    /// search comes back from anywhere (opening a result often switches project), a
-    /// This Project search only in its own project.
+    /// Within a Space, only a project search depends on the selected project.
     nonisolated static func restoring(_ memory: Memory?, projectPath: String?) -> Memory? {
         guard let memory, !memory.query.isEmpty else { return nil }
-        return memory.scope == .all || memory.projectPath == projectPath ? memory : nil
+        return memory.scope != .project || memory.projectPath == projectPath ? memory : nil
     }
 
     nonisolated static func remembering(
@@ -303,10 +313,16 @@ final class PCodeSessionSearchModel: ObservableObject {
     /// `targetIDs` are the rows it listed, in order; `openedID` a row just clicked open,
     /// which wins over the keyboard selection.
     func end(targetIDs: [String] = [], openedID: String? = nil) {
-        memory = Self.remembering(
-            query: query, scope: scope, projectPath: projectPath,
-            selectedID: openedID ?? pendingSelectionID
-                ?? (targetIDs.indices.contains(selection) ? targetIDs[selection] : nil))
+        if let spaceID {
+            memories[spaceID] = Self.remembering(
+                query: query, scope: scope, projectPath: projectPath,
+                selectedID: openedID ?? pendingSelectionID
+                    ?? (targetIDs.indices.contains(selection) ? targetIDs[selection] : nil))
+        }
+        // A reply for the same words and scope in another Space isn't reusable.
+        inFlight = nil
+        timeout?.cancel()
+        stale = false
         pendingSelectionID = nil
         debounce?.cancel()
         query = ""
@@ -342,10 +358,10 @@ final class PCodeSessionSearchModel: ObservableObject {
         let query = trimmedQuery
         guard query.count >= Self.minContentQuery else { return }
         nextID += 1
-        let scope = projectPath == nil ? Scope.all : self.scope
         inFlight = (nextID, query, scope)
-        var request: [String: Any] = ["id": nextID, "query": query, "scope": scope == .all ? "all" : "project"]
-        if let projectPath { request["workspace"] = projectPath }
+        var request: [String: Any] = ["id": nextID, "query": query, "scope": scope == .project ? "project" : "all"]
+        if scope == .project, let projectPath { request["workspace"] = projectPath }
+        if scope != .all, let projects { request["projects"] = Array(projects) }
         client.send(request)
         let id = nextID
         timeout?.cancel()
@@ -361,7 +377,7 @@ final class PCodeSessionSearchModel: ObservableObject {
         guard let asked = inFlight, reply.id == asked.id else { return }
         inFlight = nil
         timeout?.cancel()
-        let current = asked.query == trimmedQuery && (asked.scope == scope || projectPath == nil)
+        let current = asked.query == trimmedQuery && asked.scope == scope
         if current {
             failed = reply.error != nil
             if reply.error == nil {
@@ -429,16 +445,28 @@ final class PCodeSessionSearchModel: ObservableObject {
     ) -> Rows {
         let path = scope == .project ? projectPath : nil
         let query = trimmedQuery
+        let visible: [PCodeSessionInfo]
+        if scope != .all, let projects {
+            visible = sessions.filter { projects.contains($0.normalizedProjectPath) }
+        } else {
+            visible = sessions
+        }
         let titles = Self.titleMatches(
-            sessions, query: query, projectPath: path,
+            visible, query: query, projectPath: path,
             limit: query.isEmpty ? Self.recentLimit : Self.titleLimit,
             profileName: profileName)
         // Hits answer an earlier query while the next one runs, which keeps the list
         // steady as you type; they are dropped once the query is too short to search.
         let hits = query.count >= Self.minContentQuery ? hits : []
-        let rows = Self.merge(titles: titles, hits: hits, known: sessions)
+        let rows = Self.merge(titles: titles, hits: hits, known: sessions,
+                              projects: scope == .all ? nil : projects)
         let matches = query.isEmpty ? [] : tabs.filter { tab in
-            (path == nil || tab.projectPath == path) && tab.matches(query)
+            guard tab.matches(query) else { return false }
+            if scope == .all { return true }
+            if let project = tab.projectPath.map(PCodeWorkspace.normalizePath) {
+                return (path == nil || project == path) && (projects?.contains(project) ?? true)
+            }
+            return path == nil && tab.belongs(to: spaceID)
         }
         return Rows(titles: rows.titles, tabs: matches, content: rows.content)
     }
@@ -480,7 +508,8 @@ final class PCodeSessionSearchModel: ObservableObject {
     }
 
     nonisolated static func merge(
-        titles: [PCodeSessionInfo], hits: [PCodeHistorySearchHit], known: [PCodeSessionInfo]
+        titles: [PCodeSessionInfo], hits: [PCodeHistorySearchHit], known: [PCodeSessionInfo],
+        projects: Set<String>? = nil
     ) -> (titles: [PCodeSessionSearchRow], content: [PCodeSessionSearchRow]) {
         let turnsByID = Dictionary(hits.map { ($0.sessionID, $0.turns) }, uniquingKeysWith: { a, _ in a })
         let titleRows = titles.map { info in
@@ -491,8 +520,14 @@ final class PCodeSessionSearchModel: ObservableObject {
         }
         let titleIDs = Set(titles.map(\.id))
         let infos = Dictionary(known.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let contentRows = hits.filter { !titleIDs.contains($0.sessionID) }.map { hit in
+        let contentRows = hits.compactMap { hit -> PCodeSessionSearchRow? in
+            guard !titleIDs.contains(hit.sessionID) else { return nil }
             let info = infos[hit.sessionID]
+            // Older installed helpers can ignore the projects field. Prefer the
+            // canonical root over a worktree's folder when metadata is available.
+            if let projects, !projects.contains(info?.normalizedProjectPath ?? PCodeWorkspace.normalizePath(hit.workspace)) {
+                return nil
+            }
             return PCodeSessionSearchRow(
                 id: hit.sessionID,
                 title: info?.label ?? (hit.title.isEmpty ? "Untitled session" : hit.title),
@@ -558,12 +593,15 @@ struct PCodeSessionSearchPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             field
             Picker("Scope", selection: $search.scope) {
-                ForEach(PCodeSessionSearchModel.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(PCodeSessionSearchModel.Scope.allCases, id: \.self) { scope in
+                    if scope != .project || search.projectPath != nil {
+                        Text(scope.rawValue).tag(scope)
+                    }
+                }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .controlSize(.small)
-            .disabled(search.projectPath == nil)
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
             status(isEmpty: all.isEmpty)

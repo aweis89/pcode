@@ -100,9 +100,8 @@ class Searcher:
     def __init__(self, root: Path):
         self.root = root
         self.listing = SessionListing()
-        # Per (scope, workspace): when its sessions were last refreshed, and how
-        # many that refresh left pending. Another scope covers other sessions.
-        self.refreshes: dict[tuple[str, Path], tuple[float, int]] = {}
+        # Changing Space membership changes which sessions need refreshing.
+        self.refreshes: dict[tuple[str, Path, frozenset[Path] | None], tuple[float, int]] = {}
         # Reused so each keeps the projects it has worked out.
         self.histories: dict[Path, History] = {}
 
@@ -113,7 +112,10 @@ class Searcher:
         if not query:
             return {"sessions": [], "pending": 0}
         now = time.monotonic()
-        key = (scope, workspace)
+        # The app sends canonical project roots. An empty Space matches nothing;
+        # omission searches without a Space restriction. Apply before ranking/caps.
+        projects = frozenset(map(Path, request["projects"])) if "projects" in request else None
+        key = (scope, workspace, projects)
         last = self.refreshes.get(key)
         refresh = last is None or last[1] > 0 or now - last[0] >= REFRESH_INTERVAL
         history = self.histories.get(workspace)
@@ -121,7 +123,9 @@ class Searcher:
             history = self.histories[workspace] = History(
                 workspace, self.root, refresh_seconds=REFRESH_SECONDS, lister=self.listing
             )
-        chunks, coverage = history.search(scope, [query], prefix=True, refresh=refresh)
+        chunks, coverage = history.search(
+            scope, [query], prefix=True, refresh=refresh, projects=projects
+        )
         if refresh:
             # Without a refresh every changed session counts as pending, but that
             # is only news once a refresh has tried them.
