@@ -239,7 +239,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         if !splitIDs.isEmpty {
             return splitIDs.contains(tabID)
         }
-        return global.activeTabID == tabID
+        return global === self.global && global.activeTabID == tabID
     }
 
     func start(workspace: PCodeWorkspace) {
@@ -278,7 +278,8 @@ final class PCodeBrowserRegistry: ObservableObject {
         guard isGlobalBrowserVisible() else { return [] }
         let ids = globalBrowserSplitTabIDs()
         if !ids.isEmpty { return ids }
-        return Set(globalStores.map(\.activeTabID))
+        // With no window provider, only the selected Space is showing.
+        return global.map { [$0.activeTabID] } ?? []
     }
 
     /// Record both edges of visibility. A hidden Space's selected tab may be
@@ -287,15 +288,17 @@ final class PCodeBrowserRegistry: ObservableObject {
         let visible = isGlobalBrowserVisible()
         let shown = displayedTabIDs
         let changed = shown.symmetricDifference(lastDisplayedTabIDs)
-        guard visible != lastGlobalBrowserVisible || !changed.isEmpty else { return }
         let becameVisible = visible && lastGlobalBrowserVisible != true
         lastGlobalBrowserVisible = visible
         lastDisplayedTabIDs = shown
         if refreshPending { refresh() }
         if becameVisible, let global { prepareContentBlockerIfEnabled(for: global) }
-        for id in changed {
-            metadata[id]?.lastActive = now()
-            if shown.contains(id) { entries.first { $0.id == id }?.tab.hydrate() }
+        for id in changed { metadata[id]?.lastActive = now() }
+        // A split may publish its pair before selection lands. Only eagerly load a
+        // displayed selection; mounting the other pane loads its page on demand.
+        // Recheck even for the same pair when the focused store changes.
+        for store in globalStores where shown.contains(store.activeTabID) {
+            store.activeTab.hydrate()
         }
     }
 
@@ -602,6 +605,11 @@ final class PCodeBrowserRegistry: ObservableObject {
                 && old.customTitle == new.customTitle && old.favoriteID == new.favoriteID
         }) {
             entries = result
+        }
+        // Ordinary tab switches change the displayed selection without changing
+        // the layout. Remember the actual page to stamp when Browser is hidden.
+        if lastGlobalBrowserVisible == true, isGlobalBrowserVisible() {
+            lastDisplayedTabIDs = displayedTabIDs
         }
         scheduleSave(result)
     }
@@ -1178,7 +1186,8 @@ final class PCodeBrowserRegistry: ObservableObject {
         guard !entry.pinned, entry.favoriteID == nil, entry.sessionID == nil, isGlobal(entry.store)
         else { return false }
         let tab = entry.tab
-        return entry.store.activeTabID != entry.id && !tab.isPausedOrWaiting && tab.handoff == nil
+        return entry.store.activeTabID != entry.id && !isGlobalTabDisplayed(entry.id, global: entry.store)
+            && !tab.isPausedOrWaiting && tab.handoff == nil
             && entry.store.canTransferTab(entry.id) && Self.safeURL(entry.url) != nil
     }
 

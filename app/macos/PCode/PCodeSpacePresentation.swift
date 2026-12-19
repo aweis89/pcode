@@ -38,6 +38,7 @@ struct PCodeSpacePresentation: Codable {
     // only for this run; tab persistence belongs to the browser registry.
     var navigation = PCodeNavigationHistory()
     var browserTab: UUID?
+    var browserSplit: PCodeBrowserSplit.Snapshot?
     var boardSearch = ""
 
     private enum CodingKeys: CodingKey {
@@ -140,6 +141,7 @@ extension PCodeWorkspace {
             restoreSpacePanes(nil)
         }
         MainActor.assumeIsolated {
+            reconcileGlobalBrowserSplit()
             if let path = browserFocusStore?.projectPath, !includesProject(path) { browserFocusStore = nil }
             if sessionSearchActive { endSessionSearch() }
         }
@@ -249,7 +251,10 @@ extension PCodeWorkspace {
         state.groupMode = sidebarGroupMode.rawValue
         state.sortMode = sidebarSortMode.rawValue
         state.navigation = navigation
-        state.browserTab = MainActor.assumeIsolated { browserFocusStore?.activeTabID }
+        MainActor.assumeIsolated {
+            state.browserTab = browserFocusStore?.activeTabID
+            if state.layout.visible.contains(.browser) { state.browserSplit = globalBrowserSplit.snapshot }
+        }
         resources.spacePresentations[id] = state
     }
 
@@ -262,8 +267,6 @@ extension PCodeWorkspace {
             peek.dismiss(restoreFocus: false)
             releaseConductor()
             if isGlobalBrowserPoppedOut { dockGlobalBrowser() }
-            clearGlobalBrowserSplit()
-            browserFocusStore = nil
             browserPalette = nil
             commandPalette = nil
         }
@@ -277,6 +280,8 @@ extension PCodeWorkspace {
         // The primary controller outlives its closed window. Unmount its
         // browser and shell before another window can present their Space.
         spaceLayout = PCodeSpaceLayout()
+        // Clear connected focus only once hidden: nil means display the standalone page.
+        browserFocusStore = nil
         linkLayoutReturn = nil
         showingQuickAddTask = false
         showingDirectoryPicker = false
@@ -320,10 +325,12 @@ extension PCodeWorkspace {
             spaceLayout = layout
             spaceFraction = min(0.95, max(0.05, state.fraction))
             applyBrowserSpaceSelection()
-            if let tab = state.browserTab, let entry = browserRegistry.entries.first(where: { $0.id == tab }),
-               entry.belongs(to: activeSpace), otherBrowserOwner(of: entry.store) == nil {
-                browserRegistry.selectTab(tab, in: entry.store)
-                browserFocusStore = entry.store
+            if layout.visible.contains(.browser), let split = state.browserSplit,
+               let focused = globalBrowserSplit.restore(split, isAvailable: { browserSplitTab($0) != nil }) {
+                focusBrowserSplitTab(focused)
+                syncGlobalBrowserSplit()
+            } else if let tab = state.browserTab {
+                focusBrowserSplitTab(tab)
             }
             waitingForSceneRestore = !hasRestored || resources.restoring
             if !waitingForSceneRestore { restoreSpacePanes(saved) }
