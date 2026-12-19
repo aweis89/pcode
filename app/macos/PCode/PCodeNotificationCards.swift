@@ -397,6 +397,16 @@ private struct PCodeInboxWorkCard: View {
     }
 }
 
+extension PCodeReviewItem {
+    func matchesSessionWork(_ query: String) -> Bool {
+        guard snapshot.showsChange else { return false }
+        return query.isEmpty || [title, project, snapshot.title, snapshot.reason, snapshot.branch,
+                                 snapshot.status.label, snapshot.checksLabel, snapshot.githubReviewLabel,
+                                 "#\(snapshot.number)", PCodePastPR.liveID(snapshot) ?? ""]
+            .contains { $0.localizedCaseInsensitiveContains(query) }
+    }
+}
+
 private struct NotificationHistory: View {
     enum Filter: String, CaseIterable { case needs = "Needs you", work = "Session work", activity = "Activity" }
     @ObservedObject var watcher: PCodeNotificationWatcher
@@ -423,12 +433,7 @@ private struct NotificationHistory: View {
         case .activity: return []
         case .work:
             return workspace.reviewItems.values.filter { item in
-                let entry = item.snapshot
-                guard entry.showsChange, workspace.inProgressPane(sessionID: item.id) == nil else { return false }
-                return query.isEmpty || [item.title, item.project, entry.title, entry.reason, entry.branch,
-                                          entry.status.label, entry.checksLabel, entry.githubReviewLabel,
-                                          "#\(entry.number)", PCodePastPR.liveID(entry) ?? ""]
-                    .contains { $0.localizedCaseInsensitiveContains(query) }
+                item.matchesSessionWork(query) && workspace.inProgressPane(sessionID: item.id) == nil
             }.sorted { $0.checkedAt > $1.checkedAt }
         }
     }

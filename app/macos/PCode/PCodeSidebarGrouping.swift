@@ -387,7 +387,7 @@ enum PCodeSidebarGrouping {
             // Project folders mix unread and actionable items in one lane. Leave
             // shipped work and running checks out of it without clearing unread.
             if let priority = attention(for: candidate, offset: offset, sticky: sticky),
-               priority.reason != .unread || (candidate.workStatus != .done && candidate.workStatus != .waiting) {
+               priority.reason != .unread || (candidate.workStatus != .done && candidate.workStatus?.pendingVerification != true) {
                 return ClassifiedCandidate(
                     offset: offset, section: .needsYou, attention: priority,
                     runningDate: nil, isStarred: candidate.isStarred,

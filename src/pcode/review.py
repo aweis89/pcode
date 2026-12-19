@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from pcode.board_evidence import Evidence, evidence
-from pcode.board_git import _Blocked, _Checks, _Pending, completion_reason
+from pcode.board_git import _Blocked, _Checks, _Pending, _Unverified, completion_reason
 from pcode.review_github import GitHubDelivery, NoPullRequest, check_viewer, github_project
 from pcode.review_local import LocalDelivery, origin_id, resolve_change
 from pcode.review_policy import mode_for
@@ -90,6 +90,11 @@ def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, obj
         if session.read_only and not session.paths and policy.get("readOnly") is True:
             return Projection(Work("done", "Read-only session"))
         if session.paths:
+            if mode == "automatic":
+                paths = set(session.paths)
+                if any(not p or Path(p).is_absolute() or ".." in Path(p).parts for p in paths):
+                    raise _Blocked("Invalid session path")
+                checks.verify_workspace(session.workspace, [], paths, session.unscoped)
             return Projection(Work("blocked", "Commit the session changes before review"))
         # An unknown tool isn't proof of either a clean investigation or a change.
         # Keep the manual Board decision without generating a spurious alert.
@@ -105,6 +110,8 @@ def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, obj
                 session.workspace, session.commits, set(session.paths), policy, session.unscoped
             )
             work = Work("done", reason, "local")
+        except _Unverified:
+            raise
         except _Pending as exc:
             work = Work("waiting", str(exc), "local")
         except _Blocked as exc:
@@ -122,6 +129,8 @@ def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, obj
             session_id=sid,
             merge_candidates=session.merge_candidates,
             withdrawn=session.withdrawn,
+            start_commit=session.start_commit,
+            report_gates=True,
         )
         if reason:
             return _with_range(checks, sid, session, policy, Work("done", reason, "local"), origin)
@@ -218,8 +227,13 @@ def inspect(checks: _Checks, sid: str, policy: dict[str, object]) -> Projection:
         return Projection(Work("manual", "Session not ready or evidence unavailable"))
     try:
         return _inspect(checks, sid, session, policy)
+    except _Unverified as exc:
+        # An explicit human review hold must remain visible and fail closed.
+        if policy["review"] == "automatic":
+            return Projection(Work("unverified", str(exc), "local"))
+        return Projection(Work("blocked", str(exc)))
     except _Pending as exc:
-        return Projection(Work("waiting", str(exc)))
+        return Projection(Work("waiting", str(exc), "local"))
     except _Blocked as exc:
         return Projection(Work("blocked", str(exc)))
 

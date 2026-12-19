@@ -1184,7 +1184,7 @@ struct PCodeBoardDecision: Codable, Equatable, Sendable {
         // number or viewer). Retain the receipt, never apply it on that basis.
         let unknown = row.deliveryID == nil || (row.source == .pullRequest && row.number == 0)
         let pending = (reviewed || unknown) && !row.canMerge && !row.canAccept
-            && (row.status == .waiting || row.status == .blocked)
+            && (row.status.pendingVerification || row.status == .blocked)
         return Self(sessionID: row.sessionID, date: date, reason: row.status == .done ? row.reason : "",
                     work: row, reviewedDelivery: pending ? receipt : nil)
     }
@@ -1332,7 +1332,7 @@ enum PCodeTaskBoard {
                 column = .done
                 reason = nil
             } else if !task.sessionID.isEmpty {
-                if linkedSession?.activity == .running || (blockers.isEmpty && decision?.currentWork(for: linkedSession)?.status == .waiting) {
+                if linkedSession?.activity == .running || (blockers.isEmpty && decision?.currentWork(for: linkedSession)?.status.pendingVerification == true) {
                     column = .running
                     reason = nil
                 } else {
@@ -1400,7 +1400,7 @@ enum PCodeTaskBoard {
             } else {
                 let decision = decisions["session:\(session.sessionID)"]
                 let done = session.canAutoComplete && decision?.applies(to: session) == true && decision?.reason.isEmpty == false
-                let checking = decision?.currentWork(for: session)?.status == .waiting
+                let checking = decision?.currentWork(for: session)?.status.pendingVerification == true
                 guard decision?.applies(to: session) == true || session.isOpenPane || session.isHosted || session.isUnread || session.activity == .waiting || session.activity == .failed || session.attention?.isActionable == true else { continue }
                 let card = PCodeBoardCard(
                     id: "session:\(session.sessionID)",

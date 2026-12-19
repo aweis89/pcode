@@ -213,7 +213,7 @@ struct PCodeSidebarReviewButton: View {
         case .blocked: return "exclamationmark.octagon.fill"
         case .waiting: return "hourglass"
         case .manual: return "person.crop.circle.badge.questionmark"
-        case .done, .review: return status.symbol
+        case .done, .review, .unverified: return status.symbol
         }
     }
 }

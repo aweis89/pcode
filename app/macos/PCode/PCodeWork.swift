@@ -17,21 +17,23 @@ enum PCodeReviewMode: String, Codable, CaseIterable, Sendable {
 
 struct PCodeWorkSnapshot: Codable, Equatable, Sendable {
     enum Status: String, Codable, Sendable {
-        case done, waiting, review, blocked, manual
+        case done, waiting, unverified, review, blocked, manual
 
+        var pendingVerification: Bool { self == .waiting || self == .unverified }
         var needsAction: Bool { self == .review || self == .blocked }
         var tint: Color {
             switch self {
             case .done: return .green
             case .review: return .accentColor
             case .blocked: return .orange
-            case .manual, .waiting: return .secondary
+            case .manual, .waiting, .unverified: return .secondary
             }
         }
         var label: String {
             switch self {
             case .done: return "Done"
             case .waiting: return "Waiting"
+            case .unverified: return "Unverified"
             case .review: return "Review"
             case .blocked: return "Blocked"
             case .manual: return "Manual"
@@ -41,6 +43,7 @@ struct PCodeWorkSnapshot: Codable, Equatable, Sendable {
             switch self {
             case .done: return "checkmark.circle.fill"
             case .waiting: return "clock"
+            case .unverified: return "questionmark.circle"
             case .review: return "eye"
             case .blocked: return "exclamationmark.triangle.fill"
             case .manual: return "hand.raised"
@@ -68,7 +71,7 @@ struct PCodeWorkSnapshot: Codable, Equatable, Sendable {
     var canMerge = false
     var canAccept = false
 
-    var showsChange: Bool { source != .session || status.needsAction }
+    var showsChange: Bool { source != .session || status.needsAction || status == .unverified }
 
     // A GitHub approval and a request for the user's decision in Pcode are independent.
     var githubReviewLabel: String {
