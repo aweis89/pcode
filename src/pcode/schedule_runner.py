@@ -55,13 +55,16 @@ async def run(
     """
     now = now or schedules.utc_now()
     schedule = store.get(schedule_id)
+    if schedule.is_work_wake and not due:
+        raise schedules.ScheduleError("Work check-ins only run on their timer or event.")
     if due and not schedules.is_due(schedule, now):
         return ""
     if not store.claim(schedule.id):
         if due:
             # The last run is still going: this slot is skipped, not stacked.
             # Its follower writes the outcome; only the timetable moves here, under lock.
-            store.skip_due(schedule.id, now)
+            if not schedule.is_work_wake:
+                store.skip_due(schedule.id, now)
             return "skipped"
         raise schedules.ScheduleError(f"Schedule {schedule.id} is already running.")
     try:
@@ -77,7 +80,20 @@ async def run(
             )
             _notify_problem(store, schedule, "failed", str(error))
             return "failed"
-        store.save(started)
+        if schedule.is_work_wake:
+            # A concurrent work update can delete this timer. Never recreate it.
+            if not store.record(
+                schedule.id,
+                enabled=False,
+                next_run="",
+                last_run=started.last_run,
+                last_status=started.last_status,
+                last_error=started.last_error,
+                run_count=started.run_count,
+            ):
+                return "skipped"
+        else:
+            store.save(started)
         if not go:
             if started.last_status == "missed":
                 _notify_problem(store, started, "missed", started.last_error)
@@ -94,11 +110,19 @@ async def run(
 
             status, error = "failed", error_message(failure)
         store.record(schedule.id, last_status=status, last_error=error)
-        if status in ("failed", "timeout"):
+        if status in ("failed", "timeout") or (
+            schedule.is_work_wake and status == "skipped" and error
+        ):
             _notify_problem(store, started, status, error, session_id=recorded)
         return status
     finally:
         store.release_claim(schedule.id)
+        if schedule.is_work_wake and schedules.is_due(schedule, now):
+            # Startup failure, timeout while busy, or missed run: no further tick is
+            # coming. After dispatch (or replacement) this token is already invalid.
+            from pcode.work_wake import release
+
+            release(store, schedule)
 
 
 def _notify_problem(
@@ -136,8 +160,17 @@ async def _dispatch(store: ScheduleStore, schedule: Schedule) -> tuple[str, str,
 
     limit = schedule.max_minutes * MINUTE or None
     deadline = time.monotonic() + limit if limit else None
+    if schedule.is_work_wake:
+        from pcode import work_wake
+
+        if not work_wake.pending(store, schedule):
+            return "skipped", "", ""
     if schedule.session_id:
-        entry = await _existing_session(schedule)
+        entry = (
+            await _existing_session(schedule, project=store.project)
+            if schedule.is_work_wake
+            else await _existing_session(schedule)
+        )
         await _wait_idle(entry, deadline)
     else:
         entry = await _new_session(store, schedule)
@@ -148,9 +181,23 @@ async def _dispatch(store: ScheduleStore, schedule: Schedule) -> tuple[str, str,
             f"Stopped after {schedule.max_minutes} minutes before the prompt could be sent.",
             status="timeout",
         )
-    turns = _find(entry.id).turns
+    current = _find(entry.id)
+    prompt = schedule.prompt
+    if schedule.is_work_wake:
+        # A host can switch sessions while we wait; a resume can also fork a busy one.
+        workspace = Path(current.workspace)
+        if (
+            current.session_id != schedule.session_id
+            or schedules.resolve_project(workspace) != store.project
+        ):
+            raise RunFailed("The host is no longer serving the original work session.")
+        _prepare_workspace(workspace)
+        prompt = work_wake.claim_prompt(store, schedule)
+        if not prompt:
+            return "skipped", "", ""
+    turns = current.turns
     try:
-        await send_nowait(entry, schedule.prompt, mode="queue", source="schedule", timeout=15.0)
+        await send_nowait(entry, prompt, mode="queue", source="schedule", timeout=15.0)
     except (HostError, RemoteError, OSError) as error:
         raise RunFailed(f"Could not send the prompt to host {entry.id}: {error}") from None
 
@@ -259,7 +306,7 @@ def _find_running_session(session_id: str):
     return None
 
 
-async def _existing_session(schedule: Schedule):
+async def _existing_session(schedule: Schedule, *, project: Path | None = None):
     from pcode.preferences import load_preferences
     from pcode.sessions import SessionError, is_open, read_info, resolve_session
     from pcode.worktree import restore
@@ -272,6 +319,11 @@ async def _existing_session(schedule: Schedule):
         info = read_info(path)
     except SessionError, OSError, ValueError:
         raise RunFailed(f"Session {session_id} no longer exists.", disable=True) from None
+    if schedule.is_work_wake and (
+        info.id != session_id
+        or schedules.resolve_project(info.project or info.workspace) != project
+    ):
+        raise RunFailed("The original work session could not be identified in this project.")
     if running := _find_running_session(info.id):
         return running
     if is_open(path):

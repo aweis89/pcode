@@ -348,6 +348,11 @@ class Schedule:
     updated_at: str = ""
     extra: tuple[tuple[str, str], ...] = ()
 
+    @property
+    def is_work_wake(self) -> bool:
+        # Reserved IDs cannot become ordinary prompts by editing the file's fields.
+        return self.id.startswith("wake-")
+
     def parsed_rule(self) -> Rule:
         return parse_rule(self.rule)
 
@@ -632,6 +637,8 @@ class ScheduleStore:
         schedule_id = self.get(selector).id
         with self._lock(schedule_id):
             current = self._read_exact(schedule_id)
+            if current.is_work_wake:
+                raise ScheduleError("Replace the wait on its work item, or delete it to cancel.")
             return self._save_locked(_revise(current, changes, now or utc_now()))
 
     def record(self, schedule_id: str, **changes) -> Schedule | None:
@@ -676,6 +683,10 @@ class ScheduleStore:
         with self._lock(schedule.id):
             with _suppress_oserror():
                 self.path(schedule.id).unlink()
+        if schedule.is_work_wake:
+            from pcode.work_wake import release
+
+            release(self, schedule)
         return schedule
 
     # A claim is held for a whole run, so an overlapping run sees it and skips.
@@ -824,6 +835,10 @@ def run_due(stores: Sequence[ScheduleStore], now: datetime | None = None) -> lis
                             )
                             if updated is not None:
                                 current = updated
+                                if current.is_work_wake:
+                                    from pcode.work_wake import release
+
+                                    release(store, current)
                     finally:
                         store.release_claim(schedule.id)
                     if current is None:
@@ -1004,6 +1019,8 @@ def _main(args: argparse.Namespace, store: ScheduleStore) -> int:
     if args.command == "run":
         schedule = store.get(args.id)
         if args.detach:
+            if schedule.is_work_wake:
+                raise ScheduleError("Work check-ins only run on their timer or event.")
             spawn_run(store, schedule.id, due=False)
             print(f"Started {schedule.id} ({schedule.title})")
             return 0
