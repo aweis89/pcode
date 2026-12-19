@@ -12,6 +12,55 @@ struct PCodeBrowserSplitTests {
         return split
     }
 
+    @Test func spacePresentationsRetainIndependentSplitsButNeverPersistLiveIDs() throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let cache = PCodeSpacePresentations(defaults: defaults)
+        let first = UUID(), second = UUID()
+        let original = active()
+        original.focus(.leading)
+        original.fraction = 0.61
+        var state = PCodeSpacePresentation()
+        state.browserSplit = original.snapshot
+        cache[first] = state
+        original.end()
+        original.begin(primary: b, secondary: c)
+        original.fraction = 0.39
+        state.browserSplit = original.snapshot
+        cache[second] = state
+
+        let reopened = PCodeBrowserSplit()
+        let saved = try #require(cache[first]?.browserSplit)
+        #expect(reopened.restore(saved, isAvailable: { _ in true }) == a)
+        #expect(reopened.owner != original.owner)
+        #expect(reopened.leadingID == a && reopened.trailingID == b)
+        #expect(reopened.focused == .leading && reopened.fraction == 0.61)
+        #expect(cache[second]?.browserSplit == original.snapshot)
+        #expect(PCodeSpacePresentations(defaults: defaults)[first]?.browserSplit == nil)
+    }
+
+    @Test func unavailableSideInvalidatesBothRestorationAndLiveSplit() throws {
+        let registry = PCodeBrowserRegistry(file: nil, settings: PCodeBrowserProfileTrustTests.makeSettings())
+        defer { registry.stop() }
+        let store = registry.globalStore(for: registry.activeSpaceID)
+        registry.sync(global: store, sessions: [])
+        let left = store.newTab(), right = store.newTab()
+        let split = PCodeBrowserSplit()
+        split.begin(primary: left.id, secondary: right.id)
+        let saved = try #require(split.snapshot)
+        let destination = registry.addSpace(name: "Destination")
+        registry.move([right.id], toSpace: destination.id)
+        let available: (UUID) -> Bool = { id in store.tabs.contains { $0.id == id && !$0.isClosed } }
+        #expect(split.reconcile(isLive: available) == left.id)
+        #expect(!split.isActive)
+        #expect(split.restore(saved, isAvailable: available) == nil)
+        #expect(!split.isActive)
+        // An overlapping presentation already owns the other side.
+        #expect(split.restore(saved, isAvailable: { $0 != left.id }) == nil)
+        #expect(!split.isActive)
+    }
+
     @Test func beginFocusesTheNewTabAndRejectsTheSameTabTwice() {
         let split = PCodeBrowserSplit()
         split.begin(primary: a, secondary: a)

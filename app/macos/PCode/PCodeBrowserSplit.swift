@@ -20,6 +20,31 @@ final class PCodeBrowserSplit: ObservableObject {
     static let minimumPaneWidth: CGFloat = 320
     static let defaultFraction: CGFloat = 0.5
 
+    /// The presentation keeps values, never a view, store or live mount owner.
+    struct Snapshot: Equatable {
+        let leading: UUID
+        let trailing: UUID
+        let focused: Side
+        let fraction: Double
+    }
+
+    let owner = UUID()
+    static let fractionKey = "browser.splitFraction"
+    @Published var fraction = UserDefaults.standard.object(forKey: PCodeBrowserSplit.fractionKey) as? Double ?? 0.5
+
+    var snapshot: Snapshot? {
+        guard let leadingID, let trailingID, leadingID != trailingID else { return nil }
+        return Snapshot(leading: leadingID, trailing: trailingID, focused: focused, fraction: fraction)
+    }
+
+    func restore(_ saved: Snapshot, isAvailable: (UUID) -> Bool) -> UUID? {
+        guard saved.leading != saved.trailing, isAvailable(saved.leading), isAvailable(saved.trailing) else { return nil }
+        begin(primary: saved.leading, secondary: saved.trailing)
+        focus(saved.focused)
+        fraction = saved.fraction
+        return focusedID
+    }
+
     @Published private(set) var leadingID: UUID?
     @Published private(set) var trailingID: UUID?
     @Published private(set) var focused: Side = .leading
@@ -226,31 +251,48 @@ struct PCodeBrowserSplitTab {
 
 @MainActor
 extension PCodeWorkspace {
-    /// Stores that can hold a tab shown in the global Browser. The registry indexes tabs
-    /// asynchronously, so the global, displayed, and pane stores are checked directly as well:
-    /// a tab created a moment ago must not look closed.
-    private var browserSplitStores: [PCodeInspectorBrowserStore] {
-        var stores = [globalBrowserStore, displayedBrowserStore]
-        for pane in panes where !stores.contains(where: { $0 === pane.browserStore }) {
-            stores.append(pane.browserStore)
-        }
-        for entry in browserRegistry.entries where !stores.contains(where: { $0 === entry.store }) {
-            stores.append(entry.store)
-        }
-        return stores
-    }
-
+    /// Resolve live membership, not the asynchronous registry index (which also includes
+    /// other Spaces and retired stores waiting for an agent action to finish).
     func browserSplitTab(_ id: UUID?) -> PCodeBrowserSplitTab? {
         guard let id else { return nil }
-        for store in browserSplitStores {
-            guard otherBrowserOwner(of: store) == nil else { continue }
-            if let space = browserRegistry.spaceID(for: store), space != activeSpaceID { continue }
+        for store in [globalBrowserStore] + panes.map(\.browserStore) {
+            guard let tab = store.tabs.first(where: { $0.id == id }), !tab.isClosed,
+                  otherBrowserOwner(of: store) == nil else { continue }
             if let project = store.projectPath, !activeSpace.includesProject(project) { continue }
-            if let tab = store.tabs.first(where: { $0.id == id }), !tab.isClosed {
-                return PCodeBrowserSplitTab(tab: tab, store: store)
-            }
+            return PCodeBrowserSplitTab(tab: tab, store: store)
         }
         return nil
+    }
+
+    /// Resolve against current stores before processing an activation: moving the focused
+    /// tab also selects a replacement, which must not silently fill the vacated side.
+    func reconcileGlobalBrowserSplit() {
+        let split = globalBrowserSplit
+        guard split.isActive else { return }
+        if let survivor = split.reconcile(isLive: { browserSplitTab($0) != nil }) {
+            keepBrowserSplitTab(survivor)
+        }
+        syncGlobalBrowserSplit()
+    }
+
+    /// Reclaim keyboard focus after the surviving page remounts, unless the
+    /// presentation or selection has already changed again.
+    func keepBrowserSplitTab(_ id: UUID) {
+        focusBrowserSplitTab(id)
+        let owner = globalBrowserSplit.owner
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.globalBrowserSplit.owner == owner, !self.globalBrowserSplit.isActive,
+                  self.displayedBrowserStore.activeTabID == id,
+                  let webView = self.browserSplitTab(id)?.tab.loadedWebView,
+                  let window = webView.window else { return }
+            window.makeFirstResponder(webView)
+        }
+    }
+
+    func syncGlobalBrowserSplit() {
+        let split = globalBrowserSplit
+        let ids: Set<UUID> = split.snapshot.map { [$0.leading, $0.trailing] } ?? []
+        updateGlobalBrowserSplit(tabIDs: ids, owner: split.owner)
     }
 
     /// Makes `id` the tab the global Browser is "on" without leaving the Browser.

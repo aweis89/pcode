@@ -114,6 +114,9 @@ final class PCodeWorkspace: ObservableObject {
             }
             if linkLayoutReturn?.holds(for: spaceLayout) == false { linkLayoutReturn = nil }
             if oldValue.visible.contains(.browser) != spaceLayout.visible.contains(.browser) {
+                if !spaceLayout.visible.contains(.browser), !isGlobalBrowserPoppedOut {
+                    MainActor.assumeIsolated { clearGlobalBrowserSplit() }
+                }
                 notifyGlobalBrowserVisibilityChanged()
             }
         }
@@ -176,6 +179,8 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
     }
+    /// Rotate the owner on unmount, even when SwiftUI coalesces Browser → Browser switches.
+    @MainActor lazy var globalBrowserSplit = PCodeBrowserSplit()
     /// Active tabs and stores mounted in the global Browser's split view (empty when unsplit).
     @Published private(set) var globalBrowserSplitState = PCodeGlobalBrowserSplitState() {
         didSet {
@@ -207,7 +212,8 @@ final class PCodeWorkspace: ObservableObject {
 
     private func notifyGlobalBrowserVisibilityChanged() {
         MainActor.assumeIsolated {
-            guard browserRegistry.started else { return }
+            // Activation publishes the final focus and split together at the end.
+            guard browserRegistry.started, !restoringSpace else { return }
             browserRegistry.globalBrowserVisibilityDidChange()
         }
     }
@@ -1429,6 +1435,7 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     func clearGlobalBrowserSplit(owner: UUID? = nil) {
+        if owner == nil { globalBrowserSplit = PCodeBrowserSplit() }
         var next = globalBrowserSplitState
         next.clear(owner: owner)
         if next != globalBrowserSplitState {
