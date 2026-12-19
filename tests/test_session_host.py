@@ -3975,13 +3975,55 @@ def test_observer_history_caps_activity_tool_arguments_and_drops_internal_tools(
     assert "arguments" not in by_id["legacy-resource-pcode"]
 
 
-def test_host_buffer_coalesces_child_text():
-    from types import SimpleNamespace
+@pytest.fixture
+def streaming_host(tmp_path):
+    return SessionHost(HostEntry(id="h1", pid=1, model="m", workspace=str(tmp_path)), tmp_path)
 
-    host = SimpleNamespace(buffer=[])
+
+def test_host_buffer_mid_stream_catch_up_and_reset(streaming_host):
+    host = streaming_host
+    for text in ("a", "b"):
+        host.view.turn_event(ThinkingDelta(text))
+    assert host.buffer == [("turn_event", (ThinkingDelta("ab"),), {})]
+    for event in (ThinkingDelta("c"), TextDelta("hi"), TextDelta("!"), Message("hi!")):
+        host.view.turn_event(event)
+    assert [args[0] for _, args, _ in host.buffer] == [
+        ThinkingDelta("abc"),
+        TextDelta("hi!"),
+        Message("hi!"),
+    ]
+    host.view.turn_event(TextDelta("discard"))
+    host.view.turn_event(TextDelta(" me"))
+    host.reset_buffer()
+    host.view.turn_event(TextDelta("new"))
+    assert host.buffer == [("turn_event", (TextDelta("new"),), {})]
+
+
+def test_host_delta_encoded_once_for_interested_peers(streaming_host):
+    from unittest.mock import Mock
+
+    from pcode.host import _Client
+
+    host = streaming_host
+    for index in range(2):
+        client = _Client(host, index)
+        client.peer = Mock()
+        host.clients[index] = client
+    host.clients[1].notifications = frozenset()
+    observer = Mock()
+    host.transcript_observers.add(observer)
+    host.view.turn_event(TextDelta("hi"))
+    packet = observer._send_encoded.call_args.args[0]
+    assert json.loads(packet)["method"] == "turn_event"
+    assert host.clients[0].peer._send_encoded.call_args.args[0] is packet
+    assert not host.clients[1].peer.mock_calls
+
+
+def test_host_buffer_coalesces_child_text(streaming_host):
+    host = streaming_host
 
     def push(event):
-        SessionHost._buffer(host, "turn_event", (event,), {})
+        host.view.turn_event(event)
 
     # Matching (call_id, thinking) with start=False coalesces and preserves before.start=True.
     push(ChildText("c1", "hel", thinking=False, start=True))
@@ -4003,13 +4045,11 @@ def test_host_buffer_coalesces_child_text():
     ]
 
 
-def test_host_buffer_replaces_child_plan_snapshots():
-    from types import SimpleNamespace
-
-    host = SimpleNamespace(buffer=[])
+def test_host_buffer_replaces_child_plan_snapshots(streaming_host):
+    host = streaming_host
 
     def push(event):
-        SessionHost._buffer(host, "turn_event", (event,), {})
+        host.view.turn_event(event)
 
     first = ChildPlan("c1", [{"content": "Step 1", "status": "in_progress"}])
     updated = ChildPlan("c1", [{"content": "Step 1", "status": "completed"}])

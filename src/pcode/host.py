@@ -34,6 +34,7 @@ import secrets
 import signal
 import sys
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -1156,7 +1157,8 @@ class SessionHost:
         self.controller.closing = lambda: not self.controller.running
         # Everything shown since the journal offset `settled_end`: a terminal
         # attaching reads the journal up to there and replays these after it.
-        self.buffer: list[tuple[str, tuple, dict]] = []
+        self._calls: list[tuple[str, tuple, dict]] = []
+        self._fragments: list[str] = []
         self.settled_end: int | None = None
         self._state: dict = {}
         self._observer_metadata: dict[str, str] = {}
@@ -1823,19 +1825,23 @@ class SessionHost:
                 )
             self.own_jobs()
         first = mirror_first(method, args)
+        peers = []
         for client in list(self.clients.values()):
             if not client.wants(method):
                 continue
             if first:
                 client.flush_mirror()
             client_kwargs = _client_kwargs(method, kwargs, prompt_source=client.prompt_source)
-            client.peer.notify(method, *args, **client_kwargs)
+            if client_kwargs is kwargs:
+                peers.append(client.peer)
+            else:  # Only prompt calls need per-client compatibility filtering.
+                client.peer.notify(method, *args, **client_kwargs)
+        if method in TRANSCRIPT_OBSERVER_CALLS and method not in REPLAYS:
+            peers.extend(self.transcript_observers)
+        broadcast(peers, method, *args, **kwargs)
         if method in REPLAYS:
             # After `reset_buffer`, so this is everything shown until now.
             self._replay_to_observers(method)
-        elif method in TRANSCRIPT_OBSERVER_CALLS:
-            for peer in list(self.transcript_observers):
-                peer.notify(method, *args, **kwargs)
         if method == "conversation_reset":
             self.push_plan([])  # The runtime's reset dropped the plan with the rest.
         elif method in REPLAYS:
@@ -1947,28 +1953,30 @@ class SessionHost:
             if not self._context_stale or self.stopped.is_set():
                 return
 
+    @property
+    def buffer(self) -> list[tuple[str, tuple, dict]]:
+        """Materialize the last run of deltas only on catch-up or at a boundary."""
+        if self._fragments:
+            method, (first,), kwargs = self._calls[-1]
+            merged = replace(first, text="".join(self._fragments))
+            self._calls[-1] = (method, (merged,), kwargs)
+            self._fragments.clear()
+        return self._calls
+
     def _buffer(self, method: str, args: tuple, kwargs: dict) -> None:
-        previous = self.buffer[-1] if self.buffer else None
+        previous = self._calls[-1] if self._calls else None
         if method == "turn_event" and previous is not None and previous[0] == "turn_event":
             event, before = args[0], previous[1][0]
-            if type(event) is type(before) and isinstance(event, DELTA_EVENTS):
-                merged = type(event)(before.text + event.text)
-                self.buffer[-1] = ("turn_event", (merged,), previous[2])
-                return
-            if (
+            if (type(event) is type(before) and isinstance(event, DELTA_EVENTS)) or (
                 type(event) is ChildText
                 and type(before) is ChildText
                 and not event.start
                 and event.call_id == before.call_id
                 and event.thinking == before.thinking
             ):
-                merged = ChildText(
-                    call_id=before.call_id,
-                    text=before.text + event.text,
-                    thinking=before.thinking,
-                    start=before.start,
-                )
-                self.buffer[-1] = ("turn_event", (merged,), previous[2])
+                if not self._fragments:
+                    self._fragments.append(before.text)
+                self._fragments.append(event.text)
                 return
             if (
                 type(event) is type(before)
@@ -1983,7 +1991,8 @@ class SessionHost:
         """The journal now holds everything shown so far; start the buffer again."""
         session = getattr(self.controller.runtime, "session", None)
         self.settled_end = session.journal_size() if session is not None else None
-        self.buffer = []
+        self._calls = []
+        self._fragments.clear()
 
     def aside_state(self, aside) -> dict:
         """A side question as a terminal needs it: everything but the reply it continues from."""

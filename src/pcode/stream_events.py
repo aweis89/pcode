@@ -478,6 +478,7 @@ class EventTranslator:
             self.thinking_started[event.index] = monotonic()
             if event.part.content:
                 yield ThinkingDelta(event.part.content)
+            # Announce even an empty part, but don't split subsequent deltas with repeats.
             yield RunStatus("Thinking…")
         elif isinstance(event.part, NativeToolCallPart):
             if event.part.tool_call_id:
@@ -544,10 +545,8 @@ class EventTranslator:
     def on_part_delta(self, event: PartDeltaEvent) -> Iterator[Event]:
         if isinstance(event.delta, TextPartDelta):
             yield TextDelta(event.delta.content_delta)
-        elif isinstance(event.delta, ThinkingPartDelta):
-            if event.delta.content_delta:
-                yield ThinkingDelta(event.delta.content_delta)
-            yield RunStatus("Thinking…")
+        elif isinstance(event.delta, ThinkingPartDelta) and event.delta.content_delta:
+            yield ThinkingDelta(event.delta.content_delta)
 
     def on_part_end(self, event: PartEndEvent) -> Iterator[Event]:
         if isinstance(event.part, TextPart) and event.part.content:

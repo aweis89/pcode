@@ -16,7 +16,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import BinaryIO, Literal
 from uuid import uuid4
 
 from filelock import FileLock, Timeout
@@ -1036,6 +1036,10 @@ class SavedSession(SessionJournal):
     def __init__(self, directory: Path, info: SessionInfo) -> None:
         super().__init__(directory, info)
         directory.chmod(0o700)
+        self._journal_path = directory / "transcript.jsonl"
+        self._journal: BinaryIO | None = None
+        self._journal_end = 0
+        self._journal_stat: os.stat_result
         # Set by a repair: shown once on resume, which may then skip turns it emptied.
         self.repair_notice: str | None = None
         self._repaired = False
@@ -1256,19 +1260,47 @@ class SavedSession(SessionJournal):
         record = {"version": 1, "time": now(), "kind": kind, **data}
         # Conversation content is intentionally retained losslessly. The directory
         # is private; credentials/transport headers are never passed to this API.
-        with (self.directory / "transcript.jsonl").open("ab+") as file:
-            if file.tell():
-                file.seek(-1, os.SEEK_END)
-                if file.read(1) != b"\n":
-                    # Preserve a torn final record for debugging, but don't glue
-                    # the next valid event onto it after a restart.
-                    file.write(b"\n")
-            file.write((json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"))
-            file.flush()
+        line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+        try:
+            file = self._journal_writer()
+            file.write(line)
+            file.flush()  # Mirrors and mid-turn readers must see each complete line.
+            self._journal_end += len(line)
             if sync:
                 os.fsync(file.fileno())
+        except BaseException:
+            self._close_journal()  # Check for a partial write on the next append.
+            raise
 
         self.tree.consume(record)
+
+    def _journal_writer(self) -> BinaryIO:
+        """Reuse the locked owner's writer while the on-disk tail is still ours."""
+        if self._journal is not None:
+            try:
+                stat = self._journal_path.stat()
+            except FileNotFoundError:
+                pass  # Recreate it below, just as on first append.
+            else:
+                if stat.st_size == self._journal_end and os.path.samestat(stat, self._journal_stat):
+                    return self._journal
+            self._close_journal()
+
+        self._journal = file = self._journal_path.open("ab+")
+        self._journal_stat = os.fstat(file.fileno())
+        self._journal_end = self._journal_stat.st_size
+        if self._journal_end:
+            file.seek(-1, os.SEEK_END)
+            if file.read(1) != b"\n":
+                # Keep a torn final record for debugging without gluing the next one to it.
+                file.write(b"\n")
+                self._journal_end += 1
+        return file
+
+    def _close_journal(self) -> None:
+        if self._journal is not None:
+            file, self._journal = self._journal, None
+            file.close()
 
     def record_error(
         self,
@@ -1425,4 +1457,7 @@ class SavedSession(SessionJournal):
         )
 
     def close(self) -> None:
-        self.lock.release()
+        try:
+            self._close_journal()
+        finally:
+            self.lock.release()
