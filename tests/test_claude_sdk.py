@@ -1184,6 +1184,59 @@ def test_workspace_capability_sets_the_cli_directory(world, tmp_path):
     assert world.clients[0].options.cwd == str(tmp_path)
 
 
+def test_diagnostics_reuse_only_the_answering_streams_prepared_tools(world, monkeypatch):
+    from pydantic_ai.capabilities import AbstractCapability
+
+    from pcode.cache_diagnostics import fingerprint
+
+    observed = []
+
+    class Monitor(AbstractCapability):
+        async def after_model_request(self, ctx, *, request_context, response):
+            model = request_context.model
+            with monkeypatch.context() as patch:
+                patch.setattr(model, "prepare_request", lambda *args: pytest.fail("prepared twice"))
+                observed.append(fingerprint(request_context, response, 1).tool_names)
+            return response
+
+    agent, _ = make_agent(capabilities=[Monitor()])
+    world.replies = [[("text", "ok")]]
+    run(lambda: agent.run("hi"))
+    assert observed == [("lookup",)]
+
+
+def test_cached_lineage_matches_cold_replay_across_edits_and_forks(monkeypatch):
+    from pcode.claude_sdk import messages
+
+    cache = messages.Lineage()
+    args = {"n": 1}
+    mapped = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": [{"type": "tool_use", "input": args}]},
+    ]
+    _, original = cache.prepare(mapped)
+    digest = messages._digest
+    calls = []
+
+    def count(previous, message):
+        calls.append(previous)
+        return digest(previous, message)
+
+    monkeypatch.setattr(messages, "_digest", count)
+    mapped.append({"role": "user", "content": "later"})
+    _, appended = cache.prepare(mapped)
+    assert appended[:-1] == original and calls == [original[-1]]
+    mapped.append({"role": "user", "content": "reminder"})
+    _, merged = cache.prepare(mapped)
+    assert merged[:-1] == original and calls == [original[-1]] * 2
+    args["n"] = True
+    _, changed = cache.prepare(mapped)
+    assert changed[1] != original[1] and len(calls) == 4
+    for branch in (mapped, mapped[:1], mapped[1:], mapped, []):
+        normalized = claude.normalize(branch)
+        assert cache.prepare(branch) == (normalized, claude.lineage(normalized))
+
+
 def test_normalize_merges_turns_and_drops_cache_markers():
     messages = [
         {"role": "user", "content": [{"type": "text", "text": "a", "cache_control": {"x": 1}}]},

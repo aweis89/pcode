@@ -7,6 +7,8 @@ import json
 from collections.abc import Collection
 from typing import Any
 
+_SEED = "pcode-claude-1"
+
 REPLAY_INTRO = (
     "This conversation began outside the current session, so its earlier messages are "
     "replayed below as a transcript. Treat them as having happened here and continue "
@@ -43,13 +45,14 @@ def normalize(messages: list[dict]) -> list[dict]:
     Pydantic AI leaves an appended reminder as its own user message; the API
     merges consecutive turns anyway, and one user turn is one CLI input.
     """
+    return _clean(_merge(messages))
+
+
+def _merge(messages: list[dict]) -> list[dict]:
     merged: list[dict] = []
-    for message in _clean(messages):
+    for message in messages:
         if merged and merged[-1]["role"] == message["role"]:
-            merged[-1] = {
-                "role": message["role"],
-                "content": _blocks(merged[-1]) + _blocks(message),
-            }
+            merged[-1]["content"].extend(_blocks(message))
         else:
             merged.append({"role": message["role"], "content": _blocks(message)})
     return merged
@@ -62,11 +65,69 @@ def _digest(previous: str, message: dict) -> str:
 
 def lineage(messages: list[dict]) -> list[str]:
     """One hash per message, each covering the whole history up to it."""
-    chain, previous = [], "pcode-claude-1"
+    chain, previous = [], _SEED
     for message in messages:
         previous = _digest(previous, message)
         chain.append(previous)
     return chain
+
+
+def _same_wire(value, clean) -> bool:
+    """Match only plain JSON, without coercing True, 1 and 1.0 or signed zero.
+
+    The mapper builds fresh containers, and tool arguments may change in
+    place. Re-clean binary or exotic objects rather than guess their encoding.
+    """
+    cls = type(value)
+    if cls is not type(clean):
+        return False
+    if cls is dict:
+        if len(value) - ("cache_control" in value) != len(clean):
+            return False
+        keys = iter(clean)
+        for k, v in value.items():
+            if k != "cache_control" and (
+                type(k) is not str or k != next(keys) or not _same_wire(v, clean[k])
+            ):
+                return False
+        return True
+    if cls is list:
+        return len(value) == len(clean) and all(
+            _same_wire(v, c) for v, c in zip(value, clean, strict=True)
+        )
+    if cls is float:
+        return repr(value) == repr(clean)
+    return cls in (str, int, bool, type(None)) and value == clean
+
+
+class Lineage:
+    """One model's last mapped prefix. The pool reads these blocks, never edits them."""
+
+    def __init__(self):
+        self._last: tuple[list[dict], list[str]] = ([], [])
+
+    def prepare(self, mapped: list[dict]) -> tuple[list[dict], list[str]]:
+        # Merge before comparing: a new reminder may extend the previous last
+        # message. Never trust run IDs, lengths or a matching tail after a fork.
+        last, hashes = self._last
+        messages, chain = [], []
+        previous = _SEED
+        for i, message in enumerate(_merge(mapped)):
+            # A binary block has to be re-encoded, but if its digest still
+            # matches we can resume reuse immediately after it.
+            if (
+                i < len(hashes)
+                and (not i or hashes[i - 1] == previous)
+                and _same_wire(message, last[i])
+            ):
+                clean, previous = last[i], hashes[i]
+            else:
+                clean = _clean(message)
+                previous = _digest(previous, clean)
+            messages.append(clean)
+            chain.append(previous)
+        self._last = messages.copy(), chain.copy()
+        return messages, chain
 
 
 def _tool_use_ids(message: dict) -> tuple[str, ...]:
