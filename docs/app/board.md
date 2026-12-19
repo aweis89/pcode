@@ -47,6 +47,8 @@ Work waiting on checks stays in Running. A failed check puts the card in Inbox. 
 
 **Summarize Inbox** asks [Conductor](conductor.md) to check this project's transcripts, Git and PR state and report which sessions need attention.
 
+A session using [Work Types](../work-types.md) shows its tracked outcomes on one card. An item waiting for a check keeps the card out of Done even when the session is idle. **Agent reported done** is the agent's result, not verified Git delivery. Required review and other blockers still apply.
+
 ## Choose when work moves to Done
 
 Choose a project on the Board (`⌥⌘B`), click the sliders in the toolbar and set **Delivery** under **Review & completion**. Click **Save**. This applies to open work in this project; the agent gets updated instructions on its next turn.

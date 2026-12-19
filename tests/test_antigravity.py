@@ -6047,6 +6047,39 @@ def test_cancelled_partial_turn_is_not_retried_in_place_with_continue(fake_agy, 
     assert prompts(fake_agy)[-1][-1] == {"type": "text", "text": "SLOW"}
 
 
+def test_bridged_work_start_uses_the_saved_session(fake_agy, tmp_path, monkeypatch):
+    """The provider bridge must preserve the live turn's owner for deferred tools."""
+    from pcode.ext import load_extensions
+    from pcode.live import AgentRuntime
+    from pcode.sessions import SavedSession
+    from pcode.work_items import WorkStore
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    monkeypatch.setenv("PCODE_SESSION_DIR", str(tmp_path / "sessions"))
+    exts = load_extensions(tmp_path)
+
+    async def go():
+        agent = Agent(
+            AntigravityModel("fake-neon"),
+            model_settings={CWD_SETTING: str(tmp_path)},
+            capabilities=exts.capabilities,
+        )
+        runtime = AgentRuntime(
+            agent, session_factory=lambda: SavedSession.create("antigravity:fake-neon", tmp_path)
+        )
+        try:
+            prompt = mcp_prompt("work_start", {"work_type": "investigation", "title": "Trace"})
+            _ = [event async for event in runtime.stream(prompt, settings={})]
+            (item,) = WorkStore(tmp_path).list()
+            assert item.session_id == runtime.session.info.id
+            assert item.title == "Trace"
+        finally:
+            runtime.close()
+
+    run(go())
+
+
 def test_antigravity_executes_deferred_bundled_extensions_without_load_capability(
     fake_agy, tmp_path, monkeypatch
 ):

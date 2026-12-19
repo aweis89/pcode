@@ -356,6 +356,14 @@ final class PCodeWorkspace: ObservableObject {
     private var hostWatcherSubscription: AnyCancellable?
     var taskWatcher: PCodeTaskWatcher { resources.taskWatcher }
     private var taskWatcherSubscription: AnyCancellable?
+    private var trackedWorkWatcher: PCodeTrackedWorkWatcher { resources.trackedWorkWatcher }
+    private var trackedWorkSubscription: AnyCancellable?
+    var trackedWorkIndex: PCodeTrackedWorkIndex { resources.trackedWorkIndex }
+
+    func trackedWork(for sessionID: String) -> [PCodeTrackedWorkItem] {
+        trackedWorkIndex.bySession[sessionID] ?? []
+    }
+
     var notificationWatcher: PCodeNotificationWatcher { resources.notificationWatcher }
     private(set) var trafficCues: [String: PCodeSessionTraffic.Cue] {
         get { resources.trafficCues }
@@ -789,6 +797,12 @@ final class PCodeWorkspace: ObservableObject {
             .sink { [weak self] map in
                 guard let self, self.tasksByProject != map else { return }
                 self.tasksByProject = map
+            }
+        trackedWorkSubscription = trackedWorkWatcher.$itemsByProject
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] snapshots in
+                guard let self else { return }
+                self.resources.trackedWorkIndex = PCodeTrackedWorkIndex(snapshots: snapshots, previous: self.trackedWorkIndex)
             }
         scheduleWatcherSubscription = scheduleWatcher.$itemsByProject
             .receive(on: DispatchQueue.main)
@@ -4544,6 +4558,7 @@ final class PCodeWorkspace: ObservableObject {
     func syncWatchedTaskProjects() {
         let projects = allProjectGroups.map(\.path)
         let explicit = presentations.compactMap(\.boardProjectPath).filter { !$0.isEmpty }
+        trackedWorkWatcher.setProjects(projects + explicit)
         taskWatcher.setProjects(projects + explicit)
         scheduleWatcher.setProjects(projects)
     }
@@ -4567,8 +4582,14 @@ final class PCodeWorkspace: ObservableObject {
             return cached
         }
         // Never perform synchronous disk I/O inside SwiftUI body: trigger an async watch/load.
+        trackedWorkWatcher.ensureWatched(normalized)
         taskWatcher.ensureWatched(normalized)
         return []
+    }
+
+    func taskPrerequisites(for projectPath: String) -> [String: PCodeTask] {
+        let project = Self.normalizePath(projectPath)
+        return PCodeTaskBoard.prerequisites(tasks(for: project), trackedWork: trackedWorkIndex.board[project] ?? [:])
     }
 
     // MARK: Scheduled prompts
@@ -4587,7 +4608,7 @@ final class PCodeWorkspace: ObservableObject {
         guard schedulesByProject != map else { return }
         var titles: [String: String] = [:]
         for schedule in map.values.joined() {
-            for id in schedule.runs + [schedule.sessionID] where !id.isEmpty && titles[id] == nil {
+            for id in schedule.badgeSessionIDs where !id.isEmpty && titles[id] == nil {
                 titles[id] = schedule.title
             }
         }
@@ -4627,6 +4648,18 @@ final class PCodeWorkspace: ObservableObject {
 
     func presentSchedule(_ schedule: PCodeSchedule, projectPath: String) {
         peek.dismiss(restoreFocus: false)
+        if schedule.isWorkWake {
+            // Both sidebar and transcript arrive here. Unlike openSessionByID, never match a prefix.
+            let id = schedule.sessionID
+            if !id.isEmpty, let pane = panes.first(where: { $0.sessionID == id }) {
+                select(pane)
+            } else if let info = savedSession(id) {
+                open(info)
+            } else {
+                selectedPane?.composer?.showToast("Check-in session not found.")
+            }
+            return
+        }
         let title = schedule.sessionID.isEmpty ? "" : (savedSession(schedule.sessionID)?.label ?? "")
         editingSchedule = PCodeScheduleEditTarget(
             projectPath: Self.normalizePath(projectPath), schedule: schedule,
@@ -4683,7 +4716,9 @@ final class PCodeWorkspace: ObservableObject {
     func confirmDeleteSchedule(_ schedule: PCodeSchedule, projectPath: String) {
         let alert = NSAlert()
         alert.messageText = "Delete the schedule “\(schedule.title)”?"
-        alert.informativeText = "It stops running. The sessions it already started are kept."
+        alert.informativeText = schedule.isWorkWake
+            ? "Deleting this timer cancels any pending check-in. It won’t stop a turn already in progress."
+            : "It stops running. The sessions it already started are kept."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Delete").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
@@ -4858,12 +4893,6 @@ final class PCodeWorkspace: ObservableObject {
             setTaskDone(false, id: id, projectPath: normalized)
         case .running:
             guard task.sessionID.isEmpty, !task.done else { return }
-            let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            let blockers = PCodeTaskBoard.activeBlockers(for: task, in: byID)
-            if !blockers.isEmpty {
-                selectedPane?.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
-                return
-            }
             startTask(task, projectPath: normalized, switchToSession: false)
         case .needsYou:
             break
@@ -4885,9 +4914,7 @@ final class PCodeWorkspace: ObservableObject {
         let normalized = Self.normalizePath(projectPath)
         // Re-read from disk so we never double-start a card that was already claimed or started.
         var latest = PCodeTaskStore.get(id: task.id, projectPath: normalized) ?? task
-        let all = tasks(for: normalized)
-        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: byID)
+        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: taskPrerequisites(for: normalized))
         guard blockers.isEmpty else {
             selectedPane?.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
             return nil
@@ -4963,9 +4990,7 @@ final class PCodeWorkspace: ObservableObject {
     func takeTask(_ task: PCodeTask, in pane: PCodeSessionPane) {
         let project = projectPath(for: pane)
         let latest = PCodeTaskStore.get(id: task.id, projectPath: project) ?? task
-        let all = tasks(for: project)
-        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: byID)
+        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: taskPrerequisites(for: project))
         guard blockers.isEmpty else {
             pane.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
             return
@@ -5212,7 +5237,9 @@ final class PCodeWorkspace: ObservableObject {
         }
 
         let decisions = PCodeBoardDecision.load(normalized)
-        let referencedIDs = Set(projectTasks.map(\.sessionID).filter { !$0.isEmpty }).union(decisions.values.map(\.sessionID))
+        let tracked = trackedWorkIndex.board[normalized] ?? [:]
+        let referencedIDs = Set(projectTasks.map(\.sessionID).filter { !$0.isEmpty })
+            .union(decisions.values.map(\.sessionID)).union(tracked.keys)
         for sid in referencedIDs where seenSessionIDs.insert(sid).inserted {
             if let saved = historyByID[sid] ?? allHistory.first(where: { $0.id == sid }) {
                 let resolution = statusResolution(for: .recent(saved))
@@ -5239,7 +5266,9 @@ final class PCodeWorkspace: ObservableObject {
             tasks: projectTasks,
             sessions: snapshots,
             launchingSessions: launchingSessions,
-            decisions: decisions
+            decisions: decisions,
+            trackedWork: tracked,
+            policy: tracked.isEmpty ? .init() : .load(project: normalized)
         )
     }
 
@@ -7863,6 +7892,8 @@ extension PCodeWorkspace {
         var allHostStatuses: [String: PCodeHostStatus] = [:]
         var historyByID: [String: PCodeSessionInfo] = [:]
         let taskWatcher = PCodeTaskWatcher()
+        let trackedWorkWatcher = PCodeTrackedWorkWatcher()
+        @Published var trackedWorkIndex = PCodeTrackedWorkIndex()
         let notificationWatcher = PCodeNotificationWatcher()
         @Published var trafficCues: [String: PCodeSessionTraffic.Cue] = [:]
         @Published var sessionAttention: [String: PCodeSessionAttention] = [:]

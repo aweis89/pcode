@@ -1,0 +1,27 @@
+[
+  {
+    "id": "decision1", "session_id": "session1", "work_type": "investigation",
+    "title": "Compare storage options", "state": "Needs you", "status": "needs_input",
+    "summary": "Two options meet the performance target.", "next_step": "",
+    "question": "Which option should we try?", "actions": ["Local", "Remote"],
+    "artifacts": [{"kind": "document", "value": "comparison.md", "label": "Findings"}],
+    "board": true, "inbox": true, "updated_at": "2026-01-02T03:04:05Z", "revision": 4,
+    "wake_token": "", "wake_event": ""
+  },
+  {
+    "id": "wait2", "session_id": "session1", "work_type": "pull-request",
+    "title": "Update dependencies", "state": "Waiting", "status": "waiting",
+    "summary": "Checks pending", "next_step": "Check CI for the current revision",
+    "question": "", "actions": [], "artifacts": [], "board": true, "inbox": true,
+    "updated_at": "2026-01-02T03:05:06Z", "revision": 2,
+    "wake_token": "wake-a", "wake_event": "checks-complete"
+  },
+  {
+    "id": "done3", "session_id": "session2", "work_type": "code-review",
+    "title": "Review patch", "state": "Complete", "status": "done",
+    "summary": "No blocking issues.", "next_step": "", "question": "", "actions": [],
+    "artifacts": [], "board": false, "inbox": true,
+    "updated_at": "2026-01-02T03:06:07Z", "revision": 2,
+    "wake_token": "", "wake_event": ""
+  }
+]

@@ -40,6 +40,12 @@ struct PCodeSchedule: Identifiable, Equatable, Hashable, Sendable {
     /// Not in the file: a live process holds this schedule's run claim (`PCodeScheduleStore.list`).
     var claimed: Bool = false
 
+    /// Reserved by pcode.work_wake, even if the file's other fields change.
+    var isWorkWake: Bool { id.hasPrefix("wake-") }
+
+    /// A temporary check-in doesn't make the target a scheduled session.
+    var badgeSessionIDs: [String] { isWorkWake ? [] : runs + [sessionID] }
+
     var nextRunDate: Date? { PCodeScheduleStore.parseStamp(nextRun) }
 
     /// The zone the rule's clock times are in; the system's when the file names none (or a bad one).
@@ -77,6 +83,7 @@ struct PCodeSchedule: Identifiable, Equatable, Hashable, Sendable {
         case "failed", "timeout", "missed":
             let fallback: String
             switch lastStatus {
+            case "timeout" where isWorkWake: fallback = "Stopped waiting for the check-in; see the session."
             case "timeout": fallback = "The run took longer than its time limit and was stopped."
             case "missed": fallback = "It was not run: nothing was running when it was due."
             default: fallback = "The last run failed."
@@ -287,6 +294,7 @@ enum PCodeScheduleStore {
         if case .problem(let reason) = schedule.runState {
             parts.append(reason)
         }
+        if schedule.isWorkWake { parts.append("Click to open the check-in session.") }
         return parts.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 

@@ -3,6 +3,9 @@
 Bug reports and small fixes are the most useful thing right now. For anything
 larger, open an issue first so we can agree on the shape before you build it.
 
+See the [design principles](dev/constitution.md) for how we decide what belongs
+in Pcode and what to leave to agents.
+
 ## Setup
 
 ```sh

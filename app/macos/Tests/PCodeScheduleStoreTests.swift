@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Ghostty
@@ -218,6 +219,50 @@ struct PCodeScheduleStoreTests {
             schedule.lastStatus = quiet
             #expect(schedule.runState == .none)
         }
+    }
+
+    @Test func checkInsNeitherBadgeTheSessionNorClaimToStopItsTurn() {
+        var schedule = PCodeSchedule(
+            id: "wake-abc", title: "Check in", sessionID: "target", lastStatus: "timeout", runs: ["past"])
+        #expect(schedule.isWorkWake)
+        #expect(schedule.badgeSessionIDs.isEmpty)
+        #expect(schedule.runState == .problem("Stopped waiting for the check-in; see the session."))
+        #expect(PCodeScheduleStore.detail(schedule).contains("open the check-in session"))
+        schedule.id = "ordinary-wake-abc"
+        #expect(!schedule.isWorkWake)
+        #expect(schedule.badgeSessionIDs == ["past", "target"])
+    }
+
+    @Test @MainActor func openingCheckInNeverEditsOrFallsBackToPrefixOrLastRun() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        let root = PCodeWorkspace.normalizePath("/tmp/schedule-\(UUID())")
+        let id = UUID().uuidString.lowercased()
+        let session = PCodeComposerSession(
+            directory: root, resumeSessionID: nil, launchHostID: "cafe0000", existingHostID: "cafe0000")
+        let pane = PCodeSessionPane(composer: session, directory: root, projectPath: root, sessionID: id)
+        defer {
+            workspace.browserRegistry.stop()
+            pane.browserStore.teardown()
+            session.stop()
+        }
+        workspace.resources.panes = [pane]
+        let timer = PCodeSchedule(
+            id: "wake-abc", title: "Check in", prompt: "review", sessionID: String(id.prefix(12)), lastSessionID: id)
+        let target = try #require(PCodeTranscriptEventTarget.schedule("review", sessionID: id, in: [timer]))
+        workspace.presentSchedule(target, projectPath: root)
+        #expect(workspace.editingSchedule == nil)
+        #expect(workspace.selected != pane.id)
+        workspace.resources.restarting = true  // Don't persist the test selection.
+        var exact = timer
+        exact.sessionID = id
+        workspace.presentSchedule(exact, projectPath: root)
+        #expect(workspace.selected == pane.id)
+        #expect(workspace.editingSchedule == nil)
+        var ordinary = timer
+        ordinary.id = "abc"
+        workspace.presentSchedule(ordinary, projectPath: root)
+        #expect(workspace.editingSchedule?.schedule == ordinary)
     }
 
     // MARK: Rules

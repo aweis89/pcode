@@ -15,7 +15,7 @@ from contextlib import aclosing, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from uuid import uuid4
 
 from pcode import agent_policy, claude_notices
@@ -373,6 +373,14 @@ class MessageOwner(Protocol):
     def dropped(self) -> None: ...
 
 
+@runtime_checkable
+class GuardedMessageOwner(MessageOwner, Protocol):
+    """A host-local request: never replay it without its guard on a successor."""
+
+    def can_start(self) -> bool: ...
+    def finished(self, outcome: str) -> None: ...
+
+
 # One queued message: the queue generation it was sent in, its text, how it is
 # sent ("steering", "queue", "interrupt", "shell", "continue", "wake"), and its
 # owner, if anyone waits on it, and when it was sent (ISO 8601, UTC).
@@ -599,11 +607,15 @@ class PromptQueue:
         items = [*fetched, *self._drain()]
         self._fetched = None
         self.generation += 1
-        return [
-            (text, mode, sent_at)
-            for generation, text, mode, _owner, sent_at, _source in items
-            if generation == self.generation - 1
-        ]
+        messages = []
+        for generation, text, mode, owner, sent_at, _source in items:
+            if generation != self.generation - 1:
+                continue
+            if isinstance(owner, GuardedMessageOwner):
+                owner.dropped()
+            else:
+                messages.append((text, mode, sent_at))
+        return messages
 
     def _drain(self) -> list[Item]:
         items = []
@@ -2479,7 +2491,10 @@ class SessionController:
         # Until `consume` is between messages, `after_turn` included. A message
         # waiting on a reload (`apply_pending_reload`) is put back, not started.
         await self.turn_idle.wait()
-        if live is not None and self._never_recorded(live):
+        if live is not None and isinstance(live[2], GuardedMessageOwner):
+            # Neither replay nor automatic /continue carries the guard to another host.
+            interrupted = False
+        elif live is not None and self._never_recorded(live):
             # Cancelled before its turn was journaled: nothing to `/continue`,
             # so the prompt itself goes back to the front of the queue.
             text, mode, _owner, _active, source = live
@@ -2564,9 +2579,9 @@ class SessionController:
         if messages:
             self.view.redraw()
 
-    def turn_ended(self, success: bool) -> None:
-        """Settle the queue after a turn: a failure drops what was waiting behind it."""
-        if not success and not self.interrupt_pending:
+    def turn_ended(self, success: bool, *, preserve_queue: bool = False) -> None:
+        """A failed interactive turn drops follow-ups that may depend on it."""
+        if not success and not self.interrupt_pending and not preserve_queue:
             self.clear_queue()
         self.interrupt_pending = False
         self.refresh_busy()
@@ -2862,6 +2877,13 @@ class SessionController:
                 self.refresh_busy()
                 self.view.session_changed()
                 return True
+        guarded = isinstance(owner, GuardedMessageOwner)
+        if guarded and (generation != self.prompts.generation or not owner.can_start()):
+            # Ctrl+C during reload also revokes a message already taken off the queue.
+            owner.dropped()
+            self.refresh_busy()
+            self.view.session_changed()
+            return True
         if not self.handoff_idle.is_set():
             # A move began while the reload or coordination check ran: carry the message.
             self.prompts.put(text, mode, first=True, owner=owner, source=source)
@@ -2943,10 +2965,17 @@ class SessionController:
             self.live_message = None
         if self.closing():
             return False
-        self.turn_ended(success)
+        if guarded:
+            # A background failure must not discard a user's independent prompts or
+            # commands. Explicit cancellation has already cleared the queue in cancel().
+            self.turn_ended(success, preserve_queue=True)
+        else:
+            self.turn_ended(success)
         await self.apply_pending_reload()
         self.view.session_changed()
         await self.view.after_turn()
+        if guarded:
+            owner.finished(self.activity.turn_outcome or ("done" if success else "failed"))
         return True
 
     async def stream_on(self, target: SideTarget, prompt: str, *, source: str = ""):

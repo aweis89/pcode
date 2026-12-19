@@ -283,6 +283,7 @@ struct PCodeBoardView: View {
                     || (card.task?.id.lowercased().contains(q) ?? false)
                     || (card.task?.jira?.key.lowercased().contains(q) ?? false)
                     || (card.worktreeName?.lowercased().contains(q) ?? false)
+                    || card.trackedWork.contains { $0.matches(q) }
             }
         }
         return out
@@ -863,6 +864,7 @@ private struct PCodeBoardCardView: View {
     let dividerColor: Color
 
     @State private var hovered = false
+    @State private var showingOutcomes = false
 
     private var work: PCodeWorkSnapshot? {
         guard let sid = card.sessionID, card.session?.canAutoComplete == true, !card.isBlocked else { return nil }
@@ -881,6 +883,8 @@ private struct PCodeBoardCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            if !card.trackedWork.isEmpty { trackedSummary }
 
             if let work, work.showsChange {
                 Button {
@@ -962,6 +966,7 @@ private struct PCodeBoardCardView: View {
                         PCodeSwipeRegion.dismiss()
                         workspace.setTaskDone(!task.done, id: task.id, projectPath: projectPath)
                     }
+                    .disabled(!task.done && card.hasOutstandingWork)
                 } else {
                     Button("Open") {
                         PCodeSwipeRegion.dismiss()
@@ -985,6 +990,45 @@ private struct PCodeBoardCardView: View {
     }
 
     @ViewBuilder
+    private var trackedSummary: some View {
+        let items = card.trackedWork
+        let remaining = items.filter { $0.status != .done }
+        if items.count > 1 {
+            Text("\(items.count - remaining.count)/\(items.count) reported done · \(items.filter(\.needsInput).count) questions")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if let item = remaining.first(where: \.needsInput) ?? remaining.first ?? items.first {
+            Button { showingOutcomes.toggle() } label: {
+                HStack(spacing: 4) {
+                    Text("\(item.title) · \(item.state)").lineLimit(2).multilineTextAlignment(.leading)
+                    Image(systemName: "chevron.right.circle").foregroundStyle(Color.accentColor)
+                }
+                .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .help("Show tracked work, questions and results")
+            .popover(isPresented: $showingOutcomes) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        PCodeTrackedWorkList(items: items) { id in
+                            showingOutcomes = false
+                            DispatchQueue.main.async {
+                                workspace.openSessionFromNotification(sessionID: id, allowWorkspaceFallback: false)
+                            }
+                        }
+                    }
+                    .padding(12)
+                }
+                .frame(width: 380, height: 380)
+            }
+            let detail = item.summary.isEmpty ? item.nextStep : item.summary
+            if !detail.isEmpty {
+                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2).help(detail)
+            }
+        }
+    }
+
+    @ViewBuilder
     private var leadingIndicator: some View {
         switch card.column {
         case .backlog:
@@ -992,10 +1036,14 @@ private struct PCodeBoardCardView: View {
                 .strokeBorder(card.isBlocked ? Color.orange : Color.secondary.opacity(0.6), lineWidth: 1.2)
                 .frame(width: 8, height: 8)
         case .running:
-            ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.7)
-                .frame(width: 10, height: 10)
+            if card.hasOutstandingWork && card.session?.activity != .running {
+                Image(systemName: "clock").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.7)
+                    .frame(width: 10, height: 10)
+            }
         case .needsYou:
             if case .attention(let kind, _) = card.needsYouReason {
                 Image(systemName: PCodeSessionAttention.symbolName(forKind: kind))
@@ -1224,9 +1272,11 @@ private struct PCodeBoardCardView: View {
             }
             reviewMenu
             Divider()
-            Button(task.done ? "Reopen Task" : "Mark Done") {
-                workspace.setTaskDone(!task.done, id: task.id, projectPath: projectPath)
+            let reopen = task.done || card.column == .done
+            Button(reopen ? "Reopen Task" : "Mark Done") {
+                workspace.setTaskDone(!reopen, id: task.id, projectPath: projectPath)
             }
+            .disabled(!reopen && card.hasOutstandingWork)
             Button("Copy Task ID") {
                 PCodeWorkspace.copy(task.id)
             }
@@ -1247,7 +1297,7 @@ private struct PCodeBoardCardView: View {
                 Button(card.column == .done ? "Reopen" : "Mark Done") {
                     workspace.setSessionDone(card.column != .done, card: card, project: projectPath)
                 }
-                .disabled(card.column != .done && card.session?.canAutoComplete != true)
+                .disabled(card.column != .done && (card.session?.canAutoComplete != true || card.hasOutstandingWork))
             }
             reviewMenu
         }
@@ -1294,7 +1344,7 @@ struct PCodeSidebarBacklogSection: View {
     var body: some View {
         if taskBoard.enabled, !pendingTasks.isEmpty {
             let collapsed = workspace.isBacklogCollapsed(projectPath)
-            let tasksByID = Dictionary(allTasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let tasksByID = workspace.taskPrerequisites(for: projectPath)
 
             VStack(alignment: .leading, spacing: 2) {
                 // A quiet footer line at the row title inset, not a section header:
