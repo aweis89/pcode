@@ -259,6 +259,58 @@ def test_torn_journal_does_not_hide_future_events(tmp_path, tail):
         saved.close()
 
 
+def test_journal_reuses_writer_but_exposes_each_record_and_syncs(tmp_path, monkeypatch):
+    from pcode.runtime import TextDelta
+
+    saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+    synced = []
+    try:
+        saved.event(TextDelta("first"), run_id="run")
+        writer = saved._journal
+        assert [r["text"] for r in saved.records()] == ["first"]
+        saved.event(TextDelta("é"), run_id="run")
+        assert [r["text"] for r in saved.records()] == ["first", "é"]
+        monkeypatch.setattr("pcode.sessions.os.fsync", synced.append)
+        saved.append("Message", markdown="firsté", run_id="run", sync=True)
+        assert saved._journal is writer
+        assert synced == [writer.fileno()]
+    finally:
+        saved.close()
+    assert writer.closed
+
+
+def test_journal_rechecks_a_rewritten_tail_of_the_same_size(tmp_path):
+    import os
+
+    saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+    try:
+        saved.event(Message("first"))
+        path = saved.directory / "transcript.jsonl"
+        with path.open("r+b") as file:
+            file.seek(-1, os.SEEK_END)
+            file.write(b" ")
+        os.utime(path, (1, 1))  # Distinct even with coarse filesystem timestamps.
+        saved.event(Message("second"))
+        assert [r["markdown"] for r in saved.records()] == ["first", "second"]
+    finally:
+        saved.close()
+
+
+def test_journal_follows_a_replaced_file_of_the_same_size(tmp_path):
+    saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+    try:
+        saved.event(Message("first"))
+        path = saved.directory / "transcript.jsonl"
+        old = path.rename(path.with_suffix(".old"))
+        original = old.read_bytes()
+        path.write_bytes(original)
+        saved.event(Message("second"))
+        assert old.read_bytes() == original
+        assert [r["markdown"] for r in saved.records()] == ["first", "second"]
+    finally:
+        saved.close()
+
+
 def test_new_session_preserves_old_one(tmp_path):
     async def model(messages, info):
         yield "answer"
