@@ -98,6 +98,8 @@ def test_fast_forward_does_not_claim_intervening_mainline_work(repo, tmp_path, m
     )
     monkeypatch.setattr(board_completion, "evidence", lambda project, sid: session)
     assert board_completion.check(repo, "deadbeef", {"requirement": "merged"}) is None
+    git(repo, "reflog", "delete", "main@{1}")
+    assert board_completion.check(repo, "deadbeef", {"requirement": "merged"}) is None
 
 
 def test_newer_worktree_commit_prevents_early_completion(repo, tmp_path, monkeypatch):

@@ -58,7 +58,9 @@ def resolve_change(
             paths.difference_update(evidence.withdrawn)
             if paths:
                 commits.extend(merges)
-    verified, dedicated = checks.verify_workspace(workspace, commits, paths, evidence.unscoped)
+    verified, dedicated = checks.verify_workspace(
+        workspace, commits, paths, evidence.unscoped, delivery_base=base_oid
+    )
     head = verified[-1]
     if dedicated and dedicated != head:
         if checks.contains(base_oid, [dedicated]):

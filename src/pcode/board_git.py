@@ -82,6 +82,7 @@ class _Checks:
         unscoped: bool,
         *,
         merged: bool = False,
+        delivery_base: str | None = None,
     ) -> tuple[list[str], str | None]:
         paths = {str(Path(p)) for p in paths}
         try:
@@ -118,7 +119,12 @@ class _Checks:
             # Match both sides of renames as separate repo-relative paths (XY path\0).
             dirty = {entry[3:] for entry in status.split("\0") if entry}
         head = None if shared else self.git("rev-parse", "HEAD", cwd=workspace)
-        return self.verify_commits(commits, relative, dirty), head
+        try:
+            return self.verify_commits(commits, relative, dirty), head
+        except _Unverified as exc:
+            if head and delivery_base and not self.contains(delivery_base, [head]):
+                raise _Blocked(f"{exc}. Worktree has unmerged commits; review manually") from exc
+            raise
 
     def session_merges(self, session_id: str, candidates: tuple[str, ...]) -> list[str]:
         """Confirm actual merges of this session's branch, not unrelated log output."""
@@ -163,20 +169,32 @@ class _Checks:
         # reflog to identify every advance back to the saved session start.
         # Missing/expired entries, intervening work or a nonlinear range fail closed.
         message = f"merge pcode-{session_id[:8]}: Fast-forward"
-        log = self.git("reflog", "show", "-n", "512", "--format=%H%x00%gs", ref).split("\n")
-        advances = []
-        for row in log:
-            oid, _, action = row.partition("\0")
-            if not advances and oid != tip:
-                continue
-            if oid == start:
-                break
-            if action != message:
-                return []
-            advances.append(oid)
-        else:
+        # `git reflog show` omits old OIDs. Adjacent displayed entries need
+        # not connect after reflog expiry or deletion. Read only the bounded
+        # tail of a file-backed log; other backends lack this proof.
+        path = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", f"logs/{ref}"))
+        if not path.is_file() or path.is_symlink():
             return []
-        if not advances:
+        with path.open("rb") as stream:
+            offset = max(0, stream.seek(0, os.SEEK_END) - 256 * 1024)
+            stream.seek(offset)
+            if offset:
+                stream.readline(256 * 1024)
+            log = stream.read(256 * 1024).splitlines()[-512:]
+        advances = []
+        expected = tip.encode()
+        for raw in reversed(log):
+            header, _, action = raw.partition(b"\t")
+            old, new, _ = header.split(b" ", 2)
+            if not advances and new != expected:
+                continue
+            if new != expected or action != message.encode():
+                return []
+            advances.append(new.decode())
+            expected = old
+            if expected == start.encode():
+                break
+        else:
             return []
         rows = self.git("rev-list", "--parents", "-n", "65", f"{start}..{tip}").splitlines()
         commits = []

@@ -90,7 +90,11 @@ def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, obj
         if session.read_only and not session.paths and policy.get("readOnly") is True:
             return Projection(Work("done", "Read-only session"))
         if session.paths:
-            if mode == "automatic":
+            if mode == "automatic" and requirement == "merged":
+                # Resolve for its dirty/undelivered checks only. Without any receipt
+                # it cannot yield an actionable range.
+                resolve_change(checks, sid, session, policy)
+            elif mode == "automatic":
                 paths = set(session.paths)
                 if any(not p or Path(p).is_absolute() or ".." in Path(p).parts for p in paths):
                     raise _Blocked("Invalid session path")
