@@ -730,7 +730,7 @@ extension PCodeTranscriptTests {
         #expect(projected.groupIDByRawItemID["note-a"] == Self.sectionDigestID)
     }
 
-    @Test func expandingDigestWithSingleRemainingToolGroupInlinesItsCalls() {
+    @Test @MainActor func expandingDigestWithSingleRemainingToolGroupInlinesItsCalls() throws {
         func edit(_ id: String) -> PCodeTranscriptItem {
             PCodeTranscriptItem(
                 id: "call-\(id)",
@@ -754,7 +754,40 @@ extension PCodeTranscriptTests {
         // Edits moved into `section-edits-*`, leaving only the single read group in the digest;
         // expanding the digest lists the reads directly at depth 1 without a duplicate `2 reads` pill.
         #expect(!expanded.items.contains { $0.id == "tool-group-call-r1" })
-        #expect(expanded.items.first { $0.id == "call-r1" }?.depth == 1)
-        #expect(expanded.items.first { $0.id == "call-r2" }?.depth == 1)
+        let r1 = try #require(expanded.items.first { $0.id == "call-r1" })
+        let r2 = try #require(expanded.items.first { $0.id == "call-r2" })
+        #expect(r1.depth == 1 && r2.depth == 1)
+        #expect(r1.spacingAfter == 4 && r2.spacingAfter == 4)
+        #expect(expanded.groupIDByRawItemID["call-r1"] == digestID)
+        #expect(expanded.groupIDByRawItemID["call-r2"] == digestID)
+
+        // Spacing stays identical even if the unrendered inner group ID was also in `expandedGroupIDs`.
+        let alsoInnerExpanded = PCodeToolGrouper.project(
+            rawItems: raw, groupTools: true, expandedGroupIDs: [digestID, "tool-group-call-r1"],
+            absorbPulses: [:], expansion: .init(automatic: [.edits]))
+        #expect(alsoInnerExpanded.items.first { $0.id == "call-r2" }?.spacingAfter == 4)
+
+        // Work steps and hover peek list the individual reads rather than repeating `2 reads`.
+        guard case .toolGroup(let digest) = expanded.items.first(where: { $0.id == digestID })?.payload else {
+            Issue.record("Expected digest payload")
+            return
+        }
+        #expect(digest.workSteps.contains { if case .entry(let e) = $0 { return e.id == "call-r1" }; return false })
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let peekText = PCodeRowPeekContent.group(digest, typography: PCodeTypography.shared.snapshot, theme: theme).string
+        #expect(peekText.contains("r1.swift"))
+        #expect(peekText.contains("r2.swift"))
+
+        // `revealItem` from a collapsed single-group digest expands it directly to depth 1.
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.autoExpand = [.edits]
+        doc.setItems(raw, pinToBottom: false)
+        #expect(doc.indexOfItem(id: "call-r2") == nil)
+        #expect(doc.revealItem(callID: "r2"))
+        #expect(doc.items.first { $0.id == "call-r2" }?.depth == 1)
     }
 }

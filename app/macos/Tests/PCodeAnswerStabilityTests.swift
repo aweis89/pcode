@@ -996,41 +996,87 @@ extension PCodeTranscriptTests {
         #expect(!doc.items.contains { $0.kind == .diff })
     }
 
-    @Test @MainActor func liveSettleIntoFlattenedSingleRunWorkGroupNeverMovesAnswerUpward() throws {
+    @Test @MainActor func liveSettleIntoFlattenedSingleRunWorkGroupNeverMovesAnswerUpward() async throws {
         let (scroll, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scroll) {} }
         doc.groupTools = true
         doc.demoteNotes = true
         doc.autoExpand = [.edits]
         doc.minimumRunningLookSeconds = 0
-        doc.minimumLiveCardSeconds = 0
+        doc.minimumLiveCardSeconds = 0.2
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        for n in 0..<8 {
+            reducer.apply(.turnStarted(prompt: "Old \(n)", isSide: false, runID: "old-\(n)"), reveal: false)
+            reducer.apply(.message(markdown: "Old answer \(n)."), reveal: false)
+            reducer.apply(.turnEnded(status: .complete), reveal: false)
+        }
 
         reducer.apply(.turnStarted(prompt: "Update", isSide: false, runID: "r1"), reveal: false)
         reducer.apply(.message(markdown: "Update the lifecycle tests:"), reveal: false)
         reducer.apply(.toolSummary(callID: "sh1", parentCallID: "", name: "shell", detail: "rg test", command: "rg test", failed: false, elapsedSeconds: 0.1, error: "", result: "ok", isBackgroundJob: false), reveal: false)
         reducer.apply(.editCompleted(callID: "e1", parentCallID: "", path: "Tests.swift", operation: "edit", patch: "+1", added: 1, removed: 0, truncated: false), reveal: false)
         reducer.apply(.toolStarted(callID: "e2", parentCallID: "", name: "edit_file", detail: "host.py", command: "", purpose: ""), reveal: true)
-        doc.layoutSubtreeIfNeeded()
-
-        #expect(doc.items.filter { $0.kind == .toolGroup }.count == 1)
-        #expect(doc.items.first { $0.id == "call-e2" }?.depth == 1)
-
         reducer.apply(.editCompleted(callID: "e2", parentCallID: "", path: "host.py", operation: "edit", patch: "+1", added: 1, removed: 0, truncated: false), reveal: true)
+
+        // Start streaming answer while `e2`'s hold timer is still active, then let the hold flush.
         doc.beginStreamingMessage(id: "ans-1")
         doc.appendStreamingDelta("Updated both tests.\n\n", reveal: false)
         doc.scrollToBottomAndPin()
         doc.layoutSubtreeIfNeeded()
 
+        #expect(doc.items.filter { $0.kind == .toolGroup }.count == 1)
+        #expect(doc.items.first { $0.id == "call-e2" }?.depth == 1)
         let answerID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        let answerIdxBefore = try #require(doc.indexOfItem(id: answerID))
+        let beforeYOffset = doc.layoutEngine.entries[answerIdxBefore].yOffset
         let beforeY = try #require(Self.screenY(answerID, doc, scroll))
-        doc.finishStreamingMessage(reveal: false)
-        doc.finishStreamingTurn(status: .complete, reveal: false)
+
+        try await Task.sleep(nanoseconds: 350_000_000)
         doc.layoutSubtreeIfNeeded()
 
         #expect(doc.items.filter { $0.kind == .toolGroup }.count == 1)
         #expect(doc.items.first { $0.id == "call-e2" }?.depth == 1)
+        let answerIdxAfter = try #require(doc.indexOfItem(id: answerID))
+        #expect(doc.layoutEngine.entries[answerIdxAfter].yOffset >= beforeYOffset - 0.5)
         #expect(try #require(Self.screenY(answerID, doc, scroll)) >= beforeY - 0.5)
+
+        doc.finishStreamingMessage(reveal: false)
+        doc.finishStreamingTurn(status: .complete, reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        let answerIdxFinal = try #require(doc.indexOfItem(id: answerID))
+        #expect(doc.layoutEngine.entries[answerIdxFinal].yOffset >= beforeYOffset - 0.5)
+
+        // Growing a second tool run inside a manually expanded single-run work group above
+        // visible prose auto-opens the newly materialized inner tool group instead of collapsing
+        // rows and pulling the prose upward.
+        doc.autoExpand = []
+        doc.setItems([
+            Self.prose("p0", "Before."),
+            PCodeTranscriptItem(id: "n1", payload: .prose(markdown: "Step 1.", referenceDefinitions: "", copyMarkdown: nil), spacingAfter: 6),
+            PCodeTranscriptItem(id: "call-r1", payload: .tool(PCodePeekToolCall(id: 1, name: "read_file", detail: "a.swift", failed: false, elapsedSeconds: 0.1, command: ""), isExpanded: false), spacingAfter: 4),
+            PCodeTranscriptItem(id: "call-r2", payload: .tool(PCodePeekToolCall(id: 2, name: "read_file", detail: "b.swift", failed: false, elapsedSeconds: 0.1, command: ""), isExpanded: false), spacingAfter: 4),
+            Self.prose("below", "Visible answer below."),
+        ], pinToBottom: true)
+        let workID = try #require(doc.items.first { $0.id.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) }?.id)
+        doc.toggleExpansionForAccessibility(id: workID)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.first { $0.id == "call-r1" }?.depth == 1)
+        let belowYBefore = try #require(Self.screenY("below", doc, scroll))
+
+        // Insert a second note+tool before "below", materializing `tool-group-call-r1`.
+        let insertAt = try #require(doc.rawItems.firstIndex { $0.id == "below" })
+        _ = doc.upsertItem(
+            PCodeTranscriptItem(id: "n2", payload: .prose(markdown: "Step 2.", referenceDefinitions: "", copyMarkdown: nil), spacingAfter: 6),
+            insertAt: insertAt, reveal: false)
+        _ = doc.upsertItem(
+            PCodeTranscriptItem(id: "call-r3", payload: .tool(PCodePeekToolCall(id: 3, name: "read_file", detail: "c.swift", failed: false, elapsedSeconds: 0.1, command: ""), isExpanded: false), spacingAfter: 4),
+            insertAt: insertAt + 1, reveal: false)
+        doc.layoutSubtreeIfNeeded()
+
+        #expect(doc.isItemExpanded(id: "tool-group-call-r1"))
+        #expect(doc.indexOfItem(id: "call-r1") != nil)
+        #expect(try #require(Self.screenY("below", doc, scroll)) >= belowYBefore - 0.5)
     }
 
     @Test @MainActor func backgroundJobAfterCollapsedWorkGroupSettlesInPlaceWithoutMovingAnswer() throws {

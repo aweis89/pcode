@@ -2345,6 +2345,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             break
         }
         var firstID = item.id
+        var runMemberIDs: Set<String> = [item.id]
         var scan = idx - 1
         while scan >= 0 {
             let candidate = rawItems[scan]
@@ -2354,18 +2355,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             guard candidate.depth == runDepth, PCodeToolGrouper.isGroupable(candidate) else { break }
             firstID = candidate.id
+            runMemberIDs.insert(candidate.id)
             scan -= 1
         }
         let innerGroupID = "tool-group-\(firstID)"
         if expandedGroupIDs.contains(innerGroupID) {
             let hiddenInCollapsedWorkGroup = runDepth == 0
                 && itemIndexByID[innerGroupID] == nil
+                && itemIndexByID[firstID] == nil
                 && (groupIDByRawItemID[firstID]?.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) == true)
             if !hiddenInCollapsedWorkGroup {
                 return innerGroupID
             }
         }
-        guard demoteNotes, runDepth == 0 else { return nil }
+        guard runDepth == 0 else { return nil }
         func owningExpandedWorkGroupID(forRawID rawID: String) -> String? {
             if let owner = groupIDByRawItemID[rawID],
                owner.hasPrefix(PCodeToolGrouper.workGroupIDPrefix),
@@ -2390,8 +2393,38 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             return nil
         }
-        if firstID == item.id || itemIndexByID[innerGroupID] == nil,
-           let owner = owningExpandedWorkGroupID(forRawID: firstID)
+        func runIsInlinedUnderWorkGroup(_ ownerID: String) -> Bool {
+            guard itemIndexByID[innerGroupID] == nil,
+                  let ownerIdx = itemIndexByID[ownerID],
+                  items.indices.contains(ownerIdx),
+                  case .toolGroup(let wg) = items[ownerIdx].payload,
+                  wg.isWorkGroup
+            else { return false }
+            if wg.isExpanded {
+                // Already expanded: `firstID` is inlined iff it is mounted directly at depth 1.
+                guard let firstIdx = itemIndexByID[firstID], items.indices.contains(firstIdx) else {
+                    return false
+                }
+                return items[firstIdx].depth == 1
+            }
+            // Currently collapsed (about to expand in `toggleToolGroupExpansion`): `firstID`'s
+            // run will inline iff the work group has no inner `.toolGroup` steps and no tool
+            // entries outside `runMemberIDs` (otherwise `firstID` + `item` would form a collapsed
+            // inner `tool-group-\(firstID)` inside a multi-run group/digest).
+            for step in wg.workSteps {
+                switch step {
+                case .toolGroup:
+                    return false
+                case .entry(let entry):
+                    if !runMemberIDs.contains(entry.id) { return false }
+                case .note, .marker:
+                    break
+                }
+            }
+            return true
+        }
+        if let owner = owningExpandedWorkGroupID(forRawID: firstID),
+           firstID == item.id || runIsInlinedUnderWorkGroup(owner)
         {
             return owner
         }

@@ -2212,7 +2212,7 @@ extension PCodeToolGrouper {
                               case .toolGroup(let group) = items[digestStepBlocks[0].rows.lowerBound].payload,
                               !group.isWorkGroup
                         else { return false }
-                        return true
+                        return group.isExpanded || entries.allSatisfy { rawItem(for: $0.id) != nil }
                     }()
                     let finalSteps: [PCodeToolGroupPayload.WorkStep]
                     if inlineSingleDigestGroup {
@@ -2248,6 +2248,7 @@ extension PCodeToolGrouper {
                                 if group.isExpanded {
                                     children = items[(block.rows.lowerBound + 1)..<block.rows.upperBound]
                                         .filter { !stretchLifted.contains($0.id) }
+                                        .map { $0.withSpacingAfter(4) }
                                 } else {
                                     children = entries.compactMap { entry in
                                         rawItem(for: entry.id)?.withDepth(1).withSpacingAfter(4)
