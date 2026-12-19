@@ -7,6 +7,33 @@ import Testing
 struct PCodeNativeCommandsTests {
     typealias R = PCodeNativeCommands.Route
 
+    @Test @MainActor func delayedComposerCommandFollowsLivePane() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let first = PCodeWorkspace(ghostty: ghostty)
+        let second = PCodeWorkspace(ghostty: ghostty, sharing: first)
+        first.resources.activePresentations = { [weak first, weak second] in [first, second].compactMap { $0 } }
+        let root = PCodeWorkspace.normalizePath("/tmp/commands-\(UUID())")
+        let session = PCodeComposerSession(
+            directory: root, resumeSessionID: nil, launchHostID: "cafe0000", existingHostID: "cafe0000")
+        let pane = PCodeSessionPane(composer: session, directory: root, projectPath: root, sessionID: "test")
+        defer {
+            first.browserRegistry.stop()
+            pane.browserStore.teardown()
+            session.stop()
+        }
+        first.presentedSpaceID = first.browserRegistry.activeSpaceID
+        second.presentedSpaceID = first.browserRegistry.addSpace(name: "Second").id
+        first.resources.panes = [pane]
+        second.alongsideID = pane.id
+        let target = try #require(first.commandPane(for: session))
+        #expect(first.commandPresentation(for: target) === second)
+        second.alongsideID = nil
+        first.selected = pane.id
+        #expect(second.commandPresentation(for: target) === first)
+        first.resources.panes = []
+        #expect(second.commandPresentation(for: target) == nil)
+    }
+
     /// Every name in `TERMINAL_COMMANDS` (`src/pcode/controller.py`).
     static let terminalCommands = [
         "/help", "/commands", "/config", "/bind", "/unbind", "/quit", "/exit", "/status", "/tools",

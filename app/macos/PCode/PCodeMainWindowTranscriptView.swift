@@ -244,14 +244,19 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             guard let composer, let workspace = PCodeWorkspaceController.existing?.workspace else {
                 return .failed("The session host didn't start in time.")
             }
-            return workspace.handleHostUnavailable(
-                for: composer,
-                isManual: isManual,
-                unavailableDuration: unavailableDuration)
+            guard let pane = workspace.pane(for: composer) else { return .keepWaiting }
+            let owner = workspace.presentation(for: pane)
+            return owner.withSelectFocusSuppressed(when: !isManual || owner.window?.isKeyWindow != true) {
+                owner.handleHostUnavailable(
+                    for: composer,
+                    isManual: isManual,
+                    unavailableDuration: unavailableDuration)
+            }
         }
         controller.onConnected = {
-            guard let composer else { return }
-            PCodeWorkspaceController.existing?.workspace.noteHostConnected(for: composer)
+            guard let composer, let workspace = PCodeWorkspaceController.existing?.workspace,
+                  let pane = workspace.pane(for: composer) else { return }
+            workspace.presentation(for: pane).noteHostConnected(for: composer)
         }
     }
 
@@ -273,7 +278,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         }
         scrollView.transcriptDocumentView.onUserScrolledToEnd = {
             guard let pane = paneFor() else { return }
-            PCodeWorkspaceController.existing?.workspace.userReachedTranscriptEnd(pane)
+            pane.commandWorkspace?.userReachedTranscriptEnd(pane)
         }
         scrollView.transcriptDocumentView.onInspectDiff = { callID, path in
             guard let pane = paneFor() else { return }
@@ -293,7 +298,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                     scope = .session
                 }
                 pane.filesStore.willNavigate?(.diff(displayPath, scope: scope))
-                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                if let workspace = pane.commandWorkspace,
                    workspace.selectedPane === pane
                 {
                     workspace.dismissDockedConductorIfNeeded()
@@ -319,21 +324,21 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         func boardTask(_ id: String) -> (projectPath: String, task: PCodeTask)? {
             guard let pane = paneFor() else { return nil }
             return MainActor.assumeIsolated {
-                guard let workspace = PCodeWorkspaceController.existing?.workspace else { return nil }
+                guard let workspace = pane.commandWorkspace else { return nil }
                 let projectPath = workspace.projectPath(for: pane)
                 return workspace.tasks(for: projectPath).first(where: { $0.id == id }).map { (projectPath, $0) }
             }
         }
         scrollView.transcriptDocumentView.taskLinkExists = { id in boardTask(id) != nil }
         scrollView.transcriptDocumentView.onOpenTask = { id in
-            guard let found = boardTask(id) else { return }
+            guard let pane = paneFor(), let found = boardTask(id) else { return }
             MainActor.assumeIsolated {
-                PCodeWorkspaceController.existing?.workspace.editingTask =
+                pane.commandWorkspace?.editingTask =
                     PCodeTaskEditTarget(projectPath: found.projectPath, task: found.task)
             }
         }
         @MainActor func prepareActivity(_ pane: PCodeSessionPane) {
-            if let workspace = PCodeWorkspaceController.existing?.workspace, workspace.selectedPane === pane {
+            if let workspace = pane.commandWorkspace, workspace.selectedPane === pane {
                 workspace.dismissDockedConductorIfNeeded()
             }
             pane.flushDeferredInspectorEvents()
@@ -359,7 +364,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                     if agent == nil { state.activityFilter = .agents }
                     state.openAgent(callID: agent?.id, focusAnswer: source == "worker_question")
                 case "schedule":
-                    guard let workspace = PCodeWorkspaceController.existing?.workspace else { return }
+                    guard let workspace = pane.commandWorkspace else { return }
                     let path = workspace.projectPath(for: pane)
                     guard let schedule = PCodeTranscriptEventTarget.schedule(
                         id, sessionID: pane.sessionID, in: workspace.schedules(for: path)
@@ -369,7 +374,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                     }
                     workspace.presentSchedule(schedule, projectPath: path)
                 case "conductor":
-                    PCodeWorkspaceController.existing?.workspace.showConductor()
+                    pane.commandWorkspace?.showConductor()
                 case "side":
                     guard let composer = pane.composer else { return }
                     if id.isEmpty {
@@ -385,7 +390,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onInspectAgent = { callID in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
-                pane.showAgentOverview(in: PCodeWorkspaceController.existing?.workspace, callID: callID)
+                pane.showAgentOverview(in: pane.commandWorkspace, callID: callID)
             }
         }
         scrollView.transcriptDocumentView.onInspectCommand = { callID, command in
@@ -414,7 +419,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 guard !pane.treeStore.isNavigatingTree, !pane.treeStore.isBusy else { return }
                 // From a live Peek: switch to the session first, so the restored context
                 // (and any prompt put back for editing) lands where you're looking.
-                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                if let workspace = pane.commandWorkspace,
                    workspace.selected != pane.id,
                    workspace.panes.contains(where: { $0 === pane }) {
                     workspace.select(pane)
@@ -431,19 +436,9 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                     switch result {
                     case .success(let draft):
                         if edit, !draft.isEmpty {
-                            if let surface = pane.surface {
-                                surface.surfaceModel?.sendText(draft)
-                                DispatchQueue.main.async { Ghostty.moveFocus(to: surface) }
-                            } else {
-                                pane.composer?.insert(draft)
-                                DispatchQueue.main.async { pane.focusInput() }
-                            }
+                            pane.insertTreeDraft(draft)
                         } else if focusComposer {
-                            if let surface = pane.surface {
-                                DispatchQueue.main.async { Ghostty.moveFocus(to: surface) }
-                            } else {
-                                DispatchQueue.main.async { pane.focusInput() }
-                            }
+                            pane.refocusAfterTreeNavigation()
                         }
                     case .failure(let error):
                         if let composer = pane.composer {
@@ -467,7 +462,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onForkSessionFromTurn = { turnID, turnNumber, promptExcerpt in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
-                guard let workspace = PCodeWorkspaceController.existing?.workspace,
+                guard let workspace = pane.commandWorkspace,
                       let target = workspace.forkTarget(
                           for: pane,
                           turnID: turnID,
@@ -480,7 +475,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onShowTurnInTree = { [weak scrollView] turnID in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
-                let workspace = PCodeWorkspaceController.existing?.workspace
+                let workspace = pane.commandWorkspace
                 PCodeConversationTreePopup.present(
                     for: pane,
                     in: scrollView?.window ?? workspace?.window,
