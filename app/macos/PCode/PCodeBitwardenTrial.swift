@@ -414,6 +414,7 @@ final class PCodeBitwardenBrowser: ObservableObject {
     }
 
     func openProfile(from tab: PCodeBrowserTab) {
+        pruneClosedSlots()
         guard !busy, inlineStore(for: tab) == nil, !tab.isClosed, !tab.settings.isBitwardenIsolated,
               let source = tab.settings.profile(id: tab.historyProfileID) else { return }
         if let boundary = tab.settings.loginBoundary, boundary.source === tab {
@@ -499,6 +500,7 @@ final class PCodeBitwardenBrowser: ObservableObject {
     var allowed: Bool { PCodeModelAccess.shared.mode == .off && DebugSocket.shared == nil }
 
     func beginSignIn(from tab: PCodeBrowserTab) -> Bool {
+        pruneClosedSlots()
         guard !busy, starting == nil, !tab.isClosed, !tab.settings.isBitwardenIsolated,
               tab.settings.loginBoundary?.acting != true else { return false }
         if login?.source !== tab {
@@ -629,6 +631,7 @@ final class PCodeBitwardenBrowser: ObservableObject {
     /// Only an explicit Done navigates the original tab. Never replay a POST,
     /// an OAuth callback, or a protected page's path, query or fragment.
     func finish(in store: PCodeInspectorBrowserStore) {
+        pruneClosedSlots()
         guard let (id, slot) = slots.first(where: { $0.value.session?.store === store || (!$0.value.manual && reviewBrowser === store) }) else { return }
         let tab = slot.source
         let sites = slot.session?.sites
@@ -637,6 +640,13 @@ final class PCodeBitwardenBrowser: ObservableObject {
         end(sourceID: id)
         guard shared, let tab, !tab.isClosed, tab.documentSerial == slot.serial, let root else { return }
         tab.open(root)
+    }
+
+    private func pruneClosedSlots() {
+        let stale = slots.compactMap { id, slot in
+            (slot.source == nil || slot.source?.isClosed == true) ? id : nil
+        }
+        for id in stale { end(sourceID: id) }
     }
 
     func end(sourceID id: UUID) {

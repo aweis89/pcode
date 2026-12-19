@@ -567,6 +567,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                     }
                 }
         }
+        lastBrowserPaused = MainActor.assumeIsolated { self.browserStore.hasAnyTabPaused }
         browserPauseSubscription = browserStore.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in

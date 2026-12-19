@@ -401,8 +401,12 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             maxWidth: PCodeBrowserTitleBarLayout.connectionMaxWidth
         ) {
             if paused {
-                Button("Resume Agent") { store.resumeAgent(tabID: tab.id) }
-                    .disabled(tab.handoff?.kind == .approval)
+                if store.settings.loginBoundary?.source === tab {
+                    Button("Cancel Sign-In") { store.cancelHumanHandoff(tabID: tab.id) }
+                } else {
+                    Button("Resume Agent") { store.resumeAgent(tabID: tab.id) }
+                        .disabled(tab.handoff?.kind == .approval)
+                }
             } else if driving {
                 Button("Pause on This Tab") { store.takeControl(tabID: tab.id) }
             }
@@ -472,8 +476,12 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             }
             Menu(isConnectedOrBusy ? "Connection" : "Connect to Session") {
                 if tab.isWaitingForHuman || tab.isPausedByUser {
-                    Button("Resume Agent") { store.resumeAgent(tabID: tab.id) }
-                        .disabled(tab.handoff?.kind == .approval)
+                    if store.settings.loginBoundary?.source === tab {
+                        Button("Cancel Sign-In") { store.cancelHumanHandoff(tabID: tab.id) }
+                    } else {
+                        Button("Resume Agent") { store.resumeAgent(tabID: tab.id) }
+                            .disabled(tab.handoff?.kind == .approval)
+                    }
                 } else if tab.isAgentDriving {
                     Button("Pause on This Tab") { store.takeControl(tabID: tab.id) }
                 }

@@ -688,6 +688,9 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     var loginPaused: Bool { manualSignIn || loginBoundary != nil }
 
     private var manualSources = Set<UUID>()
+    func isManualSignInSource(_ source: UUID) -> Bool {
+        manualSources.contains(source)
+    }
     func setManualSignIn(_ active: Bool, source: UUID) {
         if active {
             manualSources.insert(source)

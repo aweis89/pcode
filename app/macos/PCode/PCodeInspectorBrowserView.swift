@@ -1001,8 +1001,12 @@ struct PCodeBrowserTabControls: View {
         let fg: Color = paused ? .orange : (driving ? .accentColor : .primary)
         return Menu {
             if paused {
-                Button("Resume Agent") { store.resumeAgent(tabID: tab.id) }
-                    .disabled(tab.handoff?.kind == .approval)
+                if store.settings.loginBoundary?.source === tab {
+                    Button("Cancel Sign-In") { store.cancelHumanHandoff(tabID: tab.id) }
+                } else {
+                    Button("Resume Agent") { store.resumeAgent(tabID: tab.id) }
+                        .disabled(tab.handoff?.kind == .approval)
+                }
             } else if driving || (ownSession && agentEnabled && store.isAgentAllowed(tab)) {
                 Button("Pause on This Tab") { store.takeControl(tabID: tab.id) }
             }
