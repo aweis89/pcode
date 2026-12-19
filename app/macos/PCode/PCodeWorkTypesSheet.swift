@@ -100,7 +100,7 @@ struct PCodeWorkTypesSheet: View {
                         } else if selection == .fromSession || selection == .describe {
                             let session = selection == .fromSession
                             Text(session ? "Create from this session" : "Describe a work type").font(.title2)
-                            Text("Ask the agent for reusable Markdown instructions. Review the draft before saving it as a new type.")
+                            Text(catalog.policy == .auto ? "Ask the agent for reusable instructions. Automatic maintenance can write the project files directly." : "Ask the agent for reusable Markdown instructions. Review proposals here before applying them.")
                             send(session ? .fromSession : .describe,
                                  placeholder: session ? "Focus (optional)" : "What should the agent own?",
                                  label: "Ask for Draft")
@@ -120,16 +120,16 @@ struct PCodeWorkTypesSheet: View {
         .disabled(busy)
         .interactiveDismissDisabled(editing || busy)
         .onAppear { if catalog == nil { reload() } }
-        .alert("Restore this revision?", isPresented: Binding(
+        .alert("Undo this edit and all later ones?", isPresented: Binding(
             get: { restoring != nil }, set: { if !$0 { restoring = nil } }), presenting: restoring
         ) { revision in
-            Button("Restore", role: .destructive) {
+            Button("Undo Edits", role: .destructive) {
                 if let current {
                     reload(.restore(slug: current.slug, id: revision.id, version: current.version))
                 }
             }
             Button("Cancel", role: .cancel) {}
-        } message: { revision in Text("Replace the project definition with the revision from \(revision.created_at).") }
+        } message: { revision in Text("Restore the definition and any edited helpers to just before \(revision.created_at). Undoing creation removes the project override.") }
     }
 
     private func sidebar(_ catalog: PCodeWorkCatalog) -> some View {
@@ -275,7 +275,7 @@ struct PCodeWorkTypesSheet: View {
                         HStack {
                             Text(revision.created_at)
                             Spacer()
-                            Button("Restore…") { restoring = revision }
+                            Button("Undo Through Here…") { restoring = revision }
                         }
                         Text(verbatim: revision.diff).font(.body.monospaced()).textSelection(.enabled)
                         Divider()

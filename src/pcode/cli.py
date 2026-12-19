@@ -115,6 +115,10 @@ def main() -> None:
         from pcode.open_url import main as open_url
 
         sys.exit(open_url(sys.argv[2:]))
+    if sys.argv[1:2] == ["work"]:
+        from pcode.work import main as work_main
+
+        sys.exit(work_main(sys.argv[2:]))
     if sys.argv[1:2] == ["task"]:
         # Local task store CLI: fast short-lived command, no frontend needed.
         from pcode.tasks import main as task_main

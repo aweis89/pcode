@@ -98,15 +98,20 @@ def _directory(path: Path | str, parent: int | None = None) -> Iterator[int]:
         os.close(fd)
 
 
+def read_source(directory: int, filename: str) -> str:
+    # Nonblocking so a FIFO cannot hang discovery even if swapped in during the scan.
+    fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        data = stream.read(MAX_BYTES + 1) if stat.S_ISREG(info.st_mode) else None
+        if data is None or len(data) > MAX_BYTES:
+            raise ValueError(f"Expected a regular {filename} of at most 64 KiB.")
+        return data.decode("utf-8")
+
+
 def _read(root_fd: int, slug: str) -> str:
     with _directory(slug, root_fd) as directory:
-        # Nonblocking so a FIFO cannot hang discovery even if swapped in during the scan.
-        fd = os.open("WORK.md", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
-                raise ValueError("Expected a regular WORK.md of at most 64 KiB.")
-            return stream.read(MAX_BYTES + 1).decode("utf-8")
+        return read_source(directory, "WORK.md")
 
 
 def discover(workspace: Path) -> dict[str, WorkType]:
