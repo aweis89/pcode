@@ -155,6 +155,13 @@ extension PCodeWorkspace {
 
     func openBrowserFavorite(_ id: UUID, newTab: Bool = false) {
         guard let entry = browserRegistry.open(favorite: id, newTab: newTab, in: activeSpaceID) else { return }
+        // A shared favourite in an unpresented Space can follow the request.
+        // Never pull it out of another window or disconnect it from a session.
+        if entry.favoriteID != nil, browserRegistry.owningSpace(of: entry) == nil,
+           let origin = browserRegistry.spaceID(for: entry.store), origin != activeSpaceID,
+           otherBrowserOwner(of: entry.store) == nil {
+            browserRegistry.move([entry.id], toSpace: activeSpaceID)
+        }
         showBrowserTab(entry.id)
     }
 

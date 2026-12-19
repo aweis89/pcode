@@ -146,6 +146,9 @@ struct PCodeBrowserPresentationTests {
         registry.setFavoriteShared(favorite.id, false, in: second)
         #expect(registry.tab(for: favorite.id)?.store === b)
         #expect(b.activeTab === selected)
+        b.closeTab(page.id)
+        let reopened = try #require(registry.open(favorite: favorite.id, in: first))
+        #expect(reopened.store === b)
         for (store, path) in [(a, "a"), (b, "b")] {
             let closed = store.newTab()
             closed.currentURLString = "https://example.org/\(path)"

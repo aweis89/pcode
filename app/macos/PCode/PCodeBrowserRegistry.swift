@@ -1005,7 +1005,9 @@ final class PCodeBrowserRegistry: ObservableObject {
         if !newTab, let entry = tab(for: id) { return entry }
         guard let global, let favorite = state.favorites.first(where: { $0.id == id }),
               global.settings.profile(id: favorite.profileID) != nil else { return nil }
-        let target = space ?? activeSpaceID
+        // The Library can open a scoped favourite from a different window.
+        // Only an explicit copy or shared favourite belongs in the caller's Space.
+        let target = (newTab ? nil : favorite.spaceID) ?? space ?? activeSpaceID
         let tab = globalStore(for: target).newTab(url: URL(string: favorite.url), profileID: favorite.profileID)
         tab.currentURLString = favorite.url
         clock += 1
