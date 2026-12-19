@@ -91,6 +91,9 @@ final class PCodeWorkspace: ObservableObject {
                 spaceFraction = UserDefaults.standard.object(forKey: spaceLayout.fractionKey) as? Double ?? 0.5
             }
             if linkLayoutReturn?.holds(for: spaceLayout) == false { linkLayoutReturn = nil }
+            if oldValue.visible.contains(.browser) != spaceLayout.visible.contains(.browser) {
+                notifyGlobalBrowserVisibilityChanged()
+            }
         }
     }
     @Published var spaceFraction: CGFloat = 0.5 {
@@ -143,13 +146,46 @@ final class PCodeWorkspace: ObservableObject {
         spaceLayout.visible.contains(.browser) && !spaceLayout.visible.contains(.sessions)
     }
     /// When true, `globalBrowserStore` is hosted in its own detached macOS window.
-    @Published var isGlobalBrowserPoppedOut = false
+    @Published var isGlobalBrowserPoppedOut = false {
+        didSet {
+            if oldValue != isGlobalBrowserPoppedOut {
+                notifyGlobalBrowserVisibilityChanged()
+            }
+        }
+    }
     /// Active tabs and stores mounted in the global Browser's split view (empty when unsplit).
-    @Published private(set) var globalBrowserSplitState = PCodeGlobalBrowserSplitState()
+    @Published private(set) var globalBrowserSplitState = PCodeGlobalBrowserSplitState() {
+        didSet {
+            if oldValue != globalBrowserSplitState {
+                notifyGlobalBrowserVisibilityChanged()
+            }
+        }
+    }
     var globalBrowserSplitTabIDs: Set<UUID> { globalBrowserSplitState.tabIDs }
     var globalBrowserSplitStoreIDs: Set<UUID> { globalBrowserSplitState.storeIDs }
     @MainActor lazy var browserRegistry = PCodeBrowserRegistry()
-    @Published var browserFocusStore: PCodeInspectorBrowserStore?
+    @Published var browserFocusStore: PCodeInspectorBrowserStore? {
+        didSet {
+            if oldValue !== browserFocusStore {
+                notifyGlobalBrowserVisibilityChanged()
+            }
+        }
+    }
+
+    /// True when `globalBrowserStore` is currently mounted in the Browser space or popped-out Browser window.
+    var isGlobalBrowserVisible: Bool {
+        guard spaceLayout.visible.contains(.browser) || isGlobalBrowserPoppedOut else { return false }
+        if browserFocusStore == nil { return true }
+        guard let global = _globalBrowserStore else { return false }
+        return browserFocusStore === global || globalBrowserSplitStoreIDs.contains(global.storeID)
+    }
+
+    private func notifyGlobalBrowserVisibilityChanged() {
+        MainActor.assumeIsolated {
+            guard browserRegistry.started else { return }
+            browserRegistry.globalBrowserVisibilityDidChange()
+        }
+    }
 
     var browserCurrentProjectPath: String? {
         selectedPane.map { projectPath(for: $0) }
@@ -1330,8 +1366,8 @@ final class PCodeWorkspace: ObservableObject {
             browserPalette = nil
         } else if displayedBrowserStore.activeTab.isPlaceholder, displayedBrowserStore.canAutomaticallySwitchTabs {
             if let last = browserRegistry.entries.first(where: { $0.canAutomaticallySelect }) {
-                browserFocusStore = last.store
                 last.store.selectTab(last.id)
+                browserFocusStore = last.store
             } else if globalBrowserStore.canAutomaticallySwitchTabs {
                 browserFocusStore = nil
                 let profile = globalBrowserStore.profileForNewTab(emptySpaceProfileID)

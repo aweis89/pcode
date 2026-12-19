@@ -139,7 +139,7 @@ def setup(pcode) -> None:
         "person. You have none of the main conversation and cannot ask questions or "
         "delegate. Other workers share this checkout: do not edit files the task does "
         "not name. Stop jobs you no longer need with stop_job.",
-        capabilities=[create_coder(pcode.workspace, delegation=False)],
+        capabilities=[create_coder(pcode.workspace, delegation=False, keep_warm=False)],
         # The turn's MCP tools, as for a `delegate_task` worker.
         toolsets=[WorkerRuntimeTools()],
     )

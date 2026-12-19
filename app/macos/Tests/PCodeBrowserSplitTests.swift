@@ -181,4 +181,93 @@ struct PCodeBrowserSplitTests {
 
         #expect(PCodeBrowserAssistantLayout.clampedWidth(340, totalWidth: 0) == 0)
     }
+
+    @Test func splittingSessionWithUnloadedGlobalTabDoesNotHydrateUnrelatedGlobalActiveTab() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/proj", settings: settings)
+        defer { global.teardown(); session.teardown() }
+
+        let tabA = global.newTab()
+        let tabB = global.newTab()
+        tabA.openDeferred(try #require(URL(string: "https://example.org/tab-a")))
+        tabB.openDeferred(try #require(URL(string: "https://example.org/tab-b")))
+        global.selectTab(tabA.id)
+        let sessionTab = session.newTab()
+        sessionTab.currentURLString = "https://example.org/session"
+
+        var browserFocusStore: PCodeInspectorBrowserStore? = session
+        var splitState = PCodeGlobalBrowserSplitState()
+        let stores = [global, session]
+        let resolveStoreID: (UUID) -> UUID? = { id in
+            stores.first { store in store.tabs.contains { $0.id == id && !$0.isClosed } }?.storeID
+        }
+        let isGlobalVisible: () -> Bool = {
+            browserFocusStore == nil || browserFocusStore === global || splitState.storeIDs.contains(global.storeID)
+        }
+
+        var contentBlockerPrepared = 0
+        let registry = PCodeBrowserRegistry(
+            file: nil,
+            isGlobalBrowserVisible: isGlobalVisible,
+            globalBrowserSplitTabIDs: { splitState.tabIDs }
+        )
+        registry.prepareContentBlocker = { contentBlockerPrepared += 1 }
+        registry.sync(global: global, sessions: [(UUID(), { "Session" }, session)])
+        defer { registry.stop() }
+
+        #expect(!isGlobalVisible())
+        #expect(global.activeTabID == tabA.id)
+        #expect(!tabA.hasWebView && tabA.isUnloaded)
+        #expect(!tabB.hasWebView && tabB.isUnloaded)
+        #expect(contentBlockerPrepared == 0)
+
+        // 1. Guard in `globalBrowserVisibilityDidChange()`: even if split state updates before
+        //    `global.activeTabID` switches away from Tab A, Tab A is not in the split and must
+        //    stay unloaded.
+        let owner = UUID()
+        splitState.update(tabIDs: [sessionTab.id, tabB.id], owner: owner, resolveStoreID: resolveStoreID)
+        #expect(isGlobalVisible())
+        registry.globalBrowserVisibilityDidChange()
+        #expect(contentBlockerPrepared == 1)
+        #expect(!tabA.hasWebView && tabA.isUnloaded)
+        #expect(!tabB.hasWebView && tabB.isUnloaded)
+
+        // Switching focus to Tab B selects B and hydrates only B; Tab A remains unloaded.
+        registry.selectTab(tabB.id, in: global)
+        browserFocusStore = nil
+        registry.globalBrowserVisibilityDidChange()
+        #expect(tabB.hasWebView && !tabB.isUnloaded)
+        #expect(!tabA.hasWebView && tabA.isUnloaded)
+
+        // 2. Replacing a session-only split with a global tab (`show` / `beginSplit` order:
+        //    select target tab -> focus store -> sync split state) hydrates only the shown tab.
+        let tabC = global.newTab()
+        tabC.openDeferred(try #require(URL(string: "https://example.org/tab-c")))
+        global.selectTab(tabA.id)
+        let sessionTab2 = session.newTab()
+        sessionTab2.currentURLString = "https://example.org/session-2"
+        browserFocusStore = session
+        splitState.update(tabIDs: [sessionTab.id, sessionTab2.id], owner: owner, resolveStoreID: resolveStoreID)
+        registry.globalBrowserVisibilityDidChange()
+        #expect(!isGlobalVisible())
+        #expect(!tabA.hasWebView && tabA.isUnloaded)
+        #expect(!tabC.hasWebView && tabC.isUnloaded)
+
+        // Mirrors `focusBrowserSplitTab(tabC)` followed by `syncSplitToWorkspace()`.
+        registry.selectTab(tabC.id, in: global)
+        browserFocusStore = nil
+        registry.globalBrowserVisibilityDidChange()
+        splitState.update(tabIDs: [sessionTab.id, tabC.id], owner: owner, resolveStoreID: resolveStoreID)
+        registry.globalBrowserVisibilityDidChange()
+        #expect(tabC.hasWebView && !tabC.isUnloaded)
+        #expect(!tabA.hasWebView && tabA.isUnloaded)
+
+        // 3. Clearing the split while global is focused and `tabA` is active hydrates `tabA` once
+        //    it actually becomes the unsplit displayed tab.
+        global.selectTab(tabA.id)
+        splitState.clear(owner: owner)
+        registry.globalBrowserVisibilityDidChange()
+        #expect(tabA.hasWebView && !tabA.isUnloaded)
+    }
 }

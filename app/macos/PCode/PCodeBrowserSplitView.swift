@@ -113,8 +113,8 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
         case .leading:
             split.begin(primary: id, secondary: page)
             split.focus(.leading)
-            syncSplitToWorkspace()
             workspace.focusBrowserSplitTab(id)
+            syncSplitToWorkspace()
         }
         return true
     }
@@ -232,8 +232,8 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
         let other = secondary ?? workspace.newBrowserSplitTab(beside: primary)
         guard other != primary, workspace.browserSplitTab(other) != nil else { return }
         split.begin(primary: primary, secondary: other)
-        syncSplitToWorkspace()
         workspace.focusBrowserSplitTab(other)
+        syncSplitToWorkspace()
     }
 
     private func show(_ id: UUID?, on side: PCodeBrowserSplit.Side) {
@@ -241,8 +241,8 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
         let next = id ?? workspace.newBrowserSplitTab(beside: current)
         guard workspace.browserSplitTab(next) != nil else { return }
         split.show(next, on: side)
-        syncSplitToWorkspace()
         workspace.focusBrowserSplitTab(next)
+        syncSplitToWorkspace()
     }
 
     private func focus(_ side: PCodeBrowserSplit.Side) {
