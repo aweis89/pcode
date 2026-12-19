@@ -56,7 +56,7 @@ def readable(database: Path) -> bool:
     never checkpoints a damaged WAL into the file.
     """
     try:
-        conn = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"{database.absolute().as_uri()}?mode=ro", uri=True)
     except sqlite3.DatabaseError as error:
         if is_corruption(error):
             return False
@@ -84,38 +84,29 @@ def repair(database: Path) -> Path:
     cli = shutil.which("sqlite3")
     if cli is None:
         raise StoreRepairError(f"{database} is damaged; recovering it needs the sqlite3 shell.")
+    # `.recover` needs a shell built with SQLite's page access; `.dump` salvages
+    # less from a damaged file but works everywhere.
+    method = ".recover" if supports_recover(cli) else ".dump"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     damaged = database.with_name(f"{database.name}.corrupt-{stamp}")
     scratch = database.with_name(database.name + ".recover-source")
     rebuilt = database.with_name(database.name + ".recovering")
-    for target in (damaged, scratch):
-        _copy_with_sidecars(database, target)
     try:
+        for target in (damaged, scratch):
+            _copy_with_sidecars(database, target)
         _remove(rebuilt)
-        with tempfile.TemporaryFile() as errors:
-            with subprocess.Popen(
-                [cli, str(scratch), ".recover"], stdout=subprocess.PIPE, stderr=errors
-            ) as dump:
-                # One failing statement (say, a damaged schema row) makes the
-                # shell exit 1 though the rest loaded: judge the result instead.
-                subprocess.run(
-                    [cli, str(rebuilt)],
-                    stdin=dump.stdout,
-                    stdout=subprocess.DEVNULL,
-                    stderr=errors,
-                    check=False,
-                )
-                assert dump.stdout is not None
-                dump.stdout.close()
-            errors.seek(0)
-            detail = errors.read().decode(errors="replace").strip()
+        detail = _rebuild(cli, method, scratch, rebuilt)
         try:
             dropped = _clean(rebuilt)
         except sqlite3.Error as error:
-            raise StoreRepairError(f"Could not recover {database}: {error}. {detail}") from error
+            raise StoreRepairError(
+                f"Could not recover {database} with {method}: {error}. {detail}".strip()
+            ) from error
         _full_sync(rebuilt)
     except BaseException:
+        # Nothing was replaced: the damaged file is still where it was.
         _remove(rebuilt)
+        _remove(damaged)
         raise
     finally:
         _remove(scratch)
@@ -134,12 +125,47 @@ def repair(database: Path) -> Path:
     return damaged
 
 
+def supports_recover(cli: str) -> bool:
+    """Whether this sqlite3 shell has `.recover` (it is compiled out of some builds)."""
+    try:
+        probe = subprocess.run(
+            [cli, ":memory:", ".recover"], capture_output=True, check=False, timeout=10
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return False
+    return probe.returncode == 0 and not probe.stderr.strip()
+
+
+def _rebuild(cli: str, method: str, source: Path, rebuilt: Path) -> str:
+    """Pipe `method`'s SQL from `source` into a new `rebuilt`; return what the shell said."""
+    with tempfile.TemporaryFile() as errors:
+        with subprocess.Popen(
+            [cli, str(source), method], stdout=subprocess.PIPE, stderr=errors
+        ) as dump:
+            # One failing statement (say, a damaged schema row) makes the shell
+            # exit 1 though the rest loaded: `_clean` judges the result instead.
+            subprocess.run(
+                [cli, str(rebuilt)],
+                stdin=dump.stdout,
+                stdout=subprocess.DEVNULL,
+                stderr=errors,
+                check=False,
+            )
+            assert dump.stdout is not None
+            dump.stdout.close()
+        errors.seek(0)
+        return errors.read().decode(errors="replace").strip()[:2000]
+
+
 def _clean(database: Path) -> int:
     """Drop what can't load: `.recover`'s orphan table and incomplete snapshots."""
     conn = sqlite3.connect(database)
     try:
-        conn.execute("DROP TABLE IF EXISTS lost_and_found")
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not tables:
+            # Never swap an empty file in for one that may still hold history.
+            raise sqlite3.DatabaseError("nothing could be salvaged")
+        conn.execute("DROP TABLE IF EXISTS lost_and_found")
         # A table whose schema row was lost comes back empty: the store
         # recreates it, and the original stays beside it for diagnosis.
         dropped = 0
