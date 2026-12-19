@@ -729,4 +729,32 @@ extension PCodeTranscriptTests {
         #expect(digest.plainSummaryText == "7 reads · 1 note")
         #expect(projected.groupIDByRawItemID["note-a"] == Self.sectionDigestID)
     }
+
+    @Test func expandingDigestWithSingleRemainingToolGroupInlinesItsCalls() {
+        func edit(_ id: String) -> PCodeTranscriptItem {
+            PCodeTranscriptItem(
+                id: "call-\(id)",
+                payload: .diff(PCodeDiffPayload(
+                    callID: id, path: "\(id).swift", operation: "edit", patch: "+1",
+                    added: 1, removed: 0, isPreview: false, truncated: false, depth: 0), isExpanded: false),
+                spacingAfter: 5)
+        }
+        let raw = [
+            edit("e1"),
+            Self.sectionJob("j1", purpose: "Build"),
+            edit("e2"),
+            Self.sectionJob("j2", purpose: "Test"),
+            Self.sectionRead("r1"), Self.sectionRead("r2"),
+            Self.sectionJob("j3", purpose: "Lint"),
+        ]
+        let digestID = PCodeToolGrouper.digestIDPrefix + "call-e1"
+        let expanded = PCodeToolGrouper.project(
+            rawItems: raw, groupTools: true, expandedGroupIDs: [digestID], absorbPulses: [:],
+            expansion: .init(automatic: [.edits]))
+        // Edits moved into `section-edits-*`, leaving only the single read group in the digest;
+        // expanding the digest lists the reads directly at depth 1 without a duplicate `2 reads` pill.
+        #expect(!expanded.items.contains { $0.id == "tool-group-call-r1" })
+        #expect(expanded.items.first { $0.id == "call-r1" }?.depth == 1)
+        #expect(expanded.items.first { $0.id == "call-r2" }?.depth == 1)
+    }
 }

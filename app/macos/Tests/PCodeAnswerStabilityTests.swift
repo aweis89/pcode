@@ -996,6 +996,43 @@ extension PCodeTranscriptTests {
         #expect(!doc.items.contains { $0.kind == .diff })
     }
 
+    @Test @MainActor func liveSettleIntoFlattenedSingleRunWorkGroupNeverMovesAnswerUpward() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.autoExpand = [.edits]
+        doc.minimumRunningLookSeconds = 0
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Update", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "Update the lifecycle tests:"), reveal: false)
+        reducer.apply(.toolSummary(callID: "sh1", parentCallID: "", name: "shell", detail: "rg test", command: "rg test", failed: false, elapsedSeconds: 0.1, error: "", result: "ok", isBackgroundJob: false), reveal: false)
+        reducer.apply(.editCompleted(callID: "e1", parentCallID: "", path: "Tests.swift", operation: "edit", patch: "+1", added: 1, removed: 0, truncated: false), reveal: false)
+        reducer.apply(.toolStarted(callID: "e2", parentCallID: "", name: "edit_file", detail: "host.py", command: "", purpose: ""), reveal: true)
+        doc.layoutSubtreeIfNeeded()
+
+        #expect(doc.items.filter { $0.kind == .toolGroup }.count == 1)
+        #expect(doc.items.first { $0.id == "call-e2" }?.depth == 1)
+
+        reducer.apply(.editCompleted(callID: "e2", parentCallID: "", path: "host.py", operation: "edit", patch: "+1", added: 1, removed: 0, truncated: false), reveal: true)
+        doc.beginStreamingMessage(id: "ans-1")
+        doc.appendStreamingDelta("Updated both tests.\n\n", reveal: false)
+        doc.scrollToBottomAndPin()
+        doc.layoutSubtreeIfNeeded()
+
+        let answerID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        let beforeY = try #require(Self.screenY(answerID, doc, scroll))
+        doc.finishStreamingMessage(reveal: false)
+        doc.finishStreamingTurn(status: .complete, reveal: false)
+        doc.layoutSubtreeIfNeeded()
+
+        #expect(doc.items.filter { $0.kind == .toolGroup }.count == 1)
+        #expect(doc.items.first { $0.id == "call-e2" }?.depth == 1)
+        #expect(try #require(Self.screenY(answerID, doc, scroll)) >= beforeY - 0.5)
+    }
+
     @Test @MainActor func backgroundJobAfterCollapsedWorkGroupSettlesInPlaceWithoutMovingAnswer() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         doc.groupTools = true

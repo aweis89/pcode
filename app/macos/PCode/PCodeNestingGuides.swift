@@ -134,7 +134,7 @@ extension PCodeTranscriptDocumentView {
             let isCard: Bool
             switch item.payload {
             case .tool(_, let isExpanded), .diff(_, let isExpanded): isCard = isExpanded
-            case .toolGroup(let payload): isCard = payload.isExpanded
+            case .toolGroup: isCard = false
             default: isCard = false
             }
             return PCodeNestingGuides.Row(

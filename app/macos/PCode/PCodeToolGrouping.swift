@@ -1203,7 +1203,9 @@ enum PCodeToolGrouper {
 
         if demoteNotes {
             let folded = foldWorkBlocks(
-                items: out, expansion: expansion, listedEdits: listedEdits,
+                items: out,
+                rawItems: rawItems,
+                expansion: expansion, listedEdits: listedEdits,
                 expandedGroupIDs: expandedGroupIDs,
                 absorbPulses: absorbPulses,
                 heldOpenIDs: heldOpenIDs,
@@ -1214,6 +1216,7 @@ enum PCodeToolGrouper {
         }
         let sectioned = sectionStretches(
             items: out,
+            rawItems: rawItems,
             expandedGroupIDs: expandedGroupIDs,
             absorbPulses: absorbPulses,
             heldOpenIDs: heldOpenIDs,
@@ -1404,6 +1407,7 @@ enum PCodeToolGrouper {
     /// stretch propagate across `.thinking` separators while still honoring per-group collapses.
     private static func foldWorkBlocks(
         items: [PCodeTranscriptItem],
+        rawItems: [PCodeTranscriptItem],
         expansion: PCodeGroupExpansion, listedEdits: Set<String>,
         expandedGroupIDs: Set<String>,
         absorbPulses: [String: UInt64],
@@ -1414,6 +1418,7 @@ enum PCodeToolGrouper {
         guard !narrationMap.isEmpty, items.count > 1 else {
             return (items, groupMap)
         }
+        let rawItemByID = Dictionary(rawItems.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
 
         struct WorkSubStretch {
             let start: Int
@@ -1550,13 +1555,23 @@ enum PCodeToolGrouper {
                         }
                     }()
                     let headerSpacing: CGFloat = isExpanded ? 4 : (nextIsToolLike ? 5 : trailingSpacing)
+                    // When all of a work group's tools come from one inner tool group, that inner
+                    // pill would only repeat the outer summary and add a redundant nesting level.
+                    let toolUnitCount = units.reduce(0) { $0 + ($1.isNote ? 0 : 1) }
+                    let inlineSingleToolGroup = toolUnitCount == 1
+                    let workSteps: [PCodeToolGroupPayload.WorkStep] = units.flatMap { unit in
+                        if inlineSingleToolGroup, case .toolGroup = unit.step {
+                            return unit.entries.map(PCodeToolGroupPayload.WorkStep.entry)
+                        }
+                        return [unit.step]
+                    }
 
                     let payload = PCodeToolGroupPayload(
                         entries: entries,
                         isExpanded: isExpanded,
                         absorbPulse: absorbPulses[workGroupID] ?? 0,
                         noteCount: noteCount,
-                        workSteps: units.map(\.step))
+                        workSteps: workSteps)
                     out.append(PCodeTranscriptItem(
                         id: workGroupID,
                         payload: .toolGroup(payload),
@@ -1582,6 +1597,30 @@ enum PCodeToolGrouper {
                     } else {
                         for (unitIdx, unit) in units.enumerated() {
                             let isLastUnit = (unitIdx == units.count - 1) && trailingActive.isEmpty
+                            if inlineSingleToolGroup, case .toolGroup = unit.step {
+                                for entry in unit.entries {
+                                    newGroupMap[entry.id] = workGroupID
+                                }
+                                let inlinedChildren: [PCodeTranscriptItem]
+                                if unit.isExpandedToolGroup {
+                                    inlinedChildren = Array(unit.items.dropFirst())
+                                } else {
+                                    inlinedChildren = unit.entries.compactMap { entry in
+                                        rawItemByID[entry.id]?.withDepth(1).withSpacingAfter(4)
+                                    }
+                                }
+                                for (childIdx, child) in inlinedChildren.enumerated() {
+                                    let isLastChild = (childIdx == inlinedChildren.count - 1)
+                                    if isLastUnit && isLastChild {
+                                        out.append(child.withSpacingAfter(trailingSpacing))
+                                    } else if isLastChild && unit.trailingActive.isEmpty {
+                                        out.append(child.withSpacingAfter(max(child.spacingAfter, 6)))
+                                    } else {
+                                        out.append(child)
+                                    }
+                                }
+                                continue
+                            }
                             for (itemIdx, unitItem) in unit.items.enumerated() {
                                 let shifted = unitItem.withDepth(unitItem.depth + 1)
                                 let isLastItemInUnit = (itemIdx == unit.items.count - 1)
@@ -1594,8 +1633,9 @@ enum PCodeToolGrouper {
                                 }
                             }
                         }
+                        let trailingShift = (inlineSingleToolGroup && units.last?.isExpandedToolGroup == true) ? 0 : 1
                         for child in trailingActive {
-                            out.append(child.withDepth(child.depth + 1))
+                            out.append(child.withDepth(child.depth + trailingShift))
                         }
                     }
 
@@ -1867,6 +1907,7 @@ extension PCodeToolGrouper {
     /// (`PCodeTranscriptDocumentView.holdCommandSectionFolds`).
     static func sectionStretches(
         items: [PCodeTranscriptItem],
+        rawItems: [PCodeTranscriptItem] = [],
         expandedGroupIDs: Set<String>,
         absorbPulses: [String: UInt64],
         heldOpenIDs: Set<String>,
@@ -1876,6 +1917,13 @@ extension PCodeToolGrouper {
         listedSectionIDs: Set<String> = []
     ) -> (items: [PCodeTranscriptItem], groupMap: [String: String]) {
         guard items.count >= sectionChunkFloor else { return (items, groupMap) }
+        var rawItemByIDCache: [String: PCodeTranscriptItem]?
+        func rawItem(for id: String) -> PCodeTranscriptItem? {
+            if rawItemByIDCache == nil {
+                rawItemByIDCache = Dictionary(rawItems.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            }
+            return rawItemByIDCache?[id]
+        }
 
         // Built only once a stretch is sectioned; most transcripts pass through untouched.
         var out: [PCodeTranscriptItem]?
@@ -2156,6 +2204,27 @@ extension PCodeToolGrouper {
                     }
                 }
                 if !entries.isEmpty || noteCount > 0 {
+                    let digestStepBlocks = blocks.filter {
+                        $0.role == .step && !editIDs.contains($0.rows.lowerBound)
+                    }
+                    let inlineSingleDigestGroup: Bool = {
+                        guard digestStepBlocks.count == 1,
+                              case .toolGroup(let group) = items[digestStepBlocks[0].rows.lowerBound].payload,
+                              !group.isWorkGroup
+                        else { return false }
+                        return true
+                    }()
+                    let finalSteps: [PCodeToolGroupPayload.WorkStep]
+                    if inlineSingleDigestGroup {
+                        finalSteps = steps.flatMap { step -> [PCodeToolGroupPayload.WorkStep] in
+                            if case .toolGroup = step {
+                                return entries.map(PCodeToolGroupPayload.WorkStep.entry)
+                            }
+                            return [step]
+                        }
+                    } else {
+                        finalSteps = steps
+                    }
                     result.append(PCodeTranscriptItem(
                         id: digestID,
                         payload: .toolGroup(PCodeToolGroupPayload(
@@ -2163,7 +2232,7 @@ extension PCodeToolGrouper {
                             isExpanded: isExpanded,
                             absorbPulse: absorbPulses[digestID] ?? 0,
                             noteCount: noteCount,
-                            workSteps: steps,
+                            workSteps: finalSteps,
                             isDigest: true)),
                         spacingAfter: isExpanded ? 4 : 5,
                         revision: 0,
@@ -2172,7 +2241,27 @@ extension PCodeToolGrouper {
                     for block in blocks where !editIDs.contains(block.rows.lowerBound) {
                         switch block.role {
                         case .step where isExpanded:
-                            for row in block.rows { result.append(items[row].withDepth(items[row].depth + 1)) }
+                            if inlineSingleDigestGroup,
+                               case .toolGroup(let group) = items[block.rows.lowerBound].payload
+                            {
+                                let children: [PCodeTranscriptItem]
+                                if group.isExpanded {
+                                    children = items[(block.rows.lowerBound + 1)..<block.rows.upperBound]
+                                        .filter { !stretchLifted.contains($0.id) }
+                                } else {
+                                    children = entries.compactMap { entry in
+                                        rawItem(for: entry.id)?.withDepth(1).withSpacingAfter(4)
+                                    }
+                                }
+                                for child in children {
+                                    result.append(child)
+                                }
+                                for entry in entries {
+                                    hiddenIn[entry.id] = digestID
+                                }
+                            } else {
+                                for row in block.rows { result.append(items[row].withDepth(items[row].depth + 1)) }
+                            }
                         case .step:
                             for row in block.rows where !lifted.contains(items[row].id) {
                                 hiddenIn[items[row].id] = digestID
