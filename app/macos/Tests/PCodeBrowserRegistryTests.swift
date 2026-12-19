@@ -381,6 +381,58 @@ struct PCodeBrowserRegistryTests {
         #expect(background.allSatisfy { !$0.hasWebView })
     }
 
+    @Test func restoreWithHiddenBrowserDefersActiveTabAndContentBlockerUntilShown() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: PCodeBrowserRegistry.spacesFile(for: file))
+        }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        await saveThreeTabs(to: file, settings: settings)
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        defer { global.teardown() }
+
+        var browserVisible = false
+        var contentBlockerPrepared = 0
+        let registry = PCodeBrowserRegistry(file: file, isGlobalBrowserVisible: { browserVisible })
+        registry.prepareContentBlocker = { contentBlockerPrepared += 1 }
+        registry.sync(global: global, sessions: [])
+        registry.restore()
+        defer { registry.stop() }
+
+        #expect(global.tabs.count == 3)
+        #expect(global.activeTab.currentURLString == "https://example.org/three")
+        #expect(!global.activeTab.hasWebView)
+        #expect(global.activeTab.isUnloaded)
+        #expect(global.activeTab.deferredURL?.absoluteString == "https://example.org/three")
+        #expect(global.tabs.allSatisfy { !$0.hasWebView })
+        #expect(contentBlockerPrepared == 0)
+        #expect(Set(registry.entries.map(\.url)) == [
+            "https://example.org/one", "https://example.org/two", "https://example.org/three",
+        ])
+
+        // Flushing while hidden keeps all tabs deferred without creating any WebViews.
+        await settle()
+        registry.flush()
+        #expect(global.tabs.allSatisfy { !$0.hasWebView })
+        #expect(contentBlockerPrepared == 0)
+
+        // Showing the Browser prepares content blocking and hydrates only the active tab on demand.
+        browserVisible = true
+        registry.globalBrowserVisibilityDidChange()
+        #expect(contentBlockerPrepared == 1)
+        #expect(global.activeTab.hasWebView)
+        #expect(!global.activeTab.isUnloaded)
+        if let wait = global.activeTab.extensionWait { await wait.value }
+        #expect(global.activeTab.deferredURL == nil)
+        #expect(global.activeTab.webView.isLoading
+            || global.activeTab.webView.url?.absoluteString == "https://example.org/three")
+
+        let background = global.tabs.filter { $0.id != global.activeTabID }
+        #expect(background.count == 2)
+        #expect(background.allSatisfy { !$0.hasWebView })
+    }
+
     @Test func showingARestoredTabLoadsItsSavedURL() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer {
