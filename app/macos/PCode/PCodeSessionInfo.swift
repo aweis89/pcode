@@ -5,8 +5,18 @@ import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// A saved session, read from pcode's `sessions/<id>/session.json`.
-struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
+/// A saved session, read from pcode's `sessions/<id>/session.json`. Share one
+/// immutable snapshot between the index, history, sidebar groups and lookups.
+/// A value stored inline cost 328 bytes in *each* of their array/dictionary slots.
+final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
+    static func == (lhs: PCodeSessionInfo, rhs: PCodeSessionInfo) -> Bool {
+        // Reusing an index entry is the common case. On a reload compare the same
+        // fields we persist, not just the ID: status/title edits must still publish.
+        lhs === rhs || (lhs.id == rhs.id && LoadCache.Summary(lhs) == LoadCache.Summary(rhs))
+    }
+
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+
     let id: String
     let workspace: String
     let created: String?

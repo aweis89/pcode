@@ -24,6 +24,19 @@ struct PCodeSessionSeedTests {
 
     // MARK: - PCodeSessionInfo & LoadCache
 
+    @Test func sharedSessionSnapshotsStillCompareByContent() throws {
+        let fields: [String: Any] = ["id": "s", "workspace": "/tmp", "updated": "now", "turns": 1]
+        let original = try decodeSessionInfo(fields)
+        let decoded = try decodeSessionInfo(fields)
+        let renamed = try decodeSessionInfo(fields.merging(["title": "New title"]) { _, new in new })
+        let failed = try decodeSessionInfo(fields.merging(["status": "failed"]) { _, new in new })
+        #expect(original !== decoded)
+        #expect(original == decoded)
+        #expect([original] != [renamed])
+        #expect(Set([original, decoded, renamed, failed]).count == 3)
+        #expect(MemoryLayout<PCodeSessionInfo>.stride == MemoryLayout<UnsafeRawPointer>.stride)
+    }
+
     @Test func sessionInfoDecodesModelAndContextWithLegacyFallback() throws {
         let legacy = try decodeSessionInfo([
             "id": "s1",
