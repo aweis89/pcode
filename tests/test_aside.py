@@ -1281,3 +1281,47 @@ def test_a_content_filter_refusal_names_its_category_not_credentials():
     assert error_message(nested).count("\n") == 1
     odd = json.dumps([{"provider_details": {"refusal": {"k": "sk-x"}, "refusal_category": 3}}])
     assert "sk-x" not in error_message(ContentFilterError("x", body=odd))
+
+
+def test_aside_guard_sets_keep_warm_false_for_claude_and_reaps_parked_run(monkeypatch):
+    from types import SimpleNamespace
+
+    from pydantic_ai.models import ModelRequestContext
+
+    from pcode.aside_guard import AsideGuard
+    from pcode.claude_sdk import session_pool as claude_pool
+    from pcode.claude_sdk.workspace import KEEP_WARM_SETTING
+
+    guard = AsideGuard()
+
+    async def check():
+        claude_ctx = ModelRequestContext(
+            model=SimpleNamespace(system="claude"),
+            messages=[],
+            model_settings={"temperature": 0.5},
+            model_request_parameters=None,
+        )
+        updated = await guard.before_model_request(None, claude_ctx)
+        assert updated.model_settings == {"temperature": 0.5, KEEP_WARM_SETTING: False}
+
+        other_ctx = ModelRequestContext(
+            model=SimpleNamespace(system="anthropic"),
+            messages=[],
+            model_settings={"temperature": 0.5},
+            model_request_parameters=None,
+        )
+        untouched = await guard.before_model_request(None, other_ctx)
+        assert untouched.model_settings == {"temperature": 0.5}
+
+        reaped: list[str] = []
+        monkeypatch.setattr(claude_pool, "drop_parked_for_run", reaped.append)
+        run_ctx = SimpleNamespace(run_id="aside-run-1")
+
+        async def fail():
+            raise asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await guard.wrap_run(run_ctx, handler=fail)
+        assert reaped == ["aside-run-1"]
+
+    asyncio.run(check())

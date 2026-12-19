@@ -493,8 +493,9 @@ def _delegation(
         # fails the parent's turn, which cancels every sibling delegation.
         contain_errors=True,
         shared_capabilities=[
-            # Extension sub-agents have no coder of their own to set it.
-            ClaudeWorkspace(workspace, fallback=True),
+            # Extension sub-agents have no coder of their own to set it; workers
+            # stop their `claude:` CLI once they answer instead of lingering idle.
+            ClaudeWorkspace(workspace, fallback=True, keep_warm=False),
             ModelOutputLimits(),
             FirstEventTimeout(),
             ImageGate(),
@@ -1121,6 +1122,7 @@ def create_conductor_capabilities(
         file_tools,
         shell,
         *tool_call_repairs(),
+        ClaudeWorkspace(workspace),
         ProviderCacheSettings(),
         output_limits,
         IdentifiedPlanning(),
@@ -1195,7 +1197,7 @@ def _conductor_delegation(
         event_stream_handler=stream_child_activity,
         contain_errors=True,
         shared_capabilities=[
-            ClaudeWorkspace(workspace, fallback=True),
+            ClaudeWorkspace(workspace, fallback=True, keep_warm=False),
             ModelOutputLimits(),
             FirstEventTimeout(),
             ImageGate(),

@@ -179,6 +179,8 @@ class ClaudeSession:
         self.busy = False
         self.dead = False
         self.last_used = time.monotonic()
+        # Run that currently owns this session, for reaping orphaned parked runs.
+        self.owner_run_id: str | None = None
         # Set by the pool: stop an idle process that went its own way.
         self.retire: Callable[[], None] | None = None
         self._client: Any = None
