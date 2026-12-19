@@ -144,17 +144,21 @@ def record(
         return load(session_id)
 
 
-def reverify(session_id: str, since: str, policy: dict) -> None:
-    """A delivered change passed again under `policy`: remember that policy."""
+def reverify(session_id: str, since: str, policy: dict, row: dict, *, through: str) -> None:
+    """A delivered change passed again: keep its fresh receipt, the policy it
+    passed and the latest turn checked, so later probes can skip the recheck."""
     path = _path(session_id)
-    if path is None:
+    if path is None or row.get("status") != "done" or row.get("sessionID") != session_id:
         return
     with suppress(OSError), _locked(path):
         entries = load(session_id)
         match = [e for e in entries if e["since"] == since]
-        if not match or match[-1].get("policy") == policy:
+        if not match:
             return
-        match[-1]["policy"] = policy
+        stored = {k: v for k, v in row.items() if k != "changes"}
+        stored.update(revision="", canMerge=False, canAccept=False)
+        stored.setdefault("changedAt", match[-1]["row"].get("changedAt", time.time()))
+        match[-1].update(policy=policy, through=through, row=stored)
         _write(path, entries)
 
 

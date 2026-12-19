@@ -353,7 +353,9 @@ def perform(
         return _detail(checks, change, since)
     session, mark = _current(project, sid, entries)
     if entries and session is not None and _delivered_since(session):
-        if _follow_up_only(session) and _still_delivered(entries[-1], policy, checks):
+        last = entries[-1]
+        quiet = _follow_up_only(session) or last.get("through") == session.revision
+        if quiet and _still_delivered(last, policy, checks):
             # The last change stays delivered. There is nothing to act on.
             if action != "probe":
                 raise _Blocked("This work is not ready to complete")
@@ -364,7 +366,13 @@ def perform(
         # delivered change again, including everything since, from its start.
         entries = entries[:-1]
         session, mark = _current(project, sid, entries)
+        reinspected = True
+    else:
+        reinspected = False
     current = inspect(checks, sid, policy, session)
+    if reinspected and current.can_accept and current.work.status == "review":
+        # Already accepted when it was delivered: a review hold doesn't apply twice.
+        current = replace(current, work=replace(current.work, status="done"), can_accept=False)
     row = _annotate(current.snapshot(sid, policy), sid, session, mark, entries)
     if action == "probe":
         return _remember(row, sid, current, session, mark, policy)
@@ -444,7 +452,7 @@ def _remember(
     # Only a delivered change is a checkpoint; a read-only result depends on policy.
     if row["status"] == "done" and session is not None and not _delivered_since(session):
         change = current.change
-        deliveries.reverify(sid, since, policy)
+        deliveries.reverify(sid, since, policy, row, through=session.revision)
         deliveries.record(
             sid,
             row,

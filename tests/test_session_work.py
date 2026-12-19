@@ -516,3 +516,20 @@ def test_a_stale_probe_cannot_rewind_the_delivery_checkpoint(repo, sessions):
         "session", row | {"changeID": "c"}, since="r2", revision="r3", landed="", policy={}
     )
     assert deliveries.checkpoint(deliveries.load("session"))[0] == "r3"
+
+
+def test_accepted_change_is_not_sent_back_for_review_when_rechecked(repo, sessions, monkeypatch):
+    card = review.perform(repo, LOCAL, "probe", "session")
+    merged = review.perform(repo, LOCAL, "finish", "session", card["revision"])
+    assert merged["status"] == "done"
+    whole = sessions["session"]
+    shell = replace(whole, commits=[], paths=[], read_only=False, revision="sh")
+
+    def scoped(project, sid, since="", start=None):
+        return shell if since else replace(whole, revision="sh")
+
+    monkeypatch.setattr(review, "evidence", scoped)
+    for _ in range(2):  # Rechecked once, then the remembered receipt holds.
+        again = review.perform(repo, LOCAL, "probe", "session")
+        assert again["status"] == "done" and not again["canAccept"] and not again["canMerge"]
+        assert again["changeID"] == merged["changeID"]
