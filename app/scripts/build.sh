@@ -232,6 +232,22 @@ case "$build_priority" in
         ;;
 esac
 
+# Fail fast on missing toolchains: without these the build dies much later with
+# "taskpolicy: posix_spawn: No such file or directory" (no zig) or a zig build
+# runner segfault (Command Line Tools selected instead of Xcode).
+if ! command -v zig >/dev/null 2>&1; then
+    echo "error: zig not found; install it (brew install zig) or put it on PATH" >&2
+    exit 2
+fi
+case "$(xcode-select -p 2>/dev/null)" in
+    *.app/Contents/Developer) ;;
+    *)
+        echo "error: full Xcode is not selected (xcode-select -p: $(xcode-select -p 2>/dev/null || echo none))" >&2
+        echo "       install Xcode, then: sudo xcode-select -s /Applications/Xcode.app && xcodebuild -downloadComponent MetalToolchain" >&2
+        exit 2
+        ;;
+esac
+
 run_throttled() {
     case "$build_priority" in
         utility)
