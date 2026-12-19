@@ -5050,3 +5050,20 @@ def test_observe_transcript_post_boot_empty_session_and_read_oserror(
             await stop_host(host)
 
     asyncio.run(run())
+
+
+def test_a_client_can_ask_for_only_the_view_calls_it_draws():
+    """Pcode.app's composer lists what it handles; streamed transcript calls skip it."""
+    from pcode.host import _Client, _hello_notifications
+
+    assert _hello_notifications({"type": "hello", "protocol": 2}) is None
+    assert _hello_notifications({"notifications": "state"}) is None
+    assert _hello_notifications({"notifications": ["state", 3, "plan_changed"]}) == {
+        "state",
+        "plan_changed",
+    }
+    client = _Client(None, 1)  # type: ignore[arg-type]
+    assert client.wants("turn_event")
+    client.notifications = frozenset({"state"})
+    assert client.wants("state")
+    assert not client.wants("turn_event")
