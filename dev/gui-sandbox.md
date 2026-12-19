@@ -20,6 +20,10 @@ Python tools (`src/pcode/gui_sandbox.py`) and Pcode.app
   - The serial is fixed, so macOS sees the same monitor every time.
   - An owned display lingers 30 minutes after its last holder leaves; quit
     destroys it at once.
+  - Loading the test bundle installs window-ordering hooks only. The first test
+    that orders a window or asks for a screen acquires the display. Headless
+    tests and test discovery don't need a monitor. If AppKit orders another
+    window while the first is waiting for the display, its order waits too.
   - Test processes (`PCodeTestDisplay`) post the distributed notification
     `com.pcode.virtualDisplay.request`; the installed production app
     (`com.pcode.terminal`) makes or keeps the display, and the test adopts it.

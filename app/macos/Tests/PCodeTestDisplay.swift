@@ -19,7 +19,8 @@ import XCTest
 /// fit the display and cascades them in test order, so assert relative geometry, not
 /// absolute frames.
 ///
-/// Tests never create and destroy the display per run: every create or destroy is a
+/// Only a test that orders a window or explicitly requests a screen needs a display.
+/// Avoid creating and destroying the display per run: every create or destroy is a
 /// monitor hot-plug for the whole machine (see `PCodeVirtualDisplay`). The test process
 /// adopts the Pcode display already online, else asks the running Pcode.app to make it
 /// (it then lingers for the next run), and only makes its own when no Pcode.app answers.
@@ -38,6 +39,12 @@ enum PCodeTestDisplay {
     /// The display could not be had at all (CI, an old system): stop asking.
     private static var unavailable = false
 
+    // Acquiring a display can pump the run loop waiting for the provider or AppKit.
+    // Finish placing any windows ordered during that wait before showing them, rather
+    // than recursively requesting displays or letting a window flash on a real screen.
+    private static var acquiring = false
+    private static var pendingOrders: [() -> Void] = []
+
     /// The virtual display's screen, got on first use and held for the whole process;
     /// nil when visible tests were asked for or the display can't be had.
     ///
@@ -51,6 +58,14 @@ enum PCodeTestDisplay {
         guard !isVisibleRequested, !unavailable else { return nil }
         let display = PCodeVirtualDisplay.shared
         if display.isActive, let screen = display.screen { return screen }
+        guard !acquiring else { return nil }
+        acquiring = true
+        defer {
+            acquiring = false
+            let orders = pendingOrders
+            pendingOrders.removeAll()
+            for order in orders { order() }
+        }
         if case .success = display.acquire(holder, providerWait: 5), let screen = display.waitForScreen() {
             return screen
         }
@@ -118,13 +133,12 @@ enum PCodeTestDisplay {
 
     private static var installed = false
 
-    /// Hook `NSWindow`'s ordering so every window ordered in lands on the test display,
-    /// and make the display now, so the hook never has to spin the run loop mid-order.
+    /// Install only the hooks. Creating a monitor here would hot-plug a display for
+    /// every test bundle load, even test discovery and suites that never show a window.
     /// Called once when the test bundle loads (`PCodeTestBundle`).
     static func install() {
         guard !installed, !isVisibleRequested else { return }
         installed = true
-        guard screen != nil else { return }
         swap(#selector(NSWindow.order(_:relativeTo:)), #selector(NSWindow.pcodeTest_order(_:relativeTo:)))
         swap(#selector(NSWindow.orderFrontRegardless), #selector(NSWindow.pcodeTest_orderFrontRegardless))
         swap(#selector(NSWindow.makeKeyAndOrderFront(_:)), #selector(NSWindow.pcodeTest_makeKeyAndOrderFront(_:)))
@@ -136,10 +150,13 @@ enum PCodeTestDisplay {
         method_exchangeImplementations(a, b)
     }
 
-    /// Called from the hooks, which AppKit only invokes on the main thread.
-    nonisolated static func adopt(_ window: NSWindow) {
-        guard Thread.isMainThread else { return }
-        MainActor.assumeIsolated { place(window) }
+    static func order(_ window: NSWindow, perform: @escaping () -> Void) {
+        if acquiring {
+            pendingOrders.append { place(window); perform() }
+            return
+        }
+        place(window)
+        perform()
     }
 
 }
@@ -148,18 +165,19 @@ enum PCodeTestDisplay {
 /// original method.
 extension NSWindow {
     @objc fileprivate func pcodeTest_order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
-        if place != .out { PCodeTestDisplay.adopt(self) }
-        pcodeTest_order(place, relativeTo: otherWin)
+        if place == .out {
+            pcodeTest_order(place, relativeTo: otherWin)
+        } else {
+            PCodeTestDisplay.order(self) { self.pcodeTest_order(place, relativeTo: otherWin) }
+        }
     }
 
     @objc fileprivate func pcodeTest_orderFrontRegardless() {
-        PCodeTestDisplay.adopt(self)
-        pcodeTest_orderFrontRegardless()
+        PCodeTestDisplay.order(self) { self.pcodeTest_orderFrontRegardless() }
     }
 
     @objc fileprivate func pcodeTest_makeKeyAndOrderFront(_ sender: Any?) {
-        PCodeTestDisplay.adopt(self)
-        pcodeTest_makeKeyAndOrderFront(sender)
+        PCodeTestDisplay.order(self) { self.pcodeTest_makeKeyAndOrderFront(sender) }
     }
 }
 

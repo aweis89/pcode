@@ -398,6 +398,25 @@ struct PCodeGUISandboxLifecycleTests {
         #expect(display.holders.isEmpty)
     }
 
+    @Test @MainActor func statusReleasesLastExitedAppEvenBeforeTheSweep() {
+        let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
+        let display = PCodeVirtualDisplay(backend: FakeBackend(), linger: 600)
+        defer { display.teardown() }
+        let sandbox = PCodeGUISandbox(display: display, defaults: suite)
+        let session = sandbox.session("s", directory: "/tmp")
+        display.acquire(session.holderKey)
+        session.admit(.max, name: "exited")
+        session.pendingLaunches = 1
+        _ = sandbox.status(session)
+        #expect(session.apps.isEmpty)
+        #expect(display.holders == [session.holderKey])
+        session.pendingLaunches = 0
+        session.admit(.max, name: "also exited")
+        _ = sandbox.status(session)
+        #expect(display.holders.isEmpty)
+        #expect(display.isLingering)
+    }
+
     @Test @MainActor func disabledSandboxRefusesEverythingButStatus() async {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let sandbox = PCodeGUISandbox(display: PCodeVirtualDisplay(backend: FakeBackend()), defaults: suite)

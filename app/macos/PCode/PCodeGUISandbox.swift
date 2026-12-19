@@ -64,7 +64,7 @@ final class PCodeGUISandbox: ObservableObject {
             guard let pid = session.allowlist.simulator else { continue }
             rescue([pid])
             session.forget(pid)
-            if session.apps.isEmpty { display.release(session.holderKey) }
+            releaseIfUnused(session)
         }
         updateSweep()
     }
@@ -166,7 +166,7 @@ final class PCodeGUISandbox: ObservableObject {
     /// Every second while apps are on the display: catch new windows (the agent's apps
     /// open them whenever they like) and drop apps that quit.
     private func updateSweep() {
-        let needed = !activeSessions.isEmpty
+        let needed = sessions.values.contains { !$0.apps.isEmpty }
         if needed, sweep == nil {
             sweep = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.sweepOnce() }
@@ -177,10 +177,23 @@ final class PCodeGUISandbox: ObservableObject {
         }
     }
 
+    /// Whichever path notices the last exit must give up the display. If a status
+    /// request prunes it first, the next sweep won't see a change and stops its timer.
+    private func pruneExited(_ session: PCodeGUISandboxSession) {
+        if session.pruneExited(), session.apps.isEmpty {
+            releaseIfUnused(session)
+            updateSweep()
+        }
+    }
+
+    private func releaseIfUnused(_ session: PCodeGUISandboxSession) {
+        if session.apps.isEmpty, session.pendingLaunches == 0 { display.release(session.holderKey) }
+    }
+
     private func sweepOnce() {
-        for session in sessions.values {
-            if session.pruneExited(), session.apps.isEmpty { display.release(session.holderKey) }
-            guard !session.takenOver, let bounds = display.bounds, Self.hasAccessibility else { continue }
+        for session in sessions.values where !session.apps.isEmpty {
+            pruneExited(session)
+            guard !session.apps.isEmpty, !session.takenOver, let bounds = display.bounds, Self.hasAccessibility else { continue }
             PCodeGUIWindowMover.gather(session.runningPIDs(), onto: bounds)
         }
         updateSweep()
@@ -201,7 +214,7 @@ final class PCodeGUISandbox: ObservableObject {
                 : "The user paused the agent's GUI control.")
         }
         if action == "launch" { return await launch(params, session: session) }
-        session.pruneExited()
+        pruneExited(session)
         guard !session.apps.isEmpty else {
             return Self.failure(.noApp, "Nothing is running in this session's GUI Sandbox.")
         }
@@ -221,7 +234,7 @@ final class PCodeGUISandbox: ObservableObject {
     }
 
     func status(_ session: PCodeGUISandboxSession) -> [String: Any] {
-        session.pruneExited()
+        pruneExited(session)
         return [
             "ok": true,
             "enabled": enabled,
@@ -291,7 +304,7 @@ final class PCodeGUISandbox: ObservableObject {
     }
 
     private func close(_ params: [String: Any], session: PCodeGUISandboxSession) -> [String: Any] {
-        session.pruneExited()
+        pruneExited(session)
         var pids = session.apps.map(\.pid)
         if let raw = params["pid"] {
             guard let pid = (raw as? NSNumber).map({ pid_t($0.int32Value) }), pids.contains(pid) else {
@@ -311,7 +324,7 @@ final class PCodeGUISandbox: ObservableObject {
                 quit(pid, session: session)
             }
         }
-        if session.apps.isEmpty { display.release(session.holderKey) }
+        releaseIfUnused(session)
         updateSweep()
         return ["ok": true, "closed": pids.map(Int.init), "message": "Closed \(pids.count) app(s)."]
     }
@@ -331,9 +344,11 @@ final class PCodeGUISandbox: ObservableObject {
         }
         let launched: PCodeGUILauncher.Launched
         do {
+            session.pendingLaunches += 1
+            defer { session.pendingLaunches -= 1 }
             launched = try await PCodeGUILauncher.launch(resolved, args: args, directory: session.directory)
         } catch {
-            if session.apps.isEmpty { display.release(session.holderKey) }
+            releaseIfUnused(session)
             return Self.failure(.launchFailed, "\(target) did not start: \(error.localizedDescription)")
         }
         session.admit(launched.pid, name: launched.name, simulator: resolved.isSimulator)
@@ -342,7 +357,7 @@ final class PCodeGUISandbox: ObservableObject {
         // running, unowned.
         guard isLive(session), !session.paused else {
             if !resolved.isSimulator { quit(launched.pid, session: session) } else { session.forget(launched.pid) }
-            if session.apps.isEmpty { display.release(session.holderKey) }
+            releaseIfUnused(session)
             return Self.failure(.disabled, "The session closed, the sandbox was turned off, or the user paused it while \(target) started.")
         }
         // Electron/Chromium build their accessibility tree only when asked.

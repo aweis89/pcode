@@ -17,6 +17,8 @@ final class PCodeGUISandboxSession: ObservableObject, Identifiable {
     var directory: String
 
     @Published private(set) var apps: [App] = []
+    /// Each launch uses this session's display holder before its app is admitted.
+    var pendingLaunches = 0
     @Published var paused = false
     /// The user brought the apps to their own display; the sweep leaves them there.
     @Published var takenOver = false
