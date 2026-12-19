@@ -17,8 +17,7 @@ struct PCodeProjectGroupsCacheTests {
         @Published var history: [PCodeSessionInfo] = []
         @Published var pinnedFolders: [String] = []
         @Published var hiddenFolders: Set<String> = []
-        @Published var activeFolderOrder: [String] = []
-        @Published var inactiveFolderOrder: [String] = []
+        @Published var folderOrder: [String] = []
         let cache = PCodeProjectGroupsCache()
 
         init() { cache.observe(objectWillChange) }
@@ -37,8 +36,7 @@ struct PCodeProjectGroupsCacheTests {
                         if case .pane(let pane) = row, pane.paneErrorDismissed { return .waiting }
                         return .idle
                     },
-                    activeFolderOrder: activeFolderOrder,
-                    inactiveFolderOrder: inactiveFolderOrder)
+                    folderOrder: folderOrder)
             }
         }
     }
@@ -84,9 +82,9 @@ struct PCodeProjectGroupsCacheTests {
     @Test func folderOrderChangeReachesNextRead() throws {
         let fixture = Fixture()
         fixture.history = [try info("one", project: projectA), try info("two", project: projectB)]
-        fixture.inactiveFolderOrder = [projectA, projectB]
+        fixture.folderOrder = [projectA, projectB]
         #expect(fixture.groups.map(\.path) == [projectA, projectB])
-        fixture.inactiveFolderOrder = [projectB, projectA]
+        fixture.folderOrder = [projectB, projectA]
         #expect(fixture.groups.map(\.path) == [projectB, projectA])
     }
 
