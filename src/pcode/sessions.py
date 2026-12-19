@@ -1038,7 +1038,6 @@ class SavedSession(SessionJournal):
         directory.chmod(0o700)
         self._journal_path = directory / "transcript.jsonl"
         self._journal: BinaryIO | None = None
-        self._journal_end = 0
         self._journal_stat: os.stat_result
         # Set by a repair: shown once on resume, which may then skip turns it emptied.
         self.repair_notice: str | None = None
@@ -1265,7 +1264,7 @@ class SavedSession(SessionJournal):
             file = self._journal_writer()
             file.write(line)
             file.flush()  # Mirrors and mid-turn readers must see each complete line.
-            self._journal_end += len(line)
+            self._journal_stat = os.fstat(file.fileno())
             if sync:
                 os.fsync(file.fileno())
         except BaseException:
@@ -1282,19 +1281,21 @@ class SavedSession(SessionJournal):
             except FileNotFoundError:
                 pass  # Recreate it below, just as on first append.
             else:
-                if stat.st_size == self._journal_end and os.path.samestat(stat, self._journal_stat):
+                last = self._journal_stat
+                if (
+                    stat.st_size == last.st_size
+                    and stat.st_mtime_ns == last.st_mtime_ns
+                    and os.path.samestat(stat, last)
+                ):
                     return self._journal
             self._close_journal()
 
         self._journal = file = self._journal_path.open("ab+")
-        self._journal_stat = os.fstat(file.fileno())
-        self._journal_end = self._journal_stat.st_size
-        if self._journal_end:
+        if file.tell():
             file.seek(-1, os.SEEK_END)
             if file.read(1) != b"\n":
                 # Keep a torn final record for debugging without gluing the next one to it.
                 file.write(b"\n")
-                self._journal_end += 1
         return file
 
     def _close_journal(self) -> None:

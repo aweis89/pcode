@@ -279,6 +279,23 @@ def test_journal_reuses_writer_but_exposes_each_record_and_syncs(tmp_path, monke
     assert writer.closed
 
 
+def test_journal_rechecks_a_rewritten_tail_of_the_same_size(tmp_path):
+    import os
+
+    saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+    try:
+        saved.event(Message("first"))
+        path = saved.directory / "transcript.jsonl"
+        with path.open("r+b") as file:
+            file.seek(-1, os.SEEK_END)
+            file.write(b" ")
+        os.utime(path, (1, 1))  # Distinct even with coarse filesystem timestamps.
+        saved.event(Message("second"))
+        assert [r["markdown"] for r in saved.records()] == ["first", "second"]
+    finally:
+        saved.close()
+
+
 def test_journal_follows_a_replaced_file_of_the_same_size(tmp_path):
     saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
     try:
