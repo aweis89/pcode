@@ -60,7 +60,7 @@ attaches the window to it.
 - **Sidebar (`⌥⌘S`):** projects, status-grouped sessions, Unread filter
   (`⌃⌘U`), session search (`⇧⌘O`), and floating **Peek** cards. See
   [projects and sessions](sessions.md).
-- **Conversation & composer:** **Activity | Results** views at the top of each
+- **Conversation & composer:** **Activity | Split | Results** at the top of the main
   session ([transcript](transcript.md): live Activity while a turn runs,
   artifact-native Results once it settles), [composer](composer.md) with
   model/effort/sandbox controls and inline `$provider:model` overrides, `/side`

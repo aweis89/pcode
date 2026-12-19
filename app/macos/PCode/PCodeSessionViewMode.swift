@@ -5,11 +5,13 @@ import Foundation
 /// transcript, watched while the session runs; Results is what came out of it.
 enum PCodeSessionViewMode: String, Equatable, Sendable, CaseIterable {
     case activity
+    case split
     case results
 
     var title: String {
         switch self {
         case .activity: return "Activity"
+        case .split: return "Split"
         case .results: return "Results"
         }
     }
@@ -17,7 +19,7 @@ enum PCodeSessionViewMode: String, Equatable, Sendable, CaseIterable {
 
 /// Which view a session shows, as a pure reducer over the "Switching" table in
 /// `dev/session-display.md`. Defaults do the work, and an explicit choice wins until the
-/// next prompt or turn end, when the defaults apply again.
+/// next prompt or turn end, except the split layout, which stays until switched.
 enum PCodeSessionViewModePolicy {
     struct State: Equatable, Sendable {
         var mode: PCodeSessionViewMode = .activity
@@ -61,6 +63,7 @@ enum PCodeSessionViewModePolicy {
             next.offersResults = false
 
         case .promptSubmitted:
+            guard state.mode != .split else { break }
             next.mode = .activity
             next.isManual = false
             next.offersResults = false
@@ -73,6 +76,8 @@ enum PCodeSessionViewModePolicy {
             if state.mode == .activity { next.isManual = false }
 
         case .turnEnded(let followingLive, let hasAnswer, let failed):
+            // Split already shows both surfaces. Don't replace it under the reader.
+            guard state.mode != .split else { break }
             next.isManual = false
             // A failure and its recovery belong in Activity, as does a session with nothing to read.
             guard hasAnswer, !failed else {
@@ -107,7 +112,7 @@ enum PCodeSessionViewModePolicy {
 }
 
 /// Manual view choices by session ID, so one outlives a relaunch. Only sessions switched by
-/// hand since their last prompt or turn end are in it; the newest `limit` are kept.
+/// hand are recorded. Split persists across turns; the newest `limit` are kept.
 struct PCodeSessionViewModeStore {
     static let defaultsKey = "PCodeSessionViewModeChoices"
     static let limit = 200
@@ -199,7 +204,7 @@ final class PCodeSessionViewModeState: ObservableObject {
 
     func promptSubmitted(sessionID: String?) {
         awaitsHistory = false
-        forget(sessionID)
+        if mode != .split { forget(sessionID) }
         apply(.promptSubmitted)
     }
 
@@ -237,7 +242,7 @@ final class PCodeSessionViewModeState: ObservableObject {
 
     func turnEnded(sessionID: String?, followingLive: Bool, hasAnswer: Bool, failed: Bool) {
         awaitsHistory = false
-        forget(sessionID)
+        if mode != .split { forget(sessionID) }
         apply(.turnEnded(followingLive: followingLive, hasAnswer: hasAnswer, failed: failed))
     }
 

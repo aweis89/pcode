@@ -33,6 +33,7 @@ struct PCodeSessionViewSwitcher: View {
     let sessionID: String?
     let isRunning: Bool
     let background: Color
+    let supportsSplit: Bool
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -44,7 +45,7 @@ struct PCodeSessionViewSwitcher: View {
         ZStack {
             HStack(spacing: 2) {
                 ForEach(PCodeSessionViewMode.allCases, id: \.self) { mode in
-                    segment(mode, isDark: isDark)
+                    if supportsSplit || mode != .split { segment(mode, isDark: isDark) }
                 }
             }
             .padding(2)
@@ -99,7 +100,7 @@ struct PCodeSessionViewSwitcher: View {
     }
 
     private func segment(_ mode: PCodeSessionViewMode, isDark: Bool) -> some View {
-        let selected = viewMode.mode == mode
+        let selected = !supportsSplit && viewMode.mode == .split ? mode == .activity : viewMode.mode == mode
         return Button {
             select(mode)
         } label: {
@@ -124,9 +125,50 @@ struct PCodeSessionViewSwitcher: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(mode == .activity ? "What the session is doing" : "What came out of the session")
+        .help(mode == .split ? "Show live work below Activity" :
+            (mode == .activity ? "What the session is doing" : "What came out of the session"))
         .accessibilityLabel(mode.title)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}
+
+/// A work-first projection in the same lower slot as the sub-agent cards.
+struct PCodeResultsTray: View {
+    let pane: PCodeSessionPane
+    let session: PCodeComposerSession
+    let workspace: PCodeWorkspace?
+    let theme: PCodeTranscriptTheme
+    let width: CGFloat
+    @Binding var halfHeight: Bool
+    @StateObject private var ui = PCodeSessionResultsUIState()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 12) {
+                Label("Results", systemImage: "rectangle.bottomthird.inset.filled")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Button(halfHeight ? "½" : "⅓") {
+                    withAnimation(PCodeMotion.panel(reduceMotion: reduceMotion)) { halfHeight.toggle() }
+                }
+                .help(halfHeight ? "Shrink to one third" : "Grow to half")
+                .accessibilityLabel(halfHeight ? "Shrink to one third" : "Grow to half")
+                Button { pane.viewMode.select(.results, sessionID: pane.sessionID) } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                }.help("Show full Results").accessibilityLabel("Show full Results")
+                Button { pane.viewMode.select(.activity, sessionID: pane.sessionID) } label: {
+                    Image(systemName: "xmark")
+                }.help("Close split").accessibilityLabel("Close split")
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 14)
+            .frame(height: PCodeAgentOverviewSize.bar)
+            PCodeSessionResultsView(pane: pane, session: session, workspace: workspace, theme: theme,
+                contentWidth: max(0, width - 32), canOpenInspector: true, previewUI: ui)
+        }
+        .background(Color(nsColor: theme.background))
     }
 }
 
@@ -140,6 +182,7 @@ struct PCodeSessionResultsView: View {
     /// The widest the text column may be: the composer card's width.
     let contentWidth: CGFloat
     let canOpenInspector: Bool
+    var previewUI: PCodeSessionResultsUIState? = nil
 
     var body: some View {
         if let workspace {
@@ -154,7 +197,8 @@ struct PCodeSessionResultsView: View {
                 commandsStore: pane.commandsStore,
                 browserStore: pane.browserStore,
                 downloadList: pane.browserStore.settings.downloadList,
-                ui: pane.resultsUI,
+                ui: previewUI ?? pane.resultsUI,
+                preview: previewUI != nil,
                 theme: theme,
                 contentWidth: contentWidth,
                 canOpenInspector: canOpenInspector)
@@ -174,6 +218,7 @@ private struct PCodeSessionResultsBody: View {
     @ObservedObject var browserStore: PCodeInspectorBrowserStore
     @ObservedObject var downloadList: PCodeBrowserDownloadList
     @ObservedObject var ui: PCodeSessionResultsUIState
+    let preview: Bool
     @ObservedObject private var typography = PCodeTypography.shared
     let theme: PCodeTranscriptTheme
     let contentWidth: CGFloat
@@ -263,52 +308,14 @@ private struct PCodeSessionResultsBody: View {
         let results = results
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 18) {
-                if results.isEmpty {
-                    emptyState
-                }
-                if !results.needsYou.isEmpty {
-                    needsYouSection(results.needsYou)
-                }
-                // Compact primary work area above the Answer. Tracked work items
-                // (`PCodeTrackedWorkList`) can slot cleanly inside/beside `currentWorkSection`.
-                if let work = results.work {
-                    currentWorkSection(work)
-                }
-                if let pending = results.pending {
-                    pendingRow(pending)
-                }
-                if let latest = results.latest {
-                    answerSection(latest, isLatest: results.pending == nil)
-                        .onGeometryChange(for: CGFloat.self) {
-                            $0.frame(in: .named(Self.contentSpace)).maxY
-                        } action: { answerBottom = $0 }
-                }
-                if !results.previous.isEmpty {
-                    previousSection(results.previous)
-                }
-                // Secondary & historical artifacts and evidence stay below the Answer so the
-                // Answer is always reachable without scrolling past a wall of cards.
-                if !results.pastPullRequests.isEmpty {
-                    pastPullRequestsSection(results.pastPullRequests)
-                }
-                if !results.verifications.isEmpty {
-                    verificationSection(results.verifications)
-                }
-                if !results.workerOutcomes.isEmpty {
-                    workerOutcomesSection(results.workerOutcomes)
-                }
-                if !results.documents.isEmpty {
-                    documentsSection(results.documents)
-                }
-                if let browser = results.browser {
-                    browserSection(browser)
-                }
-                if !results.completedSteps.isEmpty || !results.remainingSteps.isEmpty {
-                    planSection(results)
+                if preview {
+                    workCards(results)
+                } else {
+                    fullResults(results)
                 }
             }
-            .frame(width: columnWidth, alignment: .leading)
-            .padding(.top, 16)
+            .frame(width: preview ? contentWidth : columnWidth, alignment: .leading)
+            .padding(.top, preview ? 6 : 16)
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity)
             .coordinateSpace(.named(Self.contentSpace))
@@ -359,9 +366,74 @@ private struct PCodeSessionResultsBody: View {
             pastPRRevision &+= 1
         }
         .task(id: pastPRTaskKey) {
-            await loadPastPullRequests(key: pastPRTaskKey)
+            if !preview { await loadPastPullRequests(key: pastPRTaskKey) }
         }
         .background(Color(nsColor: theme.background))
+    }
+
+    @ViewBuilder private func workCards(_ results: PCodeSessionResults) -> some View {
+        let column = GridItem(.adaptive(minimum: max(1, min(440, contentWidth))), spacing: 14, alignment: .topLeading)
+        LazyVGrid(columns: [column], spacing: 14) {
+            if let work = results.work { currentWorkSection(work) }
+            evidenceCards(results)
+        }
+        if let pending = results.pending {
+            if results.work == nil && !results.hasCompletedEvidence { pendingRow(pending) }
+        } else if let latest = results.latest {
+            answerSection(latest, isLatest: true).frame(maxWidth: columnWidth, alignment: .leading)
+        } else if results.work == nil && !results.hasCompletedEvidence {
+            emptyState
+        }
+    }
+
+    @ViewBuilder private func fullResults(_ results: PCodeSessionResults) -> some View {
+        if results.isEmpty {
+            emptyState
+        }
+        if !results.needsYou.isEmpty {
+            needsYouSection(results.needsYou)
+        }
+        // Compact primary work area above the Answer. Tracked work items
+        // (`PCodeTrackedWorkList`) can slot cleanly inside/beside `currentWorkSection`.
+        if let work = results.work {
+            currentWorkSection(work)
+        }
+        if let pending = results.pending {
+            pendingRow(pending)
+        }
+        if let latest = results.latest {
+            answerSection(latest, isLatest: results.pending == nil)
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.frame(in: .named(Self.contentSpace)).maxY
+                } action: { answerBottom = $0 }
+        }
+        if !results.previous.isEmpty {
+            previousSection(results.previous)
+        }
+        // Secondary & historical artifacts and evidence stay below the Answer so the
+        // Answer is always reachable without scrolling past a wall of cards.
+        if !results.pastPullRequests.isEmpty {
+            pastPullRequestsSection(results.pastPullRequests)
+        }
+        evidenceCards(results)
+    }
+
+    @ViewBuilder private func evidenceCards(_ results: PCodeSessionResults) -> some View {
+        if !results.verifications.isEmpty {
+            verificationSection(results.verifications)
+        }
+        if !results.workerOutcomes.isEmpty {
+            workerOutcomesSection(results.workerOutcomes)
+        }
+        if !results.documents.isEmpty {
+            documentsSection(results.documents)
+        }
+        if let browser = results.browser {
+            browserSection(browser)
+        }
+        if !results.completedSteps.isEmpty || !results.remainingSteps.isEmpty {
+            planSection(results)
+        }
     }
 
     private struct ScrollEdge: Equatable {

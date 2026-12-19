@@ -574,7 +574,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             return ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
                     PCodeAgentOverviewSplit(
-                        pane: pane, state: agentsStore.overview, store: agentsStore,
+                        pane: pane, viewMode: pane.viewMode, state: agentsStore.overview, store: agentsStore,
                         actions: actions(isOverlay: isOverlay), background: inspectorBackground,
                         foreground: ghostty.config.foregroundColor, inspectorOverlays: useOverlay, covered: transcriptCovered,
                         conversation: mainContent)
