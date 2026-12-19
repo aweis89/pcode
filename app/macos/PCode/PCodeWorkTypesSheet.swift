@@ -77,7 +77,14 @@ struct PCodeWorkTarget: Identifiable {
         } else { return false }
         guard let pane, let composer = pane.composer else { return false }
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while composer.connection == .starting || (composer.connection == .attached && composer.currentState.startupPending) {
+        func awaitingHost() -> Bool {
+            switch composer.connection {
+            case .starting, .reconnecting: return true
+            case .attached: return composer.currentState.startupPending
+            default: return false
+            }
+        }
+        while awaitingHost() {
             guard ContinuousClock.now < deadline else { return false }
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
         }

@@ -196,7 +196,8 @@ Phase 4 (build order step 4, simplify surfaces and docs) is in `app/macos/PCode`
   - Updated `docs/app/index.md`, `docs/app/composer.md`, and `docs/app/transcript.md` to match the two-view display.
 - **Tests:** Added coverage in `PCodeInspectorPlanAndWrapTests.swift`, `PCodeActiveAgentsTests.swift`, and `PCodeCommandPaletteTests.swift`.
 
+Tracked work items appear below the latest answer and in the Results tray, including items hidden from Board and Inbox. They are agent reports, not verification evidence.
+
 Deferred / not built yet:
 
 - **"All agents" interleaved, attributed stream** (Phase 2): `PCodeInspectorAgentsStore.streamLogs` stores per-worker `[PCodeHostEvent]` without cross-agent sequence numbers or timestamps, and Main's transcript lives in `PCodeTranscriptDocumentView.rawItems`. Building a truthful chronological merge requires host-level event ordering/attribution across Main and workers rather than guessing arrival order in the UI.
-- **Tracked work items (`WORK.md` / `PCodeTrackedWorkList`)**: developed separately in session `98948e4f` to plug into Results' Current work area after merging to `master`.

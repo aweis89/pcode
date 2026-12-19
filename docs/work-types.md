@@ -26,7 +26,7 @@ These are instructions for the agent, not integrations. The agent still needs ac
 
 One session can track several outcomes. Ask the agent to keep a change and its eventual PR on the same item, but track an independent investigation separately. Attachments such as file paths and PR links are references, not copies of files or additional tasks.
 
-- Right-click the session and choose **Work Types… → Tracked work** to read all its items, including finished ones. This option appears once the session has an item, even if it’s hidden from both the Board and the bell. Each item has a title, a phase in the agent's own words, a summary and, where relevant, a next step, a question or attachments.
+- Open **Results** to see tracked work below the latest answer, including finished items. You can also right-click the session and choose **Work Types… → Tracked work**. This option appears once the session has an item, even if it’s hidden from both the Board and the bell. Each item has a title, a phase in the agent's own words, a summary and, where relevant, a next step, a question or attachments.
 - The [Board](app/board.md) groups items on the existing task or session card. Unfinished work can keep a card in Running even when the agent is idle. A decision can move it to Inbox. **Agent reported done** is not proof of a merge, deployment or passing tests. It doesn't mark a task file done or clear a required review.
 - In the [bell](app/sessions.md#session-work-in-the-inbox), search **Session work** for an item or open **Needs you** for outstanding decisions. Choose **Answer in session** and reply there. Suggested answers are labels, not commands or approvals. Reading the question doesn't clear it. The agent updates or completes the item after you answer.
 
