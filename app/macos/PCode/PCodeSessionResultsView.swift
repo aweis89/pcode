@@ -961,7 +961,7 @@ private struct PCodeSessionResultsBody: View {
             .help("Copy the answer as Markdown")
 
             actionButton("Show in transcript", systemImage: "arrow.turn.down.right") {
-                showActivity()
+                if !preview { showActivity() }
                 pane.revealTurn(answer.transcriptTurnID)
             }
             .help("Switch to Activity at this turn")

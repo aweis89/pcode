@@ -21,6 +21,19 @@ struct PCodeSessionViewModePolicyTests {
         #expect(reduce(split, .openedForReview).mode == .results)
     }
 
+    @Test func revealingActivityKeepsTheSplitPreference() {
+        let suite = "PCodeSplitRevealTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PCodeSessionViewModeStore(defaults: defaults)
+        let state = PCodeSessionViewModeState(store: store)
+        state.select(.split, sessionID: "s")
+        state.reveal(.activity)
+        #expect(state.mode == .split)
+        state.turnEnded(sessionID: "s", followingLive: false, hasAnswer: true, failed: false)
+        #expect(store.choice(for: "s") == .split)
+    }
+
     @Test func resultsTrayReservesSpaceForActivityAndWorkers() {
         let large = PCodeAgentOverviewSize(height: 900, shell: false, fraction: 0.5)
         #expect(large.resultsHeight(half: false, barHeight: 30) == 300)

@@ -220,6 +220,8 @@ final class PCodeSessionViewModeState: ObservableObject {
         awaitsHistory = false
         hasOpened = true
         holdsIdleDefault = false
+        // A transcript or worker reveal is already visible above the Results tray.
+        if self.mode == .split && mode == .activity { return }
         guard self.mode != mode else { return }
         self.mode = mode
         if offersResults, mode == .results { offersResults = false }
