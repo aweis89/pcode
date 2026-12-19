@@ -820,19 +820,13 @@ final class PCodeWorkspace: ObservableObject {
         }
         notificationWatcher.onOpenSession = { event in
             MainActor.assumeIsolated {
-<<<<<<< HEAD
-                self?.openSessionFromNotification(
+                guard !event.sessionID.isEmpty, let target = PCodeWorkspaceController.navigationWorkspace() else { return }
+                let pane = target.openSessionFromNotification(
                     sessionID: event.sessionID,
                     workspacePath: event.workspace,
                     event: event)
-||||||| 5127e0e1
-                self?.openSessionFromNotification(sessionID: event.sessionID, workspacePath: event.workspace)
-=======
-                guard !event.sessionID.isEmpty, let target = PCodeWorkspaceController.navigationWorkspace() else { return }
-                let pane = target.openSessionFromNotification(sessionID: event.sessionID, workspacePath: event.workspace)
                 let owner = pane.map { target.presentation(for: $0) } ?? target
                 owner.window?.makeKeyAndOrderFront(nil)
->>>>>>> master
             }
         }
         notificationWatcher.onPeek = { [weak self] event in
