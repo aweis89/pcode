@@ -200,7 +200,7 @@ extension PCodeWorkspace {
     @discardableResult
     func reopenClosedBrowserTab(id: UUID? = nil, in space: UUID? = nil) -> Bool {
         let settings = globalBrowserStore.settings
-        let target = space.flatMap { id in browserRegistry.spaces.first { $0.id == id }?.id } ?? activeSpaceID
+        let target = browserRegistry.resolvedSpaceID(space ?? activeSpaceID)
         while let closed = browserRegistry.popClosedTab(id: id, in: target) {
             guard let url = URL(string: closed.url),
                   let profile = settings.profile(id: closed.profileID)?.id else { continue }

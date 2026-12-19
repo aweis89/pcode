@@ -127,8 +127,16 @@ final class PCodeBrowserRegistry: ObservableObject {
     var globalStores: [PCodeInspectorBrowserStore] { injected.map { [$0] } ?? Array(pooled.values) }
     private var global: PCodeInspectorBrowserStore? { injected ?? pooled[activeSpaceID] ?? pooled.values.first }
 
+    // Detached browser windows can outlive their originating Space. Keep these
+    // redirects only until shutdown, when all detached pages have returned.
+    private var deletedHomes: [UUID: UUID] = [:]
+
+    func resolvedSpaceID(_ id: UUID) -> UUID {
+        spaces.contains { $0.id == id } ? id : deletedHomes[id] ?? activeSpaceID
+    }
+
     func globalStore(for requestedID: UUID) -> PCodeInspectorBrowserStore {
-        let id = spaces.contains { $0.id == requestedID } ? requestedID : activeSpaceID
+        let id = resolvedSpaceID(requestedID)
         if let store = injected ?? pooled[id] { return store }
         let store = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
         pooled[id] = store
@@ -634,6 +642,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         refreshPending = false
         for store in pooled.values { store.teardown() }
         pooled.removeAll()
+        deletedHomes.removeAll()
         drawnSidebarRows.removeAll()
         injected = nil
         sessions.removeAll()
@@ -728,6 +737,8 @@ final class PCodeBrowserRegistry: ObservableObject {
             source.teardown()
         }
         drawnSidebarRows[id] = nil
+        for old in deletedHomes.keys where deletedHomes[old] == id { deletedHomes[old] = heir }
+        deletedHomes[id] = heir
         for index in closedTabs.indices where closedTabs[index].spaceID == id { closedTabs[index].spaceID = heir }
         for key in metadata.keys where metadata[key]?.spaceID == id { metadata[key]?.spaceID = heir }
         dormant = dormant.map { $0.spaceID == id ? $0.with(spaceID: heir) : $0 }

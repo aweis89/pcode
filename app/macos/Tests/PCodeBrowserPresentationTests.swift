@@ -158,8 +158,16 @@ struct PCodeBrowserPresentationTests {
         }
         #expect(registry.popClosedTab(in: first)?.url.hasSuffix("/a") == true)
         #expect(registry.popClosedTab(in: first) == nil)
+        let third = registry.addSpace(name: "Third").id
         registry.deleteSpace(second)
+        // A detached window still holds the deleted ID. Both its shortcuts
+        // and its returning tabs must follow the heir, not the key window.
+        #expect(registry.activeSpaceID == third)
+        #expect(registry.resolvedSpaceID(second) == first)
+        #expect(registry.globalStore(for: second) === a)
         #expect(registry.popClosedTab(in: first)?.url.hasSuffix("/b") == true)
+        registry.deleteSpace(first)
+        #expect(registry.resolvedSpaceID(second) == third)
     }
 
     @Test func deletingSpaceWaitsForIncomingSessionTransfer() async {
