@@ -1858,6 +1858,7 @@ class AgentRuntime:
                     send,
                     context,
                     chosen,
+                    source=source,
                     provider_continuation=provider_continuation,
                 )
             ) as stream:
@@ -2226,6 +2227,7 @@ class AgentRuntime:
         context: TurnContext,
         chosen: TurnModel | None = None,
         *,
+        source: str = "",
         provider_continuation: bool = False,
     ) -> AsyncIterator[Event]:
         from pcode.antigravity import unwrap
@@ -2283,6 +2285,12 @@ class AgentRuntime:
                     workspace=self._run_workspace(agent),
                     toolsets=[self.mcp.live()],
                     conversation_id=chosen.conversation_id,
+                    # A borrowed model's conversation may predate opening the session.
+                    # Give session-bound tools the actual owner and trigger of this run.
+                    metadata={
+                        "pcode_session_id": self.session.info.id if self.session else "",
+                        "pcode_source": source,
+                    },
                     run_id=context.run_id,
                     **({"model": chosen.model.model} if chosen.model is not None else {}),
                     capabilities=self._run_capabilities(
