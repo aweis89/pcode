@@ -147,6 +147,7 @@ async def _on(env: EnvironmentProvider, args: argparse.Namespace) -> int:
     command = args.command
     if command == "set":
         env.config.update(_settings(type(env), args.settings))
+        registry.save(env, config=True)
         print(f"Updated {env.name}.")
     elif command == "show":
         print(f"{env.name} ({env.kind})")
@@ -276,7 +277,7 @@ def attach(args: argparse.Namespace) -> int:
             trust=is_trusted(local),
             worktree=args.worktree,
         )
-        await bootstrap.start_idle_watch(env, pcode)
+        await bootstrap.start_idle_watch(env, pcode, progress=_note)
         return pcode, host
 
     try:

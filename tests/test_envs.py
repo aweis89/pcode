@@ -217,6 +217,9 @@ def test_a_machine_is_idle_only_with_nothing_working_attached_or_logged_in():
     assert "waiting" in agent.busy_reason([Entry(waiting_for_user=True)], 0)
     assert "held" in agent.busy_reason([Entry(held="2 jobs running")], 0)
     assert "login" in agent.busy_reason([Entry()], 1)
+    # A push or an install over ssh, or a job whose host is gone, counts as work.
+    assert "ssh session" in agent.busy_reason([], 0, sessions=1)
+    assert "job" in agent.busy_reason([], 0, jobs=2)
 
 
 # Bootstrap
@@ -251,6 +254,18 @@ def test_a_push_carries_uncommitted_work_and_never_overwrites_work_done_there(
         assert (checkout / "app.py").read_text() == "print('two')\n"
         assert (checkout / "notes.txt").read_text() == "todo\n"
         await bootstrap.push_workspace(env, repo, progress=lambda _: None)
+        # An untracked file edited there, or made there under a name pushed now, blocks too.
+        (checkout / "notes.txt").write_text("edited there\n")
+        with pytest.raises(EnvError, match="overwrite files changed.*notes.txt"):
+            await bootstrap.push_workspace(env, repo, progress=lambda _: None)
+        (checkout / "notes.txt").write_text("todo\n")
+        (checkout / "draft.txt").write_text("theirs\n")
+        (repo / "draft.txt").write_text("mine\n")
+        with pytest.raises(EnvError, match="draft.txt"):
+            await bootstrap.push_workspace(env, repo, progress=lambda _: None)
+        (repo / "draft.txt").unlink()
+        await bootstrap.push_workspace(env, repo, progress=lambda _: None)
+        assert (checkout / "draft.txt").read_text() == "theirs\n"  # Never deleted.
         # A commit made there blocks a push until it is pulled back.
         git(checkout, "checkout", "-q", "--", "app.py")
         (checkout / "remote.py").write_text("x = 1\n")
@@ -343,3 +358,42 @@ def test_the_cli_configures_and_lists_environments(config_dir, short_home, capsy
     assert "gce:" in out and "idle_stop_minutes" in out and "ssh:" in out
     assert main(["remove", "t"]) == 0
     assert os.path.isdir(short_home)
+
+
+def test_saving_state_never_reverts_settings_changed_meanwhile(config_dir):
+    registry.add("box", "ssh", {"host": "me@box"})
+    long_running = registry.load("box")  # An attach, started before the change.
+    changed = registry.load("box")
+    changed.config["port"] = 2222
+    registry.save(changed, config=True)
+    long_running.state["seen"] = 1
+    registry.save(long_running)
+    assert registry.load("box").config == {"host": "me@box", "port": 2222}
+    assert registry.load("box").state == {"seen": 1}
+
+
+def test_commands_never_start_the_shared_connection_themselves():
+    """A master a command started would hold that command's output pipe open for minutes."""
+    argv = SshProvider("box", {"host": "me@box"}).command(["true"])
+    assert "ControlMaster=no" in argv
+    with pytest.raises(EnvError, match="not an ssh destination"):
+        SshProvider("box", {"host": "-oProxyCommand=x"}).command(["true"])
+
+
+def test_a_token_in_the_origin_url_stays_here():
+    assert (
+        bootstrap._without_credentials("https://me:ghp_x@github.com/o/r.git")
+        == "https://github.com/o/r.git"
+    )
+    assert bootstrap._without_credentials("git@github.com:o/r.git") == "git@github.com:o/r.git"
+
+
+def test_gce_names_its_network_resources_per_network():
+    from pcode.envs.gce import network_names
+
+    assert network_names("default") == (
+        "pcode-iap-ssh-default",
+        "pcode-router-default",
+        "pcode-nat-default",
+    )
+    assert network_names("other")[0] != network_names("default")[0]

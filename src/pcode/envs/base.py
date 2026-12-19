@@ -8,9 +8,9 @@ A provider subclass supplies:
   stdin and stdout connected. The command starts in the environment's home
   directory, which is where relative remote paths resolve.
 
-From `command` alone the base class builds running a command (`run`), a
-long-lived pipe to one (`open_pipe`), and `ensure_running`; bootstrapping and
-attaching (`pcode.envs.bootstrap`) use nothing else, so a new transport (a
+From `command` (and an optional `connect` that readies the transport) the
+base class builds running a command (`run`) and `ensure_running`; bootstrapping
+and attaching (`pcode.envs.bootstrap`) use nothing else, so a new transport (a
 container, a Kubernetes pod, another cloud's VMs) is one small class.
 """
 
@@ -152,6 +152,9 @@ class EnvironmentProvider(ABC):
         stdin and stdout carry bytes untouched.
         """
 
+    async def connect(self) -> None:
+        """Get the transport ready (a shared connection, say); commands call it first."""
+
     # Built on the above.
 
     async def ensure_running(self, *, timeout: float = 300.0) -> None:
@@ -182,19 +185,8 @@ class EnvironmentProvider(ABC):
         timeout: float | None = None,
     ) -> subprocess.CompletedProcess:
         """Run `argv` in the environment and collect its output."""
+        await self.connect()
         return await run_local(self.command(argv), input=input, check=check, timeout=timeout)
-
-    async def open_pipe(self, argv: Sequence[str], *, limit: int) -> asyncio.subprocess.Process:
-        """Start `argv` in the environment with its stdin and stdout as pipes (a channel)."""
-        return await asyncio.create_subprocess_exec(
-            *self.command(argv),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            limit=limit,
-            # A Ctrl+C at the terminal is for the editor, not the transport.
-            start_new_session=True,
-        )
 
 
 async def run_local(

@@ -100,11 +100,23 @@ async def bridge(socket: Path, wait: float = 120.0) -> int:
             pass
 
     # Either side ending ends the channel: the terminal detached, or the host went.
-    tasks = {asyncio.create_task(pump(stdin, writer)), asyncio.create_task(pump(reader, stdout))}
-    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-    for task in tasks:
-        task.cancel()
-    writer.close()
+    upstream = asyncio.create_task(pump(stdin, writer))
+    downstream = asyncio.create_task(pump(reader, stdout))
+    await asyncio.wait({upstream, downstream}, return_when=asyncio.FIRST_COMPLETED)
+    if upstream.done():
+        # The terminal went: let the host's last words through, briefly.
+        writer.close()
+        try:
+            await asyncio.wait_for(downstream, 2)
+        except TimeoutError:
+            downstream.cancel()
+    else:
+        upstream.cancel()
+        writer.close()
+    try:
+        await stdout.drain()
+    except ConnectionError, OSError:
+        pass
     return 0
 
 
@@ -161,7 +173,7 @@ def spawn(args: list[str]) -> int:
 # Stopping an idle machine
 
 
-def busy_reason(entries, logins: int) -> str:
+def busy_reason(entries, logins: int, sessions: int = 0, jobs: int = 0) -> str:
     """Why the machine is not idle, or "" when it is."""
     for entry in entries:
         if entry.state in ("starting", "working"):
@@ -174,25 +186,85 @@ def busy_reason(entries, logins: int) -> str:
             return f"session host {entry.id} is held: {entry.held}"
     if logins:
         return f"{logins} interactive login(s)"
+    if sessions:
+        # Any ssh command: a push, an install, `pcode env ssh`, a bridge.
+        return f"{sessions} ssh session(s)"
+    if jobs:
+        return f"{jobs} shell job(s) still running"
     return ""
 
 
-def _interactive_logins() -> int:
+def _count(command: list[str]) -> int:
     try:
-        output = subprocess.run(["who"], capture_output=True, text=True, timeout=10).stdout
+        output = subprocess.run(command, capture_output=True, text=True, timeout=10).stdout
     except OSError, subprocess.SubprocessError:
         return 0
     return len([line for line in output.splitlines() if line.strip()])
 
 
+def _interactive_logins() -> int:
+    return _count(["who"])
+
+
+def _ssh_sessions() -> int:
+    """sshd's per-connection processes running as this user (OpenSSH privilege separation)."""
+    # OpenSSH 9.8 and later name them sshd-session.
+    return _count(["pgrep", "-u", str(os.getuid()), "-x", "sshd|sshd-session"])
+
+
+def _running_jobs() -> int:
+    """Shell jobs whose supervisor is alive, whatever host (or none) owns them."""
+    from pcode.jobs import jobs_root
+
+    alive = 0
+    try:
+        homes = list(jobs_root().iterdir())
+    except OSError:
+        return 0
+    for home in homes:
+        try:
+            record = json.loads((home / "registry.json").read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            continue
+        entries = record.get("jobs") if isinstance(record, dict) else None
+        for entry in (entries if isinstance(entries, dict) else {}).values():
+            try:
+                pid = int(entry["supervisor_pid"])
+                os.kill(pid, 0)
+            except KeyError, TypeError, ValueError, ProcessLookupError:
+                continue
+            except PermissionError:
+                pass
+            alive += 1
+    return alive
+
+
+def can_power_off() -> bool:
+    try:
+        result = subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=10)
+        return result.returncode == 0
+    except OSError, subprocess.SubprocessError:
+        return False
+
+
 def idle_watch(minutes: float, every: float = 30.0) -> int:
+    import fcntl
+
     from pcode.host_protocol import list_hosts
 
+    # One watcher per machine, by lock rather than pid: pids repeat after a reboot.
+    lock = open(root() / "idle-watch.lock", "w")  # noqa: SIM115 - held for the process's life.
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0
     log = root() / "idle-watch.log"
     idle_since = time.monotonic()
     while True:
         try:
-            reason = busy_reason(list_hosts(), _interactive_logins())
+            reason = busy_reason(
+                list_hosts(), _interactive_logins(), _ssh_sessions(), _running_jobs()
+            )
         except Exception as error:  # noqa: BLE001 - never stop on a misread.
             reason = f"could not read hosts: {error}"
         now = time.monotonic()
@@ -214,15 +286,8 @@ def idle_watch(minutes: float, every: float = 30.0) -> int:
 
 
 def ensure_idle_watch(minutes: float) -> int:
-    """Start `idle-watch` detached unless one runs already."""
-    pidfile = root() / "idle-watch.pid"
-    try:
-        pid = int(pidfile.read_text())
-        os.kill(pid, 0)
-        return 0
-    except OSError, ValueError:
-        pass
-    process = subprocess.Popen(
+    """Start `idle-watch` detached (a second one exits at once); 3 when it cannot power off."""
+    subprocess.Popen(
         [
             sys.executable,
             "-c",
@@ -235,5 +300,4 @@ def ensure_idle_watch(minutes: float) -> int:
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-    pidfile.write_text(str(process.pid))
-    return 0
+    return 0 if can_power_off() else 3

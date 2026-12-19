@@ -1,6 +1,7 @@
 """The terminal's copy of a host's journal and jobs, for hosts whose disk it cannot read."""
 
 import asyncio
+import base64
 import json
 import shutil
 import tempfile
@@ -69,7 +70,7 @@ def test_job_state_and_the_tail_of_each_log_are_copied(tmp_path):
     (home / "j1" / "output.log").write_bytes(b"x" * (LOG_TAIL + 10) + b"\nend")
     source, sink = MirrorSource(), MirrorSink(tmp_path / "mirror")
     sync(source, sink, None, home)
-    view = JobsView(Path(sink.jobs_dir(str(home))))
+    view = JobsView(Path(sink.jobs_dir(str(home))), mirrored=True)
     view.refresh()
     job = view.get("j1")
     assert job.running and job.output_path.parent == sink.root / "jobs" / "j1"
@@ -84,25 +85,66 @@ def test_job_state_and_the_tail_of_each_log_are_copied(tmp_path):
     assert view.read_output(job)[0].endswith("end more")
 
 
-def test_a_long_journal_reaches_a_terminal_whole_in_one_delta(tmp_path, monkeypatch):
-    """The attach reply carries it all, so replaying it never shows half a conversation."""
-    from types import SimpleNamespace
-
+def test_deltas_stay_within_a_byte_budget_and_carry_whole_records(tmp_path, monkeypatch):
+    """However long the journal, no single notification can outgrow the line limit."""
     from pcode import host_mirror
-    from pcode.host import _Client
 
-    monkeypatch.setattr(host_mirror, "CHUNK", 16)
+    monkeypatch.setattr(host_mirror, "DELTA_BUDGET", 40)
     session = tmp_path / "20261219-abc"
     session.mkdir()
     records = b"".join(b'{"kind": "r%d"}\n' % i for i in range(20))
     (session / "transcript.jsonl").write_bytes(records)
-    client = _Client(SimpleNamespace(_state={"session_directory": str(session)}), 1)
-    client.mirror = MirrorSource()
-    sink = MirrorSink(tmp_path / "mirror")
-    sink.apply(json.loads(json.dumps(client.mirror_delta())))
+    source, sink = MirrorSource(), MirrorSink(tmp_path / "mirror")
     copy = Path(sink.session_dir(str(session))) / "transcript.jsonl"
+    sizes = []
+    while (delta := source.delta(str(session), "")) is not None:
+        sizes.append(sum(len(base64.b64decode(f["data"])) for f in delta["files"]))
+        sink.apply(json.loads(json.dumps(delta)))
+        assert copy.read_bytes().endswith(b"\n")  # Never half a record.
     assert copy.read_bytes() == records
-    assert client.mirror_delta() is None
+    assert len(sizes) > 1 and max(sizes) <= 40
+
+
+def test_an_adopted_jobs_files_are_found_where_they_really_are(tmp_path):
+    """A job adopted from another process keeps that process's directory, maybe named j1 too."""
+    home = tmp_path / "jobs" / "200"
+    elsewhere = tmp_path / "jobs" / "100" / "j1"
+    for directory in (home / "j1", elsewhere):
+        directory.mkdir(parents=True)
+    (home / "j1" / "output.log").write_text("mine\n")
+    (elsewhere / "output.log").write_text("adopted\n")
+    entry = {"command": "x", "supervisor_pid": 99999, "started_at": 1.0}
+    registry = {
+        "jobs": {
+            "j1": {**entry, "directory": str(home / "j1")},
+            "j2": {**entry, "directory": str(elsewhere)},
+        }
+    }
+    (home / "registry.json").write_text(json.dumps(registry))
+    local = JobsView(home)
+    local.refresh()
+    assert local.read_output(local.get("j2"))[0] == "adopted\n"
+    source, sink = MirrorSource(), MirrorSink(tmp_path / "mirror")
+    sync(source, sink, None, home)
+    mirrored = JobsView(Path(sink.jobs_dir(str(home))), mirrored=True)
+    mirrored.refresh()
+    assert mirrored.read_output(mirrored.get("j1"))[0] == "mine\n"
+    assert mirrored.read_output(mirrored.get("j2"))[0] == "adopted\n"
+
+
+def test_a_copy_that_cannot_be_written_is_cleared_for_a_full_resend(tmp_path):
+    sink = MirrorSink(tmp_path / "mirror")
+    (sink.root / "jobs").write_text("a file where a directory belongs")
+    assert not sink.apply({"files": [{"path": "jobs/j1/output.log", "data": "eA=="}]})
+    assert list(sink.root.iterdir()) == []
+    source = MirrorSource()
+    session = tmp_path / "20261219-abc"
+    session.mkdir()
+    (session / "session.json").write_text("{}")
+    assert source.delta(str(session), "") is not None
+    assert source.delta(str(session), "") is None
+    source.reset()
+    assert source.delta(str(session), "") is not None
 
 
 def test_a_host_cannot_write_outside_the_mirror(tmp_path):
@@ -144,6 +186,15 @@ def test_a_mirroring_terminal_reads_the_conversation_from_its_copy(tmp_path, hos
             await until(lambda: view.count("after_turn") == 2)
             prompts = [node.prompt for node in journal.tree.nodes.values() if node.prompt]
             assert prompts == ["hello", "again"]
+            # A terminal attaching later has the whole journal as attach returns,
+            # though it took many deltas to send.
+            from pcode import host_mirror
+
+            monkeypatch.setattr(host_mirror, "DELTA_BUDGET", 256)
+            late, _, _ = await attach(host)
+            copied = late.runtime.session.tree.nodes.values()
+            assert [node.prompt for node in copied if node.prompt] == ["hello", "again"]
+            late.close()
             root = terminal.mirror.root
             terminal.close()
             assert not root.exists()  # The copy goes with the connection.

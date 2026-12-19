@@ -68,12 +68,15 @@ class JobsView(JobRegistry):
     Read only: nothing here launches, stops, or deletes a job (stopping is an
     intent sent to the host); `refresh` only reads what the host published.
     `home` is the host's registry directory, or the terminal's mirror of it
-    (`pcode.host_mirror`): each job's directory is found by name under it.
+    (`pcode.host_mirror`).
     """
 
-    def __init__(self, home: Path) -> None:
+    def __init__(self, home: Path, *, mirrored: bool = False) -> None:
         super().__init__()
         self.home = home
+        # A mirror keeps each job's files under `home/<job id>`; the host's own
+        # registry names their real directories (an adopted job's is elsewhere).
+        self.mirrored = mirrored
 
     def refresh(self) -> list:
         try:
@@ -87,7 +90,9 @@ class JobsView(JobRegistry):
                     self.jobs[identity] = Job(
                         id=identity,
                         command=str(entry["command"]),
-                        directory=self.home / Path(entry["directory"]).name,
+                        directory=self.home / identity
+                        if self.mirrored
+                        else Path(entry["directory"]),
                         supervisor_pid=int(entry["supervisor_pid"]),
                         started_at=float(entry["started_at"]),
                         background=True,
@@ -161,7 +166,7 @@ class HostedSession:
         if not home:
             self.jobs = None
         elif self.jobs is None or str(self.jobs.home) != home:
-            self.jobs = JobsView(Path(home))
+            self.jobs = JobsView(Path(home), mirrored=self.mirror is not None)
 
     def refresh(self) -> None:
         from pcode.sessions import SessionError, SessionJournal
@@ -199,6 +204,10 @@ class _Calls:
         controller = self._controller
 
         def call(*args, **kwargs):
+            if name == "mirror":
+                # Applied as it comes, never held: the attach reply's journal
+                # read needs the copy the host sent just before it.
+                return controller.receive(name, args, kwargs)
             if self._held is not None:
                 self._held.append((name, args, kwargs))
                 return None
@@ -387,8 +396,6 @@ class RemoteController:
                 welcome = await controller.peer.request("attach")
             except ConnectionError as error:
                 raise HostError("The session host closed the connection.") from error
-            if mirror is not None and welcome.get("mirror"):
-                mirror.apply(welcome["mirror"])
             controller.runtime = HostedSession(controller, welcome, mirror)
             controller.apply_state(welcome["session"])
             for name, value in welcome["activity"].items():
@@ -451,7 +458,8 @@ class RemoteController:
     def receive(self, name: str, args, kwargs):
         if name == "mirror":
             if self.mirror is not None and args and isinstance(args[0], dict):
-                self.mirror.apply(args[0])
+                if not self.mirror.apply(args[0]) and self.peer is not None:
+                    self.peer.notify("mirror_reset")
             return None
         if name == "state":
             for field, value in args[0].items():

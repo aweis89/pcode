@@ -11,6 +11,7 @@ The `gce` kind is this transport with a Compute Engine lifecycle around it
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import shlex
 from collections.abc import Sequence
@@ -18,6 +19,7 @@ from pathlib import Path
 
 from pcode.envs.base import (
     Capabilities,
+    EnvError,
     EnvironmentProvider,
     EnvStatus,
     Setting,
@@ -51,7 +53,10 @@ class SshProvider(EnvironmentProvider):
     )
 
     def ssh_target(self) -> str:
-        return str(self.config["host"])
+        host = str(self.config["host"])
+        if host.startswith("-"):
+            raise EnvError(f"{host!r} is not an ssh destination.")
+        return host
 
     def ssh_options(self) -> list[str]:
         options: list[str] = []
@@ -63,12 +68,16 @@ class SshProvider(EnvironmentProvider):
             options += ["-o", str(option)]
         return options
 
-    def _control_options(self) -> list[str]:
+    def _control_options(self, master: bool = False) -> list[str]:
         # One master per environment name and target, named by hash to stay short.
         key = hashlib.sha256(f"{self.kind}:{self.name}:{self.ssh_target()}".encode()).hexdigest()
         return [
             "-o",
-            "ControlMaster=auto",
+            # Commands use the master when it is up and connect on their own
+            # when not; only `connect` starts one, with nothing attached to its
+            # output. A master started by a command (`auto`) would keep that
+            # command's stderr pipe open, and its caller would wait 10 minutes.
+            f"ControlMaster={'yes' if master else 'no'}",
             "-o",
             f"ControlPath={control_dir() / key[:16]}",
             "-o",
@@ -78,6 +87,41 @@ class SshProvider(EnvironmentProvider):
             "-o",
             "ServerAliveCountMax=4",
         ]
+
+    async def connect(self) -> None:
+        """Start the shared connection if it is not up; commands work without it."""
+        base = ["ssh", *self._control_options(master=True), *self.ssh_options()]
+        check = await asyncio.create_subprocess_exec(
+            *base,
+            "-O",
+            "check",
+            self.ssh_target(),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        if await check.wait() == 0:
+            return
+        from pcode.envs.bootstrap import log_path
+
+        with open(log_path(self), "ab") as log:
+            master = await asyncio.create_subprocess_exec(
+                *base,
+                "-f",
+                "-N",
+                "-o",
+                "BatchMode=yes",
+                self.ssh_target(),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=log,
+                start_new_session=True,
+            )
+        try:
+            # `-f` returns once authenticated; the master stays in the background.
+            await asyncio.wait_for(master.wait(), 120)
+        except TimeoutError:
+            master.kill()
 
     def command(self, argv: Sequence[str], *, tty: bool = False) -> list[str]:
         mode = ["-t"] if tty else ["-T", "-o", "BatchMode=yes"]

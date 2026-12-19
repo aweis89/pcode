@@ -33,10 +33,13 @@ from pathlib import Path
 
 # Bytes of one append-only file sent per flush; the rest follows next flush.
 CHUNK = 4 * 1024 * 1024
-# Chunks gathered into one delta at most (256 MiB of journal), so the attach
-# reply carries a long conversation whole, yet a log that never stops growing
-# cannot hold the host's loop.
-MAX_CHUNKS = 64
+# Bytes in one delta, across all files: one notification stays far below the
+# channel's line limit (base64 adds a third), and building one never holds the
+# host's loop for long.
+DELTA_BUDGET = 16 * 1024 * 1024
+# Deltas sent back to back to bring a terminal current before a view call
+# (1 GiB); a log growing faster than that is left for the timer.
+MAX_DELTAS = 64
 # A job log is mirrored from this far before its end the first time it is seen.
 LOG_TAIL = 256 * 1024
 # Set to "1" for a terminal to mirror even a host on this machine: tests, and
@@ -92,10 +95,20 @@ class MirrorSource:
 
     def __init__(self) -> None:
         self._seen: dict[str, _Seen] = {}
+        self._budget = 0
+
+    def reset(self) -> None:
+        """Send everything again: the terminal lost its copy."""
+        self._seen.clear()
 
     def delta(self, session_directory: str, jobs_directory: str) -> dict | None:
-        """What changed since the last delta, or None when nothing did."""
+        """What changed since the last delta, at most `DELTA_BUDGET` bytes; None when nothing.
+
+        What did not fit comes in the next delta, so a caller that must be
+        current calls until this returns None.
+        """
         files: list[dict] = []
+        self._budget = DELTA_BUDGET
         session = Path(session_directory) if session_directory else None
         session_id = session.name if session is not None and _NAME.fullmatch(session.name) else ""
         if session is not None and session_id:
@@ -118,16 +131,20 @@ class MirrorSource:
         except OSError, ValueError:
             return
         entries = record.get("jobs") if isinstance(record, dict) else None
-        for entry in (entries if isinstance(entries, dict) else {}).values():
-            if not isinstance(entry, dict):
+        for identity, entry in (entries if isinstance(entries, dict) else {}).items():
+            # Keyed by job id, not directory name: an adopted job keeps a
+            # directory from another process's home, maybe named like another.
+            if not isinstance(entry, dict) or not _NAME.fullmatch(str(identity)):
                 continue
-            name = Path(str(entry.get("directory") or "")).name
-            if not _NAME.fullmatch(name):
+            directory = Path(str(entry.get("directory") or ""))
+            if not directory.name:
                 continue
             for leaf in ("status.json", "output.log"):
-                self._file(files, home / name / leaf, f"jobs/{name}/{leaf}")
+                self._file(files, directory / leaf, f"jobs/{identity}/{leaf}")
 
     def _file(self, files: list[dict], path: Path, key: str) -> None:
+        if self._budget <= 0:
+            return
         try:
             stat = path.stat()
         except OSError:
@@ -138,35 +155,41 @@ class MirrorSource:
             stamp = (stat.st_mtime_ns, stat.st_size)
             if seen is not None and seen.identity == identity and seen.stamp == stamp:
                 return
+            if files and stat.st_size > self._budget:
+                return  # Next delta, whole.
             try:
                 data = path.read_bytes()
             except OSError:
                 return
+            self._budget -= len(data)
             self._seen[key] = _Seen(identity, stamp=stamp)
             files.append({"path": key, "mode": "replace", "data": _encode(data)})
             return
         replace = seen is None or seen.identity != identity or stat.st_size < seen.offset
         if replace:
             start = max(0, stat.st_size - LOG_TAIL) if path.name == "output.log" else 0
-            seen = self._seen[key] = _Seen(identity, offset=start)
+            seen = _Seen(identity, offset=start)
         if not replace and stat.st_size == seen.offset:
             return
+        limit = min(CHUNK, self._budget)
         try:
             with path.open("rb") as file:
                 file.seek(seen.offset)
-                data = file.read(CHUNK)
+                data = file.read(limit)
         except OSError:
             return
         if path.name == "transcript.jsonl":
-            # Whole records only: a torn final line is still being written.
+            # Whole records only: a torn final line is still being written, and
+            # a record longer than `limit` waits for a delta with room for it.
             end = data.rfind(b"\n") + 1
-            if end == 0 and len(data) < CHUNK:
-                data = b""
-            elif end:
-                data = data[:end]
+            if end == 0 and len(data) == limit and files:
+                return
+            data = data[:end] if end or len(data) < limit else data
         if not data and not replace:
             return
+        self._seen[key] = seen
         seen.offset += len(data)
+        self._budget -= len(data)
         files.append(
             {"path": key, "mode": "replace" if replace else "append", "data": _encode(data)}
         )
@@ -188,27 +211,38 @@ class MirrorSink:
     def jobs_dir(self, host_directory: str) -> str:
         return str(self.root / "jobs") if host_directory else ""
 
-    def apply(self, delta: dict) -> None:
-        for entry in delta.get("files") or ():
-            try:
-                target = self._target(str(entry["path"]))
-                data = base64.b64decode(entry.get("data") or "")
-            except KeyError, TypeError, ValueError:
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            if entry.get("mode") == "append":
-                with target.open("ab") as file:
-                    file.write(data)
-                continue
-            if target.name in _APPENDED:
-                # Truncated in place: a reader following it sees it shrink and restarts.
-                with target.open("wb") as file:
-                    file.write(data)
-                continue
-            # Replaced whole, never seen half-written.
-            partial = target.with_name(f".{target.name}.part")
-            partial.write_bytes(data)
-            os.replace(partial, target)
+    def apply(self, delta: dict) -> bool:
+        """Write `delta` into the copy; False when it could not be (start over)."""
+        try:
+            for entry in delta.get("files") or ():
+                self._apply(entry)
+        except OSError:
+            # A gap now would stay forever: clear the copy for a full resend.
+            shutil.rmtree(self.root, ignore_errors=True)
+            self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+            return False
+        return True
+
+    def _apply(self, entry: dict) -> None:
+        try:
+            target = self._target(str(entry["path"]))
+            data = base64.b64decode(entry.get("data") or "")
+        except KeyError, TypeError, ValueError:
+            return
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if entry.get("mode") == "append":
+            with target.open("ab") as file:
+                file.write(data)
+            return
+        if target.name in _APPENDED:
+            # Truncated in place: a reader following it sees it shrink and restarts.
+            with target.open("wb") as file:
+                file.write(data)
+            return
+        # Replaced whole, never seen half-written.
+        partial = target.with_name(f".{target.name}.part")
+        partial.write_bytes(data)
+        os.replace(partial, target)
 
     def _target(self, relative: str) -> Path:
         parts = relative.split("/")
@@ -225,9 +259,32 @@ def _encode(data: bytes) -> str:
 
 
 def mirror_root(host_id: str) -> Path:
-    """A fresh private directory for the copy of host `host_id`'s files."""
+    """A fresh private directory for the copy of host `host_id`'s files.
+
+    Named with this terminal's pid, so copies a killed terminal left behind
+    are removed by the next one.
+    """
     from uuid import uuid4
 
     from pcode.jobs import _state_home
 
-    return _state_home() / "pcode" / "host-mirrors" / f"{host_id}-{uuid4().hex[:8]}"
+    parent = _state_home() / "pcode" / "host-mirrors"
+    _prune(parent)
+    return parent / f"{host_id}-{os.getpid()}-{uuid4().hex[:8]}"
+
+
+def _prune(parent: Path) -> None:
+    try:
+        children = list(parent.iterdir())
+    except OSError:
+        return
+    for child in children:
+        parts = child.name.split("-")
+        if len(parts) != 3 or not parts[1].isdigit():
+            continue
+        try:
+            os.kill(int(parts[1]), 0)
+        except ProcessLookupError:
+            shutil.rmtree(child, ignore_errors=True)
+        except OSError:
+            pass

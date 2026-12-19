@@ -1,6 +1,6 @@
 """Getting a session host running in any environment, and a terminal onto it.
 
-Everything here uses only `EnvironmentProvider.run`/`open_pipe`, so it is the
+Everything here uses only `EnvironmentProvider.run`/`command`, so it is the
 same for every kind:
 
 1. `ensure_pcode`: the same pcode this terminal runs, installed there from
@@ -44,6 +44,17 @@ INSTALL_SCRIPT = r"""
 set -e
 target="$1"; version="$2"; extras="$3"
 export PATH="$HOME/.local/bin:$PATH"
+# One install at a time per source: a second attach waits, then finds it done.
+# mkdir is the lock (flock is not everywhere); a lock older than 30 minutes is
+# left by an install that died.
+mkdir -p "$(dirname "$target")"
+lock="$PWD/$target.lock"  # Absolute: the build below changes directory.
+until mkdir "$lock" 2>/dev/null; do
+  if [ -n "$(find "$lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]; then rmdir "$lock"; fi
+  sleep 2
+done
+trap 'rmdir "$lock" 2>/dev/null || true' EXIT
+if [ -e "$target/.installed" ]; then cat >/dev/null; exit 0; fi
 if ! command -v uv >/dev/null 2>&1; then
   curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >&2
 fi
@@ -63,6 +74,32 @@ touch .installed
 _DIFF_HASH = 'git -C "$1" diff --binary HEAD | git hash-object --stdin'
 _RECORD_PUSHED = f'{_DIFF_HASH} > "$1/.git/pcode-env-pushed"'
 _SAME_AS_PUSHED = f'test "$({_DIFF_HASH})" = "$(cat "$1/.git/pcode-env-pushed" 2>/dev/null)"'
+# The untracked files a push wrote there, `HASH PATH` per line, so the next
+# push can tell them from files made or edited there.
+_UNTRACKED_MANIFEST = ".git/pcode-env-untracked"
+_RECORD_UNTRACKED = (
+    'cd "$1" && list="$(mktemp)" && cat > "$list" && '
+    f'git hash-object --stdin-paths < "$list" | paste -d " " - "$list" > {_UNTRACKED_MANIFEST}; '
+    'rc=$?; rm -f "$list"; exit $rc'
+)
+# Reads `HASH PATH` lines for the files about to be written; prints each one
+# that exists there with other content than both that and what the last push wrote.
+_UNTRACKED_CONFLICTS = (
+    r"""
+cd "$1" || exit 0
+while IFS= read -r line; do
+  want=${line%% *}; path=${line#* }
+  [ -f "$path" ] || continue
+  have=$(git hash-object -- "$path")
+  [ "$have" = "$want" ] && continue
+  grep -qxF "$have $path" """
+    + _UNTRACKED_MANIFEST
+    + r""" 2>/dev/null && continue
+  printf '%s
+' "$path"
+done
+"""
+)
 
 
 @dataclass
@@ -192,7 +229,7 @@ async def push_workspace(
     )
     exists = known.returncode == 0
     if exists and not force:
-        await _refuse_to_clobber(env, local, remote, branch)
+        await _refuse_to_clobber(env, local, remote, branch, await _untracked(local))
     progress(f"Pushing {local.name} ({branch} at {head[:8]}) to {env.name}…")
     # Only what the environment lacks: commits it has from earlier pushes are excluded.
     exclusions = []
@@ -224,8 +261,19 @@ async def push_workspace(
     return remote
 
 
+async def _untracked(local: Path) -> list[str]:
+    listed = (await _git(local, "ls-files", "-o", "--exclude-standard", "-z")).stdout
+    names = [name for name in listed.decode().split("\0") if name]
+    # Plain files only, and no names a line-based manifest would split.
+    return [
+        name
+        for name in names
+        if "\n" not in name and (local / name).is_file() and not (local / name).is_symlink()
+    ]
+
+
 async def _refuse_to_clobber(
-    env: EnvironmentProvider, local: Path, remote: str, branch: str
+    env: EnvironmentProvider, local: Path, remote: str, branch: str, untracked: list[str]
 ) -> None:
     """Stop a push that would lose work done in the environment.
 
@@ -256,6 +304,25 @@ async def _refuse_to_clobber(
                 f"The checkout in {env.name} has commits this one lacks ({ref}); "
                 f"`pcode env pull {env.name}` first (--force overwrites them)."
             )
+    if untracked:
+        hashes = await _git(
+            local, "hash-object", "--stdin-paths", input="\n".join(untracked).encode()
+        )
+        lines = [
+            f"{sha} {name}"
+            for sha, name in zip(hashes.stdout.decode().split(), untracked, strict=True)
+        ]
+        found = await env.run(
+            ["sh", "-c", _UNTRACKED_CONFLICTS, "sh", remote],
+            input=("\n".join(lines) + "\n").encode(),
+            check=False,
+        )
+        conflicts = [name for name in found.stdout.decode().split("\n") if name]
+        if conflicts:
+            raise EnvError(
+                f"Pushing would overwrite files changed in {env.name}: "
+                f"{', '.join(conflicts[:5])} (--force overwrites them)."
+            )
 
 
 async def _bundle(local: Path, refs: list[str], exclusions: list[str]) -> bytes:
@@ -276,17 +343,17 @@ async def _overlay_changes(env: EnvironmentProvider, local: Path, remote: str) -
         await env.run(["git", "-C", remote, "apply", "--whitespace=nowarn", "-"], input=diff)
     # Remembered, so the next push tells these edits from ones made there.
     await env.run(["sh", "-c", _RECORD_PUSHED, "sh", remote])
-    listed = (await _git(local, "ls-files", "-o", "--exclude-standard", "-z")).stdout
-    untracked = [name for name in listed.decode().split("\0") if name]
+    untracked = await _untracked(local)
     if not untracked:
+        await env.run(["rm", "-f", f"{remote}/{_UNTRACKED_MANIFEST}"])
         return
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for name in untracked:
-            path = local / name
-            if path.is_file() and not path.is_symlink():
-                archive.add(path, arcname=name)
+            archive.add(local / name, arcname=name)
     await env.run(["tar", "-xzf", "-", "-C", remote], input=buffer.getvalue())
+    names = ("\n".join(untracked) + "\n").encode()
+    await env.run(["sh", "-c", _RECORD_UNTRACKED, "sh", remote], input=names)
 
 
 async def _copy_git_identity(env: EnvironmentProvider, local: Path, remote: str) -> None:
@@ -295,6 +362,7 @@ async def _copy_git_identity(env: EnvironmentProvider, local: Path, remote: str)
         if value:
             await env.run(["git", "-C", remote, "config", key, value])
     origin = (await _git(local, "remote", "get-url", "origin", check=False)).stdout.decode().strip()
+    origin = _without_credentials(origin)
     if origin:
         await env.run(
             [
@@ -307,6 +375,16 @@ async def _copy_git_identity(env: EnvironmentProvider, local: Path, remote: str)
                 origin,
             ]
         )
+
+
+def _without_credentials(url: str) -> str:
+    """`https://user:token@host/x` as `https://host/x`: a token stays on this machine."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(url)
+    if parts.scheme in ("http", "https") and "@" in parts.netloc:
+        return urlunsplit(parts._replace(netloc=parts.netloc.rsplit("@", 1)[1]))
+    return url
 
 
 async def pull_workspace(
@@ -324,13 +402,18 @@ async def pull_workspace(
         [
             "sh",
             "-c",
-            'cd "$1" && git bundle create - --branches --not --remotes=local 2>/dev/null',
+            'cd "$1" && git bundle create - --branches --not --remotes=local',
             "sh",
             remote,
         ],
         check=False,
     )
-    if created.returncode != 0 or not created.stdout:
+    if created.returncode != 0:
+        error = created.stderr.decode(errors="replace").strip()
+        if "empty bundle" in error:
+            return []
+        raise EnvError(f"Reading branches in {env.name} failed: {error[-1000:]}")
+    if not created.stdout:
         return []
     prefix = f"refs/remotes/pcode-env/{env.name}"
     with tempfile.TemporaryDirectory() as directory:
@@ -401,10 +484,21 @@ async def spawn_host(
     )
 
 
-async def start_idle_watch(env: EnvironmentProvider, pcode: list[str]) -> None:
+async def start_idle_watch(
+    env: EnvironmentProvider, pcode: list[str], progress: Progress = print
+) -> None:
     minutes = env.config.get("idle_stop_minutes", _default(env, "idle_stop_minutes"))
-    if env.capabilities.idle_stop and minutes:
-        await env.run([*pcode, "env-agent", "ensure-idle-watch", str(minutes)])
+    if not (env.capabilities.idle_stop and minutes):
+        return
+    result = await env.run([*pcode, "env-agent", "ensure-idle-watch", str(minutes)], check=False)
+    if result.returncode == 3:
+        progress(
+            f"Warning: {env.name} cannot stop itself when idle: its user has no passwordless "
+            "sudo (on GCE, grant roles/compute.osAdminLogin). Stop it with "
+            f"`pcode env stop {env.name}`."
+        )
+    elif result.returncode != 0:
+        progress(f"Warning: the idle stop did not start in {env.name}.")
 
 
 def _default(env: EnvironmentProvider, key: str):
@@ -431,6 +525,7 @@ async def open_channel(env: EnvironmentProvider, pcode: list[str], host: str):
 
     from pcode.host_protocol import LINE_LIMIT
 
+    await env.connect()
     log = open(log_path(env), "ab")  # noqa: SIM115 - the transport's stderr, for its lifetime.
     try:
         process = await asyncio.create_subprocess_exec(

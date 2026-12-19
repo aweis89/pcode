@@ -41,7 +41,7 @@ from pcode import remote_profile
 from pcode.controller import COMMAND_MODE, INTENTS, SESSION_FIELDS, SessionController
 from pcode.error_report import error_message
 from pcode.host_mirror import FLUSH_SECONDS as MIRROR_FLUSH_SECONDS
-from pcode.host_mirror import MAX_CHUNKS as MIRROR_MAX_CHUNKS
+from pcode.host_mirror import MAX_DELTAS as MIRROR_MAX_DELTAS
 from pcode.host_mirror import MirrorSource, mirror_first
 from pcode.host_protocol import (
     LINE_LIMIT,
@@ -329,6 +329,7 @@ HOST_CALLS = frozenset(
         "continue_interrupted",
         "manage_worker",
         "navigate_tree",
+        "mirror_reset",
     }
 )
 
@@ -431,28 +432,30 @@ class _Client:
     def wants(self, method: str) -> bool:
         return self.notifications is None or method in self.notifications
 
-    def mirror_delta(self) -> dict | None:
-        """Everything written since the last delta, however many chunks that takes."""
-        if self.mirror is None:
-            return None
+    def flush_mirror(self, *, whole: bool = True) -> None:
+        """Send what changed on disk, so the view call sent next reads a current copy.
+
+        `whole` sends delta after delta until the copy is current (bounded, so a
+        log that never stops growing cannot hold the loop); otherwise one, and
+        none while the connection is still sending earlier ones (a slow link).
+        """
+        if self.mirror is None or self.peer is None:
+            return
+        if not whole and self.peer.congested():
+            return
         state = self.host._state
         directories = (state.get("session_directory") or "", state.get("jobs_directory") or "")
-        merged = None
-        # Bounded: a log that never stops growing must not hold the loop.
-        for _ in range(MIRROR_MAX_CHUNKS):
+        for _ in range(MIRROR_MAX_DELTAS if whole else 1):
             delta = self.mirror.delta(*directories)
             if delta is None:
-                break
-            if merged is None:
-                merged = delta
-            else:
-                merged["files"] += delta["files"]
-        return merged
-
-    def flush_mirror(self) -> None:
-        """Send what changed on disk, so the view call sent next reads a current copy."""
-        if self.peer is not None and (delta := self.mirror_delta()) is not None:
+                return
             self.peer.notify("mirror", delta)
+
+    def mirror_reset(self) -> None:
+        """The terminal lost its copy (it could not write it): send it all again."""
+        if self.mirror is not None:
+            self.mirror.reset()
+            self.flush_mirror()
 
     # Intents: the controller's, with commands tagged by who sent them.
 
@@ -1245,7 +1248,10 @@ class SessionHost:
         while True:
             await asyncio.sleep(MIRROR_FLUSH_SECONDS)
             for client in list(self.clients.values()):
-                client.flush_mirror()
+                try:
+                    client.flush_mirror(whole=False)
+                except Exception as error:  # noqa: BLE001 - one bad read must not end the timer.
+                    print(f"mirror flush failed: {error}", file=sys.stderr, flush=True)
 
     def start(self) -> None:
         """Run the controller's loops: turns, commands, and background jobs."""
@@ -1549,6 +1555,8 @@ class SessionHost:
         # Shown now, so whatever finished while nobody watched has been seen.
         self.update(attached=len(self.terminals()), unseen=False, touch=False)
         self._state = self.controller.session_state()
+        # Ahead of this reply, which names the journal the terminal reads.
+        client.flush_mirror()
         session = getattr(self.controller.runtime, "session", None)
         # The prompt a fork left unanswered, for this terminal's editor. Read from
         # the session being resumed while the agent is still starting (never
@@ -1563,8 +1571,6 @@ class SessionHost:
         return {
             "id": self.entry.id,
             "pid": os.getpid(),
-            # Before `session`, which names the journal the terminal reads.
-            "mirror": client.mirror_delta(),
             "session": self._state,
             "activity": self.activity.session_fields(),
             "asides": [self.aside_state(aside) for aside in self.controller.asides.items],

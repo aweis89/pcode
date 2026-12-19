@@ -4558,7 +4558,7 @@ def test_a_forks_draft_is_read_from_the_resumed_session_only_while_starting():
         plan=[],
         buffer=[],
     )
-    client = SimpleNamespace(number=1, mirror_delta=lambda: None)
+    client = SimpleNamespace(number=1, flush_mirror=lambda: None)
     assert SessionHost.attach(host, client)["draft"] == ""
     assert saved.fork_draft == "hang here"
     controller.startup_pending = True

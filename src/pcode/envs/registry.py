@@ -97,10 +97,27 @@ def load(name: str) -> EnvironmentProvider:
     return cls(name, dict(record.get("config") or {}), dict(record.get("state") or {}))
 
 
-def save(env: EnvironmentProvider) -> None:
-    envs = _read()
-    envs[env.name] = {"kind": env.kind, "config": env.config, "state": env.state}
-    _write(envs)
+def save(env: EnvironmentProvider, *, config: bool = False) -> None:
+    """Write what the provider learned (`state`), and its settings when `config`.
+
+    Long commands (an attach) save state when they end; settings changed
+    meanwhile (`pcode env set`) are re-read, not overwritten.
+    """
+    import fcntl
+
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(".envs.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        envs = _read()
+        record = envs.get(env.name)
+        if not isinstance(record, dict) or config:
+            if not config and record is None:
+                return  # Removed meanwhile.
+            record = {"kind": env.kind, "config": env.config}
+        record["state"] = env.state
+        envs[env.name] = record
+        _write(envs)
 
 
 def add(name: str, kind: str, config: dict) -> EnvironmentProvider:
@@ -113,7 +130,7 @@ def add(name: str, kind: str, config: dict) -> EnvironmentProvider:
     if missing:
         raise EnvError(f"A {kind} environment needs: {', '.join(missing)}.")
     env = cls(name, config)
-    save(env)
+    save(env, config=True)
     return env
 
 

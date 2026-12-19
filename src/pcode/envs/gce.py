@@ -41,9 +41,16 @@ from pcode.envs.ssh import SshProvider
 # Where IAP's TCP forwarding connects from (Google's documented range).
 IAP_RANGE = "35.235.240.0/20"
 NETWORK_TAG = "pcode-env"
-FIREWALL_RULE = "pcode-allow-iap-ssh"
-ROUTER = "pcode-router"
-NAT = "pcode-nat"
+
+
+def network_names(network: str) -> tuple[str, str, str]:
+    """The firewall rule, router and NAT pcode makes: one set per network (routers per region)."""
+    return (
+        f"pcode-iap-ssh-{network}"[:63],
+        f"pcode-router-{network}"[:63],
+        f"pcode-nat-{network}"[:63],
+    )
+
 
 _STATUS = {
     "RUNNING": EnvStatus.RUNNING,
@@ -223,8 +230,9 @@ class GceProvider(SshProvider):
         return args
 
     async def _ensure_firewall(self) -> None:
+        rule = network_names(self.setting("network"))[0]
         exists = await self.gcloud(
-            "compute", "firewall-rules", "describe", FIREWALL_RULE, check=False, timeout=60
+            "compute", "firewall-rules", "describe", rule, check=False, timeout=60
         )
         if exists.returncode == 0:
             return
@@ -232,7 +240,7 @@ class GceProvider(SshProvider):
             "compute",
             "firewall-rules",
             "create",
-            FIREWALL_RULE,
+            rule,
             f"--network={self.setting('network')}",
             "--direction=INGRESS",
             "--action=allow",
@@ -243,15 +251,16 @@ class GceProvider(SshProvider):
 
     async def _ensure_nat(self) -> None:
         """Outbound internet with no public IP: package installs and model APIs need it."""
+        _, router_name, nat_name = network_names(self.setting("network"))
         router = await self.gcloud(
-            "compute", "routers", "describe", ROUTER, f"--region={self.region}", check=False
+            "compute", "routers", "describe", router_name, f"--region={self.region}", check=False
         )
         if router.returncode != 0:
             await self.gcloud(
                 "compute",
                 "routers",
                 "create",
-                ROUTER,
+                router_name,
                 f"--network={self.setting('network')}",
                 f"--region={self.region}",
             )
@@ -260,8 +269,8 @@ class GceProvider(SshProvider):
             "routers",
             "nats",
             "describe",
-            NAT,
-            f"--router={ROUTER}",
+            nat_name,
+            f"--router={router_name}",
             f"--region={self.region}",
             check=False,
         )
@@ -271,8 +280,8 @@ class GceProvider(SshProvider):
                 "routers",
                 "nats",
                 "create",
-                NAT,
-                f"--router={ROUTER}",
+                nat_name,
+                f"--router={router_name}",
                 f"--region={self.region}",
                 "--auto-allocate-nat-external-ips",
                 "--nat-all-subnet-ip-ranges",
