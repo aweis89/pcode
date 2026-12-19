@@ -184,6 +184,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// user had seen of the session when they selected it with a response unread. Nil
     /// otherwise, and cleared when the pane is left.
     var newDividerPosition: PCodeNewDivider.Position?
+    /// The viewport before background output moved the tail, including when pinned.
+    var previousReadingPosition: PCodeTranscriptPosition?
     /// When this pane was opened; used by `reconcilePanes` for its startup grace period.
     let createdAt: Date = Date()
     /// Fallback sort key before a saved session's creation time is loaded; refreshed on `/new`.

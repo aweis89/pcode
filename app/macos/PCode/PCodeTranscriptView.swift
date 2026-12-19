@@ -646,6 +646,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var newDividerItemID: String?
     private var newDividerScrollPending = false
     private var newDividerWantsScroll = false
+    private var preferUnreadAnswer = false
+    private var previousReadingPosition: PCodeTranscriptPosition?
+    var onReturnToPreviousVisibilityChanged: ((Bool) -> Void)?
     private var newDividerView: PCodeNewDividerView?
     /// The guides joining expanded sub-agents to their nested rows (`PCodeNestingGuides`),
     /// under the rows. Created with the first guide.
@@ -4552,6 +4555,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let clipHeight = enclosingScrollView?.contentView.bounds.height, clipHeight > 0 {
             lastReconciledClipHeight = clipHeight
         }
+        if newDividerScrollPending { scrollToUnreadContentIfReady() }
         guard answerRevealPending, let scrollView = enclosingScrollView else { return }
         let viewport = unobstructedViewportHeight(in: scrollView)
         guard viewport > 0, bounds.width > 1 else { return }
@@ -4563,6 +4567,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             scrollToBottomAndPin()
             return
         }
+        placeAnswer(answer, in: scrollView, viewport: viewport)
+    }
+
+    private func placeAnswer(_ answer: (messageID: String, index: Int), in scrollView: NSScrollView, viewport: CGFloat) {
         finishWidthSettling()
         unpinFromBottom()
         // Twice: mounting replaces estimated heights above the answer with measured ones.
@@ -4601,9 +4609,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// with `scroll` bring it near the top when what is new does not fit on screen.
     /// History loads asynchronously, so the divider resolves again each time one lands
     /// (`revealNewDivider`); a position this transcript cannot place shows nothing.
-    func showNewDivider(after position: PCodeNewDivider.Position?, scroll: Bool) {
+    func showNewDivider(
+        after position: PCodeNewDivider.Position?, scroll: Bool,
+        preferAnswer: Bool = false, previous: PCodeTranscriptPosition? = nil
+    ) {
+        onReturnToPreviousVisibilityChanged?(false)
+        preferUnreadAnswer = preferAnswer
+        previousReadingPosition = previous
         newDividerPosition = position
-        newDividerWantsScroll = scroll && position != nil
+        newDividerWantsScroll = scroll && (position != nil || preferAnswer)
         newDividerScrollPending = newDividerWantsScroll
         revealNewDivider()
     }
@@ -4618,20 +4632,57 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             newDividerItemID = rawItems[index].id
         }
         positionNewDivider()
-        guard newDividerScrollPending, let y = newDividerY(), let scrollView = enclosingScrollView else { return }
+        scrollToUnreadContentIfReady()
+    }
+
+    private func scrollToUnreadContentIfReady() {
+        guard newDividerScrollPending, let scrollView = enclosingScrollView else { return }
         let viewport = unobstructedViewportHeight(in: scrollView)
         // Wait until the scroll view has laid out before consuming the one-shot scroll.
-        guard viewport > 0 else { return }
+        guard viewport > 0, bounds.width > 1 else { return }
+        guard newDividerPosition == nil || newDividerItemID != nil else { return }
+        if preferUnreadAnswer, !isTurnStreaming,
+           let answer = PCodeNarration.latestAnswerStart(in: items),
+           layoutEngine.entries.indices.contains(answer.index),
+           newDividerPosition == nil || (newDividerRowIndex().map { answer.index >= $0 } ?? false) {
+            newDividerScrollPending = false
+            placeAnswer(answer, in: scrollView, viewport: viewport)
+            let top = scrollView.contentView.bounds.minY + scrollView.contentInsets.top
+            onReturnToPreviousVisibilityChanged?((previousReadingY() ?? top) < top - 14)
+            return
+        }
+        guard let y = newDividerY() else { return }
         newDividerScrollPending = false
         guard PCodeNewDivider.shouldScrollToDivider(
             dividerY: y, contentHeight: layoutEngine.totalHeight, viewportHeight: viewport) else { return }
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
+        scrollToPreviousOrDivider(in: scrollView, usePrevious: false)
+    }
+
+    // A cold reopen may only have the persisted prompt boundary, not a live viewport.
+    private func previousReadingY() -> CGFloat? {
+        if case .turn(let id, let offset) = previousReadingPosition,
+           let match = taggedTurnIndices.first(where: { $0.turnID == id }),
+           layoutEngine.entries.indices.contains(match.index) {
+            return layoutEngine.entries[match.index].yOffset + offset
+        }
+        return dividerOriginY
+    }
+
+    private var dividerOriginY: CGFloat? { newDividerY().map { $0 - 14 } }
+
+    func returnToPreviousPosition() {
+        newDividerScrollPending = false
+        newDividerWantsScroll = false
+        onReturnToPreviousVisibilityChanged?(false)
+        if let scrollView = enclosingScrollView { scrollToPreviousOrDivider(in: scrollView, usePrevious: true) }
+    }
+
+    private func scrollToPreviousOrDivider(in scrollView: NSScrollView, usePrevious: Bool) {
         unpinFromBottom()
-        // Twice: mounting replaces estimated heights above the divider with measured ones.
+        // Twice: mounting replaces estimated heights above the target with measured ones.
         for _ in 0..<2 {
-            guard let target = newDividerY() else { break }
-            scrollClip(toY: target - scrollView.contentInsets.top - 14, in: scrollView)
+            guard let target = usePrevious ? previousReadingY() : dividerOriginY else { break }
+            scrollClip(toY: target - scrollView.contentInsets.top, in: scrollView)
             mountViews(in: pcodeClipViewportRect)
         }
         refreshJumpToBottomVisibility()
@@ -4742,9 +4793,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         isApplyingDocumentHeight = false
     }
 
-    func navigationPosition() -> PCodeTranscriptPosition? {
+    func navigationPosition(snapshotBottom: Bool = false) -> PCodeTranscriptPosition? {
         guard let scrollView = enclosingScrollView else { return nil }
-        if stickyBottom.shouldProgrammaticallyPin { return .bottom }
+        if !snapshotBottom && stickyBottom.shouldProgrammaticallyPin { return .bottom }
         guard let id = currentVisibleTurnID(),
               let match = taggedTurnIndices.first(where: { $0.turnID == id }),
               layoutEngine.entries.indices.contains(match.index) else { return nil }
@@ -5317,6 +5368,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         finishWidthSettling()
         cancelResumingDwellTimer()
         resetSmoothGlide()
+        newDividerScrollPending = false
+        newDividerWantsScroll = false
         stickyBottom.didStartLiveScroll()
         if !followsLiveOutput { completeUnseenReveals() }
         refreshJumpToBottomVisibility()

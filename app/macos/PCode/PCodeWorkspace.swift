@@ -6792,6 +6792,7 @@ final class PCodeWorkspace: ObservableObject {
             // The composer being left keeps its unsent text as a draft (`drafts.py`).
             leaving.composer?.saveDrafts()
             recordLastSeen(leaving)
+            leaving.previousReadingPosition = leaving.shownTranscript?.transcriptDocumentView.navigationPosition(snapshotBottom: true)
             leaving.newDividerPosition = nil
         }
         if changing {
