@@ -6922,8 +6922,10 @@ class SessionController:
 
     def _show_repair_notice(self, runtime) -> None:
         """Say so when resuming rebuilt a crash-damaged history store."""
-        if notice := getattr(getattr(runtime, "session", None), "repair_notice", None):
+        session = getattr(runtime, "session", None)
+        if notice := getattr(session, "repair_notice", None):
             self.view.warning(notice)
+            session.repair_notice = None
 
     def _seen_stopped_host(self) -> None:
         """A resumed session is open here, so /attach stops listing its stopped host."""

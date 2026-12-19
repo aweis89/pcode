@@ -12,7 +12,12 @@ from pcode import store_repair
 from pcode.sessions import SavedSession
 from pcode.step_store import PrivateStepStore
 
-needs_cli = pytest.mark.skipif(shutil.which("sqlite3") is None, reason="needs the sqlite3 shell")
+CLI = shutil.which("sqlite3")
+needs_cli = pytest.mark.skipif(CLI is None, reason="needs the sqlite3 shell")
+# Salvaging a physically damaged file needs `.recover`, compiled out of some shells.
+needs_recover = pytest.mark.skipif(
+    CLI is None or not store_repair.supports_recover(CLI), reason="needs sqlite3 .recover"
+)
 
 
 def save_steps(store, run_id: str, steps: int) -> None:
@@ -51,7 +56,7 @@ def test_step_store_connections_flush_through_the_drive_cache(tmp_path):
         media.close()
 
 
-@needs_cli
+@needs_recover
 def test_repair_drops_the_torn_snapshot_and_keeps_the_rest(tmp_path):
     database = tmp_path / "steps.sqlite3"
     store = PrivateStepStore(database=database)
@@ -80,7 +85,7 @@ def test_repair_drops_the_torn_snapshot_and_keeps_the_rest(tmp_path):
     assert "lost_and_found" not in names
 
 
-@needs_cli
+@needs_recover
 def test_opening_a_session_rebuilds_an_unreadable_store(tmp_path):
     saved = SavedSession.create("", tmp_path, tmp_path / "sessions")
     save_steps(saved.store, "run", 2)
@@ -150,7 +155,7 @@ def test_recover_repairs_once_when_the_first_full_read_hits_damage(tmp_path, mon
     calls = []
     results = iter([sqlite3.DatabaseError("database disk image is malformed"), ["history"]])
 
-    async def fake_recover():
+    async def fake_recover(**_):
         result = next(results)
         if isinstance(result, Exception):
             raise result
@@ -180,7 +185,7 @@ def test_recover_never_repairs_unless_asked(tmp_path, monkeypatch):
     """Mid-session recovery runs beside live writers, so it must not swap the file."""
     saved = SavedSession.create("", tmp_path, tmp_path / "sessions")
 
-    async def damaged():
+    async def damaged(**_):
         raise sqlite3.DatabaseError("database disk image is malformed")
 
     monkeypatch.setattr(saved, "_recover", damaged)
@@ -213,3 +218,38 @@ def test_the_kept_original_is_untouched_including_its_wal(tmp_path):
     assert damaged.with_name(damaged.name + "-wal").read_bytes() == before["-wal"]
     rows = sqlite3.connect(database).execute("SELECT run_id FROM runs").fetchall()
     assert ("wal-only",) in rows
+
+
+@needs_cli
+def test_nothing_salvaged_leaves_the_original_in_place(tmp_path):
+    database = tmp_path / "steps.sqlite3"
+    database.write_bytes(b"SQLite format 3\x00" + b"\xff" * 8192)
+    original = database.read_bytes()
+
+    with pytest.raises(store_repair.StoreRepairError):
+        store_repair.repair(database)
+
+    assert database.read_bytes() == original
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["steps.sqlite3"]
+
+
+def test_a_missing_checkpoint_is_still_an_error_outside_the_resume_after_repair(tmp_path):
+    """Only resuming right after a repair may skip a turn; /tree never silently does."""
+    from pcode.sessions import SessionError
+
+    saved = SavedSession.create("", tmp_path, tmp_path / "sessions")
+    try:
+        saved.append("turn_started", run_id="r1", parent_id=None, prompt="r1")
+        saved.append("turn_completed", run_id="r1")
+        saved.tree.consume(
+            {"kind": "turn_started", "run_id": "r1", "parent_id": None, "prompt": "r1"}
+        )
+        saved.tree.consume({"kind": "turn_completed", "run_id": "r1"})
+        saved.repair_notice = "repaired earlier"
+        with pytest.raises(SessionError, match="checkpoint is missing"):
+            asyncio.run(saved.history_at("r1"))
+        with pytest.raises(SessionError, match="checkpoint is missing"):
+            asyncio.run(saved.recover(repair=True))
+        assert asyncio.run(saved.history_at("r1", older_if_missing=True)) == []
+    finally:
+        saved.close()

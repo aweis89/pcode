@@ -11,7 +11,7 @@ import tempfile
 import zlib
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -763,6 +763,16 @@ def _store_rows_once(connection: sqlite3.Connection, *, whole_histories: bool) -
         connection.execute("DROP TABLE pcode_messages")
 
 
+def _snapshot_count(database: Path) -> int:
+    try:
+        with closing(sqlite3.connect(database)) as connection:
+            if not _has_table(connection, "snapshots"):
+                return 0
+            return connection.execute("SELECT count(*) FROM snapshots").fetchone()[0]
+    except sqlite3.Error:
+        return 0
+
+
 def adopt_legacy_messages(database: Path) -> None:
     """Move a session's own message store into Harness's, once. Call under the session lock.
 
@@ -1026,7 +1036,9 @@ class SavedSession(SessionJournal):
     def __init__(self, directory: Path, info: SessionInfo) -> None:
         super().__init__(directory, info)
         directory.chmod(0o700)
+        # Set by a repair: shown once on resume, which may then skip turns it emptied.
         self.repair_notice: str | None = None
+        self._repaired = False
         # Not thread-local: `is_locked` must say this process holds it from any
         # thread (`worktree._reopened_elsewhere`).
         self.lock = FileLock(directory / ".lock", mode=0o600, thread_local=False)
@@ -1308,7 +1320,14 @@ class SavedSession(SessionJournal):
         (navigation, unsaved turns' history) that re-reading the files would drop."""
         return False
 
-    async def history_at(self, identity: str | None):
+    async def history_at(self, identity: str | None, *, older_if_missing: bool = False):
+        """The history to continue `identity` from.
+
+        `older_if_missing` is only for resuming right after a repair, which can
+        drop every checkpoint of a turn (`store_repair`): continue from the
+        newest earlier one rather than not at all. Anywhere else a missing
+        checkpoint is an error, never a silent jump to another turn.
+        """
         path = self.tree.path(identity)
         for run_id in reversed(path):
             node = self.tree.nodes[run_id]
@@ -1321,9 +1340,7 @@ class SavedSession(SessionJournal):
             snapshot = await self.store.latest_snapshot(run_id=run_id)
             if snapshot is not None:
                 return snapshot.messages
-            # A repair can drop every checkpoint of a turn (`store_repair`):
-            # resume from the newest earlier one rather than not at all.
-            if self.tree.nodes[run_id].status == "completed" and self.repair_notice is None:
+            if self.tree.nodes[run_id].status == "completed" and not older_if_missing:
                 raise SessionError("The selected turn's checkpoint is missing; branch unchanged.")
         return []
 
@@ -1340,12 +1357,16 @@ class SavedSession(SessionJournal):
         from pcode.store_repair import is_corruption
 
         try:
-            return await self._recover()
-        except (sqlite3.DatabaseError, ValueError) as error:
-            if not (repair and is_corruption(error)):
-                raise
-            await asyncio.to_thread(self._repair_store)
-        return await self._recover()
+            try:
+                return await self._recover(older_if_missing=repair and self._repaired)
+            except (sqlite3.DatabaseError, ValueError) as error:
+                if not (repair and is_corruption(error)):
+                    raise
+                await asyncio.to_thread(self._repair_store)
+            return await self._recover(older_if_missing=True)
+        finally:
+            if repair:
+                self._repaired = False
 
     def _repair_store_if_damaged(self) -> None:
         from pcode.store_repair import readable
@@ -1368,14 +1389,20 @@ class SavedSession(SessionJournal):
             store._schema_ready = False
             if store._media_store is not None:
                 store._media_store._schema_ready = False
+        self._repaired = True
+        outcome = (
+            "it resumes from its last complete step"
+            if _snapshot_count(self.directory / "steps.sqlite3")
+            else "none of its earlier context could be saved, so the model starts without it"
+        )
         self.repair_notice = (
             "This session's history store was damaged (likely by a crash) and has been rebuilt; "
-            f"it resumes from its last complete step. The original is kept at {damaged}."
+            f"{outcome}. The original is kept at {damaged}."
         )
 
-    async def _recover(self):
+    async def _recover(self, *, older_if_missing: bool = False):
         if self.tree.nodes:
-            return await self.history_at(self.tree.active)
+            return await self.history_at(self.tree.active, older_if_missing=older_if_missing)
         # Compatibility with sessions whose journal predates run IDs. Delegated
         # runs are stored too, and a sub-agent's history is not this conversation.
         runs = [
