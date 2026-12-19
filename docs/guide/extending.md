@@ -6,6 +6,8 @@ documented for humans, so prompts like "add a `/standup` command that lists
 yesterday's commits" or "block any shell command that force-pushes to main"
 produce a working extension file and tell you to run `/reload`.
 
+If you only need to teach the agent what to deliver, when to check back and when to ask you, write a [work type](../work-types.md) in Markdown instead. No extension code is needed.
+
 ## Extensions: one Python file
 
 An extension is a single Python file exporting `setup(pcode)`. Put personal

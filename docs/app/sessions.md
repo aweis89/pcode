@@ -7,6 +7,8 @@ The Sessions sidebar groups work from the projects in your current Space by what
 
 *The sidebar across three projects: running and unread sessions above idle ones, a pinned session, Backlog count, and Archived footer.*
 
+Right-click a session and choose **Work Types…** to [start tracking an outcome](../work-types.md), edit a Markdown brief or turn the conversation into a reusable type. Choose **Tracked work** in that sheet for the session's progress and finished items, even if a type hides them from the Board and Inbox.
+
 ## Spaces and windows
 
 Use the **top** of the sidebar to choose a surface (Sessions, Browser, Board, or Terminal) and the **bottom** to choose a Space (for example, Work or Personal). Switching Spaces changes which projects, sessions, boards, project terminals, and [browser tabs](browser.md#spaces-favourites-and-the-archive) you see. Each Space remembers its selection, split layout, and collapsed folders.

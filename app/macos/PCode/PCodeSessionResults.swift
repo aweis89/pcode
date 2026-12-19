@@ -306,6 +306,7 @@ struct PCodeSessionResults: Equatable {
 
     var needsYou: [NeedsYou] = []
     var work: Work?
+    var trackedWork: [PCodeTrackedWorkItem] = []
     /// The newest finished answer; while a turn runs, the one before it.
     var latest: Answer?
     /// Older finished answers, newest first.
@@ -338,8 +339,10 @@ struct PCodeSessionResults: Equatable {
         hasSecondaryArtifacts || !completedSteps.isEmpty || !remainingSteps.isEmpty
     }
 
+    var hasWorkCards: Bool { work != nil || !trackedWork.isEmpty || hasCompletedEvidence }
+
     var isEmpty: Bool {
-        needsYou.isEmpty && work == nil && latest == nil && pending == nil && !hasCompletedEvidence
+        needsYou.isEmpty && latest == nil && pending == nil && !hasWorkCards
     }
 
     // MARK: Building
@@ -370,9 +373,10 @@ struct PCodeSessionResults: Equatable {
         pastPRs: [PCodePastPR] = [],
         pastPRChecks: [PCodePastPR.CheckID: PCodePastPR.Check] = [:],
         browserPages: [BrowserPage] = [],
-        browserDownloads: [BrowserDownload] = []
+        browserDownloads: [BrowserDownload] = [],
+        trackedWork: [PCodeTrackedWorkItem] = []
     ) -> PCodeSessionResults {
-        var results = PCodeSessionResults()
+        var results = PCodeSessionResults(trackedWork: trackedWork)
 
         let answers = answers(in: tree)
         results.latest = answers.first

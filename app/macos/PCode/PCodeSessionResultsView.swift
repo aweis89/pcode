@@ -301,7 +301,8 @@ private struct PCodeSessionResultsBody: View {
             pastPRs: pastPRs,
             pastPRChecks: pastPRChecks,
             browserPages: browserSnapshot.pages,
-            browserDownloads: browserSnapshot.downloads)
+            browserDownloads: browserSnapshot.downloads,
+            trackedWork: sessionID.map { workspace.trackedWork(for: $0) } ?? [])
     }
 
     var body: some View {
@@ -375,13 +376,14 @@ private struct PCodeSessionResultsBody: View {
         let column = GridItem(.adaptive(minimum: max(1, min(440, contentWidth))), spacing: 14, alignment: .topLeading)
         LazyVGrid(columns: [column], spacing: 14) {
             if let work = results.work { currentWorkSection(work) }
+            PCodeTrackedWorkList(items: results.trackedWork)
             evidenceCards(results)
         }
         if let pending = results.pending {
-            if results.work == nil && !results.hasCompletedEvidence { pendingRow(pending) }
+            if !results.hasWorkCards { pendingRow(pending) }
         } else if let latest = results.latest {
             answerSection(latest, isLatest: true).frame(maxWidth: columnWidth, alignment: .leading)
-        } else if results.work == nil && !results.hasCompletedEvidence {
+        } else if !results.hasWorkCards {
             emptyState
         }
     }
@@ -393,8 +395,6 @@ private struct PCodeSessionResultsBody: View {
         if !results.needsYou.isEmpty {
             needsYouSection(results.needsYou)
         }
-        // Compact primary work area above the Answer. Tracked work items
-        // (`PCodeTrackedWorkList`) can slot cleanly inside/beside `currentWorkSection`.
         if let work = results.work {
             currentWorkSection(work)
         }
@@ -406,6 +406,10 @@ private struct PCodeSessionResultsBody: View {
                 .onGeometryChange(for: CGFloat.self) {
                     $0.frame(in: .named(Self.contentSpace)).maxY
                 } action: { answerBottom = $0 }
+        }
+        if !results.trackedWork.isEmpty {
+            sectionTitle("Tracked work", detail: nil)
+            PCodeTrackedWorkList(items: results.trackedWork)
         }
         if !results.previous.isEmpty {
             previousSection(results.previous)

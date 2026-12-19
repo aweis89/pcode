@@ -320,6 +320,7 @@ HOST_CALLS = frozenset(
         "ask_aside",
         "query",
         "send",
+        "work_check",
         "run",
         "stop",
         "stop_if_idle",
@@ -405,6 +406,52 @@ class _Owner:
         self.client.peer.notify("message_dropped")
 
 
+class _WorkCheck:
+    """A single guarded, headless turn; its result never includes a later user turn."""
+
+    def __init__(self, host: SessionHost, session_id: str, id: str, token: str, sandbox: bool):
+        self.host = host
+        self.session_id = session_id
+        self.id = id
+        self.token = token
+        self.sandbox = sandbox
+        self.done = asyncio.get_running_loop().create_future()
+
+    def can_start(self) -> bool:
+        from pcode import project_trust, sandbox
+        from pcode.work_items import WorkStore
+
+        controller = self.host.controller
+        session = getattr(controller.runtime, "session", None)
+        workspace = controller.workspace
+        if (
+            self.done.done()
+            or session is None
+            or self.session_id != session.info.id
+            or self.session_id != self.host.entry.session_id
+            or remote_profile.active() is not None
+            or (self.sandbox and not sandbox.is_enabled())
+        ):
+            return False
+        try:
+            if project_trust.project_code(workspace) and not project_trust.is_trusted(workspace):
+                return False
+            item = WorkStore(workspace).get(self.session_id, self.id)
+            return bool(self.token and item.wake_claim == self.token and item.status == "active")
+        except OSError, ValueError:
+            return False
+
+    def started(self) -> None:
+        pass
+
+    def dropped(self) -> None:
+        self.finished("cancelled")
+
+    def finished(self, outcome: str) -> None:
+        if not self.done.done():
+            self.done.set_result(outcome)
+
+
 class _Client:
     """One attached terminal, and the calls it may make."""
 
@@ -485,6 +532,17 @@ class _Client:
         self.become_headless()
         self.host.active_at = time.monotonic()
         self.host.controller.submit(text, mode, owner=_Owner(self), source=source)
+
+    async def work_check(self, session_id: str, id: str, token: str, sandbox: bool) -> str:
+        from pcode.work_wake import _prompt
+
+        check = _WorkCheck(self.host, session_id, id, token, sandbox)
+        if not check.can_start():
+            raise PermissionError("The work session, check-in or permissions changed.")
+        self.become_headless()
+        self.host.active_at = time.monotonic()
+        self.host.controller.submit(_prompt(id), "queue", owner=check, source="schedule")
+        return await check.done
 
     async def run(self, text: str) -> bool:
         """`command`, returning once it has run, and whether it did.

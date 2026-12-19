@@ -56,6 +56,8 @@ never interrupts active work, and resumes a stopped session first.
 Reserve existing-session targeting for one-off follow-ups; recurring schedules
 should start fresh sessions so they don't keep re-sending a growing transcript.
 
+For a [tracked work item](work-types.md#wait-for-a-check-without-polling), ask for `work_wait` instead. Its timer runs once and can fire early on `pcode work signal EVENT`. Replace it on the item or delete it to cancel. The usual edit, pause and run-now controls don't apply to work check-ins.
+
 ## What an unattended run is
 
 Each recurring run starts an ordinary session: it appears in the sidebar, keeps
