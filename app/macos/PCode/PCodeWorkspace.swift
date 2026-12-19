@@ -285,8 +285,14 @@ final class PCodeWorkspace: ObservableObject {
     @Published var boardProjectPath: String?
     @Published var boardSearch = ""
     let workMonitor = PCodeWorkMonitor()
+    private var actionableReviewIDs: Set<String> = []
     @Published var reviewItems: [String: PCodeReviewItem] = [:] {
         didSet {
+            let actionable = Set(reviewItems.compactMap { $0.value.snapshot.status.needsAction ? $0.key : nil })
+            if actionable != actionableReviewIDs {
+                actionableReviewIDs = actionable
+                publishHistory()
+            }
             if let id = selectedPane?.sessionID, reviewItems[id]?.snapshot.status.needsAction == true {
                 captureSelectedPosition()
             }
@@ -2765,6 +2771,7 @@ final class PCodeWorkspace: ObservableObject {
             .union(detachedHostStatuses.keys)
             .union(hostedOnly)
             .union(activeDisk)
+            .union(actionableReviewIDs)
         let stable = sidebarGroupMode == .project && sidebarSortMode == .stable
         if stable {
             keep = stableSessionOrder.page(
@@ -2945,7 +2952,13 @@ final class PCodeWorkspace: ObservableObject {
 
     /// "Show more…": reveal the next page of a folder's recent sessions.
     func showMoreRecent(_ path: String) {
-        recentLimits[path] = (recentLimits[path] ?? Self.initialRecentLimit) + Self.recentPageSize
+        var limit = recentLimits[path] ?? Self.initialRecentLimit
+        if sidebarGroupMode == .project && sidebarSortMode == .stable {
+            // The creation page overlaps live rows. Advance beyond everything visible,
+            // even when all of the next page is already on screen.
+            limit = max(limit, PCodeProjectSessionOrder.visibleCount(in: path, history: history, pinned: starredSessionIDs))
+        }
+        recentLimits[path] = limit + Self.recentPageSize
     }
 
     /// Folders explicitly added to the sidebar (may have no sessions yet).
@@ -2966,7 +2979,7 @@ final class PCodeWorkspace: ObservableObject {
             publishHistory() // Refill the global page and sync folder order.
         }
     }
-    @Published private(set) var folderOrder = PCodeFolderOrdering.load() {
+    @Published private(set) var folderOrder = UserDefaults.standard.stringArray(forKey: PCodeFolderOrdering.orderKey) ?? [] {
         didSet {
             if folderOrder != oldValue {
                 UserDefaults.standard.set(folderOrder, forKey: PCodeFolderOrdering.orderKey)
@@ -3154,7 +3167,11 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Keep remembered slots even while a folder is absent during a history refresh.
     private func syncFolderOrder() {
-        guard folderOrderSyncSuppressionDepth == 0 else { return }
+        guard hasRestored, folderOrderSyncSuppressionDepth == 0 else { return }
+        if UserDefaults.standard.object(forKey: PCodeFolderOrdering.orderKey) == nil {
+            let active = Set(buildProjectGroupsNow().filter(\.isActive).map(\.path))
+            folderOrder = PCodeFolderOrdering.load(activePaths: active)
+        }
         let candidates = Self.folderCandidates(
             panes: panes,
             projectPathForPane: { projectPath(for: $0) },

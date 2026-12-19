@@ -16,12 +16,14 @@ enum PCodeFolderOrdering {
 
     static let orderKey = "PCodeWorkspaceFolderOrder"
 
-    /// Migrate once. Both old lists could remember the same folder; keep its first slot.
-    static func load(in defaults: UserDefaults = .standard) -> [String] {
+    /// Both legacy lists can remember the same folder. Wait for restore before
+    /// choosing its slot, otherwise every previously active folder wins.
+    static func load(in defaults: UserDefaults = .standard, activePaths: Set<String> = []) -> [String] {
         if let saved = defaults.stringArray(forKey: orderKey) { return normalize(saved) }
-        let active = defaults.stringArray(forKey: "PCodeWorkspaceActiveFolderOrder") ?? []
-        let inactive = defaults.stringArray(forKey: "PCodeWorkspaceInactiveFolderOrder") ?? []
-        let migrated = normalize(active + inactive)
+        let active = normalize(defaults.stringArray(forKey: "PCodeWorkspaceActiveFolderOrder") ?? [])
+        let inactive = normalize(defaults.stringArray(forKey: "PCodeWorkspaceInactiveFolderOrder") ?? [])
+        let current = (active + inactive).filter(activePaths.contains)
+        let migrated = normalize(current + inactive + active)
         defaults.set(migrated, forKey: orderKey)
         return migrated
     }

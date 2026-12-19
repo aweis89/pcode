@@ -174,6 +174,10 @@ struct PCodeProjectSessionOrder {
         }
     }
 
+    static func visibleCount(in path: String, history: [PCodeSessionInfo], pinned: Set<String>) -> Int {
+        history.lazy.filter { $0.normalizedProjectPath == path && !pinned.contains($0.id) }.count
+    }
+
     mutating func invalidateHistory() { orderedIDs = nil }
 
     /// Opening or reading a row must not evict another row from the page. Keep exceptions

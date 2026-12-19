@@ -524,6 +524,23 @@ struct PCodeSidebarTests {
         #expect(read == page)
     }
 
+    @Test func stablePageSurfacesOldReviewAndExpandsPastAlreadyVisibleWork() throws {
+        let rows = try (1...8).map { day in
+            try makeInfo("s\(day)", workspace: "/tmp", created: "2026-01-0\(day)T00:00:00Z")
+        }
+        var order = PCodeProjectSessionOrder()
+        let history = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        let path = rows[0].normalizedProjectPath
+        let first = order.page(history: history, keep: [], pinned: [], limits: [:], defaultLimit: 2)
+        #expect(first == ["s7", "s8"])
+        let extra: Set<String> = ["s1", "s5", "s6", "s7", "s8"]
+        let visible = order.page(history: history, keep: extra, pinned: [], limits: [:], defaultLimit: 2)
+        #expect(visible == extra)
+        let count = PCodeProjectSessionOrder.visibleCount(in: path, history: rows.filter { visible.contains($0.id) }, pinned: [])
+        let more = order.page(history: history, keep: extra, pinned: [], limits: [path: count + 2], defaultLimit: 2)
+        #expect(more.isStrictSuperset(of: visible))
+    }
+
     @Test func stableForkOrderInheritsPinsButNotNewerChildDates() {
         func layout(stable: Bool, pinned: Bool) -> [String] {
             let items = ["child", "other", "parent"].map { id in
@@ -1200,8 +1217,10 @@ struct PCodeSidebarTests {
         let c = PCodeWorkspace.normalizePath("/tmp/c")
         defaults.set([b, a], forKey: "PCodeWorkspaceActiveFolderOrder")
         defaults.set([a, c, b], forKey: "PCodeWorkspaceInactiveFolderOrder")
-        #expect(PCodeFolderOrdering.load(in: defaults) == [b, a, c])
-        #expect(defaults.stringArray(forKey: PCodeFolderOrdering.orderKey) == [b, a, c])
+        // Only A is live. B belongs in its remembered inactive slot after C.
+        #expect(PCodeFolderOrdering.load(in: defaults, activePaths: [a]) == [a, c, b])
+        #expect(PCodeFolderOrdering.load(in: defaults, activePaths: [b]) == [a, c, b])
+        #expect(defaults.stringArray(forKey: PCodeFolderOrdering.orderKey) == [a, c, b])
 
         defaults.set([c, a, b], forKey: PCodeFolderOrdering.orderKey)
         #expect(PCodeFolderOrdering.load(in: defaults) == [c, a, b])
