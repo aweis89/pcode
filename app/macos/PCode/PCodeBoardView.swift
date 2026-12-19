@@ -864,6 +864,7 @@ private struct PCodeBoardCardView: View {
     let dividerColor: Color
 
     @State private var hovered = false
+    @State private var showingOutcomes = false
 
     private var work: PCodeWorkSnapshot? {
         guard let sid = card.sessionID, card.session?.canAutoComplete == true, !card.isBlocked else { return nil }
@@ -997,9 +998,29 @@ private struct PCodeBoardCardView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         if let item = remaining.first(where: \.needsInput) ?? remaining.first ?? items.first {
-            Text("\(item.title) · \(item.state)")
-                .font(.system(size: 11, weight: .medium)).lineLimit(2)
-                .help(items.map { "\($0.title) · \($0.state) · \($0.status.label)" }.joined(separator: "\n"))
+            Button { showingOutcomes.toggle() } label: {
+                HStack(spacing: 4) {
+                    Text("\(item.title) · \(item.state)").lineLimit(2).multilineTextAlignment(.leading)
+                    Image(systemName: "chevron.right.circle").foregroundStyle(Color.accentColor)
+                }
+                .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .help("Show tracked work, questions and results")
+            .popover(isPresented: $showingOutcomes) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        PCodeTrackedWorkList(items: items) { id in
+                            showingOutcomes = false
+                            DispatchQueue.main.async {
+                                workspace.openSessionFromNotification(sessionID: id, allowWorkspaceFallback: false)
+                            }
+                        }
+                    }
+                    .padding(12)
+                }
+                .frame(width: 380, height: 380)
+            }
             let detail = item.summary.isEmpty ? item.nextStep : item.summary
             if !detail.isEmpty {
                 Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2).help(detail)

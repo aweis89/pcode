@@ -40,6 +40,14 @@ struct PCodeTrackedWorkTests {
         let inbox = PCodeInboxProjection(history: [], resolved: [], persisted: [:], queue: [], trackedRequests: both.requests)
         #expect(inbox.count == 2)
         #expect(Set(inbox.trackedRequests.map(\.id)) == ["decision1", "decision2"])
+
+        var other = second
+        other.inbox = false
+        let boardOnly = PCodeTrackedWorkIndex(["repo": [hidden, other]])
+        #expect(boardOnly.inbox.isEmpty)
+        let visible = try #require(boardOnly.board["repo"]?["session1"])
+        let result = try card(visible, linked: false)
+        #expect(result.trackedWork.map(\.id) == ["decision1", "decision2"])
     }
 
     @Test func artifactLinksRequireAWebOrigin() {
@@ -84,7 +92,7 @@ struct PCodeTrackedWorkTests {
         #expect(waiting.hasOutstandingWork)
         let pending = try card([items[1]], linked: linked)
         #expect(pending.column == .running)
-        #expect(!mixed.canApplyProbe(to: pending))
+        #expect(mixed.canApplyProbe(to: pending))
     }
 
     @Test(arguments: [false, true]) func reportIsNotAnApproval(linked: Bool) throws {
@@ -103,6 +111,48 @@ struct PCodeTrackedWorkTests {
         #expect(try card([item], linked: linked, activity: .waiting).column == .needsYou)
         #expect(try card([item], linked: linked, policy: .init(requirement: .manual)).column == .needsYou)
         #expect(try card([item], linked: linked, policy: .init(review: .local)).column == .needsYou)
+    }
+
+    @Test func humanReviewSurvivesAnIndependentOutcomeAndReconcilesOnCompletion() throws {
+        var item = try fixture()[1]
+        item.status = .done
+        let review = PCodeBoardDecision.verified(.init(sessionID: "session1", status: .review, reason: "Review"),
+                                                 at: Date(), previous: nil, finished: false)
+        let original = try card([item], linked: true, decision: review)
+        item.status = .waiting
+        let current = try card([item], linked: true, decision: review)
+        #expect(original.canApplyProbe(to: current))
+        let merged = PCodeWorkSnapshot(sessionID: "session1", status: .done, reason: "Merged", source: .local,
+                                       deliveryID: "reviewed-change")
+        let receipt = PCodeBoardDecision.verified(merged, at: Date(), previous: review, finished: true)
+        #expect(receipt.currentWork(for: current.session) == merged)
+        let pending = PCodeTrackedWorkIndex(["repo": [item]])
+        #expect(current.taskToComplete(after: receipt, index: pending, project: "repo") == nil)
+
+        item.status = .done
+        let finished = PCodeTrackedWorkIndex(["repo": [item]])
+        let delivered = try card([item], linked: true, decision: receipt)
+        #expect(delivered.column == .done && !delivered.allowsProbe)
+        let task = try #require(delivered.taskToComplete(after: receipt, index: finished, project: "repo"))
+        #expect(task.id == "linked01")
+        #expect(!task.done)
+        let report = try card([item], linked: true)
+        #expect(report.agentReportedDone)
+        #expect(report.taskToComplete(after: review, index: finished, project: "repo") == nil)
+        let failed = try card([item], linked: true, activity: .failed, decision: receipt)
+        #expect(!original.canApplyProbe(to: failed))
+        #expect(failed.taskToComplete(after: receipt, index: finished, project: "repo") == nil)
+    }
+
+    @Test func reviewDoesNotDependOnTrackedWorkBeingAvailable() throws {
+        let receipt = PCodeBoardDecision.verified(.init(sessionID: "session1", status: .done, reason: "Merged"),
+                                                  at: Date(), previous: nil, finished: true)
+        let original = try card([], linked: true)
+        let current = try card([], linked: true, decision: receipt)
+        #expect(original.allowsProbe && original.canApplyProbe(to: current))
+        #expect(current.taskToComplete(after: receipt, index: .init(), project: "repo") == nil)
+        let noItems = PCodeTrackedWorkIndex(["repo": []])
+        #expect(current.taskToComplete(after: receipt, index: noItems, project: "repo")?.id == "linked01")
     }
 
     @MainActor @Test func watcherSeesAtomicReplacements() async throws {

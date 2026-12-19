@@ -100,6 +100,8 @@ struct PCodeTrackedWorkList: View {
                 if !item.summary.isEmpty { Text(item.summary) }
                 if !item.nextStep.isEmpty { Text("Next: \(item.nextStep)") }
                 if item.needsInput {
+                    Text("Question · \(item.id.prefix(8))").font(.caption.monospaced()).foregroundStyle(.secondary)
+                        .help(item.id)
                     Text(item.question).fontWeight(.semibold)
                     ForEach(item.actions.indices, id: \.self) { index in
                         Text("• \(item.actions[index])")
