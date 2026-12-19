@@ -256,9 +256,9 @@ extension PCodeWorkspace {
     /// Makes `id` the tab the global Browser is "on" without leaving the Browser.
     func focusBrowserSplitTab(_ id: UUID) {
         guard let located = browserSplitTab(id) else { return }
+        browserRegistry.selectTab(id, in: located.store)
         let target = located.store === globalBrowserStore ? nil : located.store
         if browserFocusStore !== target { browserFocusStore = target }
-        browserRegistry.selectTab(id, in: located.store)
     }
 
     /// A fresh tab for the split, using the same profile and folder rules as ⌘T.

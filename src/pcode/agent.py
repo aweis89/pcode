@@ -466,6 +466,7 @@ def _delegation(
                     delegation=can_delegate,
                     delegation_depth=child_depth,
                     authority=authority,
+                    keep_warm=False,
                 )
                 child_coder.capabilities.append(JobNotices(jobs))
                 yield _create_worker(
@@ -493,8 +494,9 @@ def _delegation(
         # fails the parent's turn, which cancels every sibling delegation.
         contain_errors=True,
         shared_capabilities=[
-            # Extension sub-agents have no coder of their own to set it.
-            ClaudeWorkspace(workspace, fallback=True),
+            # Extension sub-agents have no coder of their own to set it; workers
+            # stop their `claude:` CLI once they answer instead of lingering idle.
+            ClaudeWorkspace(workspace, fallback=True, keep_warm=False),
             ModelOutputLimits(),
             FirstEventTimeout(),
             ImageGate(),
@@ -520,6 +522,7 @@ def create_coder(
     delegation: bool = True,
     delegation_depth: int = 0,
     authority: Authority | None = None,
+    keep_warm: bool = True,
 ) -> CombinedCapability:
     """Compose pcode's coding agent: tools, guidance, planning and delegation.
 
@@ -544,7 +547,7 @@ def create_coder(
         LocalWorkspace(workspace, authority=resolved_authority),
         *capabilities,
         # Isolated workers build their own coder, so each CLI runs in its checkout.
-        ClaudeWorkspace(workspace),
+        ClaudeWorkspace(workspace, keep_warm=keep_warm),
         IdentifiedPlanning(),
         DelegationReporting(),
         ModelOutputLimits(),
@@ -1121,6 +1124,7 @@ def create_conductor_capabilities(
         file_tools,
         shell,
         *tool_call_repairs(),
+        ClaudeWorkspace(workspace),
         ProviderCacheSettings(),
         output_limits,
         IdentifiedPlanning(),
@@ -1195,7 +1199,7 @@ def _conductor_delegation(
         event_stream_handler=stream_child_activity,
         contain_errors=True,
         shared_capabilities=[
-            ClaudeWorkspace(workspace, fallback=True),
+            ClaudeWorkspace(workspace, fallback=True, keep_warm=False),
             ModelOutputLimits(),
             FirstEventTimeout(),
             ImageGate(),

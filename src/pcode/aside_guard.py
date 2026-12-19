@@ -37,6 +37,8 @@ from pydantic_ai import ModelRetry
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ToolFailed
 
+from pcode.claude_sdk import session_pool
+from pcode.claude_sdk.workspace import disable_keep_warm_wrapper
 from pcode.conductor_tools import PARENT_ONLY_TOOLS as WORKSPACE_MUTATING_TOOLS
 from pcode.conversation_ids import base_conversation
 from pcode.tool_display import PLAN_TOOLS
@@ -136,6 +138,29 @@ class AsideGuard(AbstractCapability):
             )
         self.self_round_trips += 1
         return self.self_round_trips, self.max_self_round_trips
+
+    def get_wrapper_model(self, model):
+        return disable_keep_warm_wrapper(model)
+
+    async def wrap_model_request(self, ctx, *, request_context, handler):
+        run_id = getattr(ctx, "run_id", None)
+        run_token = session_pool.bind_run(run_id) if run_id else None
+        warm_token = session_pool.bind_keep_warm(False)
+        try:
+            return await handler(request_context)
+        finally:
+            session_pool.unbind_keep_warm(warm_token)
+            if run_token is not None:
+                session_pool.unbind_run(run_token)
+
+    async def wrap_run(self, ctx, *, handler):
+        run_id = getattr(ctx, "run_id", None)
+        if not run_id:
+            return await handler()
+        try:
+            return await handler()
+        finally:
+            session_pool.drop_parked_for_run(run_id)
 
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
         if self.headless and call.tool_name in HEADLESS_REFUSED_TOOLS:
