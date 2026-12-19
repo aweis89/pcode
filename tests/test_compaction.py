@@ -364,6 +364,8 @@ def test_manual_checkpoint_preserves_plan_branches_restart_and_failed_next_turn(
         compact_id = runtime.tree.active
         assert compact_id != parent
         assert runtime.tree.nodes[compact_id].kind == "compaction"
+        # A saved session's checkpoint history stays in its journal, not in memory.
+        assert (runtime.tree.nodes[compact_id].history is None) == saved
         assert ((compact_id, True), "") not in runtime.tree.rows()
         assert all(key != (compact_id, True) for key, _ in runtime.tree.rows())
         assert runtime.turns == 0  # A summary is not a user turn.
@@ -380,9 +382,13 @@ def test_manual_checkpoint_preserves_plan_branches_restart_and_failed_next_turn(
             runtime.close()
             reopened = SavedSession.open(identity, root)
             runtime = AgentRuntime(Agent(summary_model(calls)), reopened)
+            assert reopened.tree.nodes[compact_id].history is None
             await runtime.restore()
             assert runtime.history == compacted
             assert (await runtime.plan_store.get_items())[0].id == "auth-task"
+            await runtime.navigate(parent)
+            await runtime.navigate(compact_id)
+            assert runtime.history == compacted
 
         failed_inputs = []
 

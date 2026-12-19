@@ -976,7 +976,22 @@ class AgentRuntime:
                 tree.consume({"kind": "Message", "run_id": aside.id, "markdown": aside.answer})
             tree.consume({"kind": outcome, **ending})
             tree.nodes[aside.id].history = deepcopy(messages) if messages else None
+        if messages and aside.reply is reply:
+            # Journaled: a follow-up reads the history back rather than every
+            # thread's newest answer holding a copy of the conversation.
+            aside.reply = replace(reply, history=self._side_history_reader(aside.id)).released()
         return True
+
+    def _side_history_reader(self, identity: str):
+        """Read back what `record_aside` journaled, from that session even after /new."""
+        session, tree = self.session, self.tree
+
+        async def read() -> list[ModelMessage]:
+            if session is not None:
+                return await session.history_at(identity)
+            return deepcopy(tree.nodes[identity].history or [])
+
+        return read
 
     async def side_history(self, identity: str) -> list[ModelMessage]:
         """The history a recorded side question ended with, for a follow-up to continue."""

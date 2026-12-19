@@ -1234,3 +1234,36 @@ def test_fork_from_turn_clears_stale_context(tmp_path) -> None:
         assert read_info(turn_fork.directory).context is None
     finally:
         turn_fork.close()
+
+
+def test_compaction_checkpoints_stay_in_the_journal_until_read(tmp_path):
+    from pydantic_ai.messages import ModelMessagesTypeAdapter
+
+    from pcode.sessions import SessionJournal
+
+    saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+    first = [ModelRequest(parts=[UserPromptPart("first summary")])]
+    second = [ModelRequest(parts=[UserPromptPart("second summary")])]
+    try:
+        for node_id, parent, messages in (("c1", None, first), ("c2", "c1", second)):
+            saved.append(
+                "compaction_checkpoint",
+                node_id=node_id,
+                parent_id=parent,
+                focus="",
+                messages=ModelMessagesTypeAdapter.dump_python(messages, mode="json"),
+                plan=[],
+                before=10,
+                after=2,
+            )
+        # The live tree holds no checkpoint history; /tree and resume read it back.
+        assert saved.tree.nodes["c1"].history is None
+        assert asyncio.run(saved.history_at("c1")) == first
+        assert asyncio.run(saved.history_at("c2")) == second
+        reader = SessionJournal.read(saved.directory)
+        assert reader.tree.nodes["c2"].history is None
+        assert reader.checkpoint_history("c2") == second
+        with pytest.raises(SessionError, match="checkpoint is missing"):
+            reader.checkpoint_history("gone")
+    finally:
+        saved.close()

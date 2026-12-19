@@ -528,6 +528,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var userResizedIDs: Set<String> = []
     private var activeFoldGhostLayers: [CALayer] = []
     private var reusePools: [PCodeTranscriptItem.Kind: [any PCodeTranscriptRowHosting]] = [:]
+    /// Parked with its row views let go (`releaseCachesForParking`): nothing mounts until it
+    /// joins a window again, which remounts the rows in view.
+    private(set) var isParkedUnmounted = false
     /// Width-independent row text (parsed Markdown, tool and note strings) by item ID, so
     /// remounting a row or rewrapping at a new width only re-runs layout. Entries are dropped
     /// when their item changes (`removeAttributedCache`) or the look does (`clearAttributedCache`).
@@ -852,6 +855,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             syncLiveRunningTimer()
             if !heldOpenIDs.isEmpty && heldFoldToken == 0 && minimumLiveCardSeconds > 0 {
                 armHeldFoldTimer(after: max(0.05, min(minimumLiveCardSeconds, Self.foldQuietSeconds)))
+            }
+            // Parked rows were let go (`releaseCachesForParking`): mount them again where they
+            // were. Heights and scroll origin were kept, so each row remeasures to the height it
+            // already has and nothing on screen moves.
+            // After a width change off screen the rows rewrap, so a pinned view settles at the
+            // true bottom as `setFrameSize` would have had it still been mounted.
+            if isParkedUnmounted {
+                isParkedUnmounted = false
+                if isWidthSettling && stickyBottom.shouldProgrammaticallyPin {
+                    settlingAtTrueBottom { mountViews(in: pcodeClipViewportRect) }
+                } else {
+                    mountViews(in: pcodeClipViewportRect)
+                }
             }
             // A width change that left with the view settles now it can mount the overscan band.
             if isWidthSettling { noteWidthChanged() }
@@ -2685,9 +2701,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 if mountedViews[item.id] == nil { layoutEngine.markUnmeasured(at: existingIdx) }
             } else {
                 if let oldView = mountedViews.removeValue(forKey: item.id) {
-                    oldView.resetForTranscriptReuse()
-                    oldView.removeFromSuperview()
-                    reusePools[oldView.itemKind, default: []].append(oldView)
+                    recycle(oldView)
                 }
                 appliedStates.removeValue(forKey: item.id)
                 items[existingIdx] = item
@@ -3108,9 +3122,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 revealQueue.remove(itemID: oldID)
                 accessibilityRowProxies.removeValue(forKey: oldID)
                 if let oldView = mountedViews.removeValue(forKey: oldID) {
-                    oldView.resetForTranscriptReuse()
-                    oldView.removeFromSuperview()
-                    reusePools[oldView.itemKind, default: []].append(oldView)
+                    recycle(oldView)
                 }
                 appliedStates.removeValue(forKey: oldID)
                 runningToolIDs.remove(oldID)
@@ -3615,9 +3627,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         removeAttributedCache(for: id)
         accessibilityRowProxies.removeValue(forKey: id)
         if let oldView = mountedViews.removeValue(forKey: id) {
-            oldView.resetForTranscriptReuse()
-            oldView.removeFromSuperview()
-            reusePools[oldView.itemKind, default: []].append(oldView)
+            recycle(oldView)
         }
         appliedStates.removeValue(forKey: id)
         items.remove(at: idx)
@@ -3884,9 +3894,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     removeAttributedCache(for: itemID)
                     accessibilityRowProxies.removeValue(forKey: itemID)
                     if let oldView = mountedViews.removeValue(forKey: itemID) {
-                        oldView.resetForTranscriptReuse()
-                        oldView.removeFromSuperview()
-                        reusePools[oldView.itemKind, default: []].append(oldView)
+                        recycle(oldView)
                     }
                     appliedStates.removeValue(forKey: itemID)
                     if let rawIdx = rawItems.lastIndex(where: { $0.id == itemID }) {
@@ -5527,6 +5535,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func mountViews(in requestedRect: NSRect, pass: Int = 0) {
         // `reloadHistory` rebuilds the display from `rawItems` once, when it finishes.
         guard !isReloadingHistory else { return }
+        // Parked off screen with its rows let go: they come back when it joins a window again.
+        guard !(isParkedUnmounted && window == nil) else { return }
         // Recorded last, after every nested pass and deferred fix-up below.
         defer { if pass == 0 { recordMountedState(for: requestedRect) } }
         // Rows may have moved or been re-configured: a peek must not outlive its row's look.
@@ -5558,9 +5568,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         // Recycle views that scrolled out of `rect`.
         for (id, view) in mountedViews where !visibleIDs.contains(id) {
-            view.resetForTranscriptReuse()
-            view.removeFromSuperview()
-            reusePools[view.itemKind, default: []].append(view)
+            recycle(view)
             mountedViews.removeValue(forKey: id)
             appliedStates.removeValue(forKey: id)
         }
@@ -5582,9 +5590,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 rowView = existing
             } else {
                 if let existing = mountedViews.removeValue(forKey: item.id) {
-                    existing.resetForTranscriptReuse()
-                    existing.removeFromSuperview()
-                    reusePools[existing.itemKind, default: []].append(existing)
+                    recycle(existing)
                 }
                 appliedStates.removeValue(forKey: item.id)
                 rowView = dequeueRowView(for: item.kind)
@@ -6598,15 +6604,31 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
+    /// Spare row views kept per kind. A scroll pass recycles the rows leaving before it mounts
+    /// the ones arriving, and a wholesale replace remounts about a viewport's worth, so a few
+    /// dozen covers reuse; past that each spare is just TextKit storage and a layer nobody needs.
+    static let reusePoolLimitPerKind = 24
+
+    /// Take `view` off screen and keep it for reuse, unless its kind already has enough spares.
+    private func recycle(_ view: any PCodeTranscriptRowHosting) {
+        view.resetForTranscriptReuse()
+        view.removeFromSuperview()
+        guard reusePools[view.itemKind, default: []].count < Self.reusePoolLimitPerKind else { return }
+        reusePools[view.itemKind, default: []].append(view)
+    }
+
     private func recycleAllMountedViews() {
         for (_, view) in mountedViews {
-            view.resetForTranscriptReuse()
-            view.removeFromSuperview()
-            reusePools[view.itemKind, default: []].append(view)
+            recycle(view)
         }
         mountedViews.removeAll()
         appliedStates.removeAll()
     }
+
+    /// Spare row views held for reuse, all kinds together (for tests).
+    var reusePoolCount: Int { reusePools.values.reduce(0) { $0 + $1.count } }
+    /// Row views currently mounted (for tests).
+    var mountedRowCount: Int { mountedViews.count }
 
     /// Atomic height + scroll-origin update wrapped in `CATransaction` (actions disabled):
     /// growing updates frame then origin; shrinking updates origin then frame to avoid clip clamping.
@@ -7955,13 +7977,35 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         toolTrailingMetaCache.removeAll(keepingCapacity: keepingCapacity)
     }
 
-    /// Kept off screen for later (`PCodeParkedTranscripts`): drop the parsed text of every row so
-    /// a few parked transcripts don't each hold a full cache. Mounted rows keep their laid-out
-    /// text, so coming back at the same width re-parses nothing; the measurer refills the rest.
+    /// Kept off screen for later (`PCodeParkedTranscripts`): let go of what a few parked
+    /// transcripts would otherwise each hold, namely the mounted row views (TextKit layouts and
+    /// layer backing stores), the spare and measuring views, and the parsed text of every row
+    /// not on screen. Layout heights, items and the scroll origin stay, so joining a window
+    /// again remounts the same rows at the same place (`viewDidMoveToWindow`), re-parsing
+    /// nothing at the same width since the rows that were on screen keep their parsed text.
     func releaseCachesForParking() {
+        let shownIDs = Set(mountedViews.keys)
+        let keptText = shownIDs.compactMap { id in attributedCache[id].map { (id, $0.value) } }
+        let keptOversized = oversizedAttributed.flatMap { shownIDs.contains($0.id) ? $0 : nil }
         clearAttributedCache(keepingCapacity: false)
+        for (id, value) in keptText { storeAttributedCache(value, for: id) }
+        oversizedAttributed = keptOversized
         widthSettleWorkItem?.cancel()
         widthSettleWorkItem = nil
+        for view in mountedViews.values {
+            view.resetForTranscriptReuse()
+            view.removeFromSuperview()
+        }
+        mountedViews.removeAll()
+        appliedStates.removeAll()
+        reusePools.removeAll()
+        measuringViews.removeAll()
+        lastMountedRange = 0..<0
+        if window == nil {
+            isParkedUnmounted = true
+        } else {
+            mountViews(in: pcodeClipViewportRect)
+        }
     }
 
     /// `PCodeToolCardView.trailingMetaText`, memoized per item revision.

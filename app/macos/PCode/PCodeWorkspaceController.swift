@@ -27,6 +27,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         if instance == nil { PCodeWorkspaceMode.warmLoginShellCache() }
         let controller = shared(ghostty)
         MainActor.assumeIsolated {
+            PCodeMemoryPressure.shared.start()
             controller.workspace.browserRegistry.start(workspace: controller.workspace)
         }
         if !controller.workspace.hasRestored {

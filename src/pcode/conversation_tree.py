@@ -53,7 +53,9 @@ class TurnNode:
     # label, effort, provider conversation id, outcome and how it was kept.
     # Empty for every other node, including a thread's summary.
     side: dict = field(default_factory=dict)
-    # Unsaved turns and durable compaction checkpoints carry message history.
+    # Unsaved turns and an unsaved session's compaction checkpoints carry
+    # message history. A saved session's checkpoints stay in its journal
+    # (`SessionJournal.checkpoint_history`).
     history: list | None = None
     # Delegations killed when this turn was cancelled or failed, for /continue or resume.
     abandoned_delegations: list = field(default_factory=list)
@@ -95,7 +97,10 @@ class TurnNode:
 
 
 class ConversationTree:
-    def __init__(self) -> None:
+    def __init__(self, *, journaled: bool = False) -> None:
+        # Fed from a journal that keeps each compaction checkpoint's history,
+        # so its node holds none: a long session would keep every one in memory.
+        self.journaled = journaled
         self.nodes: dict[str, TurnNode] = {}
         self.active: str | None = None
         # Which turn a record belongs to when it does not say. Older journals
@@ -135,7 +140,11 @@ class ConversationTree:
 
             identity, parent = record["node_id"], record["parent_id"]
             self.path(parent)
-            history = ModelMessagesTypeAdapter.validate_python(record["messages"])
+            history = (
+                None
+                if self.journaled
+                else ModelMessagesTypeAdapter.validate_python(record["messages"])
+            )
             self.nodes[identity] = TurnNode(
                 identity,
                 parent,
