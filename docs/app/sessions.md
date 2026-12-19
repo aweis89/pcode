@@ -1,23 +1,45 @@
 # Projects and sessions
 
-Pcode.app tracks sessions across every repository in one sidebar, grouped by what needs you next. Each session runs in its own background process, so turns keep going while you switch repos or quit the app.
+The Sessions sidebar groups work from the projects in your current Space by what needs you next. Each session runs in its own background process, so turns keep going while you switch repos or quit the app.
 
 ![Sidebar showing acme-api, acme-web, and acme-infra projects with Unread filter, running spinner, unread dots, pinned session, Backlog, and Archived footer](../assets/screenshots/app/sidebar-overview-light.png#only-light){ .shot-compact }
 ![Sidebar showing acme-api, acme-web, and acme-infra projects with Unread filter, running spinner, unread dots, pinned session, Backlog, and Archived footer](../assets/screenshots/app/sidebar-overview-dark.png#only-dark){ .shot-compact }
 
 *The sidebar across three projects: running and unread sessions above idle ones, a pinned session, Backlog count, and Archived footer.*
 
+## Spaces and windows
+
+Use the **top** of the sidebar to choose a surface (Sessions, Browser, Board, or Terminal) and the **bottom** to choose a Space (for example, Work or Personal). Switching Spaces changes which projects, sessions, boards, project terminals, and [browser tabs](browser.md#spaces-favourites-and-the-archive) you see. Each Space remembers its selection, split layout, and collapsed folders.
+
+If you already used Browser Spaces, they're now available across all four surfaces. They keep their order, names, icons, colours, tabs, favourites, and new-tab profiles. Each starts with **All Projects**, so no projects disappear on upgrade.
+
+Click a Space icon, choose a name from the footer menu, or swipe sideways with two fingers over the footer. Press `⌃⌥Tab` (Control-Option-Tab) to return to the previous Space. The menu shows unread counts. The Inbox covers all Spaces: an alert won't switch you away, but opening it takes you to the work.
+
+### Choose projects
+
+Click **+** in the footer to create a Space, or click its name and choose **Edit Space and Projects…**. **All Projects** includes future projects too. Use **Clear Selection** to start empty, then check individual projects or automatically include projects by profile or under a directory. Uncheck a match to exclude it. A project's worktrees stay together.
+
+Right-click a project to **Add to Space** (keep it in both), **Move to Space** (remove it from this one), or **Remove from This Space**. These choices don't move files, change sign-ins, grant access, unpin sessions, or stop running turns. **Delete Space…** leaves projects and sessions intact and moves tabs, pins, favourites, and archived tabs to a neighbouring Space.
+
+### Put Work and Personal in separate windows
+
+1. Rename your current Space **Work** and select your work projects.
+2. Click **+**, name the new Space **Personal**, clear the selection, pick your personal projects, and click **Create**.
+3. In the **Personal** footer menu, choose **Open in New Window > Work**. You can now keep a session running in Work on one display and browse Personal on another.
+
+Choosing an already open Space brings its window forward. Even if a project belongs to both Spaces, opening a live session, shell, or page already displayed elsewhere focuses it instead of creating a second live view. Closing a window doesn't close its sessions. On relaunch, Pcode restores the Spaces and positions of windows left open.
+
 ## Work side by side
 
-Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the sidebar (`⌃⌘1` through `⌃⌘4`). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. Option-click another space to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a space that’s already visible focuses it; choosing a third replaces the focused pane.
+Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the sidebar (`⌃⌘1` through `⌃⌘4`). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. Option-click another surface to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a surface that’s already visible focuses it; choosing a third replaces the focused pane.
 
 **Use the same shell below, beside, or instead of a session.** Press `⌘J` for the drawer below your session. Press `⌃⌥⌘4` to move the live shell beside it, or `⌃⌘4` from an unsplit session to give it the whole workspace. Use the maximize button if you're already split. With Terminal focused, press `⌘J` or click the dock button to move it back below its session. Moving the shell preserves running commands and scrollback.
 
 **Open more terminal tabs with the `+` in the shell's header.** Each session keeps its own tabs, and they sit in the header itself so they take no extra room. A new tab starts in the current tab's directory. Closing the last tab hides the shell.
 
-In a Sessions and Terminal split, selecting another session shows that session’s shell. Click the pin in Terminal to keep watching the same shell instead. Closing the space leaves the shell running; closing its owning session ends it.
+In a Sessions and Terminal split, selecting another session shows that session’s shell. Click the pin in Terminal to keep watching the same shell instead. Closing the Terminal pane leaves the shell running; closing its owning session ends it.
 
-To jump to a space from any app, set a [global shortcut](shortcuts.md#global-shortcuts) for it, or open `pcode://space/sessions`, `pcode://space/browser`, `pcode://space/board`, or `pcode://space/terminal`. Pcode comes to the front on that space, launching first if it isn't running. Bind `open pcode://space/board` to a global hotkey in Hammerspoon, Raycast, or Shortcuts. For example, in Hammerspoon:
+To jump to a surface from any app, set a [global shortcut](shortcuts.md#global-shortcuts) for it, or open `pcode://space/sessions`, `pcode://space/browser`, `pcode://space/board`, or `pcode://space/terminal`. Pcode comes to the front on that surface, launching first if it isn't running. Bind `open pcode://space/board` to a global hotkey in Hammerspoon, Raycast, or Shortcuts. For example, in Hammerspoon:
 
 ```lua
 hs.hotkey.bind({"cmd", "alt", "ctrl"}, "b", function()
@@ -25,7 +47,7 @@ hs.hotkey.bind({"cmd", "alt", "ctrl"}, "b", function()
 end)
 ```
 
-Hover in the gap between panes to reveal the resize handle. Drag to resize or double-click for equal widths. Click a pane, then use the diagonal arrows in the window title bar to maximize it. Click the arrows again to restore the split. The layout menu next to the notification bell lets you swap sides or close either pane. Press `⌃⌘\` to keep just the focused space and again to reopen the pair. The split shortcuts are `⌃⌥⌘1` through `⌃⌥⌘4`. Clicking a web link in a session opens Browser beside it when links open in Pcode Browser (see [open links from a session](browser.md#open-links-from-a-session)).
+Hover in the gap between panes to reveal the resize handle. Drag to resize or double-click for equal widths. Click a pane, then use the diagonal arrows in the window title bar to maximize it. Click the arrows again to restore the split. The layout menu next to the notification bell lets you swap sides or close either pane. Press `⌃⌘\` to keep just the focused surface and again to reopen the pair. The split shortcuts are `⌃⌥⌘1` through `⌃⌥⌘4`. Clicking a web link in a session opens Browser beside it when links open in Pcode Browser (see [open links from a session](browser.md#open-links-from-a-session)).
 
 With Keyboard Navigation enabled in macOS, Tab to the workspace divider. Use the left and right arrows to move it, or press Return to give both panes equal width. The sidebar, inspector, browser, Conductor and side thread dividers also support arrow keys. VoiceOver users can adjust the size of the named pane or choose the divider’s reset action.
 
@@ -33,7 +55,7 @@ With Keyboard Navigation enabled in macOS, Tab to the workspace divider. Use the
 
 Use the options button above the session list to switch views. Pcode remembers your choice.
 
-**Status** (the default) shows all projects together. Click a heading to collapse or expand its section. Empty sections disappear.
+**Status** (the default) shows the Space's projects together. Click a heading to collapse or expand its section. Empty sections disappear.
 
 1. **Needs You** puts questions, approval requests and blockers first, longest wait first, followed by failed or interrupted turns. A new request reopens the section. You can clear or restore a failure from its row menu.
 2. **Running** shows active turns, longest-running first.
@@ -45,7 +67,7 @@ Use the options button above the session list to switch views. Pcode remembers y
 
 **Recent** shows one chronological list across projects, newest first, with drafts at the top. Use it to find a conversation without remembering which project it belonged to.
 
-A session becomes **unread** whenever a turn finishes while you are not looking at it (including while the app is in the background or closed), incrementing its project count and the Dock badge. Use **Sidebar View > Unread Only** for a single oldest-first triage queue across every repo, or step through unread sessions with `⌃⌘U` and `⌃⇧⌘U` (`⌥⌘U` toggles read state; see [keyboard shortcuts](shortcuts.md)). When nothing is unread, the sidebar briefly shows **Nothing unread** and VoiceOver announces it.
+A session becomes **unread** whenever a turn finishes while you are not looking at it (including while the app is in the background or closed), incrementing its project count and the Dock badge. Use **Sidebar View > Unread Only** for a single oldest-first triage queue across the current Space, or step through unread sessions with `⌃⌘U` and `⌃⇧⌘U` (`⌥⌘U` toggles read state; see [keyboard shortcuts](shortcuts.md)). When nothing is unread, the sidebar briefly shows **Nothing unread** and VoiceOver announces it.
 
 ## Peek and quick-reply without switching sessions
 
@@ -141,16 +163,13 @@ Press `⌘N` to open a draft in the current project. Click the project name abov
 
 Empty drafts are discarded when you leave. In a new draft opened from a main Git checkout, click the branch next to the project to choose **New Worktree** or **Main Checkout** before sending. **Project Default** follows your `worktree` setting. Pin important sessions from the row menu to keep them at the top of Idle.
 
-Press `⇧⌘O` to search across **This Project** or **All Projects**. Results match session titles, folders, IDs, and full-text snippets inside saved conversations; picking a snippet opens the session straight at that turn. Use `↑`/`↓` to choose a result, `Return` to open it, and `⌥Return` to Peek it without leaving the search (the Peek follows `↑`/`↓`, and `Esc` closes it). `Esc` clears the query, then closes the search.
+Press `⇧⌘O` to search **This Space** by default. Choose **Project** to narrow the search or **All Spaces** to find work elsewhere, including projects no longer in any Space. Opening a result outside this Space takes you to a Space containing the project. If none does, Pcode adds the project to your current Space.
+
+Results match session titles, folders, IDs, and full-text snippets inside saved conversations; picking a snippet opens the session straight at that turn. Use `↑`/`↓` to choose a result, `Return` to open it, and `⌥Return` to Peek it without leaving the search (the Peek follows `↑`/`↓`, and `Esc` closes it). `Esc` clears the query, then closes the search.
 
 When the window is wide enough, the session moves over to make room for search. In a narrower window search floats over the session's left edge and dims the rest; click the dimmed area or press **Done** to go back. Peek appears beside the results if there's room, or above them in a tight split. If the session is already on screen, Peek shows its saved transcript and clicking its composer takes you back to the live editor.
 
-Opening a matching passage uncovers the answer without closing side-by-side tools. Search remembers your query and selected result, so `⇧⌘O` takes you back to the same match.
-
-![Sidebar search mode filtering across All Projects with matching session titles and conversation snippets](../assets/screenshots/app/session-search-light.png#only-light){ .shot-compact }
-![Sidebar search mode filtering across All Projects with matching session titles and conversation snippets](../assets/screenshots/app/session-search-dark.png#only-dark){ .shot-compact }
-
-*Sidebar search matches both session titles and full-text snippets inside saved conversations across this project or all projects.*
+Opening a matching passage uncovers the answer without closing side-by-side tools. Search remembers your query, scope, and selected result separately for each Space, so `⇧⌘O` takes you back to the same match.
 
 ![Find Session search panel beside the transcript matching saved sessions across acme-api](../assets/screenshots/app/find-session-light.png#only-light)
 ![Find Session search panel beside the transcript matching saved sessions across acme-api](../assets/screenshots/app/find-session-dark.png#only-dark)
