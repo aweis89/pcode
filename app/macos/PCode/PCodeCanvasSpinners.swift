@@ -988,7 +988,6 @@ enum PCodeGlyphsSpinner {
         }
         if f.w[3] > 0.001 {
             // Three lines of text written out one after another, then wiped.
-            // Held still, show all three lines fully written.
             let cycle = M.fract(t / 1.9)
             let wipe = M.smooth((cycle - 0.84) / 0.16)
             let lengths = [1.70, 1.70, 1.05]
