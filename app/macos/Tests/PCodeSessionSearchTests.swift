@@ -59,6 +59,9 @@ struct PCodeSessionSearchTests {
         // The sidebar's own label wins; a session it doesn't know keeps the helper's.
         #expect(rows.content.map(\.title) == ["Renamed later", "Untitled session"])
         #expect(rows.content[1].updatedDate != nil)
+        let local = Model.merge(titles: [known[0]], hits: hits, known: known, projects: ["/repo"])
+        #expect(local.content.map(\.id) == ["bbb22222"])
+        #expect(Model.merge(titles: [], hits: hits, known: known, projects: []).content.isEmpty)
     }
 
     @Test @MainActor func clearingSearchMovesContentHitsIntoRecentWithoutStaleSelections() throws {
@@ -197,7 +200,7 @@ struct PCodeSessionSearchTests {
         #expect(Model.restoring(project, projectPath: "/repo") == project)
         #expect(Model.restoring(project, projectPath: "/other") == nil)
         #expect(Model.restoring(project, projectPath: nil) == nil)
-        // Opening an All Projects result usually switches project; coming back still finds it.
+        // Opening an All Spaces result usually switches project; coming back still finds it.
         let all = Model.Memory(query: "discount", scope: .all, projectPath: "/repo", selectedID: "bbb")
         #expect(Model.restoring(all, projectPath: "/other") == all)
         #expect(Model.restoring(nil, projectPath: "/repo") == nil)
@@ -210,12 +213,50 @@ struct PCodeSessionSearchTests {
         #expect(Model.restoredSelection(pendingID: nil, ids: ["aaa"]) == nil)
     }
 
+    @Test @MainActor func spaceSearchScopesRecentsAndWorktreesBeforeLimiting() throws {
+        let sessions = try (0..<Model.recentLimit).map {
+            try Self.info("other\($0)", name: "Match", workspace: "/other")
+        } + [Self.info("worktree", name: "Match", workspace: "/tree", project: "/repo")]
+        let model = Model()
+        model.begin(projectPath: nil, spaceID: UUID(), projects: ["/repo"])
+        #expect(model.scope == .space)
+        #expect(model.rows(sessions: sessions, tabs: []).titles.map(\.id) == ["worktree"])
+        model.query = "M"
+        #expect(model.rows(sessions: sessions, tabs: []).titles.map(\.id) == ["worktree"])
+        model.scope = .all
+        #expect(model.rows(sessions: sessions, tabs: []).titles.first?.id == "other0")
+        model.end()
+        model.begin(projectPath: nil, spaceID: UUID(), projects: [])
+        #expect(model.rows(sessions: sessions, tabs: []).titles.isEmpty)
+        model.scope = .all
+        #expect(!model.rows(sessions: sessions, tabs: []).titles.isEmpty)
+    }
+
+    @Test @MainActor func searchRestorationIsLocalToTheOriginatingSpace() {
+        let model = Model()
+        let first = UUID(), second = UUID()
+        model.begin(projectPath: "/repo", spaceID: first, projects: nil)
+        #expect(model.scope == .space)
+        model.scope = .all
+        model.query = "a"
+        model.end(openedID: "saved")
+        model.begin(projectPath: "/repo", spaceID: second, projects: ["/repo"])
+        #expect(model.scope == .space && model.query.isEmpty)
+        model.end()
+        model.begin(projectPath: "/other", spaceID: first, projects: nil)
+        #expect(model.scope == .all && model.query == "a" && model.pendingSelectionID == "saved")
+        model.end()
+        model.begin(projectPath: "/repo", spaceID: first, projects: nil, explicitProject: true)
+        #expect(model.scope == .project && model.query.isEmpty)
+    }
+
     @Test @MainActor func aMissingRememberedRowDoesNotOverrideLaterSelection() {
         let model = Model()
-        model.begin(projectPath: "/repo")
+        let space = UUID()
+        model.begin(projectPath: "/repo", spaceID: space, projects: nil)
         model.query = "a"  // Local titles only; no outstanding content search.
         model.end(openedID: "archived")
-        model.begin(projectPath: "/repo")
+        model.begin(projectPath: "/repo", spaceID: space, projects: nil)
         #expect(model.pendingSelectionID == "archived")
         #expect(!model.applyPendingSelection(ids: ["remaining"]))
         #expect(model.pendingSelectionID == nil)

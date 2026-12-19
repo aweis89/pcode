@@ -98,7 +98,11 @@ struct PCodeInAppNotificationOverlay: View {
     @ViewBuilder private var overflow: some View {
         let extra = watcher.activeToasts.count - 3
         if extra > 0 {
-            Button("+\(extra) more") { watcher.showHistory = true }
+            Button("+\(extra) more") {
+                if let workspace = PCodeWorkspaceController.existing?.workspace {
+                    watcher.setHistoryPresented(true, by: workspace)
+                }
+            }
                 .buttonStyle(.plain)
                 .font(.system(size: 12, weight: .medium))
                 .padding(.horizontal, 12).padding(.vertical, 5)
@@ -333,7 +337,10 @@ struct PCodeNotificationBell: View {
     var body: some View {
         let inbox = PCodeInboxProjection(watcher: watcher, workspace: workspace)
         let count = inbox.count
-        Button { watcher.showHistory.toggle() } label: {
+        let presented = Binding(
+            get: { watcher.historyOwner == ObjectIdentifier(workspace) },
+            set: { watcher.setHistoryPresented($0, by: workspace) })
+        Button { presented.wrappedValue.toggle() } label: {
             Image(systemName: count > 0 ? "bell.fill" : "bell")
                 .font(PCodeChromeStyle.titleBarIconFont)
                 .frame(width: PCodeChromeStyle.titleBarIconWidth, height: PCodeChromeStyle.titleBarControlHeight)
@@ -347,10 +354,10 @@ struct PCodeNotificationBell: View {
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(PCodeTitleBarButtonStyle(active: watcher.showHistory, accented: count > 0))
+        .buttonStyle(PCodeTitleBarButtonStyle(active: presented.wrappedValue, accented: count > 0))
         .help("Inbox · \(count) need attention")
         .accessibilityLabel("Inbox, \(count) need attention")
-        .popover(isPresented: $watcher.showHistory) {
+        .popover(isPresented: presented) {
             NotificationHistory(watcher: watcher, workspace: workspace)
         }
     }
@@ -445,7 +452,7 @@ private struct NotificationHistory: View {
                 Button("Mark all read") { watcher.markAllRead() }
                     .disabled(watcher.history.allSatisfy { watcher.readIDs.contains($0.id) })
                 Button {
-                    watcher.showHistory = false
+                    watcher.setHistoryPresented(false, by: workspace)
                     PCodeNotificationSettings.openPane()
                 } label: {
                     Image(systemName: "gearshape")
@@ -470,8 +477,14 @@ private struct NotificationHistory: View {
                     if filter == .work {
                         PCodeInProgressSection(workspace: workspace, query: query) { pane in
                             guard let id = pane.sessionID else { return }
-                            watcher.showHistory = false
-                            DispatchQueue.main.async { workspace.inspectInProgress(pane, sessionID: id) }
+                            watcher.setHistoryPresented(false, by: workspace)
+                            DispatchQueue.main.async {
+                                guard pane.sessionID == id else { return }
+                                let target = workspace.otherOwner(of: pane)
+                                    ?? workspace.revealProject(workspace.projectPath(for: pane))
+                                target.window?.makeKeyAndOrderFront(nil)
+                                target.inspectInProgress(pane, sessionID: id)
+                            }
                         }
                     }
                     LazyVStack(alignment: .leading, spacing: 8) {
@@ -483,8 +496,8 @@ private struct NotificationHistory: View {
                         }
                         ForEach(items) { item in
                             PCodeInboxWorkCard(item: item) {
-                                watcher.showHistory = false
-                                DispatchQueue.main.async { workspace.showReview(sessionID: item.id) }
+                                watcher.setHistoryPresented(false, by: workspace)
+                                DispatchQueue.main.async { workspace.openInboxReview(item) }
                             }
                         }
                     }
@@ -492,7 +505,7 @@ private struct NotificationHistory: View {
                         PCodePastPRSection(workspace: workspace, query: query) { row in
                             guard let saved = workspace.savedSession(row.sessionID),
                                   saved.normalizedProjectPath == row.project else { return }
-                            watcher.showHistory = false
+                            watcher.setHistoryPresented(false, by: workspace)
                             DispatchQueue.main.async { workspace.open(saved) }
                         }
                     }
@@ -505,6 +518,12 @@ private struct NotificationHistory: View {
 }
 
 extension PCodeWorkspace {
+    @MainActor
+    func openInboxReview(_ item: PCodeReviewItem) {
+        guard reviewItems[item.id]?.project == item.project else { return }
+        revealProject(item.project).showReview(sessionID: item.id)
+    }
+
     /// The project and title the sidebar shows for `sessionID`, from memory only (a card
     /// header reads it on every redraw, so no disk reads).
     @MainActor
