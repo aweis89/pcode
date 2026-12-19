@@ -253,7 +253,7 @@ final class PCodeBrowserHistoryModel: ObservableObject {
             && !current.isClosed
             && current.historyProfileID == resolvedProfile
             && !current.isAgentDriving
-            && !current.isPausedOrWaiting
+            && !current.isLocallyPausedOrWaiting
             && entryMeta?.pinned != true
             && entryMeta?.favoriteID == nil
         if canReuseCurrent {

@@ -182,13 +182,14 @@ extension PCodeBrowserTab {
             agentControl = .none
             return
         }
-        if isPausedOrWaiting {
+        let locallyPaused = isLocallyPausedOrWaiting
+        if locallyPaused {
             // The user holds the page; after they resume, the border returns with the next action.
             agentLastActionEnd = nil
         }
         let now = Date()
         let next = PCodeBrowserAgentOverlay.controlState(
-            paused: isPausedOrWaiting,
+            paused: locallyPaused,
             acting: activeAgentActions > 0,
             lastActionEnd: agentLastActionEnd,
             now: now
