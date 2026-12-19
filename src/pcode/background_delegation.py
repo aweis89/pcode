@@ -157,9 +157,7 @@ def _abandoned_entry(task_id: str, handle: Any, *, detached: bool) -> AbandonedI
     if handle is None:
         return task_id
     resumable = (
-        handle.workspace_mode != "isolated"
-        and bool(handle.messages)
-        and handle.worker_model is None
+        handle.workspace_mode != "isolated" and handle.has_history and handle.worker_model is None
     )
     return {
         "task_id": task_id,

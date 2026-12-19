@@ -7222,12 +7222,17 @@ class SessionController:
 
     async def side_reply(self, follows: Aside, *, resolve_model: bool = True) -> SideReply:
         """What a follow-up to `follows` continues from: its reply, else its saved node."""
-        if follows.reply is not None:
+        if (held := follows.reply) is not None:
+            # A journaled reply released its messages; it is the same reply
+            # (model and all) with them read back, so it replaces the held one.
+            reply = await held.restored()
+            if follows.reply is held:
+                follows.reply = reply
             if (
                 resolve_model
                 and self._pending_failover_model is not None
                 and follows.model == ""
-                and follows.reply.model is None
+                and reply.model is None
             ):
                 chosen = await self.target_options(SideTarget(effort=follows.effort))
                 model = chosen.get("model")
@@ -7238,13 +7243,13 @@ class SessionController:
                     else getattr(self.runtime, "conversation_id", "")
                 )
                 return SideReply(
-                    answer=follows.reply.answer,
-                    messages=follows.reply.messages,
+                    answer=reply.answer,
+                    messages=reply.messages,
                     conversation_id=conversation_id,
                     model=model,
                     settings=chosen.get("settings"),
                 )
-            return follows.reply
+            return reply
         messages = await self.runtime.side_history(follows.id)
         chosen = (
             await self.target_options(SideTarget(follows.model, follows.effort))
@@ -7430,6 +7435,9 @@ class SessionController:
                 result = await self.runtime.aside(question, report=report, **chosen)
             except BaseException:
                 retire_reply(temporary_after)
+                if follows is not None and follows.reply is not None:
+                    # Read back for this run; journaled, so let it go again.
+                    follows.reply = follows.reply.released()
                 raise
             retire_reply(temporary_after, keep=result)
             return result
@@ -7580,6 +7588,9 @@ class SessionController:
             finally:
                 if reply is not follows.reply:
                     retire_reply(reply)
+                else:
+                    # Read back for the summary; journaled, so let it go again.
+                    follows.reply = reply.released()
         await self.send_side_summary(follows, summary)
 
     async def send_side_summary(self, follows: Aside, summary: str) -> None:

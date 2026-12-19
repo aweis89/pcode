@@ -815,7 +815,7 @@ class SessionJournal:
         # whoever shows it offers this back to edit and send. Cleared once the
         # copy starts a turn or moves in its tree.
         self.fork_draft = ""
-        self.tree = ConversationTree()
+        self.tree = ConversationTree(journaled=True)
         # End of the last complete journal line fed to `tree`, and which file it
         # was in, so a replaced journal is rebuilt rather than read mid-record.
         self._offset = 0
@@ -856,7 +856,7 @@ class SessionJournal:
             changed = False
             if identity != self._journal_id or stat.st_size < self._offset:
                 changed = self._offset > 0 or self._journal_id is not None
-                self.tree = ConversationTree()
+                self.tree = ConversationTree(journaled=True)
                 self._offset = 0
                 self._journal_id = identity
             file.seek(self._offset)
@@ -887,6 +887,32 @@ class SessionJournal:
                     return
                 if (record := _parse(line)) is not None:
                     yield record
+
+    def checkpoint_history(self, identity: str) -> list:
+        """The history compaction checkpoint `identity` saved, read from the journal.
+
+        The tree keeps none of them (`ConversationTree.journaled`); /tree and
+        resume read the one they land on. Only lines that could be it are parsed.
+        """
+        from pydantic_ai.messages import ModelMessagesTypeAdapter
+
+        kind, needle = b'"compaction_checkpoint"', json.dumps(identity).encode()
+        found = None
+        with (self.directory / "transcript.jsonl").open("rb") as file:
+            for line in file:
+                if kind not in line or needle not in line:
+                    continue
+                record = _parse(line)
+                if (
+                    record is not None
+                    and record.get("kind") == "compaction_checkpoint"
+                    and record.get("node_id") == identity
+                ):
+                    # The last one wins, as it does in the tree.
+                    found = record["messages"]
+        if found is None:
+            raise SessionError("The compaction checkpoint is missing; branch unchanged.")
+        return ModelMessagesTypeAdapter.validate_python(found)
 
     def active_records(self, end: int | None = None):
         """Records on the selected branch, by the turn each one names.
@@ -1285,6 +1311,8 @@ class SavedSession(SessionJournal):
         for run_id in reversed(path):
             node = self.tree.nodes[run_id]
             if node.kind == "compaction":
+                if node.history is None:
+                    return self.checkpoint_history(run_id)
                 return deepcopy(node.history)
             # Never opt into interrupted snapshots with pending tool calls.
             snapshot = await self.store.latest_snapshot(run_id=run_id)
