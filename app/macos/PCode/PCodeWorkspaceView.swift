@@ -1147,12 +1147,13 @@ struct PCodeSessionPaneView: View {
                 ) + 1
                 : 0
             VStack(spacing: 0) {
-                if interactive, let workspace {
-                    PCodeSessionAttentionHost(
-                        workspace: workspace, pane: pane,
-                        yieldsToResults: PCodeSessionViewSwitcherPlacement.applies(
-                            interactive: interactive, isConductor: pane.composer?.isConductor ?? true,
-                            inPeek: onInteract != nil, isBlank: pane.isBlank))
+                // A pane that switches views draws the banner itself, under its switcher
+                // (`PCodeNativeSessionPaneContent`), where Results can list it instead.
+                if interactive, let workspace, !PCodeSessionViewSwitcherPlacement.applies(
+                    interactive: interactive, isConductor: pane.composer?.isConductor ?? true,
+                    inPeek: onInteract != nil, isBlank: pane.isBlank)
+                {
+                    PCodeSessionAttentionHost(workspace: workspace, pane: pane)
                 }
                 ZStack {
                     if let surface = pane.surface {

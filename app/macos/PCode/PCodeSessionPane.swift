@@ -205,6 +205,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let viewMode = PCodeSessionViewModeState()
     let resultsUI = PCodeSessionResultsUIState()
     private var viewModeSubscriptions: Set<AnyCancellable> = []
+    /// A prompt was sent or a turn began, so the next turn end is a real one for `viewMode`.
+    private var viewModeTurnOpen = false
     @Published var browserPreviewID: UUID?
     let browserStore: PCodeInspectorBrowserStore
     /// `PCODE_DEBUG_ACTIVITY_FILE`'s poller (`startDebugActivityFeed`).
@@ -576,6 +578,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 .filter { $0 }
                 .sink { [weak self] _ in
                     guard let self else { return }
+                    self.viewModeTurnOpen = true
                     self.viewMode.promptSubmitted(sessionID: self.sessionID)
                 }
                 .store(in: &viewModeSubscriptions)
@@ -953,20 +956,31 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         if transition.started {
             hasUnannouncedFailure = false
             paneErrorDismissed = false
-            viewMode.turnStarted(sessionID: sessionID)
+            // A host starting up reads as running too, but it is not a turn: it must not
+            // pull a session just opened on its results back to Activity.
+            if !isStartingUp {
+                viewModeTurnOpen = true
+                viewMode.turnStarted(sessionID: sessionID)
+            }
             onTurnStarted?()
         }
         if transition.finished {
             hasUnannouncedFailure = activity == .failed
             self.lastResponseDate = Date()
-            noteTurnEndedForViewMode(failed: activity == .failed)
+            if viewModeTurnOpen {
+                viewModeTurnOpen = false
+                noteTurnEndedForViewMode(failed: activity == .failed)
+            }
             onTurnFinished?()
         }
         onActivityChange?()
     }
 
     /// A turn is running or waiting on the user, as the Results view and its defaults see it.
-    var isTurnInFlight: Bool { activity == .running || activity == .waiting }
+    /// The host's own startup is not one.
+    var isTurnInFlight: Bool { activity == .waiting || (activity == .running && !isStartingUp) }
+
+    private var isStartingUp: Bool { composer?.state.startupPending == true }
 
     /// The session was selected: apply the view mode's default, or the reader's saved choice.
     func noteOpenedForViewMode(onlyIfNew: Bool = false) {

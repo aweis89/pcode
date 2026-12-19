@@ -134,7 +134,7 @@ struct PCodeSessionResultsView: View {
     /// Nil where there is no workspace (tests): work and attention are then left out.
     let workspace: PCodeWorkspace?
     let theme: PCodeTranscriptTheme
-    /// The width of the text column, the composer card's.
+    /// The widest the text column may be: the composer card's width.
     let contentWidth: CGFloat
     let canOpenInspector: Bool
 
@@ -167,9 +167,15 @@ private struct PCodeSessionResultsBody: View {
     @State private var position = ScrollPosition(edge: .top)
     @State private var answerBottom: CGFloat = 0
     @State private var userScrolled = false
+    @State private var restoredScroll = false
     @State private var copiedAnswerID: String?
 
     private var isDark: Bool { colorScheme == .dark }
+
+    /// The transcript's own prose measure, so an answer wraps here as it does there.
+    private var columnWidth: CGFloat {
+        max(0, min(contentWidth, PCodeTranscriptDocumentView.readingMeasures(for: typography.snapshot).prose))
+    }
 
     private var results: PCodeSessionResults {
         let sessionID = pane.sessionID
@@ -215,7 +221,7 @@ private struct PCodeSessionResultsBody: View {
                     planSection(results)
                 }
             }
-            .frame(width: contentWidth, alignment: .leading)
+            .frame(width: columnWidth, alignment: .leading)
             .padding(.top, 16)
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity)
@@ -225,6 +231,8 @@ private struct PCodeSessionResultsBody: View {
         .onScrollGeometryChange(for: ScrollEdge.self) { geometry in
             ScrollEdge(offset: geometry.contentOffset.y, bottom: geometry.contentOffset.y + geometry.containerSize.height)
         } action: { old, new in
+            // Until the saved offset is back in place, the first layout's zero is not the reader's.
+            guard restoredScroll else { return }
             ui.scrollY = max(0, new.offset)
             if abs(new.offset - old.offset) > 1 { userScrolled = true }
             // Scrolling to the end of the newest answer reads the session at once, as
@@ -234,7 +242,16 @@ private struct PCodeSessionResultsBody: View {
             }
         }
         .onAppear {
-            if ui.scrollY > 0 { position = ScrollPosition(y: ui.scrollY) }
+            let saved = ui.scrollY
+            guard saved > 0 else {
+                restoredScroll = true
+                return
+            }
+            // After the first layout pass: the content has no height to scroll in before it.
+            DispatchQueue.main.async {
+                position.scrollTo(y: saved)
+                DispatchQueue.main.async { restoredScroll = true }
+            }
         }
         .background(Color(nsColor: theme.background))
     }

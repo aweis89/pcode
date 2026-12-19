@@ -312,22 +312,29 @@ struct PCodeNativeSessionPaneContent: View {
                 if switchesViews {
                     PCodeSessionViewSwitcher(
                         viewMode: viewMode, sessionID: pane.sessionID,
-                        isRunning: session.composerStatus.busy, background: baseBackgroundColor)
+                        isRunning: pane.isTurnInFlight, background: baseBackgroundColor)
                 }
                 // Upper region: transcript, ending cleanly above the composer tray.
                 ZStack(alignment: .bottom) {
                     // Results is laid over the transcript, never in place of it: the
                     // transcript stays mounted so its pin, answer hold and scroll position
-                    // are exactly as the reader left them.
-                    PCodeMainWindowTranscriptView(
-                        sessionID: pane.sessionID,
-                        hostID: session.hostID,
-                        bottomContentInset: 0,
-                        nativePane: pane,
-                        surfaceBackground: surfaceBackground)
-                        .opacity(showsResults ? 0 : 1)
-                        .allowsHitTesting(!showsResults)
-                        .accessibilityHidden(showsResults)
+                    // are exactly as the reader left them. The attention banner stays in
+                    // the layout with it (Results lists the flag under "Needs you"), so
+                    // switching views never resizes the transcript either.
+                    VStack(spacing: 0) {
+                        if switchesViews, let workspace {
+                            PCodeSessionAttentionHost(workspace: workspace, pane: pane)
+                        }
+                        PCodeMainWindowTranscriptView(
+                            sessionID: pane.sessionID,
+                            hostID: session.hostID,
+                            bottomContentInset: 0,
+                            nativePane: pane,
+                            surfaceBackground: surfaceBackground)
+                    }
+                    .opacity(showsResults ? 0 : 1)
+                    .allowsHitTesting(!showsResults)
+                    .accessibilityHidden(showsResults)
 
                     if showsResults {
                         PCodeSessionResultsView(

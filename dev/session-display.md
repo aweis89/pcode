@@ -143,6 +143,8 @@ Phase 1 (build order step 1) is in `app/macos/PCode`:
 - `PCodeConversationTurnNode.finalAnswer` (`PCodeConversationTree.swift`) is the answer source. It applies the transcript's rule for the row that gets the copy button: the last top-level message of a completed turn with no tool call or edit after it (`toolAfterResponse`). `endedAt` carries the journal time.
 - `PCodeSessionPane` feeds the state: `resolve()` reports turn start and end, `composer.userSubmits` reports prompts, `noteOpenedForViewMode()` is called from `PCodeWorkspace.select`.
 - `PCodeNativeSessionPaneContent` (`PCodeComposerView.swift`) mounts the switcher and lays Results over the transcript, which stays mounted at zero opacity. Results itself is mounted only while shown.
+- In a pane that switches views, the attention banner is drawn by `PCodeNativeSessionPaneContent` under the switcher, in the same hidden layer as the transcript, so switching views never resizes the transcript. Results shows the same banner under "Needs you". Other panes keep it in `PCodeSessionPaneView`.
+- A host starting up reads as `running` but is not a turn: `PCodeSessionPane.isTurnInFlight` and the turn start/end reports leave it out, so a session reopened after a relaunch still lands on Results.
 - Tests: `app/macos/Tests/PCodeSessionResultsTests.swift` (`PCodeSessionViewModePolicyTests`, `PCodeSessionResultsTests`).
 
 Not built yet: opening a review notification at its work item, opening a worker question at that worker, branch and fork actions on an answer, several work items per session, worker outcomes and verification under "Completed and remaining".
