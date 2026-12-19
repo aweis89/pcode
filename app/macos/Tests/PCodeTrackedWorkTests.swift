@@ -50,6 +50,18 @@ struct PCodeTrackedWorkTests {
         #expect(result.trackedWork.map(\.id) == ["decision1", "decision2"])
     }
 
+    @Test func sessionResultsIncludePrivateAndFinishedWorkWithoutLeakingBetweenSessions() throws {
+        let items = try fixture()
+        var privateResult = items[2]
+        privateResult.inbox = false
+        privateResult.board = false
+        let index = PCodeTrackedWorkIndex(["repo": [items[0], privateResult]])
+        #expect(index.bySession["session2"] == [privateResult])
+        #expect(index.bySession["session1"] == [items[0]])
+        #expect(index.board["repo"]?["session2"] == nil)
+        #expect(index.inbox == [items[0]])
+    }
+
     @Test func artifactLinksRequireAWebOrigin() {
         for value in ["file:///etc/passwd", "javascript:alert(1)", "https://user@example.org", "https:///path", "/path"] {
             #expect(PCodeTrackedWorkItem.Artifact(kind: "link", value: value, label: "Open").link == nil)

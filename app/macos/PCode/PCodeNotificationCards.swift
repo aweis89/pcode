@@ -513,7 +513,7 @@ private struct NotificationHistory: View {
                             NotificationCard(watcher: watcher, event: event, toast: false)
                         }
                         PCodeTrackedWorkList(items: outcomes) { id in
-                            watcher.showHistory = false
+                            watcher.setHistoryPresented(false, by: workspace)
                             DispatchQueue.main.async {
                                 workspace.openSessionFromNotification(sessionID: id, allowWorkspaceFallback: false)
                             }

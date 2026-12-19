@@ -7,7 +7,7 @@ The Sessions sidebar groups work from the projects in your current Space by what
 
 *The sidebar across three projects: running and unread sessions above idle ones, a pinned session, Backlog count, and Archived footer.*
 
-Right-click a session and choose **Work Types…** to [start tracking an outcome](../work-types.md), edit a Markdown brief or turn the conversation into a reusable type. Check **Results** in the session for progress and finished items.
+Right-click a session and choose **Work Types…** to [start tracking an outcome](../work-types.md), edit a Markdown brief or turn the conversation into a reusable type. Choose **Tracked work** in that sheet for the session's progress and finished items, even if a type hides them from the Board and Inbox.
 
 ## Spaces and windows
 

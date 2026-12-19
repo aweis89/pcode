@@ -26,7 +26,7 @@ These are instructions for the agent, not integrations. The agent still needs ac
 
 One session can track several outcomes. Ask the agent to keep a change and its eventual PR on the same item, but track an independent investigation separately. Attachments such as file paths and PR links are references, not copies of files or additional tasks.
 
-- **Results** in the session shows the tracked items, including finished ones. Each has a title, a phase in the agent's own words, a summary and, where relevant, a next step, a question or attachments.
+- Right-click the session and choose **Work Types… → Tracked work** to read all its items, including finished ones. This option appears once the session has an item, even if it’s hidden from both the Board and the bell. Each item has a title, a phase in the agent's own words, a summary and, where relevant, a next step, a question or attachments.
 - The [Board](app/board.md) groups items on the existing task or session card. Unfinished work can keep a card in Running even when the agent is idle. A decision can move it to Inbox. **Agent reported done** is not proof of a merge, deployment or passing tests. It doesn't mark a task file done or clear a required review.
 - In the [bell](app/sessions.md#session-work-in-the-inbox), search **Session work** for an item or open **Needs you** for outstanding decisions. Choose **Answer in session** and reply there. Suggested answers are labels, not commands or approvals. Reading the question doesn't clear it. The agent updates or completes the item after you answer.
 
@@ -103,19 +103,19 @@ The condition is a note for the agent. The timer is a [scheduled prompt](schedul
 pcode work signal 'ci:build-42'
 ```
 
-This brings forward **all** matching future waits in the project and tries to start the runner immediately. Use a distinct key per build. Matching is literal and case-sensitive after trimming surrounding whitespace (up to 256 printable characters). The count is timers brought forward, not successful turns. A signal isn't saved for future waits, doesn't pass a payload to the model and isn't proof that a check passed. If nothing happens, check the key, project and timer status with `pcode work items --json` and `pcode schedules list`.
+This tries to start **all** matching pending check-ins in the project immediately, even with the app closed. A signal can wake an overdue timer if the runner hasn't already marked it missed. Use a distinct key per build. Matching is literal and case-sensitive after trimming surrounding whitespace (up to 256 printable characters). The count is timers signaled, not successful turns. A signal isn't saved for future waits, doesn't pass a payload to the model and isn't proof that a check passed. If nothing happens, check the key, project and timer status with `pcode work items --json` and `pcode schedules list`.
 
 ### What has to be running?
 
 - For automatic timer delivery, leave Pcode.app open on an awake Mac. It checks again at launch and wake. Without the app, arrange to run `pcode schedules run-due` in the project with the environment the session needs. A signal can start an early run without waiting for an app tick. A one-shot timer over six hours late is missed.
-- Use a saved main session, not a worker, side question, Conductor or remote-control profile. Keep the workspace available, resolve project code trust prompts and make sure the session has a usable model. An idle host can receive the prompt; a stopped session can resume. If it's open in a standalone terminal without a host, use `/detach` **before** the timer fires.
+- Use a saved main session, not a worker, side question, Conductor or remote-control profile. Keep the workspace available, resolve project code trust prompts and make sure the session has a usable model. An idle host can receive the prompt; a stopped session can resume. Restart hosts from before Work Types support first: a host that can't check the session and item again before starting will refuse the check-in. If the session is open in a standalone terminal without a host, use `/detach` **before** the timer fires.
 - Use one positive whole duration such as `1m`, `2h` or `3d`, at most 30 days. The project limit is ten enabled agent-created schedules, including these waits. A scheduled turn can't set another `work_wait`. Use an ordinary recurring schedule if you need periodic checks.
 
 ### Replace, cancel or recover a wait
 
 Ask the agent to replace the wait on the same item. Reporting active progress, requesting input or completing it cancels the pending wait; attaching a reference doesn't. To cancel by hand, find the `wake-…` schedule with `pcode schedules list` and use `pcode schedules delete ID`. Don't edit, pause or use **Run now** on a work timer. Cancelling a pending wait can't recall a prompt already sent.
 
-The timer and signal share one opportunity to send. Pcode waits for the original session to become idle, with a 60-minute budget for the run including that wait. A busy session, a missed timer or a startup failure can use up the opportunity **without** a successful check. The item can say **Checking in** even then. Inspect `pcode schedules show ID` and the session transcript. Fix the problem, then ask in the original session to check now or set a fresh wait. Repeating the signal won't retry a consumed wait.
+The timer and signal share one opportunity to send. Pcode waits for the original session to become idle, with a 60-minute budget for the run including that wait. A busy session, a missed timer or a startup failure can use up the opportunity **without** a successful check. If the agent hasn't already updated the item, it stays active and shows the outcome, such as **Check-in missed** or **Check-in failed**. **Check-in timed out** means the runner stopped waiting for confirmation; it doesn't stop a turn already in progress. Inspect `pcode schedules show ID` and the session transcript before trying again. Fix the problem, then ask in the original session to check now or set a fresh wait. Repeating the signal won't retry a consumed wait.
 
 ## Review changes and undo edits
 

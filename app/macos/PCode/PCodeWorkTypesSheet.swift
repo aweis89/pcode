@@ -44,7 +44,7 @@ struct PCodeWorkTarget: Identifiable {
 }
 
 struct PCodeWorkTypesSheet: View {
-    let workspace: PCodeWorkspace
+    @ObservedObject var workspace: PCodeWorkspace
     let target: PCodeWorkTarget
     @Environment(\.dismiss) private var dismiss
     @State private var catalog: PCodeWorkCatalog?
@@ -60,7 +60,12 @@ struct PCodeWorkTypesSheet: View {
     @State private var restoring: PCodeWorkCatalog.Revision?
 
     private enum Page: Hashable {
-        case type(String), proposal(String), fromSession, describe
+        case outcomes, type(String), proposal(String), fromSession, describe
+    }
+
+    private var outcomes: [PCodeTrackedWorkItem] {
+        guard let id = target.sessionID else { return [] }
+        return workspace.trackedWork(for: id)
     }
 
     private var current: PCodeWorkCatalog.Definition? {
@@ -92,6 +97,13 @@ struct PCodeWorkTypesSheet: View {
                     VStack(alignment: .leading, spacing: 12) {
                         if editing {
                             editor
+                        } else if selection == .outcomes {
+                            Text(target.title).font(.title2).lineLimit(2)
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 10) {
+                                    PCodeTrackedWorkList(items: outcomes)
+                                }
+                            }
                         } else if let current {
                             if let history { revisions(history, for: current) } else { detail(current) }
                         } else if case .proposal(let id) = selection,
@@ -135,6 +147,10 @@ struct PCodeWorkTypesSheet: View {
     private func sidebar(_ catalog: PCodeWorkCatalog) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             List(selection: $selection) {
+                if !outcomes.isEmpty {
+                    Label("Tracked work (\(outcomes.count))", systemImage: "list.bullet.rectangle")
+                        .tag(Page.outcomes)
+                }
                 Section("Work types") {
                     ForEach(catalog.types, id: \.slug) { type in
                         Text(type.name).tag(Page.type(type.slug))
@@ -153,7 +169,7 @@ struct PCodeWorkTypesSheet: View {
                 }
             }
             .listStyle(.sidebar)
-            .onChange(of: selection) { _ in history = nil; prompt = ""; error = nil }
+            .onChange(of: selection) { history = nil; prompt = ""; error = nil }
             Button { editing = true; selection = nil } label: {
                 Label("New Work Type", systemImage: "plus")
             }.padding(.horizontal)
@@ -323,6 +339,7 @@ struct PCodeWorkTypesSheet: View {
                 history = nil
                 catalog = updated
                 if let slug { selection = .type(slug) }
+                if selection == .outcomes, !outcomes.isEmpty { return }
                 if current == nil { selection = updated.types.first.map { .type($0.slug) } ?? .describe }
             } catch { self.error = error.localizedDescription }
         }
