@@ -8,10 +8,10 @@ For terminal prompt bindings and `/bind`, see [keybindings](../keybindings.md).
 
 Settings › Keyboard Shortcuts › Global lets you give Sessions, Browser, Board,
 and Terminal each a shortcut that works from any app. Press it and Pcode comes to the
-front on that page. None are set by default. Each needs two of `⌘`, `⌥` and
+front on that surface. None are set by default. Each needs two of `⌘`, `⌥` and
 `⌃`, so it can't take over a standard key like `⌘C`. A global shortcut beats the
 same keys in every other app; Settings warns you if macOS refuses one because
-another app already holds it. Reusing a page's
+another app already holds it. Reusing a surface's
 own in-app shortcut (`⌃⌘1` for Sessions, say) is fine.
 
 ## Navigation and gestures
@@ -29,8 +29,8 @@ first use of the gesture.
 | Gesture | Action |
 | --- | --- |
 | `⌘`-click a sidebar session | Open it alongside the current session |
-| Swipe left or right over the sidebar or top tabs | Switch between Sessions, Browser, Board and Terminal. Reverse before lifting to cancel. |
-| Swipe over the browser space dots | Switch browser spaces |
+| Swipe left or right over the sidebar above the footer or over the top tabs | Switch surfaces: Sessions, Browser, Board and Terminal. Reverse before lifting to cancel. |
+| Swipe sideways over the sidebar footer | Switch [Spaces](sessions.md#spaces-and-windows) |
 | Swipe left on an Inbox card | Reveal task actions |
 | Pinch in the transcript | Adjust text size |
 | Double-tap with two fingers on code or a diff | Expand it for reading |
@@ -40,12 +40,13 @@ first use of the gesture.
 
 | Keys | Action |
 | --- | --- |
-| `⌘K` | Open the **command palette**: jump to any session, project, task, browser tab, setting, or action. Start with `>` for actions, `@` sessions, `#` tasks, or `/` browser tabs. `⌘Return` opens a session alongside the current one. |
+| `⌘K` | Open the **command palette**: find sessions, projects, tasks, and browser tabs in this Space, plus settings and actions. Start with `>` for actions, `@` sessions, `#` tasks, or `/` browser tabs. `⌘Return` opens a session alongside the current one. |
 | `⌥⌘S` | Toggle sidebar auto-hide |
 | `⌘I` | Show or hide the inspector (or reveal it behind a side thread) |
 | `⇧⌘F` | Expand the inspector to full width, or restore the split |
 | `⌥⌘1` / `⌥⌘2` / `⌥⌘3` | Open inspector to **Files**, **Activity**, or **Browser** |
-| `⌃⌘1`–`4` | Show Sessions, Browser, Board, or Terminal |
+| `⌃⌥Tab` | Return to the previous Space (Control-Option-Tab) |
+| `⌃⌘1`–`4` | Switch surfaces: Sessions, Browser, Board, or Terminal |
 | `⌃⌥⌘1`–`4` | Split with Sessions, Browser, Board, or Terminal |
 | `⌘J` | Toggle the shell drawer or move the focused Terminal back below its session |
 | `⇧⌘U` | Open or close **Plan Usage** |
@@ -55,7 +56,7 @@ first use of the gesture.
 | `⌘[` / `⌘]` in review | Previous / next review |
 | `⌘R` in review | Refresh the reviewed changes and status |
 | `⌃⌘↩` in review | Merge & Complete, or mark an already delivered change reviewed, when enabled |
-| `⌥⌘G` | Show or hide **Browser** (all open tabs) |
+| `⌥⌘G` | Show or hide **Browser** for this Space |
 | `⌃⌘G` | Find an open browser tab |
 | `⌘W` | Close the focused overlay, picker, terminal tab, side thread, or session |
 | `⇧⌘,` | Reload Ghostty configuration |
@@ -66,7 +67,7 @@ first use of the gesture.
 | --- | --- |
 | `⌘N` | New session in the current project |
 | `⇧⌘N` | Open or add a project (`Return` starts a session; `⌘Return` pins the project to the sidebar; `⌘O` opens in your editor) |
-| `⇧⌘O` | Search sessions by title and content |
+| `⇧⌘O` | Search sessions by title and content in **This Space**, **All Spaces**, or a single project |
 | `⇧⌘B` | Fork the current session from any turn |
 | `⌘O` | Open the current session's folder in your external editor |
 | `⌥`-hover | Open a **Peek** card on a sidebar row immediately (`Esc` closes it) |
