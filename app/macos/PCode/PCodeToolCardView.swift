@@ -1326,7 +1326,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     func setHovered(_ hovered: Bool) {
         guard lastHovered != hovered else { return }
         lastHovered = hovered
-        if !lastIsExpanded { relayout?() }
+        relayout?()
         inspectButton.isHidden = (onInspect == nil) || !hovered
         if let theme = lastTheme, let payload = lastPayload {
             glyphView.configure(
@@ -1341,8 +1341,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     }
 
     func hoverRegionContains(_ point: CGPoint) -> Bool {
-        guard !lastIsExpanded else { return bounds.contains(point) }
-        return hugRect.contains(point) || controlsRect.contains(point)
+        hugRect.contains(point) || controlsRect.contains(point)
     }
 
     var peekAnchorRect: CGRect? {
@@ -1724,17 +1723,9 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
     private func applyLayerColors(animated: Bool) {
         guard let theme = lastTheme else { return }
-        let bgColor: NSColor?
-        let borderColor: NSColor?
-        if lastIsExpanded {
-            bgColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.055 : 0.042)
-            borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.09)
-        } else {
-            // A collapsed group is a line of quiet text, running or settled; only the hugged
-            // summary lights up on hover.
-            bgColor = nil
-            borderColor = nil
-        }
+        // A group header stays a quiet borderless line whether collapsed or expanded;
+        // the chevron and nesting guide mark an open group, and hover lights up the
+        // hugged summary.
         tapButton.setHoverTint(
             lastHovered ? PCodeToolRowHeader.hoverColor(theme) : nil,
             cornerRadius: PCodeToolRowHeader.hugCornerRadius,
@@ -1742,10 +1733,10 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             animated: animated)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             PCodeMotion.runLayerTransaction(animated: animated) {
-                layer?.backgroundColor = bgColor?.cgColor
-                layer?.cornerRadius = 6
-                layer?.borderWidth = borderColor == nil ? 0 : 1
-                layer?.borderColor = borderColor?.cgColor
+                layer?.backgroundColor = nil
+                layer?.cornerRadius = 0
+                layer?.borderWidth = 0
+                layer?.borderColor = nil
             }
         }
     }

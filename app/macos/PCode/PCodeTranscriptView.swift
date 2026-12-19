@@ -2392,6 +2392,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             break
         }
         var firstID = item.id
+        var runMemberIDs: Set<String> = [item.id]
         var scan = idx - 1
         while scan >= 0 {
             let candidate = rawItems[scan]
@@ -2401,18 +2402,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             guard candidate.depth == runDepth, PCodeToolGrouper.isGroupable(candidate) else { break }
             firstID = candidate.id
+            runMemberIDs.insert(candidate.id)
             scan -= 1
         }
         let innerGroupID = "tool-group-\(firstID)"
         if expandedGroupIDs.contains(innerGroupID) {
             let hiddenInCollapsedWorkGroup = runDepth == 0
                 && itemIndexByID[innerGroupID] == nil
+                && itemIndexByID[firstID] == nil
                 && (groupIDByRawItemID[firstID]?.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) == true)
             if !hiddenInCollapsedWorkGroup {
                 return innerGroupID
             }
         }
-        guard demoteNotes, runDepth == 0, firstID == item.id else { return nil }
+        guard runDepth == 0 else { return nil }
         func owningExpandedWorkGroupID(forRawID rawID: String) -> String? {
             if let owner = groupIDByRawItemID[rawID],
                owner.hasPrefix(PCodeToolGrouper.workGroupIDPrefix),
@@ -2437,10 +2440,42 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             return nil
         }
-        if let owner = owningExpandedWorkGroupID(forRawID: firstID) {
+        func runIsInlinedUnderWorkGroup(_ ownerID: String) -> Bool {
+            guard itemIndexByID[innerGroupID] == nil,
+                  let ownerIdx = itemIndexByID[ownerID],
+                  items.indices.contains(ownerIdx),
+                  case .toolGroup(let wg) = items[ownerIdx].payload,
+                  wg.isWorkGroup
+            else { return false }
+            if wg.isExpanded {
+                // Already expanded: `firstID` is inlined iff it is mounted directly at depth 1.
+                guard let firstIdx = itemIndexByID[firstID], items.indices.contains(firstIdx) else {
+                    return false
+                }
+                return items[firstIdx].depth == 1
+            }
+            // Currently collapsed (about to expand in `toggleToolGroupExpansion`): `firstID`'s
+            // run will inline iff the work group has no inner `.toolGroup` steps and no tool
+            // entries outside `runMemberIDs` (otherwise `firstID` + `item` would form a collapsed
+            // inner `tool-group-\(firstID)` inside a multi-run group/digest).
+            for step in wg.workSteps {
+                switch step {
+                case .toolGroup:
+                    return false
+                case .entry(let entry):
+                    if !runMemberIDs.contains(entry.id) { return false }
+                case .note, .marker:
+                    break
+                }
+            }
+            return true
+        }
+        if let owner = owningExpandedWorkGroupID(forRawID: firstID),
+           firstID == item.id || runIsInlinedUnderWorkGroup(owner)
+        {
             return owner
         }
-        if scan >= 0, rawItems[scan].depth == runDepth {
+        if firstID == item.id, scan >= 0, rawItems[scan].depth == runDepth {
             return owningExpandedWorkGroupID(forRawID: rawItems[scan].id)
         }
         return nil
@@ -2931,22 +2966,38 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             var autoOpened = false
             for projectedItem in projection.items {
                 guard case .toolGroup(let payload) = projectedItem.payload,
-                      payload.isWorkGroup,
                       !payload.isExpanded, !collapsedGroupIDs.contains(projectedItem.id),
                       itemIndexByID[projectedItem.id] == nil
                 else { continue }
-                let hasExpandedChild = payload.workSteps.contains { step in
-                    switch step {
-                    case .note(let id, _, _): return expandedNoteIDs.contains(id)
-                    case .toolGroup(let id, _, _, _, _): return expandedGroupIDs.contains(id)
-                    case .entry(let entry): return isRawItemExpanded(entry.id)
-                    // Its row is in the `Commands` or `Sub-agents` section, not the rollup.
-                    case .marker: return false
+                if payload.isWorkGroup {
+                    let hasExpandedChild = payload.workSteps.contains { step in
+                        switch step {
+                        case .note(let id, _, _): return expandedNoteIDs.contains(id)
+                        case .toolGroup(let id, _, _, _, _): return expandedGroupIDs.contains(id)
+                        case .entry(let entry):
+                            return (isRawItemExpanded(entry.id) && itemIndexByID[entry.id] != nil)
+                                || expandedGroupIDs.contains("tool-group-\(entry.id)")
+                        // Its row is in the `Commands` or `Sub-agents` section, not the rollup.
+                        case .marker: return false
+                        }
                     }
-                }
-                if hasExpandedChild {
-                    expandedGroupIDs.insert(projectedItem.id)
-                    autoOpened = true
+                    if hasExpandedChild {
+                        expandedGroupIDs.insert(projectedItem.id)
+                        autoOpened = true
+                    }
+                } else if !payload.isNestedGroup, projectedItem.depth > 0 {
+                    // An expanded single-run work group grew a second tool run, materializing
+                    // an inner tool group over rows that were already mounted directly at depth 1.
+                    let hadVisibleInlinedChild = payload.entries.contains { entry in
+                        guard let oldIdx = itemIndexByID[entry.id], items.indices.contains(oldIdx) else {
+                            return false
+                        }
+                        return items[oldIdx].depth == 1
+                    }
+                    if hadVisibleInlinedChild {
+                        expandedGroupIDs.insert(projectedItem.id)
+                        autoOpened = true
+                    }
                 }
             }
             if autoOpened {
