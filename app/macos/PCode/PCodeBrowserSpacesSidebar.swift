@@ -253,7 +253,7 @@ struct PCodeBrowserFavoritesGrid: View {
         let open = Dictionary(registry.entries.compactMap { entry in entry.favoriteID.map { ($0, entry) } },
                               uniquingKeysWith: { first, _ in first })
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 38, maximum: 64), spacing: 6)], spacing: 6) {
-            ForEach(registry.favorites) { favorite in
+            ForEach(registry.favorites(in: workspace.activeSpaceID)) { favorite in
                 let entry = open[favorite.id]
                 PCodeBrowserFavoriteTile(
                     favorite: favorite, title: entry?.title ?? favorite.title, isOpen: entry != nil,
@@ -266,7 +266,8 @@ struct PCodeBrowserFavoritesGrid: View {
         .modifier(TabDrop(key: "favorites:", dropTarget: $dropTarget, registry: registry) { ids in
             for id in ids { registry.addFavorite(from: id) }
         } openLink: { url in
-            registry.addFavorite(url: url, profileID: registry.activeSpaceProfileID ?? PCodeBrowserProfile.defaultID)
+            let profileID = registry.profileID(in: workspace.activeSpaceID) ?? PCodeBrowserProfile.defaultID
+            registry.addFavorite(url: url, profileID: profileID)
         })
     }
 
@@ -356,60 +357,87 @@ private struct PCodeBrowserFavoriteTile: View {
     }
 }
 
-/// The bottom of the sidebar: Archive, the space name, a dot per space and "+".
+/// Shared across all surfaces. Only the archive button belongs to Browser.
 @MainActor
-struct PCodeBrowserSpaceBar: View {
+struct PCodeSpaceBar: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var registry: PCodeBrowserRegistry
-    @Binding var dropTarget: String?
+    @Binding var editor: PCodeSpaceDraft?
+    let showsArchive: Bool
+    @State private var dropTarget: String?
     @State private var showingArchive = false
     @State private var swipe: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private func preview(_ amount: CGFloat) -> PCodeBrowserSpace? {
+        guard abs(amount) >= 0.5 else { return nil }
+        return registry.adjacentSpace(amount > 0 ? 1 : -1, from: workspace.activeSpaceID)
+    }
+
     var body: some View {
-        let active = registry.activeSpace
-        let preview = abs(swipe) >= 0.5 ? registry.adjacentSpace(swipe > 0 ? 1 : -1) : nil
+        let active = workspace.activeSpace
+        let shown = preview(swipe) ?? active
         HStack(spacing: 6) {
-            Button { showingArchive.toggle() } label: {
-                Image(systemName: "archivebox").frame(width: 18, height: 18).contentShape(Rectangle())
-            }
-            .help("Archived tabs")
-            .popover(isPresented: $showingArchive, arrowEdge: .top) {
-                PCodeBrowserArchiveList(workspace: workspace, registry: registry) { showingArchive = false }
-            }
-            Text(active.name)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1).truncationMode(.tail)
-                .contextMenu { spaceMenu(active) }
-            Spacer(minLength: 4)
-            HStack(spacing: 6) {
-                ForEach(registry.spaces) { space in
-                    dot(space, active: space.id == (preview ?? active).id)
+            if showsArchive {
+                Button { showingArchive.toggle() } label: {
+                    Image(systemName: "archivebox").frame(width: 18, height: 18).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Archived tabs")
+                .help("Archived tabs")
+                .popover(isPresented: $showingArchive, arrowEdge: .top) {
+                    PCodeBrowserArchiveList(workspace: workspace, registry: registry) { showingArchive = false }
                 }
             }
-            .frame(height: 24)
-            .background(PCodeSwipeMarker(kind: .browser, owner: workspace, scrub: { amount, ended in
-                if ended {
-                    if abs(amount) >= 0.5, let next = registry.adjacentSpace(amount > 0 ? 1 : -1) {
-                        workspace.switchBrowserSpace(next.id)
+            Menu {
+                ForEach(registry.spaces) { space in
+                    let unread = workspace.spaceUnreadCount(space.id)
+                    Button { workspace.switchSpace(space.id) } label: {
+                        Label(space.name + (unread > 0 ? " (\(unread) unread)" : ""),
+                              systemImage: space.id == active.id ? "checkmark" : "circle")
                     }
-                    swipe = 0
-                } else { swipe = amount }
-            }))
-            Button(action: newSpace) {
+                }
+                if registry.spaces.count > 1 {
+                    Button("Previous Space") { workspace.switchToPreviousSpace() }
+                }
+                Divider()
+                spaceMenu(active, chooseWindowTarget: true)
+            } label: {
+                Text(shown.name).lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .menuStyle(.borderlessButton)
+            .frame(minWidth: 58)
+            .accessibilityLabel("Switch Space: \(active.name)")
+            .help("Switch Space or manage projects")
+            .contextMenu { spaceMenu(active) }
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(registry.spaces) { space in dot(space, active: space.id == shown.id) }
+                }.fixedSize()
+                dot(shown, active: true)
+            }
+            Button { editor = PCodeSpaceDraft() } label: {
                 Image(systemName: "plus").frame(width: 18, height: 18).contentShape(Rectangle())
             }
-            .help("New space")
+            .accessibilityLabel("New Space")
+            .help("New Space")
         }
         .buttonStyle(.plain)
         .font(.system(size: 11, weight: .medium))
         .frame(height: 24)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: (preview ?? active).id)
+        .background(PCodeSwipeMarker(kind: .browser, owner: workspace, scrub: { amount, ended in
+            if ended {
+                swipe = 0
+                if let next = preview(amount) { workspace.switchSpace(next.id) }
+            } else { swipe = amount }
+        }))
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: shown.id)
     }
 
     private func dot(_ space: PCodeBrowserSpace, active: Bool) -> some View {
-        Button { workspace.switchBrowserSpace(space.id) } label: {
+        let unread = workspace.spaceUnreadCount(space.id)
+        return Button { workspace.switchSpace(space.id) } label: {
             Group {
                 if let icon = space.icon, space.iconIsEmoji {
                     Text(icon).font(.system(size: active ? 13 : 11))
@@ -425,6 +453,17 @@ struct PCodeBrowserSpaceBar: View {
             .background(Circle().fill(space.tint.opacity(active ? 0.18 : 0)))
             .contentShape(Rectangle())
         }
+        .overlay(alignment: .topTrailing) {
+            if unread > 0 {
+                Text(unread > 9 ? "9+" : String(unread))
+                    .font(.system(size: 8, weight: .bold)).foregroundStyle(.white)
+                    .padding(.horizontal, 2).frame(minWidth: 11, minHeight: 11)
+                    .background(Color.red, in: Capsule()).offset(x: 4, y: -3)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .accessibilityLabel(space.name + (unread > 0 ? ", \(unread) unread" : ""))
+        .accessibilityAddTraits(active ? .isSelected : [])
         .help(space.name + (active ? "" : "\nDrop tabs here to move them to this space"))
         .contextMenu { spaceMenu(space) }
         .modifier(TabDrop(key: "space:\(space.id.uuidString)", dropTarget: $dropTarget, registry: registry) { ids in
@@ -433,33 +472,16 @@ struct PCodeBrowserSpaceBar: View {
     }
 
     @ViewBuilder
-    private func spaceMenu(_ space: PCodeBrowserSpace) -> some View {
-        Button("Rename Space…") {
-            guard let name = PCodeBrowserNavigator.askText(title: "Rename Space", initial: space.name,
-                                                           placeholder: "Space name"), !name.isEmpty else { return }
-            registry.updateSpace(space.id) { $0.name = name }
-        }
-        Button("Change Icon…") {
-            guard let icon = PCodeBrowserNavigator.askText(
-                title: "Space Icon", initial: space.icon ?? "", placeholder: "An emoji or SF Symbol name",
-                message: "Leave it empty for a coloured dot.") else { return }
-            registry.updateSpace(space.id) { $0.icon = icon.isEmpty ? nil : icon }
-        }
-        Menu("Colour") {
-            ForEach(PCodeBrowserSpaceColor.allCases) { color in
-                Toggle(color.label, isOn: Binding(get: { space.color == color },
-                                                  set: { _ in registry.updateSpace(space.id) { $0.color = color } }))
+    private func spaceMenu(_ space: PCodeBrowserSpace, chooseWindowTarget: Bool = false) -> some View {
+        Button("Edit Space and Projects…") { editor = PCodeSpaceDraft(space: space) }
+        if chooseWindowTarget && registry.spaces.count > 1 {
+            Menu("Open in New Window") {
+                ForEach(registry.spaces) { target in
+                    Button(target.name) { workspace.openSpaceInNewWindow(target.id) }
+                }
             }
-        }
-        Menu("Profile for New Tabs") {
-            Toggle("Same as the Current Tab", isOn: Binding(
-                get: { space.profileID == nil }, set: { _ in registry.updateSpace(space.id) { $0.profileID = nil } }))
-            Divider()
-            ForEach(workspace.globalBrowserStore.settings.profiles) { profile in
-                Toggle(profile.name, isOn: Binding(
-                    get: { space.profileID == profile.id },
-                    set: { _ in registry.updateSpace(space.id) { $0.profileID = profile.id } }))
-            }
+        } else {
+            Button("Open in New Window") { workspace.openSpaceInNewWindow(space.id) }
         }
         if registry.spaces.count > 1 {
             Divider()
@@ -467,22 +489,14 @@ struct PCodeBrowserSpaceBar: View {
         }
     }
 
-    private func newSpace() {
-        guard let name = PCodeBrowserNavigator.askText(title: "New Space", placeholder: "Space name",
-                                                       message: "A space keeps its own pinned tabs and tabs.")
-        else { return }
-        registry.addSpace(name: name)
-        workspace.openEmptyBrowserSpace()
-    }
-
     private func delete(_ space: PCodeBrowserSpace) {
         let alert = NSAlert()
         alert.messageText = "Delete \u{201C}\(space.name)\u{201D}?"
-        alert.informativeText = "Its tabs, pinned tabs and archived tabs move to the neighbouring space."
+        alert.informativeText = "Its tabs, pinned tabs and archived tabs move to the neighbouring space. Projects and sessions are not deleted."
         alert.addButton(withTitle: "Delete Space")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        registry.deleteSpace(space.id)
+        workspace.deleteSpace(space.id)
     }
 }
 
@@ -495,7 +509,7 @@ struct PCodeBrowserArchiveList: View {
     @State private var query = ""
 
     var body: some View {
-        let space = registry.activeSpaceID
+        let space = workspace.activeSpaceID
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let items = registry.archive.filter {
             ($0.spaceID ?? space) == space && (search.isEmpty || $0.matches(search))
@@ -504,7 +518,7 @@ struct PCodeBrowserArchiveList: View {
             HStack {
                 Text("Archived").font(.headline)
                 Spacer()
-                Text(registry.state.spaces.count > 1 ? registry.activeSpace.name : "")
+                Text(registry.state.spaces.count > 1 ? workspace.activeSpace.name : "")
                     .font(.caption).foregroundStyle(.secondary)
             }
             TextField("Search archived tabs", text: $query).textFieldStyle(.roundedBorder)
@@ -537,7 +551,7 @@ struct PCodeBrowserArchiveList: View {
     private func row(_ item: PCodeBrowserArchivedTab) -> some View {
         let profile = workspace.globalBrowserStore.settings.profile(id: item.profileID)
         let foreignProfile: PCodeBrowserProfile? = PCodeBrowserTabPresentation.isForeignProfile(
-            item.profileID, spaceProfileID: registry.activeSpaceProfileID
+            item.profileID, spaceProfileID: registry.profileID(in: workspace.activeSpaceID)
         ) ? profile : nil
         return HStack(spacing: 6) {
             Button {
