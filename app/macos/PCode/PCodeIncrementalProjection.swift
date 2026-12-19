@@ -70,6 +70,9 @@ struct PCodeIncrementalProjector {
     private(set) var lastPath: Path = .full
     /// Raw rows the last call projected (the tail, or everything).
     private(set) var lastProjectedRowCount = 0
+    /// Leading display rows copied verbatim from the previous projection's cached prefix.
+    /// A newly cached segment was reprojected, so it doesn't count until the next call.
+    private(set) var reusedItemCount = 0
     /// The last result was joined from a prefix and a tail (reused or just built).
     private(set) var lastJoined = false
 
@@ -83,6 +86,13 @@ struct PCodeIncrementalProjector {
         ProcessInfo.processInfo.environment["PCODE_DISABLE_INCREMENTAL_PROJECTION"] == "1"
     /// Mismatches found while verifying, newest last.
     nonisolated(unsafe) static var mismatches: [String] = []
+
+    static func recordMismatch(_ message: String) {
+        mismatches.append(message)
+        if ProcessInfo.processInfo.environment["PCODE_VERIFY_INCREMENTAL_PROJECTION"] == "1" {
+            fatalError(message)
+        }
+    }
     #endif
 
     init() {}
@@ -99,6 +109,7 @@ struct PCodeIncrementalProjector {
         unchangedPrefixCount: Int,
         inputs: PCodeProjectionInputs
     ) -> PCodeToolGrouper.Projection {
+        reusedItemCount = 0
         #if DEBUG
         if Self.isDisabled {
             lastPath = .full
@@ -111,12 +122,9 @@ struct PCodeIncrementalProjector {
         if Self.verifiesAgainstFullProjection, lastJoined {
             let full = inputs.project(rows)
             if let difference = Self.difference(result, full) {
-                let message = "incremental projection diverged: \(difference)"
-                Self.mismatches.append(message)
-                if ProcessInfo.processInfo.environment["PCODE_VERIFY_INCREMENTAL_PROJECTION"] == "1" {
-                    fatalError(message)
-                }
+                Self.recordMismatch("incremental projection diverged: \(difference)")
                 prefix = nil
+                reusedItemCount = 0
                 return full
             }
         }
@@ -141,7 +149,7 @@ struct PCodeIncrementalProjector {
                 prefix = nil
             }
         }
-        let reused = prefix != nil
+        let reused = prefix?.items.count
         lastJoined = false
 
         let segmentCount = advancePrefix(rows: rows, inputs: inputs)
@@ -161,7 +169,8 @@ struct PCodeIncrementalProjector {
         }
 
         let tail = inputs.project(tailRows)
-        lastPath = reused ? .incremental : .full
+        reusedItemCount = reused ?? 0
+        lastPath = reused != nil ? .incremental : .full
         lastJoined = true
         lastProjectedRowCount = segmentCount + tailRows.count
         return Self.join(cached, tail)

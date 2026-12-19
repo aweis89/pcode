@@ -73,6 +73,40 @@ extension PCodeIncrementalProjectionTests {
         return events
     }
 
+    @Test func comparesOnlyTheSeamAndLiveTurnUntilADirectDisplayWrite() {
+        let scroll = Self.makeDocument()
+        defer { withExtendedLifetime(scroll) {} }
+        let doc = scroll.transcriptDocumentView
+        let history = (0..<100).flatMap { [Self.prompt("p\($0)"), Self.prose("answer\($0)")] }
+        doc.setItems(history + [Self.prompt("live")], pinToBottom: true)
+        let historyCount = doc.items.count - 1
+        #expect(historyCount == 200)
+
+        func appendProjected(_ id: String) {
+            doc.coalescingProjection { _ = doc.upsertItem(Self.thinking(id)) }
+        }
+        // The first comparison establishes a match. Each append then needs only the
+        // last history row plus the live rows, even after a length-changing diff.
+        appendProjected("a")
+        #expect(doc.lastSkippedDisplayComparisons == 0)
+        appendProjected("b")
+        #expect(doc.lastSkippedDisplayComparisons == historyCount - 1)
+        appendProjected("c")
+        #expect(doc.lastSkippedDisplayComparisons == historyCount - 1)
+
+        let before = doc.projectionCount
+        _ = doc.upsertItem(Self.prose("direct"))
+        #expect(doc.projectionCount == before)
+        appendProjected("d")
+        #expect(doc.lastProjectionWasIncremental)
+        #expect(doc.lastSkippedDisplayComparisons == 0)
+        appendProjected("e")
+        #expect(doc.lastSkippedDisplayComparisons == historyCount - 1)
+        doc.showThinking = false
+        #expect(doc.lastSkippedDisplayComparisons == 0)
+        #expect(!doc.items.contains { $0.kind == .thinking })
+    }
+
     @Test func documentProjectionsMatchFullProjectionWhileStreaming() {
         let saved = PCodeIncrementalProjector.verifiesAgainstFullProjection
         PCodeIncrementalProjector.verifiesAgainstFullProjection = true
@@ -86,12 +120,14 @@ extension PCodeIncrementalProjectionTests {
 
         var incremental = 0
         var projections = 0
+        var skipped = 0
         for n in 12..<16 {
             for (index, event) in Self.turn(n).enumerated() {
                 let before = doc.projectionCount
                 reducer.apply(event, reveal: true, isLive: true)
                 if doc.projectionCount != before {
                     projections += 1
+                    skipped += doc.lastSkippedDisplayComparisons
                     if doc.lastProjectionWasIncremental { incremental += 1 }
                 }
                 // Settings flipped mid-stream reproject the whole history.
@@ -103,6 +139,7 @@ extension PCodeIncrementalProjectionTests {
         }
         #expect(PCodeIncrementalProjector.mismatches.isEmpty, "\(PCodeIncrementalProjector.mismatches.prefix(3))")
         #expect(projections > 20)
+        #expect(skipped > 0, "the verified stream never exercised the display shortcut")
         #expect(incremental * 2 > projections, "only \(incremental) of \(projections) projections were incremental")
     }
 
