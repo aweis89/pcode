@@ -1172,7 +1172,7 @@ private struct PCodeBrowserTabPill: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .help("Close tab")
-            } else if tab.isWaitingForHuman || tab.isPausedByUser {
+            } else if tab.isLocallyPausedOrWaiting {
                 Circle()
                     .fill(Color.orange)
                     .frame(width: 6, height: 6)

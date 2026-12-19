@@ -213,6 +213,9 @@ extension PCodeBrowserTab {
             }
             (extensionWindow as? PCodeBrowserExtensionWindow)?.dismissPopup(for: self)
         }
+        if settings.isManualSignInSource(id) {
+            settings.setManualSignIn(false, source: id)
+        }
         if settings.loginBoundary?.source === self { settings.loginBoundary?.stop() }
         let wasAuth = isAuthBlocked || needsPostAuthCleanup
         let hadBlocks = isAgentBlocked

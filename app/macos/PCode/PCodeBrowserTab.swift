@@ -791,6 +791,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         let tabID = id
         let settings = settings
         let cleanup: @MainActor () -> Void = {
+            let ownsManual = settings.isManualSignInSource(tabID)
+            let ownsBoundary = settings.loginBoundary?.sourceID == tabID
+            guard ownsManual || ownsBoundary else { return }
             if #available(macOS 15.4, *), !settings.isBitwardenIsolated {
                 PCodeBitwardenBrowser.shared.end(sourceID: tabID)
             }
@@ -1312,6 +1315,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     func teardown() {
         if #available(macOS 15.4, *), !settings.isBitwardenIsolated {
             PCodeBitwardenBrowser.shared.end(sourceID: id)
+        }
+        if settings.isManualSignInSource(id) {
+            settings.setManualSignIn(false, source: id)
         }
         if settings.loginBoundary?.source === self { settings.loginBoundary?.stop() }
         settings.browserTabs.remove(self)

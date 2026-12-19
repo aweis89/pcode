@@ -367,5 +367,20 @@ struct PCodeBrowserAuthHandoffTests {
         #expect(weakManualTab == nil)
         #expect(!settings.manualSignIn)
         #expect(!settings.loginPaused)
+
+        // clearPauseState() and teardown() also release manualSignIn even without a live Bitwarden slot.
+        let clearedTab = PCodeBrowserTab(history: history, settings: settings)
+        settings.setManualSignIn(true, source: clearedTab.id)
+        #expect(settings.manualSignIn)
+        clearedTab.clearPauseState()
+        #expect(!settings.manualSignIn)
+        #expect(!clearedTab.isLocallyPausedOrWaiting)
+
+        let tornDownTab = PCodeBrowserTab(history: history, settings: settings)
+        settings.setManualSignIn(true, source: tornDownTab.id)
+        #expect(settings.manualSignIn)
+        tornDownTab.teardown()
+        #expect(!settings.manualSignIn)
+        #expect(!tornDownTab.isLocallyPausedOrWaiting)
     }
 }
