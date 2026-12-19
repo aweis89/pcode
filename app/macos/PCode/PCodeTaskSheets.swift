@@ -33,10 +33,20 @@ struct PCodeQuickAddTaskOverlay: View {
         self.workspace = workspace
         self.initialProjectPath = initialProjectPath
         self.onDismiss = onDismiss
-        _selectedProject = State(initialValue: initialProjectPath)
+        _selectedProject = State(initialValue: PCodeWorkspace.normalizePath(initialProjectPath))
     }
 
     private var projectChoices: [(name: String, path: String)] {
+        Self.projectChoices(
+            initial: initialProjectPath,
+            scopedPaths: workspace.projectGroups.map(\.path),
+            includesProject: { workspace.includesProject($0) }
+        )
+    }
+
+    static func projectChoices(
+        initial: String, scopedPaths: [String], includesProject: (String) -> Bool
+    ) -> [(name: String, path: String)] {
         var seen = Set<String>()
         var result: [(String, String)] = []
         let add: (String) -> Void = { raw in
@@ -45,14 +55,15 @@ struct PCodeQuickAddTaskOverlay: View {
             let name = (norm as NSString).lastPathComponent
             result.append((name.isEmpty ? norm : name, norm))
         }
-        add(initialProjectPath)
-        for group in workspace.projectGroups {
-            add(group.path)
-        }
+        // Quick Add can default to home even when the Space contains no projects.
+        if !initial.isEmpty, includesProject(initial) { add(initial) }
+        for path in scopedPaths { add(path) }
         return result
     }
 
     var body: some View {
+        let choices = projectChoices
+        let validSelection = choices.contains { $0.path == selectedProject }
         VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
                     Image(systemName: "plus.square.on.square")
@@ -60,16 +71,21 @@ struct PCodeQuickAddTaskOverlay: View {
                     Text("New Task")
                         .font(.headline)
                     Spacer()
-                    if projectChoices.count > 1 {
+                    if choices.isEmpty {
+                        Text("No projects in this Space").foregroundStyle(.secondary)
+                    } else if choices.count > 1 || !validSelection {
                         Picker("", selection: $selectedProject) {
-                            ForEach(projectChoices, id: \.path) { item in
+                            if !validSelection {
+                                Text("Choose Project…").tag(selectedProject)
+                            }
+                            ForEach(choices, id: \.path) { item in
                                 Text(item.name).tag(item.path)
                             }
                         }
                         .pickerStyle(.menu)
                         .labelsHidden()
                         .frame(maxWidth: 180)
-                    } else if let only = projectChoices.first {
+                    } else if let only = choices.first {
                         Text(only.name)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -116,8 +132,8 @@ struct PCodeQuickAddTaskOverlay: View {
                 PCodeQuickAddTaskFooter(
                     showNotes: $showNotes,
                     model: $model,
-                    projectPath: selectedProject,
-                    canSubmit: !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    projectPath: validSelection ? selectedProject : "",
+                    canSubmit: validSelection && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                     onToggleNotes: {
                         withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) { showNotes.toggle() }
                     },
@@ -142,7 +158,7 @@ struct PCodeQuickAddTaskOverlay: View {
 
     private func submit() {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, projectChoices.contains(where: { $0.path == selectedProject }) else { return }
         _ = workspace.addTask(
             title: trimmed,
             body: bodyText,
@@ -176,14 +192,16 @@ struct PCodeQuickAddTaskFooter: View {
                 .foregroundStyle(.secondary)
                 .fixedSize()
 
-                PCodeTaskModelPill(
-                    model: $model,
-                    projectPath: projectPath,
-                    showsProvider: false,
-                    loadDefaultModel: loadDefaultModel
-                )
-                .id(projectPath)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { onPillWidthChange?($0) }
+                if !projectPath.isEmpty {
+                    PCodeTaskModelPill(
+                        model: $model,
+                        projectPath: projectPath,
+                        showsProvider: false,
+                        loadDefaultModel: loadDefaultModel
+                    )
+                    .id(projectPath)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { onPillWidthChange?($0) }
+                }
             }
 
             Spacer(minLength: 10)
