@@ -155,7 +155,7 @@ def test_recover_repairs_once_when_the_first_full_read_hits_damage(tmp_path, mon
     calls = []
     results = iter([sqlite3.DatabaseError("database disk image is malformed"), ["history"]])
 
-    async def fake_recover():
+    async def fake_recover(**_):
         result = next(results)
         if isinstance(result, Exception):
             raise result
@@ -185,7 +185,7 @@ def test_recover_never_repairs_unless_asked(tmp_path, monkeypatch):
     """Mid-session recovery runs beside live writers, so it must not swap the file."""
     saved = SavedSession.create("", tmp_path, tmp_path / "sessions")
 
-    async def damaged():
+    async def damaged(**_):
         raise sqlite3.DatabaseError("database disk image is malformed")
 
     monkeypatch.setattr(saved, "_recover", damaged)
@@ -231,3 +231,25 @@ def test_nothing_salvaged_leaves_the_original_in_place(tmp_path):
 
     assert database.read_bytes() == original
     assert sorted(p.name for p in tmp_path.iterdir()) == ["steps.sqlite3"]
+
+
+def test_a_missing_checkpoint_is_still_an_error_outside_the_resume_after_repair(tmp_path):
+    """Only resuming right after a repair may skip a turn; /tree never silently does."""
+    from pcode.sessions import SessionError
+
+    saved = SavedSession.create("", tmp_path, tmp_path / "sessions")
+    try:
+        saved.append("turn_started", run_id="r1", parent_id=None, prompt="r1")
+        saved.append("turn_completed", run_id="r1")
+        saved.tree.consume(
+            {"kind": "turn_started", "run_id": "r1", "parent_id": None, "prompt": "r1"}
+        )
+        saved.tree.consume({"kind": "turn_completed", "run_id": "r1"})
+        saved.repair_notice = "repaired earlier"
+        with pytest.raises(SessionError, match="checkpoint is missing"):
+            asyncio.run(saved.history_at("r1"))
+        with pytest.raises(SessionError, match="checkpoint is missing"):
+            asyncio.run(saved.recover(repair=True))
+        assert asyncio.run(saved.history_at("r1", older_if_missing=True)) == []
+    finally:
+        saved.close()

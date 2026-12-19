@@ -163,8 +163,13 @@ def _clean(database: Path) -> int:
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not tables:
-            # Never swap an empty file in for one that may still hold history.
+            # The shell produced nothing at all (a failed tool, not a verdict on
+            # the data): never swap that in for a file that may still hold history.
             raise sqlite3.DatabaseError("nothing could be salvaged")
+        # Rows `.recover` could not place (`lost_and_found` alone when the schema
+        # itself was lost) can't be loaded. The session still opens with what is
+        # left, even nothing, and `SavedSession` says how much history survived;
+        # the original stays beside it for manual recovery.
         conn.execute("DROP TABLE IF EXISTS lost_and_found")
         # A table whose schema row was lost comes back empty: the store
         # recreates it, and the original stays beside it for diagnosis.
