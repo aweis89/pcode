@@ -88,13 +88,19 @@ enum PCodeSidebarStyle {
 
 /// How session rows are ordered inside each sidebar project folder.
 enum PCodeSidebarSortMode: String, CaseIterable, Equatable {
+    case stable
     /// Conveyor-belt grouping: Pinned -> Inbox -> Running -> Inactive (newest first).
     case byStatus = "status"
-    /// Classic order: drafts, starred, open, hosted, recent.
+    /// Recent activity. Keep the original raw value for saved preferences.
     case classic = "classic"
+
+    static func preference(_ raw: String?) -> Self {
+        raw.flatMap(Self.init(rawValue:)) ?? .stable
+    }
 
     var title: String {
         switch self {
+        case .stable: return "Stable"
         case .byStatus: return "Status"
         case .classic: return "Recent"
         }
@@ -102,9 +108,116 @@ enum PCodeSidebarSortMode: String, CaseIterable, Equatable {
 
     var shortHelp: String {
         switch self {
+        case .stable: return "Pinned, then newest created. Activity never moves a session."
         case .byStatus: return "Pinned, then needs you, unread, running, and idle"
-        case .classic: return "Open sessions, then most recent"
+        case .classic: return "Drafts, pinned, then most recent activity"
         }
+    }
+}
+
+/// Use the same immutable timestamp in the history page and the rendered fork tree.
+/// A draft can predate its session.json by hours; only that local creation time needs saving.
+struct PCodeProjectSessionOrder {
+    struct Key: Comparable {
+        let date: Date
+        let id: String
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            lhs.date == rhs.date ? lhs.id < rhs.id : lhs.date > rhs.date
+        }
+    }
+
+    private static let defaultsKey = "PCodeWorkspaceDraftCreationDates"
+    private let defaults: UserDefaults
+    private var draftDates: [String: Date]
+    private var orderedIDs: [String]?
+    /// Don't make an out-of-page row vanish when read, detached, or no longer running.
+    private var surfaced: Set<String> = []
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        draftDates = defaults.dictionary(forKey: Self.defaultsKey) as? [String: Date] ?? [:]
+    }
+
+    mutating func bindDraft(_ created: Date, to id: String) {
+        guard !id.isEmpty, draftDates[id] == nil else { return }
+        draftDates[id] = created
+        defaults.set(draftDates, forKey: Self.defaultsKey)
+        invalidateHistory()
+    }
+
+    private func key(id: String, saved: PCodeSessionInfo?) -> Key {
+        // Legacy sessions without creation metadata sort last, never by last update or attach time.
+        Key(date: draftDates[id] ?? saved?.createdDate ?? .distantPast, id: id)
+    }
+
+    func indices(
+        _ rows: [PCodeSidebarRow], history: [String: PCodeSessionInfo], stable: Bool,
+        recentActivity: (PCodeSidebarRow) -> Date?
+    ) -> [Int] {
+        let keys = rows.map { row in
+            stable ? key(for: row, history: history)
+                : Key(date: recentActivity(row) ?? .distantPast, id: row.key)
+        }
+        return rows.indices.sorted { keys[$0] < keys[$1] }
+    }
+
+    private func key(for row: PCodeSidebarRow, history: [String: PCodeSessionInfo]) -> Key {
+        switch row {
+        case .pane(let pane):
+            guard let id = pane.sessionID, !id.isEmpty else {
+                return Key(date: pane.sessionStartedAt, id: pane.id.uuidString)
+            }
+            return key(id: id, saved: history[id])
+        case .recent(let info), .dormant(let info): return key(id: info.id, saved: info)
+        case .hosted(let hosted): return key(id: hosted.id, saved: hosted.info)
+        }
+    }
+
+    /// Skip exceptions only where they overlap the requested page. Older visible
+    /// reviews must not increase the number of newly revealed rows.
+    func nextLimit(in path: String, history: [String: PCodeSessionInfo], visible: Set<String>,
+                   pinned: Set<String>, pageSize: Int) -> Int {
+        var limit = 0
+        var added = 0
+        for id in orderedIDs ?? [] where !pinned.contains(id) && history[id]?.normalizedProjectPath == path {
+            limit += 1
+            if !visible.contains(id) { added += 1 }
+            if added == pageSize { break }
+        }
+        return limit
+    }
+
+    mutating func invalidateHistory() { orderedIDs = nil }
+
+    /// Opening or reading a row must not evict another row from the page. Keep exceptions
+    /// in addition to a fixed creation-order page and include ancestors even across its cutoff.
+    mutating func page(
+        history: [String: PCodeSessionInfo], keep: Set<String>, pinned: Set<String>,
+        limits: [String: Int], defaultLimit: Int
+    ) -> Set<String> {
+        if orderedIDs == nil {
+            orderedIDs = history.values.map { key(id: $0.id, saved: $0) }.sorted().map(\.id)
+            surfaced = surfaced.filter { history[$0] != nil }
+        }
+        surfaced.formUnion(keep)
+        var visible = surfaced
+        var shown: [String: Int] = [:]
+        for id in orderedIDs ?? [] where !pinned.contains(id) {
+            guard let path = history[id]?.normalizedProjectPath,
+                  shown[path, default: 0] < (limits[path] ?? defaultLimit) else { continue }
+            shown[path, default: 0] += 1
+            visible.insert(id)
+        }
+        for id in visible {
+            var current = history[id]
+            while let parent = current?.forkedFrom, let ancestor = history[parent],
+                  ancestor.normalizedProjectPath == current?.normalizedProjectPath,
+                  visible.insert(parent).inserted {
+                current = ancestor
+            }
+        }
+        return visible
     }
 }
 
@@ -212,13 +325,20 @@ enum PCodeSidebarRowLayout {
     }
 }
 
-/// Keep selected requests and failures in Needs You while they are being resolved.
+/// A queue position, not a copy of the row's live status or unread flag.
 struct PCodeSidebarStickyRow: Equatable {
+    enum Reason: Int { case waiting, failed, review, unread, running }
     var key: String
-    /// Preserves the row's sub-priority inside `Inbox` if it was waiting when selected.
-    let wasWaiting: Bool
-    /// Preserves the row's queue arrival timestamp while sticky.
+    let reason: Reason
     let arrivedAt: Date?
+
+    /// A new request, failure or review may promote the selection. A resolution
+    /// or another refresh of the same queue must not move it back down.
+    func promoting(to live: Self?) -> Self {
+        guard let live, live.key == key, live.reason.rawValue < Reason.unread.rawValue,
+              live.reason.rawValue < reason.rawValue else { return self }
+        return live
+    }
 }
 
 /// Pure conveyor-belt bucketing and sorting rules for one folder's sidebar rows.
@@ -243,7 +363,6 @@ enum PCodeSidebarGrouping {
         let recencyDate: Date?
         /// When the session was created (fixed oldest-first order in `Pinned`).
         let createdDate: Date?
-        let unreadOpenedAt: Date?
 
         init(
             id: ID,
@@ -259,8 +378,7 @@ enum PCodeSidebarGrouping {
             finishedAt: Date?,
             runningSince: Date?,
             recencyDate: Date?,
-            createdDate: Date? = nil,
-            unreadOpenedAt: Date? = nil
+            createdDate: Date? = nil
         ) {
             self.id = id
             self.key = key
@@ -276,7 +394,6 @@ enum PCodeSidebarGrouping {
             self.runningSince = runningSince
             self.recencyDate = recencyDate
             self.createdDate = createdDate
-            self.unreadOpenedAt = unreadOpenedAt
         }
     }
 
@@ -298,33 +415,46 @@ enum PCodeSidebarGrouping {
         let memberTiers: [ID: Int]
     }
 
-    /// Ordinary unread rows must move as soon as they are read.
+    /// Use the same priority and fallback dates to capture a selection and to sort live rows.
     static func sticky(
         forSelectedKey key: String?,
         isDraft: Bool,
         activity: PCodeSessionPane.Activity,
         waitingSince: Date?,
-        finishedAt: Date?
+        finishedAt: Date?,
+        runningSince: Date? = nil,
+        recencyDate: Date? = nil,
+        workStatus: PCodeWorkSnapshot.Status? = nil,
+        isUnread: Bool = false,
+        inProject: Bool = false
     ) -> PCodeSidebarStickyRow? {
         guard let key, !key.isEmpty, !isDraft else { return nil }
-        if activity == .waiting {
-            return PCodeSidebarStickyRow(key: key, wasWaiting: true, arrivedAt: waitingSince ?? finishedAt)
+        let date = finishedAt ?? recencyDate
+        switch activity {
+        case .running:
+            return .init(key: key, reason: .running, arrivedAt: runningSince ?? recencyDate)
+        case .waiting:
+            return .init(key: key, reason: .waiting, arrivedAt: waitingSince ?? runningSince ?? date)
+        case .failed:
+            return .init(key: key, reason: .failed, arrivedAt: date)
+        case .idle:
+            if workStatus?.needsAction == true { return .init(key: key, reason: .review, arrivedAt: date) }
+            // Projects mix unread and actionable items. Exclude shipped work and running checks.
+            guard isUnread, !inProject || (workStatus != .done && workStatus?.pendingVerification != true) else { return nil }
+            return .init(key: key, reason: .unread, arrivedAt: date)
         }
-        guard activity == .failed else { return nil }
-        return PCodeSidebarStickyRow(key: key, wasWaiting: false, arrivedAt: finishedAt)
     }
 
     /// Shared by Status and project folders. Missing dates sort last; ties keep input order.
     private struct Attention: Comparable {
-        enum Reason: Int { case waiting, failed, review, unread }
-        let reason: Reason
+        let reason: PCodeSidebarStickyRow.Reason
         let date: Date?
         let offset: Int
 
         static func < (lhs: Self, rhs: Self) -> Bool {
             if lhs.reason != rhs.reason { return lhs.reason.rawValue < rhs.reason.rawValue }
             switch (lhs.date, rhs.date) {
-            case (let a?, let b?) where a != b: return lhs.reason == .unread ? a > b : a < b
+            case (let a?, let b?) where a != b: return a < b
             case (.some, nil): return true
             case (nil, .some): return false
             default: return lhs.offset < rhs.offset
@@ -332,25 +462,17 @@ enum PCodeSidebarGrouping {
         }
     }
 
-    private static func attention<ID: Hashable>(
-        for candidate: Candidate<ID>, offset: Int, sticky: PCodeSidebarStickyRow?
+    private static func placement<ID: Hashable>(
+        for candidate: Candidate<ID>, offset: Int, sticky: PCodeSidebarStickyRow?, inProject: Bool
     ) -> Attention? {
-        guard !candidate.isDraft, candidate.activity != .running else { return nil }
-        let pin = sticky?.key == candidate.key ? sticky : nil
-        if candidate.activity == .waiting {
-            let date = candidate.waitingSince ?? candidate.runningSince ?? candidate.finishedAt ?? candidate.recencyDate
-            return Attention(reason: .waiting, date: date, offset: offset)
-        }
-        let date = pin?.arrivedAt ?? candidate.finishedAt ?? candidate.recencyDate
-        if pin?.wasWaiting == true { return Attention(reason: .waiting, date: date, offset: offset) }
-        if candidate.activity == .failed || pin != nil {
-            return Attention(reason: .failed, date: date, offset: offset)
-        }
-        if candidate.workStatus?.needsAction == true {
-            return Attention(reason: .review, date: date, offset: offset)
-        }
-        guard candidate.isUnread else { return nil }
-        return Attention(reason: .unread, date: date, offset: offset)
+        let live = Self.sticky(
+            forSelectedKey: candidate.key, isDraft: candidate.isDraft, activity: candidate.activity,
+            waitingSince: candidate.waitingSince, finishedAt: candidate.finishedAt,
+            runningSince: candidate.runningSince, recencyDate: candidate.recencyDate,
+            workStatus: candidate.workStatus, isUnread: candidate.isUnread, inProject: inProject
+        )
+        let position = sticky?.key == candidate.key ? sticky?.promoting(to: live) : live
+        return position.map { Attention(reason: $0.reason, date: $0.arrivedAt, offset: offset) }
     }
 
     private struct ClassifiedCandidate {
@@ -368,7 +490,7 @@ enum PCodeSidebarGrouping {
     /// 1. `drafts`: blank new panes (preserves input order)
     /// 2. `pinned`: families with any starred member, whatever their status (oldest created
     ///    first, so pinned rows hold still while turns start and finish)
-    /// 3. `needsYou`: families with any waiting/failed/unread/sticky member (waiting and failures FIFO, unread newest first)
+    /// 3. `needsYou`: families with any waiting/failed/unread/sticky member (oldest first within each reason)
     /// 4. `running`: families with any running member (oldest start first)
     /// 5. `inactive`: remaining families (newest activity across the family first)
     static func familySections<ID: Hashable>(
@@ -384,20 +506,18 @@ enum PCodeSidebarGrouping {
                     recencyDate: nil, memberTier: -1
                 )
             }
-            // Project folders mix unread and actionable items in one lane. Leave
-            // shipped work and running checks out of it without clearing unread.
-            if let priority = attention(for: candidate, offset: offset, sticky: sticky),
-               priority.reason != .unread || (candidate.workStatus != .done && candidate.workStatus != .waiting) {
+            let position = placement(for: candidate, offset: offset, sticky: sticky, inProject: true)
+            if let priority = position, priority.reason != .running {
                 return ClassifiedCandidate(
                     offset: offset, section: .needsYou, attention: priority,
                     runningDate: nil, isStarred: candidate.isStarred,
                     recencyDate: candidate.recencyDate, memberTier: priority.reason == .waiting ? 0 : 1
                 )
             }
-            if candidate.activity == .running {
+            if position?.reason == .running {
                 return ClassifiedCandidate(
                     offset: offset, section: .running, attention: nil,
-                    runningDate: candidate.runningSince ?? candidate.recencyDate,
+                    runningDate: position?.date,
                     isStarred: candidate.isStarred,
                     recencyDate: candidate.recencyDate, memberTier: 2
                 )
@@ -564,7 +684,11 @@ enum PCodeSidebarGrouping {
                     let info = classified[idx]
                     ids.append(id)
                     if info.section == .needsYou || info.section == .running {
-                        activeIDs.insert(id)
+                        // Selection itself keeps a quiet fork visible; it doesn't make it active.
+                        if candidates[idx].key != sticky?.key ||
+                            placement(for: candidates[idx], offset: idx, sticky: nil, inProject: true) != nil {
+                            activeIDs.insert(id)
+                        }
                     }
                     memberTiers[id] = info.memberTier
                 }
@@ -589,7 +713,7 @@ enum PCodeSidebarGrouping {
     /// Partition and sort a folder's rows into non-empty conveyor-belt sections:
     /// 1. `drafts`: blank new panes (preserves input order)
     /// 2. `pinned`: starred rows whatever their status, oldest created first
-    /// 3. `needsYou`: waiting and failures FIFO, unread newest first
+    /// 3. `needsYou`: oldest first within each reason
     /// 4. `running`: actively running turns, oldest start first
     /// 5. `inactive`: everything else newest first
     static func sections<ID: Hashable>(
@@ -602,6 +726,8 @@ enum PCodeSidebarGrouping {
     struct FlatSection<ID: Hashable>: Equatable {
         let kind: PCodeSidebarFlatSectionKind
         let ids: [ID]
+        var countAdjustment = 0
+        var liveCount: Int { ids.count + countAdjustment }
     }
 
     /// Active status takes precedence over pins. Pinned and Idle each sort by recency,
@@ -621,19 +747,16 @@ enum PCodeSidebarGrouping {
                 idleEntries.append((offset, true, false, candidate.recencyDate, candidate.id))
                 continue
             }
-            if let priority = attention(for: candidate, offset: offset, sticky: sticky),
+            if let priority = placement(for: candidate, offset: offset, sticky: sticky, inProject: false),
                priority.reason != .unread || !candidate.isStarred {
-                attentionEntries.append((priority, candidate.id))
+                if priority.reason == .running {
+                    runningEntries.append((offset, priority.date, candidate.id))
+                } else {
+                    attentionEntries.append((priority, candidate.id))
+                }
                 continue
             }
-            if candidate.activity == .running {
-                runningEntries.append((offset, candidate.runningSince ?? candidate.recencyDate, candidate.id))
-                continue
-            }
-            var date = candidate.recencyDate ?? candidate.finishedAt
-            if !candidate.isStarred, let opened = candidate.unreadOpenedAt {
-                date = max(date ?? opened, opened)
-            }
+            let date = candidate.recencyDate ?? candidate.finishedAt
             idleEntries.append((offset, false, candidate.isStarred, date, candidate.id))
         }
 
@@ -677,6 +800,14 @@ enum PCodeSidebarGrouping {
         }
         if !idle.isEmpty {
             result.append(FlatSection(kind: .idle, ids: idle))
+        }
+        // Only the selected row can be displayed outside its live section. Reclassify
+        // just that row for header counts, never for pagination or navigation.
+        if let sticky, let row = candidates.first(where: { $0.key == sticky.key }),
+           let live = flatSections([row]).first?.kind,
+           let shown = result.firstIndex(where: { $0.ids.contains(row.id) }), result[shown].kind != live {
+            result[shown].countAdjustment = -1
+            if let target = result.firstIndex(where: { $0.kind == live }) { result[target].countAdjustment = 1 }
         }
         return result
     }
@@ -1329,6 +1460,7 @@ struct PCodeSidebarSortControl: View {
     let groupMode: PCodeSidebarGroupMode
     let sortMode: PCodeSidebarSortMode
     @Binding var unreadOnly: Bool
+    @Binding var hideInactive: Bool
     let unreadCount: Int
     let onSelectGroup: (PCodeSidebarGroupMode) -> Void
     let onSelectSort: (PCodeSidebarSortMode) -> Void
@@ -1347,6 +1479,8 @@ struct PCodeSidebarSortControl: View {
             }
             .pickerStyle(.menu)
             if groupMode == .project {
+                Toggle("Hide Inactive Projects", isOn: $hideInactive)
+                    .disabled(unreadOnly)
                 Picker("Sort Within Projects", selection: Binding(get: { sortMode }, set: onSelectSort)) {
                     ForEach(PCodeSidebarSortMode.allCases, id: \.self) { option in
                         Text(option.title).tag(option)
@@ -1382,12 +1516,11 @@ struct PCodeSidebarSortControl: View {
 
 // MARK: - View menu item
 
-/// Adds "Sort Within Projects by Status" to the View menu so the project folders' Sort Within
-/// Projects is also discoverable and toggleable from the menu bar.
+/// Mirror the sidebar's project sort choices in View.
 final class PCodeSidebarSortMenu: NSObject, NSMenuItemValidation {
     static let shared = PCodeSidebarSortMenu()
     /// Names its scope: it is disabled outside Projects, where it does nothing.
-    static let title = "Sort Within Projects by Status"
+    static let title = "Sort Within Projects"
 
     /// Why the item is disabled, as a tooltip (nil while it is enabled).
     static func toolTip(for groupMode: PCodeSidebarGroupMode) -> String? {
@@ -1397,21 +1530,23 @@ final class PCodeSidebarSortMenu: NSObject, NSMenuItemValidation {
     }
 
     func install(in viewMenu: NSMenu) {
-        guard !viewMenu.items.contains(where: { $0.action == #selector(toggleGroupByStatus(_:)) }) else { return }
-        let item = NSMenuItem(title: Self.title, action: #selector(toggleGroupByStatus(_:)), keyEquivalent: "")
-        item.target = self
+        guard viewMenu.item(withTitle: Self.title) == nil else { return }
+        let options = NSMenu(title: Self.title)
+        for mode in PCodeSidebarSortMode.allCases {
+            let item = options.addItem(withTitle: mode.title, action: #selector(selectSort(_:)), keyEquivalent: "")
+            item.representedObject = mode.rawValue
+            item.target = self
+        }
         viewMenu.addItem(.separator())
-        viewMenu.addItem(item)
+        viewMenu.addItem(withTitle: Self.title, action: nil, keyEquivalent: "").submenu = options
     }
 
     private var workspace: PCodeWorkspace? { PCodeWorkspaceController.existing?.workspace }
 
-    @objc func toggleGroupByStatus(_ sender: Any?) {
-        workspace?.toggleSidebarSortMode()
-    }
-
-    static func menuState(for mode: PCodeSidebarSortMode) -> NSControl.StateValue {
-        mode == .byStatus ? .on : .off
+    @objc func selectSort(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let mode = PCodeSidebarSortMode(rawValue: raw),
+              let workspace, workspace.sidebarGroupMode == .project else { return }
+        workspace.setSidebarSortMode(mode)
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -1419,7 +1554,7 @@ final class PCodeSidebarSortMenu: NSObject, NSMenuItemValidation {
             menuItem.state = .off
             return false
         }
-        menuItem.state = Self.menuState(for: workspace.sidebarSortMode)
+        menuItem.state = (menuItem.representedObject as? String) == workspace.sidebarSortMode.rawValue ? .on : .off
         // Sort Within Projects applies only to project folders; Status and Recent set their own order.
         menuItem.toolTip = Self.toolTip(for: workspace.sidebarGroupMode)
         return workspace.sidebarGroupMode == .project

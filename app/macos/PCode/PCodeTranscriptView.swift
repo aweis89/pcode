@@ -310,7 +310,31 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let appearanceGeneration: UInt64
     }
 
-    private(set) var rawItems: [PCodeTranscriptItem] = []
+    /// No `oldValue`, so element edits stay in place.
+    private(set) var rawItems: [PCodeTranscriptItem] = [] {
+        didSet { rawItemsMutationCount &+= 1 }
+    }
+    /// Projects only the live turn when the rows before it are untouched.
+    private var incrementalProjector = PCodeIncrementalProjector()
+    /// Every `rawItems` mutation since the last projection, counted by `didSet`.
+    private var rawItemsMutationCount = 0
+    /// Mutations announced with `noteRawItemsMutation` since the last projection. When the
+    /// two counts disagree some edit went unannounced, so nothing is assumed unchanged.
+    private var rawItemsNotedMutationCount = 0
+    /// Rows before this index are unchanged since the last projection, if the counts agree.
+    private var rawItemsUnchangedPrefix = 0
+
+    /// Call just before mutating `rawItems` at `index` or later (inserting, removing or
+    /// replacing), so the next projection can reuse the history before it.
+    private func noteRawItemsMutation(from index: Int) {
+        rawItemsUnchangedPrefix = min(rawItemsUnchangedPrefix, max(0, index))
+        rawItemsNotedMutationCount &+= 1
+    }
+
+    /// Diagnostics for tests and benchmarks: how the last projection ran.
+    var lastProjectionWasIncremental: Bool { incrementalProjector.lastPath == .incremental }
+    var lastProjectedRawRowCount: Int { incrementalProjector.lastProjectedRowCount }
+
     private(set) var items: [PCodeTranscriptItem] = [] {
         // No `oldValue`, so element edits stay in place.
         didSet {
@@ -528,6 +552,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var userResizedIDs: Set<String> = []
     private var activeFoldGhostLayers: [CALayer] = []
     private var reusePools: [PCodeTranscriptItem.Kind: [any PCodeTranscriptRowHosting]] = [:]
+    /// Parked with its row views let go (`releaseCachesForParking`): nothing mounts until it
+    /// joins a window again, which remounts the rows in view.
+    private(set) var isParkedUnmounted = false
     /// Width-independent row text (parsed Markdown, tool and note strings) by item ID, so
     /// remounting a row or rewrapping at a new width only re-runs layout. Entries are dropped
     /// when their item changes (`removeAttributedCache`) or the look does (`clearAttributedCache`).
@@ -852,6 +879,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             syncLiveRunningTimer()
             if !heldOpenIDs.isEmpty && heldFoldToken == 0 && minimumLiveCardSeconds > 0 {
                 armHeldFoldTimer(after: max(0.05, min(minimumLiveCardSeconds, Self.foldQuietSeconds)))
+            }
+            // Parked rows were let go (`releaseCachesForParking`): mount them again where they
+            // were. Heights and scroll origin were kept, so each row remeasures to the height it
+            // already has and nothing on screen moves.
+            // After a width change off screen the rows rewrap, so a pinned view settles at the
+            // true bottom as `setFrameSize` would have had it still been mounted.
+            if isParkedUnmounted {
+                isParkedUnmounted = false
+                if isWidthSettling && stickyBottom.shouldProgrammaticallyPin {
+                    settlingAtTrueBottom { mountViews(in: pcodeClipViewportRect) }
+                } else {
+                    mountViews(in: pcodeClipViewportRect)
+                }
             }
             // A width change that left with the view settles now it can mount the overscan band.
             if isWidthSettling { noteWidthChanged() }
@@ -2109,6 +2149,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if let rawIdx = existingRawIdx {
                 let prev = rawItems[rawIdx]
                 let bumpedRev = (prev.kind == item.kind) ? max(item.revision, prev.revision &+ 1) : item.revision
+                noteRawItemsMutation(from: rawIdx)
                 rawItems[rawIdx] = PCodeTranscriptItem(
                     id: item.id,
                     payload: item.payload,
@@ -2119,9 +2160,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             let targetIdx = insertAt.map { min(max(0, $0), rawItems.count) } ?? rawItems.count
             if targetIdx == rawItems.count {
+                noteRawItemsMutation(from: rawItems.count)
                 rawItems.append(item)
                 rawItemIndexByID[item.id] = targetIdx
             } else {
+                noteRawItemsMutation(from: targetIdx)
                 rawItems.insert(item, at: targetIdx)
                 for idx in targetIdx..<rawItems.count {
                     rawItemIndexByID[rawItems[idx].id] = idx
@@ -2219,6 +2262,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let rawIdx = existingRawIdx {
             let prev = rawItems[rawIdx]
             let bumpedRev = (prev.kind == item.kind) ? max(item.revision, prev.revision &+ 1) : item.revision
+            noteRawItemsMutation(from: rawIdx)
             rawItems[rawIdx] = PCodeTranscriptItem(
                 id: item.id,
                 payload: item.payload,
@@ -2230,9 +2274,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         } else {
             let targetIdx = insertAt.map { min(max(0, $0), rawItems.count) } ?? rawItems.count
             if targetIdx == rawItems.count {
+                noteRawItemsMutation(from: rawItems.count)
                 rawItems.append(item)
                 rawItemIndexByID[item.id] = targetIdx
             } else {
+                noteRawItemsMutation(from: targetIdx)
                 rawItems.insert(item, at: targetIdx)
                 // Only rows at or after the insert point move. Nested calls land inside their
                 // parent's window near the tail, so this stays cheap where a full rebuild per
@@ -2407,8 +2453,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func projectRawItems() -> PCodeToolGrouper.Projection {
-        PCodeToolGrouper.project(
-            rawItems: rawItems,
+        let inputs = PCodeProjectionInputs(
             groupTools: groupTools,
             hideThinking: !showThinking,
             expandedGroupIDs: expandedGroupIDs,
@@ -2417,7 +2462,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             demoteNotes: demoteNotes,
             expandedNoteIDs: expandedNoteIDs,
             expansion: .init(automatic: autoExpand, collapsed: collapsedGroupIDs),
-            listedSectionIDs: listedSectionIDs).groupingEvents(open: toggledEventIDs)
+            listedSectionIDs: listedSectionIDs,
+            openEventIDs: toggledEventIDs)
+        let unchanged = rawItemsNotedMutationCount == rawItemsMutationCount ? rawItemsUnchangedPrefix : 0
+        let projection = incrementalProjector.project(
+            rows: rawItems, unchangedPrefixCount: unchanged, inputs: inputs)
+        rawItemsMutationCount = 0
+        rawItemsNotedMutationCount = 0
+        rawItemsUnchangedPrefix = rawItems.count
+        return projection
     }
 
     // MARK: Folding a `Commands` section
@@ -2702,9 +2755,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 if mountedViews[item.id] == nil { layoutEngine.markUnmeasured(at: existingIdx) }
             } else {
                 if let oldView = mountedViews.removeValue(forKey: item.id) {
-                    oldView.resetForTranscriptReuse()
-                    oldView.removeFromSuperview()
-                    reusePools[oldView.itemKind, default: []].append(oldView)
+                    recycle(oldView)
                 }
                 appliedStates.removeValue(forKey: item.id)
                 items[existingIdx] = item
@@ -3125,9 +3176,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 revealQueue.remove(itemID: oldID)
                 accessibilityRowProxies.removeValue(forKey: oldID)
                 if let oldView = mountedViews.removeValue(forKey: oldID) {
-                    oldView.resetForTranscriptReuse()
-                    oldView.removeFromSuperview()
-                    reusePools[oldView.itemKind, default: []].append(oldView)
+                    recycle(oldView)
                 }
                 appliedStates.removeValue(forKey: oldID)
                 runningToolIDs.remove(oldID)
@@ -3589,6 +3638,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             return
         }
+        noteRawItemsMutation(from: rawIdx)
         rawItems[rawIdx] = item
         rawItemIndexByID.removeValue(forKey: oldID)
         rawItemIndexByID[item.id] = rawIdx
@@ -3609,6 +3659,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             flushPendingProjection()
         }
         if let rawIdx = rawItemIndexByID.removeValue(forKey: id) {
+            noteRawItemsMutation(from: rawIdx)
             rawItems.remove(at: rawIdx)
             for idx in rawIdx..<rawItems.count {
                 rawItemIndexByID[rawItems[idx].id] = idx
@@ -3632,9 +3683,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         removeAttributedCache(for: id)
         accessibilityRowProxies.removeValue(forKey: id)
         if let oldView = mountedViews.removeValue(forKey: id) {
-            oldView.resetForTranscriptReuse()
-            oldView.removeFromSuperview()
-            reusePools[oldView.itemKind, default: []].append(oldView)
+            recycle(oldView)
         }
         appliedStates.removeValue(forKey: id)
         items.remove(at: idx)
@@ -3734,6 +3783,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if isReloadingHistory {
             for item in finalItems {
                 let rawIdx = rawItems.count
+                noteRawItemsMutation(from: rawItems.count)
                 rawItems.append(item)
                 rawItemIndexByID[item.id] = rawIdx
             }
@@ -3748,6 +3798,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         notifySearchContentWillChange()
         for item in finalItems {
             let rawIdx = rawItems.count
+            noteRawItemsMutation(from: rawItems.count)
             rawItems.append(item)
             rawItemIndexByID[item.id] = rawIdx
             let estHeight = estimatedHeight(for: item)
@@ -3846,6 +3897,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             ) {
                 if let rawIdx {
                     let cur = rawItems[rawIdx]
+                    noteRawItemsMutation(from: rawIdx)
                     rawItems[rawIdx] = PCodeTranscriptItem(
                         id: expected.id,
                         payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
@@ -3901,12 +3953,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     removeAttributedCache(for: itemID)
                     accessibilityRowProxies.removeValue(forKey: itemID)
                     if let oldView = mountedViews.removeValue(forKey: itemID) {
-                        oldView.resetForTranscriptReuse()
-                        oldView.removeFromSuperview()
-                        reusePools[oldView.itemKind, default: []].append(oldView)
+                        recycle(oldView)
                     }
                     appliedStates.removeValue(forKey: itemID)
                     if let rawIdx = rawItems.lastIndex(where: { $0.id == itemID }) {
+                        noteRawItemsMutation(from: rawIdx)
                         rawItems.remove(at: rawIdx)
                     }
                     if let idx = items.lastIndex(where: { $0.id == itemID }) {
@@ -4069,6 +4120,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// and layout engine together).
     private func raiseSpacingAfter(ofItemID id: String, to spacing: CGFloat) {
         if let rawIdx = rawItemIndexByID[id], rawItems[rawIdx].spacingAfter < spacing {
+            noteRawItemsMutation(from: rawIdx)
             rawItems[rawIdx] = rawItems[rawIdx].withSpacingAfter(spacing)
         }
         if let idx = itemIndexByID[id], items[idx].spacingAfter < spacing {
@@ -4114,6 +4166,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         notifySearchContentWillChange()
         for item in appended {
             let rawIdx = rawItems.count
+            noteRawItemsMutation(from: rawItems.count)
             rawItems.append(item)
             rawItemIndexByID[item.id] = rawIdx
             let estHeight = estimatedHeight(for: item)
@@ -4195,6 +4248,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard let index = itemIndexByID[id] else { return }
         let isBottom = index == items.count - 1
         if let rawIdx = rawItemIndexByID[id] ?? (isBottom ? rawItems.indices.last : nil) {
+            noteRawItemsMutation(from: rawIdx)
             rawItems[rawIdx] = rawItems[rawIdx].withSpacingAfter(spacing)
         }
         items[index] = items[index].withSpacingAfter(spacing)
@@ -4214,6 +4268,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                rawItemIndexByID[item.id] == nil
             {
                 let lastIdx = rawItems.count - 1
+                noteRawItemsMutation(from: lastIdx)
                 rawItems[lastIdx] = rawItems[lastIdx].withSpacingAfter(tail.spacingAfter)
                 failedTurnTail = (id: item.id, spacingAfter: item.spacingAfter)
                 upsertItem(item.withSpacingAfter(Self.turnEndSpacing), reveal: reveal)
@@ -4277,6 +4332,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 } else if let lastRawIdx = rawItems.indices.last {
                     let last = rawItems[lastRawIdx]
                     failedTurnTail = (id: last.id, spacingAfter: last.spacingAfter)
+                    noteRawItemsMutation(from: lastRawIdx)
                     rawItems[lastRawIdx] = last.withSpacingAfter(Self.turnEndSpacing)
                 }
             } else {
@@ -4287,6 +4343,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     if case .prose(let md, let refDefs, let copyMD, _, let indent, nil) = rawItems[lastRawIdx].payload,
                        indent.quoteDepth == 0
                     {
+                        noteRawItemsMutation(from: lastRawIdx)
                         rawItems[lastRawIdx] = PCodeTranscriptItem(
                             id: answer.lastItemID,
                             payload: .prose(
@@ -4302,18 +4359,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                             turnID: rawItems[lastRawIdx].turnID)
                         return
                     } else {
+                        noteRawItemsMutation(from: lastRawIdx)
                         rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(4)
                         let actionsItem = PCodeTranscriptItem(
                             id: "\(answer.messageID)-actions",
                             payload: .answerActions(copyMarkdown: answer.fullMarkdown),
                             spacingAfter: 28)
                         let rawIdx = rawItems.count
+                        noteRawItemsMutation(from: rawItems.count)
                         rawItems.append(actionsItem)
                         rawItemIndexByID[actionsItem.id] = rawIdx
                         return
                     }
                 }
                 if let lastRawIdx = rawItems.indices.last {
+                    noteRawItemsMutation(from: lastRawIdx)
                     rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(28)
                 }
             }
@@ -4339,6 +4399,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                    indent.quoteDepth == 0
                 {
                     if let lastRawIdx = rawItemIndexByID[answer.lastItemID] {
+                        noteRawItemsMutation(from: lastRawIdx)
                         rawItems[lastRawIdx] = PCodeTranscriptItem(
                             id: answer.lastItemID,
                             payload: .prose(
@@ -4371,6 +4432,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     return
                 } else {
                     if let lastRawIdx = rawItemIndexByID[answer.lastItemID] {
+                        noteRawItemsMutation(from: lastRawIdx)
                         rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(4)
                     }
                     items[lastIdx] = items[lastIdx].withSpacingAfter(4)
@@ -4382,6 +4444,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                         payload: .answerActions(copyMarkdown: answer.fullMarkdown),
                         spacingAfter: 28)
                     let rawIdx = rawItems.count
+                    noteRawItemsMutation(from: rawItems.count)
                     rawItems.append(actionsItem)
                     rawItemIndexByID[actionsItem.id] = rawIdx
                     let estHeight = estimatedHeight(for: actionsItem)
@@ -4407,6 +4470,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             if let lastIdx = items.indices.last {
                 if let lastRawIdx = rawItems.indices.last {
+                    noteRawItemsMutation(from: lastRawIdx)
                     rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(28)
                 }
                 items[lastIdx] = items[lastIdx].withSpacingAfter(28)
@@ -4859,6 +4923,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                case .tool(let ownerCall, let ownerExpanded) = rawItems[rawOwnerIdx].payload
             {
                 guard !ownerExpanded else { break }
+                noteRawItemsMutation(from: rawOwnerIdx)
                 rawItems[rawOwnerIdx] = PCodeTranscriptItem(
                     id: ownerID,
                     payload: .tool(ownerCall, isExpanded: true),
@@ -5551,6 +5616,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func mountViews(in requestedRect: NSRect, pass: Int = 0) {
         // `reloadHistory` rebuilds the display from `rawItems` once, when it finishes.
         guard !isReloadingHistory else { return }
+        // Parked off screen with its rows let go: they come back when it joins a window again.
+        guard !(isParkedUnmounted && window == nil) else { return }
         // Recorded last, after every nested pass and deferred fix-up below.
         defer { if pass == 0 { recordMountedState(for: requestedRect) } }
         // Rows may have moved or been re-configured: a peek must not outlive its row's look.
@@ -5582,9 +5649,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         // Recycle views that scrolled out of `rect`.
         for (id, view) in mountedViews where !visibleIDs.contains(id) {
-            view.resetForTranscriptReuse()
-            view.removeFromSuperview()
-            reusePools[view.itemKind, default: []].append(view)
+            recycle(view)
             mountedViews.removeValue(forKey: id)
             appliedStates.removeValue(forKey: id)
         }
@@ -5606,9 +5671,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 rowView = existing
             } else {
                 if let existing = mountedViews.removeValue(forKey: item.id) {
-                    existing.resetForTranscriptReuse()
-                    existing.removeFromSuperview()
-                    reusePools[existing.itemKind, default: []].append(existing)
+                    recycle(existing)
                 }
                 appliedStates.removeValue(forKey: item.id)
                 rowView = dequeueRowView(for: item.kind)
@@ -6498,6 +6561,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let rawIdx = rawItemIndexByID[id], rawItems.indices.contains(rawIdx) {
             let parentDepth = rawItems[rawIdx].depth
             rawHasNestedChildren = (rawIdx + 1) < rawItems.count && rawItems[rawIdx + 1].depth > parentDepth
+            noteRawItemsMutation(from: rawIdx)
             rawItems[rawIdx] = PCodeTranscriptItem(
                 id: id,
                 payload: .tool(call.withNestedSummary(nil), isExpanded: !isExpanded),
@@ -6556,6 +6620,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         notifySearchContentWillChange()
         removeAttributedCache(for: id)
         if let rawIdx = rawItemIndexByID[id], rawItems.indices.contains(rawIdx) {
+            noteRawItemsMutation(from: rawIdx)
             rawItems[rawIdx] = PCodeTranscriptItem(
                 id: id,
                 payload: .diff(payload, isExpanded: !isExpanded),
@@ -6622,15 +6687,31 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
+    /// Spare row views kept per kind. A scroll pass recycles the rows leaving before it mounts
+    /// the ones arriving, and a wholesale replace remounts about a viewport's worth, so a few
+    /// dozen covers reuse; past that each spare is just TextKit storage and a layer nobody needs.
+    static let reusePoolLimitPerKind = 24
+
+    /// Take `view` off screen and keep it for reuse, unless its kind already has enough spares.
+    private func recycle(_ view: any PCodeTranscriptRowHosting) {
+        view.resetForTranscriptReuse()
+        view.removeFromSuperview()
+        guard reusePools[view.itemKind, default: []].count < Self.reusePoolLimitPerKind else { return }
+        reusePools[view.itemKind, default: []].append(view)
+    }
+
     private func recycleAllMountedViews() {
         for (_, view) in mountedViews {
-            view.resetForTranscriptReuse()
-            view.removeFromSuperview()
-            reusePools[view.itemKind, default: []].append(view)
+            recycle(view)
         }
         mountedViews.removeAll()
         appliedStates.removeAll()
     }
+
+    /// Spare row views held for reuse, all kinds together (for tests).
+    var reusePoolCount: Int { reusePools.values.reduce(0) { $0 + $1.count } }
+    /// Row views currently mounted (for tests).
+    var mountedRowCount: Int { mountedViews.count }
 
     /// Atomic height + scroll-origin update wrapped in `CATransaction` (actions disabled):
     /// growing updates frame then origin; shrinking updates origin then frame to avoid clip clamping.
@@ -7979,13 +8060,35 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         toolTrailingMetaCache.removeAll(keepingCapacity: keepingCapacity)
     }
 
-    /// Kept off screen for later (`PCodeParkedTranscripts`): drop the parsed text of every row so
-    /// a few parked transcripts don't each hold a full cache. Mounted rows keep their laid-out
-    /// text, so coming back at the same width re-parses nothing; the measurer refills the rest.
+    /// Kept off screen for later (`PCodeParkedTranscripts`): let go of what a few parked
+    /// transcripts would otherwise each hold, namely the mounted row views (TextKit layouts and
+    /// layer backing stores), the spare and measuring views, and the parsed text of every row
+    /// not on screen. Layout heights, items and the scroll origin stay, so joining a window
+    /// again remounts the same rows at the same place (`viewDidMoveToWindow`), re-parsing
+    /// nothing at the same width since the rows that were on screen keep their parsed text.
     func releaseCachesForParking() {
+        let shownIDs = Set(mountedViews.keys)
+        let keptText = shownIDs.compactMap { id in attributedCache[id].map { (id, $0.value) } }
+        let keptOversized = oversizedAttributed.flatMap { shownIDs.contains($0.id) ? $0 : nil }
         clearAttributedCache(keepingCapacity: false)
+        for (id, value) in keptText { storeAttributedCache(value, for: id) }
+        oversizedAttributed = keptOversized
         widthSettleWorkItem?.cancel()
         widthSettleWorkItem = nil
+        for view in mountedViews.values {
+            view.resetForTranscriptReuse()
+            view.removeFromSuperview()
+        }
+        mountedViews.removeAll()
+        appliedStates.removeAll()
+        reusePools.removeAll()
+        measuringViews.removeAll()
+        lastMountedRange = 0..<0
+        if window == nil {
+            isParkedUnmounted = true
+        } else {
+            mountViews(in: pcodeClipViewportRect)
+        }
     }
 
     /// `PCodeToolCardView.trailingMetaText`, memoized per item revision.

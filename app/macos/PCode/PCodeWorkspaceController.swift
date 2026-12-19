@@ -5,51 +5,56 @@ import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The one workspace window.
+/// One presentation of the app's shared workspace resources.
 final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
-    private static var instance: PCodeWorkspaceController?
+    private static let windows = PCodeWorkspaceWindows()
     let workspace: PCodeWorkspace
 
-    /// The controller, if the window was ever made.
-    static var existing: PCodeWorkspaceController? { instance }
+    static var existing: PCodeWorkspaceController? { windows.current }
+
+    /// Only for accepted user navigation. Restore before choosing a destination,
+    /// not when it becomes key. On cold launch the URL handler still queues.
+    static func navigationWorkspace() -> PCodeWorkspace? {
+        guard let existing else { return nil }
+        return windows.open.isEmpty ? shared(existing.workspace.ghostty).workspace : existing.workspace
+    }
 
     static func shared(_ ghostty: Ghostty.App) -> PCodeWorkspaceController {
-        if let instance { return instance }
-        let controller = PCodeWorkspaceController(ghostty: ghostty)
-        instance = controller
-        return controller
+        windows.shared(ghostty)
+    }
+
+    static func openSpace(_ id: UUID, from workspace: PCodeWorkspace) {
+        windows.openSpace(id, from: workspace)
+    }
+
+    static func focus(_ workspace: PCodeWorkspace) {
+        windows.focus(workspace)
+    }
+
+    static func spaceDidChange(in workspace: PCodeWorkspace) {
+        if windows.open.contains(where: { $0.workspace === workspace }) { windows.save() }
+    }
+
+    static func closePresentation(_ workspace: PCodeWorkspace) {
+        windows.open.first(where: { $0.workspace === workspace })?.window?.close()
     }
 
     /// Show the window, restoring sessions once on first open.
     static func show(_ ghostty: Ghostty.App) {
         PCodeStartupTrace.mark("show workspace", once: true)
-        // First show: start the login shell now, beside building the window.
-        if instance == nil { PCodeWorkspaceMode.warmLoginShellCache() }
+        let reopening = existing != nil
         let controller = shared(ghostty)
-        MainActor.assumeIsolated {
-            controller.workspace.browserRegistry.start(workspace: controller.workspace)
-        }
-        if !controller.workspace.hasRestored {
-            controller.workspace.restore()
-        } else if controller.workspace.panes.isEmpty && !controller.workspace.showingDirectoryPicker {
+        if reopening && controller.workspace.panes.isEmpty && !controller.workspace.showingDirectoryPicker {
             controller.workspace.reloadHistory()
             controller.workspace.launcherFocusTrigger += 1
         }
-        // A harness launch (scripts/gdbg.py) is driven over the debug socket and
-        // must never pull focus from, or cover, the app the user is working in.
-        // If the user activates the app themselves later, show it normally.
-        if ProcessInfo.processInfo.environment["PCODE_BACKGROUND_LAUNCH"] != nil && !NSApp.isActive {
-            controller.window?.orderBack(nil)
-        } else {
-            controller.showWindow(nil)
-            controller.window?.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        focus(controller.workspace)
         PCodeStartupTrace.mark("window shown", once: true)
     }
 
-    private init(ghostty: Ghostty.App) {
-        workspace = PCodeWorkspace(ghostty: ghostty)
+    init(workspace: PCodeWorkspace) {
+        self.workspace = workspace
+        let ghostty = workspace.ghostty
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -77,15 +82,11 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         hosting.sizingOptions = [.minSize]
         window.contentViewController = hosting
         window.setContentSize(NSSize(width: 1200, height: 800))
-        window.setFrameAutosaveName("PCodeWorkspace")
-        if !window.setFrameUsingName("PCodeWorkspace") || window.frame.width < 700 {
-            window.setContentSize(NSSize(width: 1200, height: 800))
-            window.center()
-        }
+        window.center()
+        normalFrame = window.frame
         super.init(window: window)
         window.delegate = self
         workspace.window = window
-        PCodeInspectorState.workspaceWindow = window
         lastWindowWasCompact = PCodeInspectorState.isCompactWindow(width: window.frame.width)
         syncTitlebarMetrics(for: window)
         workspace.followAppearance()
@@ -109,6 +110,15 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         // editor, and shell drawer always scale together regardless of focus.
         fontSizeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.window === self.window else { return event }
+            // Control-Option-Tab switches the event's own window, never another
+            // presentation or a sheet that happens to be in front of it.
+            if event.keyCode == 48,
+               event.modifierFlags.intersection([.command, .option, .control, .shift]) == [.control, .option],
+               self.window?.attachedSheet == nil, !self.workspace.showingDirectoryPicker,
+               !self.workspace.showingQuickAddTask {
+                if !event.isARepeat { MainActor.assumeIsolated { self.workspace.switchToPreviousSpace() } }
+                return nil
+            }
             // Route New Tab before the workspace's New Task equivalent or a web
             // content responder can consume it. Leave ⇧⌘T and other windows alone.
             if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
@@ -184,19 +194,47 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        Self.windows.becameKey(self)
         workspace.selectedMaybeSeen()
     }
 
+    private(set) var normalFrame: NSRect
+    private var preservingNormalFrame = false
+
+    func restoreFrame(_ saved: NSRect?) {
+        guard let window else { return }
+        lastWindowWasCompact = nil
+        // Import the old single-window frame once, without giving every new
+        // window the same AppKit autosave name.
+        if saved == nil { window.setFrameUsingName("PCodeWorkspace") }
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        let frame = PCodeWorkspaceWindowState.visibleFrame(saved ?? window.frame, on: screens) ?? normalFrame
+        window.setFrame(frame, display: false)
+        normalFrame = window.frame
+        lastWindowWasCompact = PCodeInspectorState.isCompactWindow(width: normalFrame.width)
+    }
+
+    private func saveFrame() {
+        guard let window, !preservingNormalFrame, !window.styleMask.contains(.fullScreen),
+              !window.inLiveResize, normalFrame != window.frame else { return }
+        normalFrame = window.frame
+        Self.windows.save()
+    }
+
+    func windowDidMove(_ notification: Notification) { saveFrame() }
+
     /// Resizing across `PCodeInspectorState.openByDefaultMinWindowWidth` opens or closes
-    /// every session's inspector by the same rule a new session starts with.
+    /// this window's inspectors by the same rule a new session starts with.
     /// A drag waits for `windowDidEndLiveResize`, so wobbling across the threshold
     /// doesn't flap the panel and reflow the transcript mid-drag.
     func windowDidResize(_ notification: Notification) {
         guard window?.inLiveResize != true else { return }
+        saveFrame()
         applyInspectorSizeClass()
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
+        saveFrame()
         applyInspectorSizeClass()
     }
 
@@ -205,9 +243,11 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         let compact = PCodeInspectorState.isCompactWindow(width: width)
         defer { lastWindowWasCompact = compact }
         guard let last = lastWindowWasCompact, last != compact else { return }
-        for pane in workspace.panes {
-            pane.inspectorState.windowSizeClassChanged(windowWidth: width)
-        }
+        // Panes are shared: resizing here must not close another window's inspector.
+        let panes = Self.windows.open.count > 1
+            ? [workspace.selectedPane, workspace.alongsidePane].compactMap { $0 }
+            : workspace.panes
+        for pane in panes { pane.inspectorState.windowSizeClassChanged(windowWidth: width) }
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -224,20 +264,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
             workspace.showingDirectoryPicker = false
         }
         workspace.peek.dismiss(restoreFocus: false)
-        MainActor.assumeIsolated {
-            // Before `stop()` saves the registry, so their tabs are kept.
-            workspace.closeBrowserWindows()
-            workspace.browserRegistry.stop()
-            workspace.browserFocusStore = nil
-            // The controller can reopen with these same panes. Their RPC handlers
-            // live until pane retirement; teardown clears tab grants and waiters.
-            for pane in workspace.panes {
-                pane.browserStore.teardown()
-            }
-            workspace.teardownGlobalBrowser()
-            workspace.browserAssistant.shutdown()
-            workspace.teardownConductor()
-        }
+        Self.windows.closed(self)
         workspace.sidebar.windowWillClose()
     }
 
@@ -255,10 +282,12 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
+        preservingNormalFrame = true
         workspace.isFullScreen = true
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        preservingNormalFrame = false
         workspace.isFullScreen = false
         syncTitlebarMetrics(for: window)
     }
@@ -268,6 +297,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
+        preservingNormalFrame = false
         workspace.isFullScreen = false
         if let window {
             syncTitlebarMetrics(for: window)

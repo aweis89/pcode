@@ -73,6 +73,26 @@ def test_snippet_skips_tool_summaries_after_the_match(tmp_path, root):
     assert "treated the percentage" in turn_hit["snippet"]
 
 
+def test_space_search_filters_project_roots_before_limit(tmp_path, root, monkeypatch):
+    here, other = tmp_path / "repo", tmp_path / "other"
+    here.mkdir()
+    alias = tmp_path / "link"
+    alias.symlink_to(here, target_is_directory=True)
+    save(root, tmp_path / "worktree", project=str(here), records=turn(prompt="needle"))
+    save(root, other, "session-b", project=str(other), records=turn(prompt="needle needle"))
+    query = {"scope": "all", "query": "needle"}
+    monkeypatch.setattr("pcode.history_serve.SESSION_LIMIT", 1)
+    empty, local, remote = ask(
+        root,
+        dict(query, projects=[]),
+        dict(query, projects=[str(alias)]),
+        dict(query, projects=[str(other)]),
+    )
+    assert empty["sessions"] == [] and empty["pending"] == 0
+    assert [hit["session_id"] for hit in local["sessions"]] == ["session-a"]
+    assert [hit["session_id"] for hit in remote["sessions"]] == ["session-b"]
+
+
 def test_scope_and_turn_cap(tmp_path, root):
     here, elsewhere = tmp_path / "here", tmp_path / "elsewhere"
     here.mkdir()

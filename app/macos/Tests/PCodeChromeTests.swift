@@ -14,8 +14,8 @@ struct PCodeChromeTests {
                 #expect(visible != collapsed)
                 for board in [false, true] {
                     let width = Layout.compactWidth(sidebarVisible: visible, boardEnabled: board)
-                    let spaces = PCodeSpace.available(boardEnabled: board)
-                    let expected: [PCodeSpace] = board
+                    let spaces = PCodeSurface.available(boardEnabled: board)
+                    let expected: [PCodeSurface] = board
                         ? [.sessions, .browser, .board, .terminal]
                         : [.sessions, .browser, .terminal]
                     #expect(spaces == expected)

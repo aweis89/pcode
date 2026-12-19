@@ -8,24 +8,24 @@ enum PCodeFolderDropEdge: Equatable {
     case after
 }
 
-/// Pure, persisted ordering logic for sidebar project folders.
-///
-/// Active (live) projects always appear above inactive (non-live) projects, while
-/// each section maintains its own stable order so switching panes, hibernating/waking,
-/// starting new sessions, or receiving messages never reshuffles projects back and forth.
-/// Users can drag folders to reorder them within either section.
+/// One remembered position per project, independent of session activity.
 enum PCodeFolderOrdering {
     /// App-private UTType for internal sidebar folder drags so Finder `.fileURL` drops
     /// never hit folder drop delegates and dragged folders never vend generic `public.data`.
     static let dragType = UTType(importedAs: "com.pcode.sidebar-folder")
 
-    struct ReconcileResult: Equatable {
-        let activeOrder: [String]
-        let inactiveOrder: [String]
-        /// Folders that are currently active, plus any previously active folders not yet
-        /// recorded in `inactiveOrder` (e.g. a newly created session whose pane closed
-        /// before `reloadHistory()` finished writing it into `history`).
-        let trackedActive: Set<String>
+    static let orderKey = "PCodeWorkspaceFolderOrder"
+
+    /// Both legacy lists can remember the same folder. Wait for restore before
+    /// choosing its slot, otherwise every previously active folder wins.
+    static func load(in defaults: UserDefaults = .standard, activePaths: Set<String> = []) -> [String] {
+        if let saved = defaults.stringArray(forKey: orderKey) { return normalize(saved) }
+        let active = normalize(defaults.stringArray(forKey: "PCodeWorkspaceActiveFolderOrder") ?? [])
+        let inactive = normalize(defaults.stringArray(forKey: "PCodeWorkspaceInactiveFolderOrder") ?? [])
+        let current = (active + inactive).filter(activePaths.contains)
+        let migrated = normalize(current + inactive + active)
+        defaults.set(migrated, forKey: orderKey)
+        return migrated
     }
 
     /// Normalize paths and deduplicate while preserving first occurrence.
@@ -56,69 +56,6 @@ enum PCodeFolderOrdering {
             result.append(path)
         }
         return result
-    }
-
-    /// Record any newly seen active or inactive folders into their section's persisted
-    /// order without disturbing folders whose positions are already known.
-    ///
-    /// - Newly active folders not yet in `activeOrder` append at the end of `activeOrder`
-    ///   (right above the active/inactive boundary) so existing active folders do not shift.
-    /// - Folders that just transitioned from active to inactive and have never had a saved
-    ///   slot in `inactiveOrder` insert at the top of `inactiveOrder` (right below the
-    ///   boundary, preserving their relative active order) instead of disappearing to the
-    ///   bottom of old history.
-    /// - Newly discovered inactive folders (e.g. initial seed or fresh disk history) append
-    ///   at the end of `inactiveOrder` in their discovery order.
-    static func reconcile(
-        activeCandidates: [String],
-        inactiveCandidates: [String],
-        activeOrder: [String],
-        inactiveOrder: [String],
-        previouslyActive: Set<String>
-    ) -> ReconcileResult {
-        let normalizedActive = normalize(activeCandidates)
-        let normalizedInactive = normalize(inactiveCandidates)
-
-        var nextActive = normalize(activeOrder)
-        var activeSeen = Set(nextActive)
-        for path in normalizedActive where activeSeen.insert(path).inserted {
-            nextActive.append(path)
-        }
-
-        var nextInactive = normalize(inactiveOrder)
-        var inactiveSeen = Set(nextInactive)
-        let activeIndex = Dictionary(uniqueKeysWithValues: nextActive.enumerated().map { ($1, $0) })
-
-        var newlyDeactivated: [String] = []
-        var newlyDiscovered: [String] = []
-        for path in normalizedInactive where inactiveSeen.insert(path).inserted {
-            if previouslyActive.contains(path) {
-                newlyDeactivated.append(path)
-            } else {
-                newlyDiscovered.append(path)
-            }
-        }
-        if !newlyDeactivated.isEmpty {
-            newlyDeactivated.sort { lhs, rhs in
-                (activeIndex[lhs] ?? .max) < (activeIndex[rhs] ?? .max)
-            }
-            nextInactive.insert(contentsOf: newlyDeactivated, at: 0)
-        }
-        if !newlyDiscovered.isEmpty {
-            nextInactive.append(contentsOf: newlyDiscovered)
-        }
-
-        // Preserve previously-active folders that have not yet shown up in `inactiveOrder`
-        // (for instance, closing a brand-new session before `reloadHistory()` lands), so
-        // when they do appear in `inactiveCandidates` they still land at the top of Inactive.
-        let currentActiveSet = Set(normalizedActive)
-        let pendingDeactivated = previouslyActive.filter { !currentActiveSet.contains($0) && !inactiveSeen.contains($0) }
-
-        return ReconcileResult(
-            activeOrder: nextActive,
-            inactiveOrder: nextInactive,
-            trackedActive: currentActiveSet.union(pendingDeactivated)
-        )
     }
 
     /// Whether dropping `moving` before/after `target` would actually change `visiblePaths`.
@@ -165,12 +102,7 @@ enum PCodeFolderOrdering {
             return normalize(order)
         }
 
-        var result = normalize(order)
-        var seen = Set(result)
-        for path in normalizedVisible where seen.insert(path).inserted {
-            result.append(path)
-        }
-
+        var result = normalize(order + normalizedVisible)
         result.removeAll { $0 == moving }
         guard let targetIndex = result.firstIndex(of: target) else { return result }
         let insertionIndex = edge == .before ? targetIndex : targetIndex + 1
@@ -188,78 +120,16 @@ enum PCodeFolderOrdering {
     }
 }
 
-/// Pure layout of the sidebar's inactive folders: below active folders they fold behind
-/// one `Inactive · N` line, and when shown they're grouped by profile tag.
-enum PCodeInactiveFolders {
-    static let expandedKey = "PCodeWorkspaceInactiveFoldersExpanded"
-
-    /// Whether the user unfolded the inactive folders; folded until they do.
-    static func isExpanded(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: expandedKey)
-    }
-
-    static func setExpanded(_ expanded: Bool, in defaults: UserDefaults = .standard) {
-        defaults.set(expanded, forKey: expandedKey)
-    }
-
-    /// Folders sharing a profile tag (`nil`: no tag), in sidebar order.
-    struct TagGroup: Equatable {
-        let tag: String?
-        let paths: [String]
-    }
-
-    /// Untagged folders first, then one group per tag sorted by name; each group keeps
-    /// the folders' relative order from `paths`.
-    static func grouped(_ paths: [String], tag: (String) -> String?) -> [TagGroup] {
-        var untagged: [String] = []
-        var byTag: [String: [String]] = [:]
-        for path in paths {
-            if let name = tag(path), !name.isEmpty {
-                byTag[name, default: []].append(path)
-            } else {
-                untagged.append(path)
-            }
-        }
-        var groups: [TagGroup] = untagged.isEmpty ? [] : [TagGroup(tag: nil, paths: untagged)]
-        let tags = byTag.keys.sorted { lhs, rhs in
-            let order = lhs.localizedCaseInsensitiveCompare(rhs)
-            return order == .orderedSame ? lhs < rhs : order == .orderedAscending
-        }
-        for name in tags {
-            groups.append(TagGroup(tag: name, paths: byTag[name] ?? []))
-        }
-        return groups
-    }
-
-    /// The `Inactive · N` line only makes sense under active folders; with none, the
-    /// inactive folders are the whole list and show directly.
-    static func isCollapsible(activeCount: Int, inactiveCount: Int) -> Bool {
-        activeCount > 0 && inactiveCount > 0
-    }
-
-    /// The inactive folders to draw: all of them unless the section is folded. Nothing the
-    /// user is viewing can hide here: a selected or new session has an open pane, which
-    /// makes its folder active.
-    static func visiblePaths(_ paths: [String], collapsible: Bool, expanded: Bool) -> [String] {
-        collapsible && !expanded ? [] : paths
-    }
-}
-
 /// Sidebar-local drag state for reordering project folders. Kept off `PCodeWorkspace`
 /// so high-frequency `dropUpdated` hover changes never redraw the detail pane or toolbar.
 @MainActor
 final class PCodeSidebarFolderDragState: ObservableObject {
-    struct DraggedFolder: Equatable {
-        let path: String
-        let isActive: Bool
-    }
-
     struct DropTarget: Equatable {
         let path: String
         let edge: PCodeFolderDropEdge
     }
 
-    @Published private(set) var dragging: DraggedFolder?
+    @Published private(set) var dragging: String?
     @Published private(set) var target: DropTarget?
 
     var onDraggingChanged: ((Bool) -> Void)?
@@ -267,11 +137,9 @@ final class PCodeSidebarFolderDragState: ObservableObject {
     private var mouseUpObservedAt: Date?
     private var lastDropActivityAt: Date?
 
-    func begin(path: String, isActive: Bool) {
-        let normalized = PCodeWorkspace.normalizePath(path)
-        let next = DraggedFolder(path: normalized, isActive: isActive)
+    func begin(path: String) {
         let wasDragging = dragging != nil
-        dragging = next
+        dragging = PCodeWorkspace.normalizePath(path)
         target = nil
         mouseUpObservedAt = nil
         lastDropActivityAt = Date()
@@ -340,29 +208,22 @@ final class PCodeSidebarFolderDragState: ObservableObject {
     }
 }
 
-/// Drop delegate attached to each sidebar folder section for same-section folder reordering.
+/// Drop delegate attached to each sidebar folder section for folder reordering.
 @MainActor
 struct PCodeFolderDropDelegate: DropDelegate {
     let targetPath: String
-    let targetIsActive: Bool
     let sectionPaths: [String]
     let dragState: PCodeSidebarFolderDragState
-    let onMove: (String, String, PCodeFolderDropEdge, Bool) -> Bool
+    let onMove: (String, String, PCodeFolderDropEdge) -> Bool
 
     func validateDrop(info: DropInfo) -> Bool {
-        // Only accept internal sidebar folder drags within the same section (live or non-live),
-        // so Finder `.fileURL` drops never match this delegate.
-        guard let dragged = dragState.dragging,
-              dragged.isActive == targetIsActive else {
-            return false
-        }
-        return info.hasItemsConforming(to: [PCodeFolderOrdering.dragType])
+        dragState.dragging != nil && info.hasItemsConforming(to: [PCodeFolderOrdering.dragType])
     }
 
     private var dropEdge: PCodeFolderDropEdge? {
-        guard let dragged = dragState.dragging, dragged.isActive == targetIsActive else { return nil }
+        guard let dragged = dragState.dragging else { return nil }
         return PCodeFolderOrdering.dropEdge(
-            moving: dragged.path, target: targetPath, sectionPaths: sectionPaths)
+            moving: dragged, target: targetPath, sectionPaths: sectionPaths)
     }
 
     func dropEntered(info: DropInfo) {
@@ -380,7 +241,7 @@ struct PCodeFolderDropDelegate: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         defer { dragState.end() }
         guard let dragged = dragState.dragging, let edge = dropEdge else { return false }
-        return onMove(dragged.path, targetPath, edge, targetIsActive)
+        return onMove(dragged, targetPath, edge)
     }
 
     private func updateIndicator() -> Bool {

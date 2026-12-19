@@ -170,7 +170,8 @@ enum PCodeHostRequests {
         completion: @escaping (String?) -> Void
     ) {
         guard session.secretAlert == nil,
-              let window = session.textView?.window ?? PCodeWorkspaceController.existing?.window
+              let window = session.textView?.window
+                ?? PCodeWorkspaceController.existing?.workspace.commandPane(for: session)?.commandWorkspace?.window
         else {
             // One prompt at a time, and never an app-modal one with no window to own it.
             completion(nil)

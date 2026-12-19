@@ -336,14 +336,16 @@ struct PCodeMenuTests {
         }
         #expect(titles.contains("Services"))
 
-        // Unread navigation + Mark as Unread (⌥⌘U) in Window, and Sort Within Projects by Status in View.
+        // Unread navigation + Mark as Unread (⌥⌘U) in Window, and Sort Within Projects in View.
         let toggleUnread = try #require(Self.item(withAction: "toggleUnread:", in: menu))
         #expect(toggleUnread.title == PCodeUnreadMenu.markUnreadTitle)
         #expect(toggleUnread.keyEquivalent == "u")
         #expect(toggleUnread.keyEquivalentModifierMask == [.command, .option])
 
-        let groupByStatus = try #require(Self.item(withAction: "toggleGroupByStatus:", in: menu))
-        #expect(groupByStatus.title == PCodeSidebarSortMenu.title)
+        let sortMenu = try #require(Self.item(withAction: "selectSort:", in: menu)?.menu)
+        #expect(sortMenu.title == PCodeSidebarSortMenu.title)
+        #expect(sortMenu.items.map(\.title) == ["Stable", "Status", "Recent"])
+        #expect(sortMenu.items.compactMap { $0.representedObject as? String } == ["stable", "status", "classic"])
         let globalBrowser = try #require(Self.item(withAction: "toggleGlobalBrowser:", in: menu))
         #expect(globalBrowser.title == PCodeGlobalBrowserMenu.title)
         #expect(globalBrowser.keyEquivalent == "g")
@@ -366,8 +368,6 @@ struct PCodeMenuTests {
         #expect(palette.keyEquivalentModifierMask == [.command])
         #expect(PCodeUnreadMenu.toggleTitle(isUnread: false) == PCodeUnreadMenu.markUnreadTitle)
         #expect(PCodeUnreadMenu.toggleTitle(isUnread: true) == PCodeUnreadMenu.markReadTitle)
-        #expect(PCodeSidebarSortMenu.menuState(for: .byStatus) == .on)
-        #expect(PCodeSidebarSortMenu.menuState(for: .classic) == .off)
 
         // No leading, trailing, or consecutive separators anywhere.
         Self.assertCleanSeparators(in: menu)
@@ -421,7 +421,7 @@ struct PCodeMenuTests {
         #expect(titles.contains("Select Split"))
         #expect(titles.contains("Resize Split"))
         #expect(Self.item(withAction: "toggleUnread:", in: menu) == nil)
-        #expect(Self.item(withAction: "toggleGroupByStatus:", in: menu) == nil)
+        #expect(Self.item(withAction: "selectSort:", in: menu) == nil)
         #expect(Self.item(withAction: "toggleGlobalBrowser:", in: menu) == nil)
         #expect(Self.item(withAction: "showTerminal:", in: menu) == nil)
         #expect(Self.item(withAction: "splitTerminal:", in: menu) == nil)
@@ -443,6 +443,47 @@ struct PCodeMenuTests {
         let cut = try #require(edit.items.first { $0.action == #selector(NSText.cut(_:)) })
         #expect(cut.keyEquivalent == "x")
         #expect(cut.keyEquivalentModifierMask == .command)
+    }
+
+    @Test @MainActor
+    func spacesMenuInstallsOnceInWorkspaceWindowMenuOnly() throws {
+        let main = Self.makeMainMenu()
+        PCodeMenu.configureMainMenu(main, replacesTerminalWindows: true)
+        PCodeMenu.configureMainMenu(main, replacesTerminalWindows: true)
+        let window = try #require(main.item(withTitle: "Window")?.submenu)
+        #expect(window.items.filter { $0.title == "Spaces" }.count == 1)
+        let spaces = try #require(window.item(withTitle: "Spaces")?.submenu)
+        #expect(spaces.delegate === PCodeSpaceMenu.shared)
+        #expect(spaces.item(withTitle: "New Space…")?.keyEquivalent == "")
+        #expect(spaces.item(withTitle: "Edit Space and Projects…") != nil)
+        let previous = try #require(spaces.item(withTitle: "Previous Space"))
+        #expect(previous.keyEquivalent == "\t")
+        #expect(previous.keyEquivalentModifierMask == [.control, .option])
+        Self.assertCleanSeparators(in: window)
+
+        let terminal = Self.makeMainMenu()
+        PCodeMenu.configureMainMenu(terminal, replacesTerminalWindows: false)
+        #expect(!Self.allTitles(in: terminal).contains("Spaces"))
+    }
+
+    @Test @MainActor
+    func spacesMenuRebuildsBothListsAndMarksCurrentSpaceByID() throws {
+        let menu = NSMenu()
+        let first = PCodeSpace(name: "Work")
+        let second = PCodeSpace(name: "Personal")
+        PCodeSpaceMenu.shared.populate(menu, spaces: [first, second], activeID: second.id)
+        let choices = menu.items.filter { $0.representedObject is UUID }
+        #expect(choices.map(\.title) == [first.name, second.name])
+        #expect(choices.map(\.state) == [.off, .on])
+        let open = try #require(menu.item(withTitle: "Open Space in New Window")?.submenu)
+        #expect(open.items.compactMap { $0.representedObject as? UUID } == [first.id, second.id])
+        #expect(open.items.first?.action != choices.first?.action)
+
+        PCodeSpaceMenu.shared.populate(menu, spaces: [first], activeID: first.id)
+        #expect(menu.item(withTitle: first.name)?.state == .on)
+        #expect(!Self.allTitles(in: menu).contains(second.name))
+        #expect(menu.item(withTitle: "Previous Space")?.isEnabled == false)
+        Self.assertCleanSeparators(in: menu)
     }
 
     @Test @MainActor

@@ -181,7 +181,7 @@ extension PCodeWorkspace {
                 }
                 return true
             }
-            guard let id = PCodeBrowserShortcut.tab(forDigit: digit, in: browserRegistry.sidebarRows) else {
+            guard let id = PCodeBrowserShortcut.tab(forDigit: digit, in: browserRegistry.sidebarRows(in: activeSpace)) else {
                 NSSound.beep()
                 return true
             }
@@ -198,14 +198,15 @@ extension PCodeWorkspace {
 
     /// Reopens the most recently closed tab in its profile and folder.
     @discardableResult
-    func reopenClosedBrowserTab(id: UUID? = nil) -> Bool {
+    func reopenClosedBrowserTab(id: UUID? = nil, in space: UUID? = nil) -> Bool {
         let settings = globalBrowserStore.settings
-        while let closed = browserRegistry.popClosedTab(id: id) {
+        let target = browserRegistry.resolvedSpaceID(space ?? activeSpaceID)
+        while let closed = browserRegistry.popClosedTab(id: id, in: target) {
             guard let url = URL(string: closed.url),
                   let profile = settings.profile(id: closed.profileID)?.id else { continue }
-            let tab = globalBrowserStore.newTab(url: url, profileID: profile)
+            let destination = browserRegistry.globalStore(for: closed.spaceID ?? target)
+            let tab = destination.newTab(url: url, profileID: profile)
             browserRegistry.move(tab.id, toFolder: closed.folder)
-            if let spaceID = closed.spaceID { browserRegistry.move([tab.id], toSpace: spaceID) }
             if let customTitle = closed.customTitle { browserRegistry.rename(tab.id, to: customTitle) }
             if closed.pinned { browserRegistry.setPinned([tab.id], true) }
             showRestoredBrowserTab(tab)
@@ -250,7 +251,7 @@ struct PCodeBrowserClosedTab: Equatable {
     let profileID: UUID
     let folder: String?
     let pinned: Bool
-    let spaceID: UUID?
+    var spaceID: UUID?
     let customTitle: String?
 
     /// Bounded, in memory only.

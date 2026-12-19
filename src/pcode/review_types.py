@@ -25,7 +25,7 @@ class Change:
 class Work:
     """A point-in-time projection. Only review and blocked need a human."""
 
-    status: Literal["done", "waiting", "review", "blocked", "manual"]
+    status: Literal["done", "waiting", "review", "blocked", "unverified", "manual"]
     reason: str
     source: Literal["session", "local", "pullRequest"] = "session"
     can_merge: bool = False

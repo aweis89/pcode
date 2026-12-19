@@ -177,6 +177,137 @@ struct PCodeBrowserUnloadTests {
         #expect(registry.unload([idle.id]) == 1)
     }
 
+    @Test func hiddenGlobalBrowserUnloadsIdleActiveTabAndRefreshesLastActiveOnLeave() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = makeStore(settings)
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
+        defer {
+            global.teardown()
+            session.teardown()
+        }
+
+        let start = Date()
+        var currentTime = start
+        var browserVisible = true
+        let registry = PCodeBrowserRegistry(file: nil, isGlobalBrowserVisible: { browserVisible })
+        registry.now = { currentTime }
+        registry.sync(global: global, sessions: [(UUID(), { "Agent" }, session)])
+
+        let active = liveTab(global, "https://example.org/active")
+        let sessionTab = liveTab(session, "https://example.org/session")
+        await settle()
+        #expect(global.activeTabID == active.id)
+
+        // While Browser is visible, even an old active tab stays live under idle and critical pressure.
+        currentTime = start.addingTimeInterval(2 * 3600)
+        registry.setLastActive(active.id, start)
+        registry.setLastActive(sessionTab.id, start)
+        let visibleEntry = try #require(registry.entries.first { $0.id == active.id })
+        #expect(!registry.canUnload(visibleEntry))
+        #expect(!registry.canAutoUnload(visibleEntry))
+        #expect(registry.unloadInactiveTabs() == 0)
+        registry.handleMemoryPressure(critical: true)
+        #expect(!active.isUnloaded)
+
+        // Leaving Browser stamps `lastActive` to now, so switching away does not immediately unload it.
+        browserVisible = false
+        registry.globalBrowserVisibilityDidChange()
+        let hiddenEntry = try #require(registry.entries.first { $0.id == active.id })
+        #expect(registry.canUnload(hiddenEntry))
+        #expect(registry.canAutoUnload(hiddenEntry))
+        #expect(registry.unloadInactiveTabs() == 0)
+        #expect(!active.isUnloaded)
+
+        // While Browser stays hidden, periodic refreshes must NOT bump `lastActive` on the hidden active tab.
+        currentTime = start.addingTimeInterval(2 * 3600 + 30 * 60)
+        registry.refresh()
+        #expect(registry.unloadInactiveTabs() == 0)
+
+        currentTime = start.addingTimeInterval(3 * 3600 + 60)
+        registry.refresh()
+        #expect(registry.unloadInactiveTabs() == 1)
+        #expect(active.isUnloaded)
+        #expect(!active.hasWebView)
+        #expect(!sessionTab.isUnloaded)
+
+        // Returning to Browser hydrates the unloaded active tab on demand.
+        browserVisible = true
+        registry.globalBrowserVisibilityDidChange()
+        #expect(active.hasWebView)
+        #expect(!active.isUnloaded)
+        if let wait = active.extensionWait { await wait.value }
+        #expect(active.deferredURL == nil)
+    }
+
+    @Test func hiddenGlobalBrowserUnloadsActiveTabUnderMemoryPressureAndRespectsSafetyNets() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = makeStore(settings)
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
+        defer {
+            global.teardown()
+            session.teardown()
+        }
+
+        let start = Date()
+        var currentTime = start
+        var browserVisible = true
+        let registry = PCodeBrowserRegistry(file: nil, isGlobalBrowserVisible: { browserVisible })
+        registry.now = { currentTime }
+        registry.sync(global: global, sessions: [(UUID(), { "Agent" }, session)])
+
+        let warningTab = liveTab(global, "https://example.org/warning")
+        let sessionTab = liveTab(session, "https://example.org/session")
+        await settle()
+        #expect(global.activeTabID == warningTab.id)
+
+        // Warning memory pressure leaves a freshly hidden active tab live, then unloads it once idle > 5 min.
+        browserVisible = false
+        registry.globalBrowserVisibilityDidChange()
+        registry.handleMemoryPressure(critical: false)
+        #expect(!warningTab.isUnloaded)
+
+        currentTime = start.addingTimeInterval(6 * 60)
+        registry.handleMemoryPressure(critical: false)
+        #expect(warningTab.isUnloaded)
+        #expect(!sessionTab.isUnloaded)
+
+        // Critical memory pressure unloads a hidden global active tab immediately, even right after leaving.
+        browserVisible = true
+        registry.globalBrowserVisibilityDidChange()
+        let criticalTab = liveTab(global, "https://example.org/critical")
+        await settle()
+        #expect(global.activeTabID == criticalTab.id)
+        registry.handleMemoryPressure(critical: true)
+        #expect(!criticalTab.isUnloaded)
+
+        browserVisible = false
+        registry.globalBrowserVisibilityDidChange()
+        registry.handleMemoryPressure(critical: true)
+        #expect(criticalTab.isUnloaded)
+
+        // Hard safety net: an on-screen webView (`window != nil`) is never unloaded even if Browser is hidden.
+        let onScreenTab = liveTab(global, "https://example.org/onscreen")
+        await settle()
+        #expect(global.activeTabID == onScreenTab.id)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(onScreenTab.webView)
+        let onScreenEntry = try #require(registry.entries.first { $0.id == onScreenTab.id })
+        #expect(!registry.canUnload(onScreenEntry))
+        registry.handleMemoryPressure(critical: true)
+        #expect(!onScreenTab.isUnloaded)
+        onScreenTab.webView.removeFromSuperview()
+
+        // `autoUnload == .never` still disables automatic and memory-pressure unloading when Browser is hidden.
+        settings.setAutoUnload(.never)
+        registry.setLastActive(onScreenTab.id, .distantPast)
+        #expect(registry.unloadInactiveTabs() == 0)
+        registry.handleMemoryPressure(critical: true)
+        #expect(!onScreenTab.isUnloaded)
+        #expect(!sessionTab.isUnloaded)
+    }
+
     @Test func autoUnloadSettingRoundTripsAndDefaultsToAnHour() throws {
         #expect(PCodeBrowserSettings().autoUnload == .hour)
         var value = PCodeBrowserSettings()

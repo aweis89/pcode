@@ -249,9 +249,11 @@ final class PCodeLiveTranscriptController: ObservableObject {
                let reducer
             {
                 isParked = false
+                PCodeHangWatchdog.shared.record(.resumeTranscript)
                 resume(documentView: documentView, reducer: reducer)
                 return
             }
+            PCodeHangWatchdog.shared.record(.reloadTranscript)
             // Anything else (another view or session, or a journal that moved on while
             // hidden) starts over from disk, as an attach to a new view would.
             detach()
@@ -391,12 +393,17 @@ final class PCodeLiveTranscriptController: ObservableObject {
     @discardableResult
     func park() -> Bool {
         // Still parked: its view was taken back but left again before `attach` resumed it.
-        if isParked { return true }
+        // Rejoining the window remounted its rows, so let them go again.
+        if isParked {
+            documentView?.releaseCachesForParking()
+            return true
+        }
         guard documentView != nil, reducer != nil, shownHistory != nil,
               let sessionID = attachedSessionID,
               let stamp = journalStamp(sessionID)
         else { return false }
         dismissFindBar()
+        PCodeHangWatchdog.shared.record(.parkTranscript)
         documentView?.releaseCachesForParking()
         parkedJournalStamp = stamp
         attachGeneration &+= 1

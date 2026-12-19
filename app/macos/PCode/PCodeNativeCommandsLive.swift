@@ -2,12 +2,36 @@ import AppKit
 import Foundation
 import SwiftUI
 
+extension PCodeWorkspace {
+    /// Host replies can arrive after another window became key. Conductor lives
+    /// outside the shared pane list and has its own presenter.
+    func commandPane(for session: PCodeComposerSession) -> PCodeSessionPane? {
+        if let pane = resources.conductorPane, pane.composer === session { return pane }
+        return panes.first { $0.composer === session }
+    }
+
+    func commandPresentation(for pane: PCodeSessionPane) -> PCodeWorkspace? {
+        if resources.conductorPane === pane { return resources.conductorPresenter }
+        guard panes.contains(where: { $0 === pane }) else { return nil }
+        // presentation(for:) falls back to its receiver for parked panes. Only
+        // offer a fallback that won't have to switch Spaces to show the project.
+        let path = projectPath(for: pane)
+        if includesProject(path) { return presentation(for: pane) }
+        return presentations.first { $0.includesProject(path) }?.presentation(for: pane)
+    }
+}
+
+extension PCodeSessionPane {
+    var commandWorkspace: PCodeWorkspace? {
+        PCodeWorkspaceController.existing?.workspace.commandPresentation(for: self)
+    }
+}
+
 /// The `Context` for a real pane: its composer session, the host connection, and
 /// the workspace window it lives in. `PCodeHostRequests` builds one per command.
 extension PCodeNativeCommands.Context {
     static func live(session: PCodeComposerSession, client: PCodeHostRPCClient?) -> Self {
-        let workspace = PCodeWorkspaceController.existing?.workspace
-        let pane = workspace?.panes.first { $0.composer === session }
+        let pane = PCodeWorkspaceController.existing?.workspace.commandPane(for: session)
         let present: (PCodeNativeCommands.Presentation) -> Void = { presentation in
             // The model picker drops down from the composer's model pill, as the
             // effort popover does, whenever the pane is showing that pill.
@@ -17,11 +41,16 @@ extension PCodeNativeCommands.Context {
                     previous?()
                     guard let session, session.modelPopover === picker else { return }
                     session.modelPopover = nil
-                    if session.popoverRefocuses { DispatchQueue.main.async { session.focus() } }
+                    if session.popoverRefocuses {
+                        DispatchQueue.main.async {
+                            if session.textView?.window?.isKeyWindow == true { session.focus() }
+                        }
+                    }
                 }
                 session.modelPopover = picker
                 return
             }
+            let workspace = pane?.commandWorkspace
             PCodeNativeSheetPresenter.present(
                 presentation, in: session.textView?.window ?? workspace?.window, ghostty: workspace?.ghostty)
         }
@@ -46,7 +75,7 @@ extension PCodeNativeCommands.Context {
             present: present,
             perform: { action in
                 PCodeNativeCommands.perform(
-                    action, session: session, pane: pane, workspace: workspace, present: present, toast: toast)
+                    action, session: session, pane: pane, workspace: pane?.commandWorkspace, present: present, toast: toast)
             },
             showThinking: { [weak pane] in
                 MainActor.assumeIsolated {

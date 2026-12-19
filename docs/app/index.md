@@ -20,13 +20,13 @@ browser).
 - **Smooth native rendering:** crisp typography, syntax-highlighted code blocks,
   smooth text reveal, and a layout engine built so visible answer text never
   jumps upward when tool rows above fold or settle.
-- **Fleet visibility with Peek:** the sidebar groups sessions across all your
-  projects by status (Inbox/waiting on top, running below, idle after that), and
+- **Fleet visibility with Peek:** the sidebar groups sessions in the current
+  Space by status (Inbox/waiting on top, running below, idle after that), and
   hovering any row floats a **Peek** card where you can read the latest reply
   and send a follow-up without switching sessions.
-- **One keystroke to anywhere:** the `⌘K` command palette jumps to any session,
-  project, task, browser tab, or Settings pane, and runs any app action with
-  its shortcut shown beside it.
+- **Command palette:** `⌘K` finds sessions, projects, tasks, and browser tabs
+  in this Space. You can also jump to Settings panes or run an app action
+  and see its shortcut.
 - **Side-by-side observability:** live diffs render in **Files** (`⌥⌘1`) as the
   agent writes them, sub-agent streams and command outputs run live in
   **Activity** (`⌥⌘2`), and a docked **Browser** (`⌥⌘3`) handles localhost
@@ -48,11 +48,15 @@ attaches the window to it.
 | Switch to another session | The one you left keeps running |
 | Leave a session idle and out of view | Put to sleep after five minutes to free memory and revived when selected (running turns and sessions with an open shell are left alone) |
 | Close a session (`⌘W`) | Its process stops; the saved conversation stays in the sidebar |
-| Close the window | Sessions keep running until you reopen the window |
+| Close a window | Running turns continue in the background |
 | **Pcode > Restart Pcode…** | Moves sessions (including running turns) to the background, restarts the app after an update, and reattaches them; only open bottom shells and empty drafts are dropped |
 
 ## Layout at a glance
 
+- **[Spaces and windows](sessions.md#spaces-and-windows):** group projects and
+  tabs into Spaces like Work and Personal. Switch Spaces at the bottom of the
+  sidebar or open them in separate windows. At the top, choose a surface:
+  Sessions, Browser, Board, or Terminal (`⌃⌘1`–`4`).
 - **Sidebar (`⌥⌘S`):** projects, status-grouped sessions, Unread filter
   (`⌃⌘U`), session search (`⇧⌘O`), and floating **Peek** cards. See
   [projects and sessions](sessions.md).
@@ -73,7 +77,7 @@ attaches the window to it.
 - **Shell under the session (`⌘J`):** a per-session Ghostty shell opened in the
   session's worktree for running your own commands without leaving the window
   (`⌘J` hides and shows it without ending it; `⌘W` inside it closes the shell).
-- **App-wide views:** [Conductor](conductor.md) (`⌥⌘K`),
+- **Quick access:** [Conductor](conductor.md) (`⌥⌘K`),
   [Task Board](board.md) (`⌥⌘B`), and [Browser](browser.md) (`⌥⌘G`).
 
 ## Install

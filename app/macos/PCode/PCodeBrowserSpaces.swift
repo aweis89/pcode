@@ -5,7 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// A tint for a space: its dot in the switcher and its wash behind the tab list.
-enum PCodeBrowserSpaceColor: String, Codable, CaseIterable, Identifiable, Sendable {
+enum PCodeSpaceColor: String, Codable, CaseIterable, Identifiable, Sendable {
     case blue, purple, pink, red, orange, yellow, green, teal, gray
 
     var id: String { rawValue }
@@ -161,26 +161,33 @@ struct PCodeBrowserDormantTab: Identifiable, Equatable {
 
 /// Arc-style space: its own pinned tabs, tabs and Archive. A space may browse as one
 /// profile, but needs none.
-struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
+struct PCodeSpace: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var name: String
     /// An SF Symbol name, or a short emoji.
     var icon: String?
-    var color: PCodeBrowserSpaceColor?
+    var color: PCodeSpaceColor?
     /// New tabs in this space use this profile.
     var profileID: UUID?
+    var projectScope: PCodeProjectScope
 
-    init(id: UUID = UUID(), name: String, icon: String? = nil, color: PCodeBrowserSpaceColor? = nil,
-         profileID: UUID? = nil) {
+    init(id: UUID = UUID(), name: String, icon: String? = nil, color: PCodeSpaceColor? = nil,
+         profileID: UUID? = nil, projectScope: PCodeProjectScope = .all) {
         self.id = id
         self.name = name
         self.icon = icon
         self.color = color
         self.profileID = profileID
+        self.projectScope = projectScope
     }
 
-    static func personal() -> PCodeBrowserSpace {
-        PCodeBrowserSpace(name: "Personal", icon: "person.crop.circle", color: .blue)
+    @MainActor
+    func includesProject(_ path: String) -> Bool {
+        projectScope.includesProject(path) { PCodeProfileStore.shared.profile(forProject: $0).id }
+    }
+
+    static func personal() -> PCodeSpace {
+        PCodeSpace(name: "Personal", icon: "person.crop.circle", color: .blue)
     }
 
     var tint: Color { color?.color ?? .accentColor }
@@ -192,7 +199,7 @@ struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, icon, color, profileID
+        case id, name, icon, color, profileID, projectScope
     }
 
     /// Lenient: an unknown colour never loses the space.
@@ -202,8 +209,9 @@ struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
         name = (try? container.decodeIfPresent(String.self, forKey: .name)) ?? "Space"
         icon = (try? container.decodeIfPresent(String.self, forKey: .icon)) ?? nil
         color = ((try? container.decodeIfPresent(String.self, forKey: .color)) ?? nil)
-            .flatMap(PCodeBrowserSpaceColor.init(rawValue:))
+            .flatMap(PCodeSpaceColor.init(rawValue:))
         profileID = (try? container.decodeIfPresent(UUID.self, forKey: .profileID)) ?? nil
+        projectScope = (try? container.decode(PCodeProjectScope.self, forKey: .projectScope)) ?? .all
     }
 }
 
@@ -212,14 +220,14 @@ struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
 struct PCodeBrowserSpacesState: Codable, Equatable {
     static let archiveCap = 200
 
-    var spaces: [PCodeBrowserSpace] = [.personal()]
+    var spaces: [PCodeSpace] = [.personal()]
     var activeSpaceID: UUID?
     var favorites: [PCodeBrowserFavorite] = []
     var libraryBookmarks: [PCodeBrowserLibraryBookmark] = []
     /// Newest first, capped at `archiveCap`. Page titles are sanitized before saving.
     var archive: [PCodeBrowserArchivedTab] = []
 
-    init(spaces: [PCodeBrowserSpace] = [.personal()], activeSpaceID: UUID? = nil,
+    init(spaces: [PCodeSpace] = [.personal()], activeSpaceID: UUID? = nil,
          favorites: [PCodeBrowserFavorite] = [], archive: [PCodeBrowserArchivedTab] = [],
          libraryBookmarks: [PCodeBrowserLibraryBookmark] = []) {
         self.spaces = spaces
@@ -248,6 +256,24 @@ struct PCodeBrowserSpacesState: Codable, Equatable {
         var seen = Set<UUID>()
         libraryBookmarks = bookmarks.compactMap(\.sanitized).filter { seen.insert($0.id).inserted }
         normalize()
+    }
+
+    mutating func addProject(_ path: String, to destination: UUID) {
+        guard let index = spaces.firstIndex(where: { $0.id == destination }) else { return }
+        spaces[index].projectScope.add(path)
+    }
+
+    mutating func removeProject(_ path: String, from source: UUID) {
+        guard let index = spaces.firstIndex(where: { $0.id == source }) else { return }
+        spaces[index].projectScope.remove(path)
+    }
+
+    mutating func moveProject(_ path: String, from source: UUID, to destination: UUID) {
+        guard source != destination,
+              let from = spaces.firstIndex(where: { $0.id == source }),
+              let to = spaces.firstIndex(where: { $0.id == destination }) else { return }
+        spaces[to].projectScope.add(path)
+        spaces[from].projectScope.remove(path)
     }
 
     /// At least one space, unique ids, an active space that exists, favourites that belong to a

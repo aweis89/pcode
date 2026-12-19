@@ -1029,7 +1029,7 @@ private struct PCodeBoardCardView: View {
     private var metadataRow: some View {
         let unreadDone = card.column == .done && card.session?.isUnread == true
         let jira = card.task?.jira
-        let hasChips = unreadDone || card.isBlocked || work?.status == .waiting
+        let hasChips = unreadDone || card.isBlocked || work?.status.pendingVerification == true
             || jira != nil
             || (card.task?.discoveredFrom.isEmpty == false)
             || card.worktreeName != nil

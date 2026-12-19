@@ -1,12 +1,12 @@
 # The built-in browser
 
-Choose **Browser** at the top of the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new blank tab.
+Choose **Browser** at the top of the sidebar (`⌥⌘G`) to see this Space's tabs, including pages connected to sessions in its projects. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new blank tab.
 
 ## One field for tabs, history, the web, and the agent
 
 Press `⌘T` in Browser to open the command palette. Type to find an open or pinned tab, a favourite, a page from this profile's history, a URL, or a web search. Return switches to an open tab or favourite, or opens a URL, search, or history page in a new tab (reusing the current tab if it is still blank). Command-Return flips that: it loads a page in the current tab, or opens a fresh copy of an open tab or favourite in a new tab. Shift-Return asks the browser agent about the current tab, with what you typed as the draft prompt. Esc closes the palette.
 
-In **All**, type a title, address, folder or space name to find closed pins, recently closed tabs and archived tabs from the current profile. Return reopens the selected tab in its original folder and space when available. Picking an older closed tab leaves newer ones available to `⇧⌘T`. When the palette has a project context, tabs connected to that project win ties among equally ranked open tabs.
+In **All**, type a title, address, folder or Space name to find closed pins, recently closed tabs and archived tabs from the current profile. Return reopens the selected tab in its original folder and Space when available. Picking an older closed tab leaves newer ones available to `⇧⌘T`. When the palette has a project context, tabs connected to that project win ties among equally ranked open tabs.
 
 The first row, **New Blank Tab**, keeps the old `⌘T`: press `⌘T` then Return for an empty tab. Closing your last Browser tab opens the palette instead of a blank page. `⌃⌘G` opens the same palette showing only tabs; switch between **All** and **Tabs** at the top.
 
@@ -36,7 +36,7 @@ With **Open Links In** set to **Pcode Browser**, a web link clicked in a session
 - If the session's browser sidepanel is open, the link opens in it.
 - Otherwise Browser opens beside Sessions. In a narrow window, or when Sessions isn't showing, Browser takes the whole window instead.
 
-When the page opens beside your conversation, the conversation keeps the keyboard, so you can read the page and keep typing. A Browser in its own window comes forward without taking the keyboard. If a link changed the layout, by opening Browser beside Sessions or full width, closing the tabs links opened there puts the previous layout back. Once you resize, swap or rearrange the panes, the layout stays yours. Press `⌃⌘\` to switch between the focused space and the pair at any time.
+When the page opens beside your conversation, the conversation keeps the keyboard, so you can read the page and keep typing. A Browser in its own window comes forward without taking the keyboard. If a link changed the layout, by opening Browser beside Sessions or full width, closing the tabs links opened there puts the previous layout back. Once you resize, swap or rearrange the panes, the layout stays yours. Press `⌃⌘\` to switch between the focused surface and the pair at any time.
 
 | Click | Opens |
 | --- | --- |
@@ -78,17 +78,17 @@ While a download runs, a download icon appears in Browser's toolbar. Click it to
 
 ## Spaces, favourites, and the Archive
 
-Spaces keep separate sets of tabs, so work, research and personal browsing don't crowd one list. The dots at the bottom of the sidebar are your spaces. Click one, or swipe sideways with two fingers over the row of dots, to switch. Swiping elsewhere in the main sidebar switches between Sessions, Browser and Board. Browser lands on that space's most recent tab. Click **+** to add a space. Right-click a space to rename it, give it an emoji or SF Symbol icon and a colour, or delete it. Deleting a space moves its tabs to the neighbouring one. Drag tabs onto a dot to move them there, or use **Move to Space** in a tab's menu. Tabs connected to a session show in every space.
+Browser uses the [same Spaces](sessions.md#spaces-and-windows) as Sessions, Board, and Terminal. Each Space keeps its own tabs. Drag a tab onto a Space icon in the sidebar footer or choose **Move to Space** from the tab's menu. Tabs connected to a session appear in Spaces that include its project.
 
-A space can pick a **Profile for New Tabs**, so new tabs there sign in as that profile. Spaces don't change your coding projects or sessions. When you click a link in a coding session with **Open Links In** set to **Pcode Browser**, the tab opens in that session's profile and is filed under the space matched to that profile so it lands in the right space if you later disconnect it or close the session.
+A Space controls what you see, not who you're signed in as. **Edit Space and Projects… > Profile for new browser tabs** sets a preference for ordinary new tabs. Links opened from a coding session in Pcode Browser use the project's profile instead. Moving a tab between Spaces keeps its profile and logins.
 
-Favourites are the icon grid at the top of the sidebar. Each space has its own: a favourite shows only in the space you added it in, unless you right-click it and turn on **Show in All Spaces**. Favourites saved before per-space favourites existed stay shared. Choose **Add to Favourites** from a tab's menu. Once the grid is showing, you can also drop tabs or links onto it. Clicking a favourite opens its saved address in its own profile, or jumps to its tab if it's already open. If the tab wanders off, right-click and choose **Go Back to Saved Address**. Favourites are kept across restarts.
+Favourites are the icon grid at the top of the sidebar. Each Space has its own: a favourite shows only in the Space you added it in, unless you right-click it and turn on **Show in All Spaces**. Favourites saved before per-space favourites existed stay shared. Choose **Add to Favourites** from a tab's menu. Once the grid is showing, you can also drop tabs or links onto it. Clicking a favourite opens its saved address in its own profile, or jumps to its tab if it's already open. If the tab wanders off, right-click and choose **Go Back to Saved Address**. Favourites are kept across restarts.
 
 Pinned tabs stay put. Closing a pinned tab only unloads its page. The row stays in **Pinned**, dimmed, and clicking it reopens the saved address. Pinned tabs, open or closed, come back after a restart.
 
 Double-click a tab's title to rename it, or choose **Rename Tab…**. Clear the name to use the page's title again. Custom names are kept across restarts.
 
-Tabs you haven't used for a while close into the Archive on their own. Click the archive box at the bottom of the sidebar to search the space's archived tabs and reopen one where it was. You can also archive tabs by hand from their menu. Pinned tabs, favourites, and the tab on screen are never archived. Neither are tabs a session owns, tabs an agent is using, or tabs waiting for you to finish a sign-in or approval. Idle time counts across restarts, so after a long break tabs may be archived when Browser opens. Set the delay, or turn it off, under **Settings > Browser > Idle Tabs**.
+Tabs you haven't used for a while close into the Archive on their own. Click the archive box at the bottom of the sidebar to search the Space's archived tabs and reopen one where it was. You can also archive tabs by hand from their menu. Pinned tabs, favourites, and the tab on screen are never archived. Neither are tabs a session owns, tabs an agent is using, or tabs waiting for you to finish a sign-in or approval. Idle time counts across restarts, so after a long break tabs may be archived when Browser opens. Set the delay, or turn it off, under **Settings > Browser > Idle Tabs**.
 
 Background tabs also give back their memory. A tab you haven't used for an hour unloads its page but keeps its place, title, address and back/forward history. Its row dims, and the page reloads when you go back to it. When macOS runs low on memory, tabs idle for a few minutes unload too, or every background tab if memory gets critically low. Choose **Unload Tab** from a tab's menu to unload one yourself. Tabs on screen are never unloaded, and neither are tabs that are loading, playing audio, downloading, waiting on you, or in use by an agent, or linked to a popup it opened (such as a sign-in window). Idle unloading also skips tabs a session owns, though you can unload one by hand. An unloaded page loses unsaved form input, as it would after a restart. Change the delay, or turn it off, with **Unload Idle Tabs** in the same section.
 
@@ -98,10 +98,10 @@ Drag a link out of a page onto a sidebar folder to open it there as a background
 
 ## Profiles and sessions
 
-- **Profile** determines which logins, site storage, and history a tab uses. Tabs opened from a session default to that project's profile. When you enter an empty space, Browser uses its **Profile for New Tabs**, then **Default for Empty Spaces** from the profile menu, then Default. Reopening a page in another profile also updates that fallback.
+- **Profile** determines which logins, site storage, and history a tab uses. Tabs opened from a session default to that project's profile. When you enter an empty Space, Browser uses its **Profile for new browser tabs**, then **Default for Empty Spaces** from the profile menu, then Default. Reopening a page in another profile also updates that fallback.
 - **Session** is an optional connection. Use the connection menu to connect or disconnect a tab. A tab connected to a session inherits that session's project automatically for search, tab-picker ranking, and **Fix in Project…** (there is no manual project assignment). Viewing a page beside a session doesn't transfer control to it. Human tabs require permission for that tab as well as session browser control. A profile that blocks agent control still takes precedence.
 
-Press `⌥⌘3` to open Browser beside a conversation. The tab picker puts tabs from that session and its project first. You can also pop Browser out onto a second display. Switching views keeps the live page, including form and scroll state. Closing a session leaves its tabs available in Browser. After a restart, Browser reopens saved addresses with their profiles, pins, folders, spaces, and custom names, but without session connections or agent grants. Page titles aren't saved, so archived tabs show their address after a restart. A restart doesn't preserve unsaved page state.
+Press `⌥⌘3` to open Browser beside a conversation. The tab picker puts tabs from that session and its project first. You can also pop Browser out onto a second display. Switching views keeps the live page, including form and scroll state. Closing a session leaves its tabs available in Browser. After a restart, Browser reopens saved addresses with their profiles, pins, folders, Spaces, and custom names, but without session connections or agent grants. Page titles aren't saved, so archived tabs show their address after a restart. A restart doesn't preserve unsaved page state.
 
 ## Try a browser extension
 
@@ -137,7 +137,7 @@ You never need to paste a password, 2FA code, or session cookie into chat:
 
 ### Use Bitwarden in the main browser
 
-Set up Bitwarden once, not separately for each profile or space. Website logins belong to the tab’s profile. A link opened beside a conversation uses that session’s profile, which can differ from the space’s **Profile for New Tabs**. Open **Extensions** to check which profile you’ll use. Switching profiles can prompt you to confirm again.
+Set up Bitwarden once, not separately for each profile or Space. Website logins belong to the tab’s profile. A link opened beside a conversation uses that session’s profile, which can differ from the Space’s **Profile for new browser tabs**. Open **Extensions** to check which profile you’ll use. Switching profiles can prompt you to confirm again.
 
 On macOS 15.4 or later, choose **Extensions → Set up Bitwarden** (under **⋯** in narrow windows). To keep the shield beside the address bar, choose **Extensions → Pin to Toolbar → Bitwarden** for that profile. The first click offers setup, not an automatic install. Turn off **Settings → General → Model access to Pcode** and close any debug socket first. General extension support can stay off.
 
@@ -160,7 +160,7 @@ On a shared profile Pcode pauses before opening or reading a site for the agent,
 
 If your session expires, use **Options → Sign in again…**. Pages with login fields, embedded frames, query strings other than `?page=2`-style pagination, or a different origin still require manual navigation. Detection can miss custom sign-in flows. Never enter credentials on an agent-controlled tab.
 
-You can sign in independently in several tabs, including tabs beside a conversation or in different spaces and profiles. Opening Bitwarden starts a protected view in that tab. Opening the popup elsewhere can dismiss the previous popup, but leaves its page intact. Tabs in one profile share website cookies; different profiles keep separate cookies. The same verified extension can see all the protected tabs. **Done** or closing one tab doesn’t close the others.
+You can sign in independently in several tabs, including tabs beside a conversation or in different Spaces and profiles. Opening Bitwarden starts a protected view in that tab. Opening the popup elsewhere can dismiss the previous popup, but leaves its page intact. Tabs in one profile share website cookies; different profiles keep separate cookies. The same verified extension can see all the protected tabs. **Done** or closing one tab doesn’t close the others.
 
 Browser automation stays paused until all manual sign-ins finish. Starting a manual sign-in invalidates any active agent preview. Review again before resuming. Only one agent handoff is active at a time.
 
@@ -268,17 +268,17 @@ Configure link handling, trust rules, and search in **Settings > Browser** (`⌘
 
 | Setting | Options and default | What it controls |
 | --- | --- | --- |
-| **Open Links In** | **Default Browser** (default) or **Pcode Browser** | Where `http://` and `https://` links clicked in a session's transcript, terminal, or `/links` open (using that project's profile and matching space when set to **Pcode Browser**) |
+| **Open Links In** | **Default Browser** (default) or **Pcode Browser** | Where `http://` and `https://` links clicked in a session's transcript, terminal, or `/links` open (using that project's profile when set to **Pcode Browser**) |
 | **Session Links** | **Automatic** (default), **Browser (Full Width)** or **Session Sidepanel** (shown when links open in Pcode Browser) | Where a link clicked in a session appears. **Automatic** uses a Browser that's already showing, else opens Browser beside Sessions (see [open links from a session](#open-links-from-a-session)) |
-| **Route terminal CLI commands** | Off (default) or On (available when **Open Links In** is **Pcode Browser**) | Sets `$BROWSER` and prepends a `PATH` shim for `open` in new Pcode terminals and agent shells so CLI auth flows (`gcloud auth login`, `gh auth login`, `aws sso login`, bare `open https://...`) open in Pcode Browser using the session's profile and matching space. Files, folders, and `open` calls with flags (`-a`, `-b`, etc.) pass straight through to `/usr/bin/open`. Turning this off takes effect immediately, even in already-open terminals. |
+| **Route terminal CLI commands** | Off (default) or On (available when **Open Links In** is **Pcode Browser**) | Sets `$BROWSER` and prepends a `PATH` shim for `open` in new Pcode terminals and agent shells so CLI auth flows (`gcloud auth login`, `gh auth login`, `aws sso login`, bare `open https://...`) open in Pcode Browser using the session's profile in its Space. Files, folders, and `open` calls with flags (`-a`, `-b`, etc.) pass straight through to `/usr/bin/open`. Turning this off takes effect immediately, even in already-open terminals. |
 | **Archive Tabs** | **After 12 Hours** (default), **After 24 Hours**, **After 7 Days**, **After 30 Days**, or **Never** | How long an unpinned Browser tab can sit unused before it closes into the Archive |
 | **Agent Sites** | **Ask for New Sites** (default) or **Allow All but Blocked**, plus **Trusted** and **Blocked** lists | Which hosts the agent may open without prompting. Entries match subdomains, **Blocked** overrides **Trusted**, bare public suffixes (`com`, `co.uk`) are rejected, and shared hosts (`vercel.app`, `github.io`) require an explicit `*.` wildcard |
 | **Search** | **Google** (default), **DuckDuckGo**, **Bing**, **Kagi**, or **Custom** | Search engine for non-URL address bar input (**Custom** takes an `http://` or `https://` template with `%s`) |
 
-You can also open any web URL in Pcode Browser from any terminal with `pcode open-url [--profile NAME|ID] [--project PATH] <url>` while **Open Links In** is set to **Pcode Browser** (it resolves your profile and space from the current session or directory when omitted). If you prefer an external browser profile per Pcode profile, set `BROWSER` under **Settings > Profiles > Environment & Secrets** (with **Visible to shell commands** enabled); both `$BROWSER`-aware CLIs and the `open` shim respect it.
+You can also open any web URL in Pcode Browser from any terminal with `pcode open-url [--profile NAME|ID] [--project PATH] <url>` while **Open Links In** is set to **Pcode Browser** (it resolves your profile and Space from the current session or directory when omitted). If you prefer an external browser profile per Pcode profile, set `BROWSER` under **Settings > Profiles > Environment & Secrets** (with **Visible to shell commands** enabled); both `$BROWSER`-aware CLIs and the `open` shim respect it.
 
 ### Use Pcode as your default browser
 
-Pcode appears under **System Settings > Desktop & Dock > Default web browser**. Once you pick it, links from other apps open in the Global Browser with the Default profile, in the space matched to that profile. Links clicked in a session open in Pcode Browser with that session's profile, whatever **Open Links In** says, and **Open in Default Browser** sends the page to your next registered browser. A link that launches Pcode opens as soon as the window is up. HTML files also go to your next registered browser, since Pcode Browser doesn't open local files.
+Pcode appears under **System Settings > Desktop & Dock > Default web browser**. Once you pick it, links from other apps open in the current Space's Browser, using its new-tab profile if set. Links clicked in a session open in Pcode Browser with that session's profile, whatever **Open Links In** says, and **Open in Default Browser** sends the page to your next registered browser. A link that launches Pcode opens as soon as the window is up. HTML files also go to your next registered browser, since Pcode Browser doesn't open local files.
 
 See [keyboard shortcuts](shortcuts.md) for browser shortcuts.

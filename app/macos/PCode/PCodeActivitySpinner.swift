@@ -635,7 +635,7 @@ final class PCodeMorphSpinnerNSView: NSView {
     }
 
     private func applyBackingScale() {
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let scale = PCodeDisplayScale.of(self)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         spinnerLayer.contentsScale = scale

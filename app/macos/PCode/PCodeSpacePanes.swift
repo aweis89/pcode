@@ -4,7 +4,7 @@ import SwiftUI
 struct PCodeSpacePanes<Content: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
     @Environment(\.pcodeDetailCovered) private var searchFloats
-    @ViewBuilder let content: (PCodeSpace) -> Content
+    @ViewBuilder let content: (PCodeSurface) -> Content
     @State private var hovered = false
     @State private var dragStart: CGFloat?
     @State private var dropLeft: Bool?
@@ -39,7 +39,7 @@ struct PCodeSpacePanes<Content: View>: View {
                         .allowsHitTesting(false)
                 }
             }
-            .onDrop(of: [PCodeSpace.dragType], delegate: PCodeSpaceDrop(workspace: workspace, width: proxy.size.width, left: $dropLeft))
+            .onDrop(of: [PCodeSurface.dragType], delegate: PCodeSpaceDrop(workspace: workspace, width: proxy.size.width, left: $dropLeft))
         }
     }
 
@@ -101,9 +101,9 @@ private struct PCodeSpaceDrop: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         left = nil
         let onLeft = info.location.x < width / 2
-        guard let item = info.itemProviders(for: [PCodeSpace.dragType]).first else { return false }
-        item.loadDataRepresentation(forTypeIdentifier: PCodeSpace.dragType) { data, _ in
-            guard let data, let space = PCodeSpace(rawValue: String(decoding: data, as: UTF8.self)) else { return }
+        guard let item = info.itemProviders(for: [PCodeSurface.dragType]).first else { return false }
+        item.loadDataRepresentation(forTypeIdentifier: PCodeSurface.dragType) { data, _ in
+            guard let data, let space = PCodeSurface(rawValue: String(decoding: data, as: UTF8.self)) else { return }
             DispatchQueue.main.async { workspace.splitWith(space, onLeft: onLeft) }
         }
         return true

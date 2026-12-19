@@ -306,7 +306,16 @@ final class PCodeNotificationWatcher: ObservableObject {
     @Published private(set) var readIDs: Set<String> = []
     @Published private(set) var resolvedIDs: Set<String> = []
     @Published private(set) var mutedSessions: Set<String> = []
-    @Published var showHistory = false
+    /// The Inbox is global, but only the requesting window presents its popover.
+    @Published private(set) var historyOwner: ObjectIdentifier?
+
+    @MainActor
+    func setHistoryPresented(_ presented: Bool, by workspace: PCodeWorkspace) {
+        let owner = ObjectIdentifier(workspace)
+        // SwiftUI may deliver the previous popover's dismissal after a handoff.
+        if presented || historyOwner == owner { historyOwner = presented ? owner : nil }
+    }
+
     private let native = PCodeNativeNotifications()
     var isForeground: @MainActor () -> Bool = { NSApp.isActive && !NSApp.isHidden }
     @MainActor lazy var postNative: (PCodeSessionAttention) -> Void = native.post
@@ -532,7 +541,7 @@ final class PCodeNotificationWatcher: ObservableObject {
 
     @MainActor
     func open(_ event: PCodeSessionAttention) {
-        showHistory = false
+        historyOwner = nil
         readIDs.insert(event.id)
         dismissToast(id: event.id)
         native.remove(event)
@@ -541,7 +550,7 @@ final class PCodeNotificationWatcher: ObservableObject {
 
     @MainActor
     func peek(_ event: PCodeSessionAttention) {
-        showHistory = false
+        historyOwner = nil
         readIDs.insert(event.id)
         onPeek?(event)
     }

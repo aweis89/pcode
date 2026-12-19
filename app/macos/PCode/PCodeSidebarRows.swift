@@ -152,7 +152,7 @@ private struct PCodeRunningArc: NSViewRepresentable {
         private func refreshArcImage() {
             let side = min(bounds.width, bounds.height)
             guard side > 1 else { return }
-            let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+            let scale = PCodeDisplayScale.of(self)
             var accentNS = NSColor.controlAccentColor
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 accentNS = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? NSColor.controlAccentColor
@@ -213,7 +213,7 @@ struct PCodeSidebarReviewButton: View {
         case .blocked: return "exclamationmark.octagon.fill"
         case .waiting: return "hourglass"
         case .manual: return "person.crop.circle.badge.questionmark"
-        case .done, .review: return status.symbol
+        case .done, .review, .unverified: return status.symbol
         }
     }
 }
@@ -409,6 +409,7 @@ struct PCodeSessionRow<Actions: View>: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private func hoverChanged(_ inside: Bool) {
+        PCodeHangWatchdog.shared.record(inside ? .rowEnter : .rowExit)
         hovering = inside
         if inside {
             // Ensure menu tracking is observing before the user can click this row's … Menu.
@@ -580,7 +581,7 @@ struct PCodeSessionRow<Actions: View>: View {
                 statusMark(showsUnreadDot: showsUnreadDot, compact: isNested)
             }
             ZStack(alignment: .trailing) {
-                let titleRow = HStack(spacing: isNested ? 3.5 : 6) {
+                HStack(spacing: isNested ? 3.5 : 6) {
                     // Keep the status slot and trailing attention controls independent.
                     if let traffic {
                         Image(systemName: traffic.outgoing ? "arrow.up.right.circle.fill" : "arrow.down.left.circle.fill")
@@ -651,15 +652,19 @@ struct PCodeSessionRow<Actions: View>: View {
                             .accessibilityHidden(true)
                     }
                 }
-                if hovering {
-                    titleRow.mask {
+                // Keep the title subtree mounted. Only the hovered row needs a fade;
+                // isolate its eraser from the row background and sibling controls.
+                .overlay {
+                    if hovering {
                         GeometryReader { proxy in
-                            hoverFadeGradient(contentWidth: proxy.size.width, compact: isNested)
+                            hoverFadeEraser(contentWidth: proxy.size.width, compact: isNested)
                         }
+                        .blendMode(.destinationOut)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     }
-                } else {
-                    titleRow
                 }
+                .compositingGroup()
 
                 if hoverControlsMounted {
                     hoverTrailingControls(compact: isNested)
@@ -668,13 +673,13 @@ struct PCodeSessionRow<Actions: View>: View {
                                 Color.clear.preference(key: PCodeHoverOverlayWidthKey.self, value: proxy.size.width)
                             }
                         )
+                        .onPreferenceChange(PCodeHoverOverlayWidthKey.self) { width in
+                            if abs(width - hoverControlsWidth) > 0.5 {
+                                hoverControlsWidth = width
+                            }
+                        }
                         .opacity(hovering ? 1 : 0)
                         .allowsHitTesting(hovering)
-                }
-            }
-            .onPreferenceChange(PCodeHoverOverlayWidthKey.self) { width in
-                if abs(width - hoverControlsWidth) > 0.5 {
-                    hoverControlsWidth = width
                 }
             }
             // Same height for every single-line row, whichever controls it shows.
@@ -759,7 +764,7 @@ struct PCodeSessionRow<Actions: View>: View {
         .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: unread)
     }
 
-    @ViewBuilder private func hoverFadeGradient(contentWidth: CGFloat, compact: Bool) -> some View {
+    @ViewBuilder private func hoverFadeEraser(contentWidth: CGFloat, compact: Bool) -> some View {
         let fadeWidth = compact
             ? PCodeSidebarRowLayout.nestedHoverFadeWidth
             : PCodeSidebarRowLayout.rootHoverFadeWidth
@@ -770,16 +775,14 @@ struct PCodeSessionRow<Actions: View>: View {
         ) {
             LinearGradient(
                 stops: [
-                    .init(color: .black, location: 0),
-                    .init(color: .black, location: stops.fadeStart),
-                    .init(color: .clear, location: stops.fadeEnd),
-                    .init(color: .clear, location: 1),
+                    .init(color: .clear, location: 0),
+                    .init(color: .clear, location: stops.fadeStart),
+                    .init(color: .black, location: stops.fadeEnd),
+                    .init(color: .black, location: 1),
                 ],
                 startPoint: .leading,
                 endPoint: .trailing
             )
-        } else {
-            Color.black
         }
     }
 

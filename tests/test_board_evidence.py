@@ -92,8 +92,10 @@ def test_merge_output_and_reverted_paths(project):
             shell("git merge topic && git rev-parse HEAD", "deadbeef"),
             shell("touch unfinished", ""),
         ),
+        start_commit="a" * 40,
     )
     session = evidence(project, "session")
+    assert session.start_commit == "a" * 40
     assert session.merge_candidates == ("deadbeef",)
     assert session.withdrawn == ("scratch",)
     assert session.unscoped

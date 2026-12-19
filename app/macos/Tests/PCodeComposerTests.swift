@@ -247,6 +247,17 @@ struct PCodeComposerTests {
         #expect(obj["protocol"] as? Int == PCodeHostRPCClient.protocolVersion)
     }
 
+    @Test func composerHelloAsksOnlyForWhatItHandles() throws {
+        let line = PCodeHostRPCClient.helloLine(notifications: PCodeComposerSession.handledNotifications)
+        let obj = try #require(try JSONSerialization.jsonObject(with: line.dropLast()) as? [String: Any])
+        let listed = try #require(obj["notifications"] as? [String])
+        #expect(Set(listed) == PCodeComposerSession.handledNotifications)
+        #expect(!listed.contains("turn_event"))
+        // A client that handles everything sends no list, which hosts read as "all".
+        let all = try #require(try JSONSerialization.jsonObject(with: PCodeHostRPCClient.helloLine().dropLast()) as? [String: Any])
+        #expect(all["notifications"] == nil)
+    }
+
     @Test func handshakeReadyOrError() {
         #expect(PCodeHostRPCClient.handshakeError(["type": "ready", "protocol": 2]) == nil)
         #expect(PCodeHostRPCClient.handshakeError(["type": "error", "message": "speaks protocol 3"]) == "speaks protocol 3")

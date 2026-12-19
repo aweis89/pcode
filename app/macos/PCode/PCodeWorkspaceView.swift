@@ -248,6 +248,7 @@ struct PCodeWorkspaceView: View {
     @State private var sidebarHandleHovered = false
     @FocusState private var sidebarHandleFocused: Bool
     @State private var projectSettingsGroup: PCodeProjectGroup?
+    @State private var spaceEditor: PCodeSpaceDraft?
     @StateObject private var folderDrag = PCodeSidebarFolderDragState()
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
 
@@ -322,8 +323,10 @@ struct PCodeWorkspaceView: View {
                                         conductorVisible: workspace.showingConductor && !workspace.isConductorPoppedOut
                                     )
                                 }
-                                PCodeInAppNotificationOverlay(watcher: workspace.notificationWatcher)
-                                    .padding(.trailing, PCodeChromeStyle.panelOuterInset)
+                                if PCodeWorkspaceController.existing?.workspace === workspace {
+                                    PCodeInAppNotificationOverlay(watcher: workspace.notificationWatcher)
+                                        .padding(.trailing, PCodeChromeStyle.panelOuterInset)
+                                }
                             }
                             .padding(.leading, detailLeadingInset)
                             .padding(.bottom, PCodeChromeStyle.panelOuterInset)
@@ -346,6 +349,7 @@ struct PCodeWorkspaceView: View {
                                     workspace: workspace,
                                     ghostty: ghostty,
                                     folderDrag: folderDrag,
+                                    spaceEditor: $spaceEditor,
                                     onEditProjectSettings: { projectSettingsGroup = $0 }
                                 )
                                 .frame(width: panelWidth, height: geometry.size.height)
@@ -499,6 +503,13 @@ struct PCodeWorkspaceView: View {
             workspace.peek.stopMonitoring()
             sidebar.stopMonitoring()
         }
+        .onReceive(NotificationCenter.default.publisher(for: PCodeSpaceMenu.showEditor, object: workspace)) { note in
+            spaceEditor = note.userInfo?["draft"] as? PCodeSpaceDraft
+        }
+        // Anchor outside the auto-hiding sidebar so moving to the sheet can't dismiss it.
+        .sheet(item: $spaceEditor) { draft in
+            PCodeSpaceEditor(workspace: workspace, draft: draft)
+        }
         .sheet(item: $projectSettingsGroup) { group in
             PCodeProjectSettingsSheet(
                 projectName: group.name,
@@ -562,7 +573,7 @@ struct PCodeWorkspaceView: View {
             workspace: workspace, peek: workspace.peek, sideInset: sideInset,
             resolveLivePane: { paneID in
                 guard paneID != workspace.selected, paneID != workspace.alongsideID else { return nil }
-                return workspace.panes.first { $0.id == paneID }
+                return workspace.panes.first { $0.id == paneID && workspace.otherOwner(of: $0) == nil }
             },
             onForkFromTurn: { target, turnID, turnNumber, excerpt in
                 MainActor.assumeIsolated {
@@ -708,6 +719,7 @@ private struct PCodeSidebarHost: NSViewRepresentable {
     let workspace: PCodeWorkspace
     let ghostty: Ghostty.App
     let folderDrag: PCodeSidebarFolderDragState
+    @Binding var spaceEditor: PCodeSpaceDraft?
     let onEditProjectSettings: (PCodeProjectGroup) -> Void
 
     final class Coordinator {
@@ -728,6 +740,7 @@ private struct PCodeSidebarHost: NSViewRepresentable {
             workspace: workspace,
             ghostty: ghostty,
             folderDrag: folderDrag,
+            spaceEditor: $spaceEditor,
             onEditProjectSettings: { coordinator.onEditProjectSettings($0) }
         )
         let hosting = NSHostingView(rootView: root)
@@ -744,6 +757,7 @@ private struct PCodeSidebarHostRoot: View {
     let workspace: PCodeWorkspace
     let ghostty: Ghostty.App
     let folderDrag: PCodeSidebarFolderDragState
+    @Binding var spaceEditor: PCodeSpaceDraft?
     let onEditProjectSettings: (PCodeProjectGroup) -> Void
 
     var body: some View {
@@ -752,6 +766,7 @@ private struct PCodeSidebarHostRoot: View {
             content: PCodeSidebarView(
                 workspace: workspace,
                 folderDrag: folderDrag,
+                spaceEditor: $spaceEditor,
                 onEditProjectSettings: onEditProjectSettings
             )
             .environmentObject(ghostty)
@@ -1250,7 +1265,7 @@ enum PCodeDestinationLayout {
     }
 
     static func compactWidth(sidebarVisible: Bool, boardEnabled: Bool) -> CGFloat {
-        sidebarVisible ? 0 : toggleWidth * CGFloat(PCodeSpace.available(boardEnabled: boardEnabled).count) + dividerWidth
+        sidebarVisible ? 0 : toggleWidth * CGFloat(PCodeSurface.available(boardEnabled: boardEnabled).count) + dividerWidth
     }
 }
 

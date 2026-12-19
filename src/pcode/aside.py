@@ -13,7 +13,7 @@ prompt: anything added ahead of the history would miss the cache.
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import monotonic
 from uuid import uuid4
 
@@ -164,6 +164,9 @@ class SideReply:
     the same model the same way even after /model or /effort changed the
     conversation's. `summary` is what the run asked to send to the
     conversation via `send_to_host(target="self", ...)`, empty if nothing.
+    `history`, once the answer is journaled, reads `messages` back from the
+    journal: they are released then (see `released`), since every thread's
+    newest answer would otherwise hold a copy of the conversation.
     """
 
     answer: str
@@ -173,6 +176,19 @@ class SideReply:
     model: object = None
     settings: object = None
     summary: str = ""
+    history: Callable[[], Awaitable[list]] | None = field(default=None, repr=False, compare=False)
+
+    def released(self) -> "SideReply":
+        """This reply without its messages, if `history` can read them back."""
+        if self.history is None or not self.messages:
+            return self
+        return replace(self, messages=[])
+
+    async def restored(self) -> "SideReply":
+        """This reply with its messages, read back if they were released."""
+        if self.messages or self.history is None:
+            return self
+        return replace(self, messages=await self.history())
 
 
 @dataclass(frozen=True)

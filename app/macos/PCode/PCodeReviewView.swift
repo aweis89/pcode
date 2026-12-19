@@ -60,7 +60,7 @@ struct PCodeReviewSelection {
         guard let latest, latest.project == item.project, latest.id == item.id,
               let identity = item.snapshot.deliveryID, !identity.isEmpty,
               identity == latest.snapshot.deliveryID,
-              [.waiting, .blocked, .done].contains(latest.snapshot.status),
+              [.waiting, .unverified, .blocked, .done].contains(latest.snapshot.status),
               !latest.snapshot.canMerge, !latest.snapshot.canAccept else { return nil }
         return Self(item: latest, full: full, delta: delta)
     }
@@ -110,6 +110,9 @@ private struct PCodeFocusedReview: View {
     private var current: PCodeReviewItem? { workspace.reviewItems[sessionID] }
     private var stale: Bool { selection.map { !$0.isCurrent(current) } ?? false }
     private var delivered: Bool { (selection?.item ?? current)?.snapshot.status == .done }
+    private var unverified: Bool {
+        selection?.item.snapshot.status == .unverified || current?.snapshot.status == .unverified
+    }
     private var message: String { feedback.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func tryClose() {
@@ -131,7 +134,12 @@ private struct PCodeFocusedReview: View {
             Divider()
             patchArea.frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
-            if delivered && message.isEmpty {
+            if unverified {
+                if !message.isEmpty {
+                    TextField("Unsent feedback", text: $feedback, axis: .vertical)
+                        .lineLimit(2...4).textFieldStyle(.roundedBorder).padding(14)
+                }
+            } else if delivered && message.isEmpty {
                 HStack {
                     Label("Delivery verified", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
                     Spacer()
@@ -260,7 +268,7 @@ private struct PCodeFocusedReview: View {
                     // The AppKit diff also accepts ⌘L independently of SwiftUI's
                     // disabled controls. Freeze the draft until submission returns.
                     guard !submitting else { return }
-                    if delivered { PCodeWorkspace.copy(reference); return }
+                    if delivered || unverified { PCodeWorkspace.copy(reference); return }
                     if !feedback.isEmpty { feedback += "\n" }
                     feedback += reference
                 }
@@ -314,7 +322,7 @@ private struct PCodeFocusedReview: View {
             guard !Task.isCancelled, let target = current else { return }
             selection = PCodeReviewSelection(item: target)
             let head = target.snapshot.head
-            guard !head.isEmpty else { return }
+            guard target.snapshot.status != .unverified, !head.isEmpty else { return }
             let full = try await fetch(target, since: nil)
             guard !Task.isCancelled else { return }
             selection?.full = full

@@ -1014,10 +1014,11 @@ def test_shutdown_fails_a_waiting_request(world):
 class StubSession:
     """Just what the pool's bookkeeping reads."""
 
-    def __init__(self, parked: bool, last_used: float) -> None:
+    def __init__(self, parked: bool, last_used: float, *, keep_warm: bool = True) -> None:
         self.busy = self.dead = False
         self.open_tool_ids = ("t",) if parked else ()
         self.last_used = last_used
+        self.keep_warm = keep_warm
         self.closed = False
 
     async def close(self) -> None:
@@ -1600,3 +1601,653 @@ def test_result_error_clears_captured_resets_at_after_use(monkeypatch):
 
     second = session._result_error(result)
     assert isinstance(second, claude.ClaudeHTTPError) and second.retry_after is None
+
+
+def test_keep_warm_false_reuses_process_across_tool_rounds_then_drops_on_finish(world):
+    """A worker or /btw with KEEP_WARM_SETTING=False keeps its live process while tools
+    run, drops it on the final answer, leaves the main warm process intact, and still
+    indexes a fork point for any later follow-up."""
+    from pcode.claude_sdk.model import KEEP_WARM_SETTING
+
+    main_agent, _ = make_agent()
+    worker_agent, worker_calls = make_agent()
+    world.replies = [
+        [("text", "main one")],
+        [("tool", "lookup", {"key": "a"})],
+        [("text", "worker done")],
+        [("text", "main two")],
+        [("text", "worker follow-up")],
+    ]
+
+    async def main():
+        first = await main_agent.run("hi")
+        worker = await worker_agent.run("check a", model_settings={KEEP_WARM_SETTING: False})
+        await asyncio.sleep(0.05)
+        kept = list(claude.pool().sessions)
+        second = await main_agent.run("again", message_history=first.all_messages())
+        follow = await worker_agent.run(
+            "more?",
+            message_history=worker.all_messages(),
+            model_settings={KEEP_WARM_SETTING: False},
+        )
+        return worker, kept, second, follow
+
+    worker, kept, second, follow = run(main)
+    assert worker.output == "worker done" and worker_calls == ["a"]
+    assert second.output == "main two" and follow.output == "worker follow-up"
+    # Three processes total: main, worker (1 process across both rounds), worker follow-up fork.
+    main_cli, worker_cli, follow_cli = world.clients
+    assert worker_cli.disconnected
+    assert [texts(r) for r in worker_cli.requests] == [["check a"], []]
+    assert worker_cli.requests[1][0]["type"] == "tool_result"
+    assert [session.cli_session_id for session in kept] == [main_cli.session_id]
+    assert texts(main_cli.requests[-1]) == ["again"]
+    assert follow_cli.options.resume == worker_cli.session_id and follow_cli.disconnected
+
+
+def test_cancelled_run_reaps_parked_session_without_touching_parent(world, tmp_path):
+    """Ending a run mid-tool drops its own parked CLI process at once without evicting
+    an enclosing parent waiting on a delegation."""
+    child_cancelled = asyncio.Event()
+    parent_agent = Agent(
+        claude.claude_model(f"claude:{MODEL}"),
+        instructions="Parent.",
+        capabilities=[claude.ClaudeWorkspace(tmp_path)],
+    )
+    child_agent = Agent(
+        claude.claude_model(f"claude:{MODEL}"),
+        instructions="Child.",
+        capabilities=[claude.ClaudeWorkspace(tmp_path, fallback=True, keep_warm=False)],
+    )
+
+    @child_agent.tool_plain
+    async def block() -> str:
+        """Wait until cancelled."""
+        await asyncio.Event().wait()
+        return "never"
+
+    @parent_agent.tool_plain
+    async def run_child() -> str:
+        """Delegate to a child that cancels mid-tool."""
+        task = asyncio.create_task(child_agent.run("start child"))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.05)
+        child_cancelled.set()
+        return "child stopped"
+
+    world.replies = [
+        [("tool", "run_child", {})],
+        [("tool", "block", {})],
+        [("text", "parent done")],
+    ]
+
+    async def main():
+        result = await parent_agent.run("delegate")
+        return result
+
+    result = run(main)
+    assert result.output == "parent done" and child_cancelled.is_set()
+    parent_cli, child_cli = world.clients
+    assert child_cli.interrupted and child_cli.disconnected
+    # Parent reused its live parked process after the child was reaped.
+    assert len(parent_cli.requests) == 2
+    assert parent_cli.requests[1][0]["type"] == "tool_result"
+
+
+def test_parent_cancelled_while_parked_reaps_its_own_session(world, tmp_path):
+    agent = Agent(
+        claude.claude_model(f"claude:{MODEL}"),
+        instructions="Be terse.",
+        capabilities=[claude.ClaudeWorkspace(tmp_path)],
+    )
+    entered = asyncio.Event()
+
+    @agent.tool_plain
+    async def stall() -> str:
+        """Hang until cancelled."""
+        entered.set()
+        await asyncio.Event().wait()
+        return "never"
+
+    world.replies = [[("tool", "stall", {})]]
+
+    async def main():
+        task = asyncio.create_task(agent.run("wait"))
+        await entered.wait()
+        assert len(claude.pool().sessions) == 1
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.05)
+        return list(claude.pool().sessions)
+
+    assert run(main) == []
+    [cli] = world.clients
+    assert cli.interrupted and cli.disconnected
+
+
+def test_superseded_parked_sessions_are_dropped_on_fork_and_rewind(world):
+    """Forking at a parked tip or rewinding a warm conversation past a parked tool call
+    drops the orphaned parked process, while a keep_warm=False side branch does not."""
+    from pcode.claude_sdk.model import KEEP_WARM_SETTING
+
+    model = claude.claude_model(f"claude:{MODEL}")
+    params = ModelRequestParameters(function_tools=[lookup_definition()])
+
+    async def step(messages, *, settings=None):
+        async with model.request_stream(messages, settings, params) as stream:
+            async for _ in stream:
+                pass
+        return stream.get()
+
+    world.replies = [
+        [("text", "turn one")],
+        [("tool", "lookup", {"key": "a"})],
+        [("text", "side answer")],
+        [("text", "forked at tip")],
+        [("tool", "lookup", {"key": "b"})],
+        [("text", "rewound answer")],
+    ]
+
+    async def main():
+        m0 = [ModelRequest(parts=[UserPromptPart("hi")])]
+        r1 = await step(m0)
+        settled = [*m0, r1]
+        m1 = [*settled, ModelRequest(parts=[UserPromptPart("look up a")])]
+        r2 = await step(m1)
+        call_a = next(p for p in r2.parts if isinstance(p, ToolCallPart))
+        parked_a = claude.pool().sessions[0]
+
+        # A keep_warm=False side branch (/btw on settled_context) must not drop parked_a.
+        await step(
+            [*settled, ModelRequest(parts=[UserPromptPart("[Side question] why?")])],
+            settings={KEEP_WARM_SETTING: False},
+        )
+        await asyncio.sleep(0.05)
+        assert parked_a in claude.pool().sessions and not parked_a.dead
+
+        # Forking at parked_a's tip (changed effort) drops parked_a immediately.
+        m2 = [
+            *m1,
+            r2,
+            ModelRequest(
+                parts=[ToolReturnPart("lookup", "value-a", tool_call_id=call_a.tool_call_id)]
+            ),
+        ]
+        r3 = await step(m2, settings={"anthropic_effort": "high"})
+        await asyncio.sleep(0.05)
+        assert parked_a not in claude.pool().sessions
+
+        # Now park on a new tool call, then rewind with a warm turn from `settled`.
+        m3 = [*m2, r3, ModelRequest(parts=[UserPromptPart("look up b")])]
+        await step(m3, settings={"anthropic_effort": "high"})
+        parked_b = next(s for s in claude.pool().sessions if s.open_tool_ids)
+        await step([*settled, ModelRequest(parts=[UserPromptPart("actually do something else")])])
+        await asyncio.sleep(0.05)
+        assert parked_b not in claude.pool().sessions
+        return parked_a, parked_b
+
+    run(main)
+    main_cli, side_cli, tip_fork_cli, rewind_cli = world.clients
+    assert main_cli.interrupted and main_cli.disconnected
+    assert side_cli.disconnected
+    assert tip_fork_cli.interrupted and tip_fork_cli.disconnected
+    assert rewind_cli.requests
+
+
+def test_parked_sessions_are_capped_at_max_parked_sessions():
+    async def main():
+        pool = claude.SessionPool(claude.ResumeIndex())
+        now = time.monotonic()
+        total_parked = claude_pool.MAX_PARKED_SESSIONS + 2
+        parked = [StubSession(True, now - (total_parked - i)) for i in range(total_parked)]
+        finished = [StubSession(False, now - 2), StubSession(False, now - 1)]
+        pool.sessions = [*parked, *finished]
+        pool.release(finished[-1], ok=True)
+        await asyncio.gather(*pool._closing)
+        return pool.sessions, parked, finished
+
+    kept, parked, finished = asyncio.run(main())
+    # Oldest parked sessions beyond MAX_PARKED_SESSIONS are dropped; newest stay.
+    assert [s.closed for s in parked] == [True, True, False, False, False, False]
+    assert parked[2:] == [s for s in kept if s.open_tool_ids]
+    # Finished cap still applies independently.
+    assert [s.closed for s in finished] == [True, False]
+
+
+def test_parked_eviction_drops_keep_warm_false_workers_before_older_parent():
+    async def main():
+        pool = claude.SessionPool(claude.ResumeIndex())
+        now = time.monotonic()
+        # Parent parked first (oldest last_used), followed by MAX_PARKED_SESSIONS + 1 workers.
+        parent = StubSession(True, now - 100, keep_warm=True)
+        workers = [
+            StubSession(True, now - (10 - i), keep_warm=False)
+            for i in range(claude_pool.MAX_PARKED_SESSIONS + 1)
+        ]
+        finished = StubSession(False, now)
+        pool.sessions = [parent, *workers, finished]
+        pool.release(finished, ok=True)
+        await asyncio.gather(*pool._closing)
+        return parent, workers
+
+    parent, workers = asyncio.run(main())
+    # Two sessions must be evicted; both come from the oldest keep_warm=False workers,
+    # never the older keep_warm=True parent.
+    assert parent.closed is False
+    assert [w.closed for w in workers] == [
+        True,
+        True,
+        *([False] * (claude_pool.MAX_PARKED_SESSIONS - 1)),
+    ]
+
+
+def test_workspace_keep_warm_false_binds_context_without_leaking_settings(tmp_path):
+    from types import SimpleNamespace
+
+    from pydantic_ai.models import ModelRequestContext
+
+    from pcode.claude_sdk.model import KEEP_WARM_SETTING
+
+    claude_m = claude.claude_model(f"claude:{MODEL}")
+    other_m = SimpleNamespace(system="antigravity")
+    parent = claude.ClaudeWorkspace(tmp_path / "parent", fallback=True, keep_warm=False)
+    child = claude.ClaudeWorkspace(tmp_path / "child")
+
+    async def apply(model, order):
+        context = ModelRequestContext(
+            model=model, messages=[], model_settings=None, model_request_parameters=None
+        )
+        for capability in order:
+            context = await capability.before_model_request(None, context)
+        return context.model_settings or {}
+
+    async def check_wrap(order):
+        seen: list[tuple[str | None, bool]] = []
+        run_ctx = SimpleNamespace(run_id="worker-run-1")
+        req_ctx = ModelRequestContext(
+            model=claude_m, messages=[], model_settings=None, model_request_parameters=None
+        )
+
+        async def leaf(_rc):
+            seen.append((claude_pool.current_run_id(), claude_pool.current_keep_warm()))
+            return "ok"
+
+        handler = leaf
+        for cap in reversed(order):
+            prev = handler
+
+            async def wrapped(rc, _cap=cap, _prev=prev):
+                return await _cap.wrap_model_request(run_ctx, request_context=rc, handler=_prev)
+
+            handler = wrapped
+
+        assert await handler(req_ctx) == "ok"
+        assert claude_pool.current_run_id() is None
+        assert claude_pool.current_keep_warm() is True
+        return seen
+
+    for order in ([parent, child], [child, parent]):
+        claude_settings = asyncio.run(apply(claude_m, order))
+        assert claude_settings[claude.CWD_SETTING] == str(tmp_path / "child")
+        assert KEEP_WARM_SETTING not in claude_settings
+
+        other_settings = asyncio.run(apply(other_m, order))
+        assert other_settings[claude.CWD_SETTING] == str(tmp_path / "child")
+        assert KEEP_WARM_SETTING not in other_settings
+
+        assert asyncio.run(check_wrap(order)) == [("worker-run-1", False)]
+        # Applying get_wrapper_model in either order wraps once for keep_warm=False.
+        wrapped_model = claude_m
+        for cap in order:
+            wrapped_model = cap.get_wrapper_model(wrapped_model) or wrapped_model
+        assert wrapped_model is not claude_m
+
+
+def test_delegation_wires_keep_warm_false_for_workers(tmp_path):
+    from pcode.agent import create_coder, create_conductor_capabilities
+    from pcode.isolated_delegation import WorkspaceSubAgents
+
+    for factory in (create_coder, create_conductor_capabilities):
+        combined = factory(tmp_path)
+        sub_agents = next(c for c in combined.capabilities if isinstance(c, WorkspaceSubAgents))
+        shared_ws = [
+            c for c in sub_agents.shared_capabilities if isinstance(c, claude.ClaudeWorkspace)
+        ]
+        assert len(shared_ws) == 1
+        assert shared_ws[0].fallback is True and shared_ws[0].keep_warm is False
+        main_ws = [c for c in combined.capabilities if isinstance(c, claude.ClaudeWorkspace)]
+        assert len(main_ws) == 1 and main_ws[0].keep_warm is True
+
+    # Workflow / non-delegating worker coders explicitly opt out of keep_warm.
+    workflow_coder = create_coder(tmp_path, delegation=False, keep_warm=False)
+    workflow_ws = [c for c in workflow_coder.capabilities if isinstance(c, claude.ClaudeWorkspace)]
+    assert len(workflow_ws) == 1 and workflow_ws[0].keep_warm is False
+
+
+def test_same_run_fresh_checkout_drops_previous_parked_session(world):
+    """Mid-run compaction opens a fresh session with no shared hashes; the run's old
+    parked session is still dropped immediately instead of lingering."""
+    from types import SimpleNamespace
+
+    model = claude.claude_model(f"claude:{MODEL}")
+    params = ModelRequestParameters(function_tools=[lookup_definition()])
+    run_ctx = SimpleNamespace(run_id="run-compact-1")
+    world.replies = [[("tool", "lookup", {"key": "a"})], [("text", "compacted answer")]]
+
+    async def main():
+        async with model.request_stream(
+            [ModelRequest(parts=[UserPromptPart("before compaction")])],
+            None,
+            params,
+            run_context=run_ctx,
+        ) as stream:
+            async for _ in stream:
+                pass
+        [parked] = claude.pool().sessions
+        assert parked.open_tool_ids
+
+        # Fresh compacted history in the same run: no shared hashes, different session.
+        async with model.request_stream(
+            [ModelRequest(parts=[UserPromptPart("compacted summary")])],
+            None,
+            params,
+            run_context=run_ctx,
+        ) as stream:
+            async for _ in stream:
+                pass
+        await asyncio.sleep(0.05)
+        return parked, list(claude.pool().sessions)
+
+    parked, remaining = run(main)
+    assert parked not in remaining
+    old_cli, new_cli = world.clients
+    assert old_cli.interrupted and old_cli.disconnected
+    assert new_cli.options.resume is None
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_nested_advisor_model_call_in_tool_does_not_drop_parent_parked_cli(
+    world, tmp_path, streamed
+):
+    """A nested `Agent(claude_model).run(...)` (like the local advisor) inside a parent
+    tool call must not inherit the parent's run_id or drop the parent's parked CLI."""
+    from pcode.claude_sdk.model import KEEP_WARM_SETTING
+
+    parent_agent = Agent(
+        claude.claude_model(f"claude:{MODEL}"),
+        instructions="Parent.",
+        capabilities=[claude.ClaudeWorkspace(tmp_path)],
+    )
+    advisor_agent = Agent(
+        claude.claude_model(f"claude:{MODEL}"),
+        instructions="Advisor.",
+    )
+    observed_in_tool: list[tuple[str | None, bool]] = []
+
+    @parent_agent.tool_plain
+    async def consult_advisor() -> str:
+        """Run a nested claude model request without ClaudeWorkspace."""
+        observed_in_tool.append((claude_pool.current_run_id(), claude_pool.current_keep_warm()))
+        advice = await advisor_agent.run(
+            "check approach", model_settings={KEEP_WARM_SETTING: False}
+        )
+        return advice.output
+
+    world.replies = [
+        [("tool", "consult_advisor", {})],
+        [("text", "looks good")],
+        [("text", "parent finished")],
+    ]
+
+    async def main():
+        if streamed:
+            output = None
+            async with parent_agent.run_stream_events("start") as events:
+                async for event in events:
+                    if getattr(event, "event_kind", None) == "agent_run_result":
+                        output = event.result.output
+        else:
+            output = (await parent_agent.run("start")).output
+        await asyncio.sleep(0.05)
+        parent_cli, advisor_cli = world.clients
+        return (
+            output,
+            parent_cli.interrupted,
+            parent_cli.disconnected,
+            advisor_cli.disconnected,
+            list(claude.pool().sessions),
+        )
+
+    output, parent_interrupted, parent_disconnected, advisor_disconnected, remaining = run(main)
+    assert output == "parent finished"
+    assert observed_in_tool == [(None, True)]
+    # Two CLIs total: parent reused its parked process across the advisor call and stayed warm.
+    parent_cli, _advisor_cli = world.clients
+    assert not parent_interrupted and not parent_disconnected
+    assert advisor_disconnected
+    assert [s.cli_session_id for s in remaining] == [parent_cli.session_id]
+    assert len(parent_cli.requests) == 2
+    assert parent_cli.requests[1][0]["type"] == "tool_result"
+
+
+def test_main_fork_does_not_drop_concurrent_aside_parked_on_tool(world):
+    """A concurrent `/btw` aside parked on a tool call has its own `owner_run_id`, so a
+    main-turn fork from their shared history prefix must not kill the aside's CLI."""
+    from types import SimpleNamespace
+
+    from pcode.claude_sdk.model import KEEP_WARM_SETTING
+
+    model = claude.claude_model(f"claude:{MODEL}")
+    params = ModelRequestParameters(function_tools=[lookup_definition()])
+
+    async def step(messages, *, run_id: str, settings=None):
+        run_ctx = SimpleNamespace(run_id=run_id)
+        async with model.request_stream(messages, settings, params, run_context=run_ctx) as stream:
+            async for _ in stream:
+                pass
+        return stream.get()
+
+    world.replies = [
+        [("text", "settled answer")],
+        [("text", "later main answer")],
+        [("tool", "lookup", {"key": "aside"})],
+        [("text", "main forked answer")],
+        [("text", "aside finished")],
+    ]
+
+    async def main():
+        m0 = [ModelRequest(parts=[UserPromptPart("hi")])]
+        r0 = await step(m0, run_id="main-1")
+        settled = [*m0, r0]
+        # Advance main's live CLI past `settled` so the aside forks onto its own CLI.
+        await step(
+            [*settled, ModelRequest(parts=[UserPromptPart("continue main")])], run_id="main-1"
+        )
+
+        # Concurrent /btw aside forks from `settled` and parks on a tool call.
+        aside_m1 = [*settled, ModelRequest(parts=[UserPromptPart("[Side question] check?")])]
+        aside_r1 = await step(aside_m1, run_id="aside-1", settings={KEEP_WARM_SETTING: False})
+        aside_call = next(p for p in aside_r1.parts if isinstance(p, ToolCallPart))
+        aside_parked = next(s for s in claude.pool().sessions if s.owner_run_id == "aside-1")
+
+        # Main turn forks from `settled` (non-live route, keep_warm=True, shared prefix `settled`).
+        await step(
+            [*settled, ModelRequest(parts=[UserPromptPart("new main branch")])],
+            run_id="main-2",
+        )
+        await asyncio.sleep(0.05)
+        assert aside_parked in claude.pool().sessions and not aside_parked.dead
+
+        # Aside continues cleanly on its own live parked CLI, then disconnects on finish.
+        aside_m2 = [
+            *aside_m1,
+            aside_r1,
+            ModelRequest(
+                parts=[ToolReturnPart("lookup", "aside-val", tool_call_id=aside_call.tool_call_id)]
+            ),
+        ]
+        aside_r2 = await step(aside_m2, run_id="aside-1", settings={KEEP_WARM_SETTING: False})
+        await asyncio.sleep(0.05)
+        _main1_cli, aside_cli, _main2_cli = world.clients
+        return aside_r2, aside_cli.interrupted, aside_cli.disconnected
+
+    aside_r2, aside_interrupted, aside_disconnected = run(main)
+    assert any(isinstance(p, TextPart) and p.content == "aside finished" for p in aside_r2.parts)
+    _main1_cli, aside_cli, _main2_cli = world.clients
+    assert not aside_interrupted
+    assert aside_disconnected
+    assert len(aside_cli.requests) == 2
+    assert aside_cli.requests[1][0]["type"] == "tool_result"
+
+
+@pytest.mark.parametrize("capability", ["workspace", "aside"])
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("shape", ["mixed_failover", "wrapped_failover"])
+def test_mixed_failover_and_wrapper_model_keep_warm_false_without_leaking_settings(
+    world, tmp_path, capability, streamed, shape
+):
+    """Mixed `FailoverModel([failing_non_claude, claude])` and
+    `WrapperModel(FailoverModel([claude]))` drop the `claude` CLI on finish under
+    `ClaudeWorkspace(keep_warm=False)` and `AsideGuard`, in both `run()` and
+    `run_stream_events()`, without leaking `KEEP_WARM_SETTING`."""
+    from contextlib import asynccontextmanager
+
+    from pydantic_ai.exceptions import ModelHTTPError
+    from pydantic_ai.models import Model
+    from pydantic_ai.models.wrapper import WrapperModel
+
+    from pcode.aside_guard import AsideGuard
+    from pcode.claude_sdk.workspace import KEEP_WARM_SETTING
+    from pcode.fallback_chains import FailoverModel
+
+    primary_settings: list[dict] = []
+
+    class FailingNonClaudeModel(Model):
+        @property
+        def model_name(self) -> str:
+            return "fake-primary"
+
+        @property
+        def system(self) -> str:
+            return "openai"
+
+        async def request(self, messages, model_settings, model_request_parameters):
+            primary_settings.append(dict(model_settings or {}))
+            raise ModelHTTPError(503, self.model_name, body={"error": "unavailable"})
+
+        @asynccontextmanager
+        async def request_stream(
+            self, messages, model_settings, model_request_parameters, run_context=None
+        ):
+            primary_settings.append(dict(model_settings or {}))
+            raise ModelHTTPError(503, self.model_name, body={"error": "unavailable"})
+            yield  # pragma: no cover
+
+    claude_m = claude.claude_model(f"claude:{MODEL}")
+    if shape == "mixed_failover":
+        model: Model = FailoverModel.from_models(
+            "chain:mixed",
+            [("openai:fake-primary", FailingNonClaudeModel()), (f"claude:{MODEL}", claude_m)],
+        )
+    else:
+        inner = FailoverModel.from_models("chain:claude", [(f"claude:{MODEL}", claude_m)])
+        model = WrapperModel(inner)
+
+    caps = (
+        [claude.ClaudeWorkspace(tmp_path, keep_warm=False)]
+        if capability == "workspace"
+        else [claude.ClaudeWorkspace(tmp_path), AsideGuard()]
+    )
+    agent = Agent(model, instructions="Be terse.", capabilities=caps)
+    world.replies = [[("text", "fallback ok")]]
+
+    async def main():
+        if streamed:
+            output = None
+            async with agent.run_stream_events("hello") as events:
+                async for event in events:
+                    if getattr(event, "event_kind", None) == "agent_run_result":
+                        output = event.result.output
+        else:
+            output = (await agent.run("hello")).output
+        await asyncio.sleep(0.05)
+        [cli] = world.clients
+        return output, list(claude.pool().sessions), cli.disconnected
+
+    output, remaining, cli_disconnected = run(main)
+    assert output == "fallback ok"
+    assert remaining == []
+    assert cli_disconnected
+    if shape == "mixed_failover":
+        assert len(primary_settings) == 1
+        assert KEEP_WARM_SETTING not in primary_settings[0]
+
+
+def test_compaction_summarize_opts_out_of_keep_warm_and_parent_run_id(world):
+    """`compaction.summarize()` must drop its `claude:` summary CLI on finish and not
+    inherit an enclosing parent `run_id`."""
+    from types import SimpleNamespace
+
+    from pcode.compaction import summarize
+
+    model = claude.claude_model(f"claude:{MODEL}")
+    params = ModelRequestParameters(function_tools=[lookup_definition()])
+    # Short first turn + bulky middle turns exceeding `keep` (`window // 8 = 1000` tokens).
+    history = [
+        ModelRequest(parts=[UserPromptPart("start")]),
+        ModelResponse(parts=[TextPart("ok")]),
+        ModelRequest(parts=[UserPromptPart("x" * 10_000)]),
+        ModelResponse(parts=[TextPart("y" * 10_000)]),
+        ModelRequest(parts=[UserPromptPart("next")]),
+        ModelResponse(parts=[TextPart("done")]),
+    ]
+    world.replies = [
+        [("tool", "lookup", {"key": "a"})],
+        [("text", "## Goal and constraints\nCompact summary.")],
+    ]
+
+    async def main():
+        # Park a parent CLI under parent-run-99 first.
+        async with model.request_stream(
+            [ModelRequest(parts=[UserPromptPart("parent turn")])],
+            None,
+            params,
+            run_context=SimpleNamespace(run_id="parent-run-99"),
+        ) as stream:
+            async for _ in stream:
+                pass
+        [parent_parked] = claude.pool().sessions
+        assert parent_parked.owner_run_id == "parent-run-99"
+
+        token = claude_pool.bind_run("parent-run-99")
+        try:
+            result = await summarize(history, model=model, window=8_000)
+        finally:
+            claude_pool.unbind_run(token)
+        await asyncio.sleep(0.05)
+        parent_cli, summary_cli = world.clients
+        return (
+            result,
+            parent_parked,
+            list(claude.pool().sessions),
+            parent_cli.interrupted,
+            parent_cli.disconnected,
+            summary_cli.disconnected,
+        )
+
+    (
+        result,
+        parent_parked,
+        remaining,
+        parent_interrupted,
+        parent_disconnected,
+        summary_disconnected,
+    ) = run(main)
+    assert result.changed is True
+    assert remaining == [parent_parked]
+    assert not parent_interrupted and not parent_disconnected
+    assert summary_disconnected

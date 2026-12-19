@@ -534,7 +534,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     @MainActor
     func openFileInInspector(path: String, line: Int? = nil, endLine: Int? = nil) {
         filesStore.willNavigate?(.source(path, line: line, endLine: endLine))
-        if let workspace = PCodeWorkspaceController.existing?.workspace,
+        if let workspace = PCodeWorkspaceController.existing?.workspace.presentation(for: self),
            workspace.selectedPane === self
         {
             workspace.dismissDockedConductorIfNeeded()
@@ -560,7 +560,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         guard !checkSetting || PCodeBrowserSettingsStore.shared.opensWebLinksInPcode,
               let workspace = PCodeWorkspaceController.existing?.workspace
         else { return false }
-        return workspace.openSessionLink(url, from: self, disposition: disposition)
+        let owner = workspace.presentation(for: self)
+        if owner !== workspace { PCodeWorkspaceController.focus(owner) }
+        return owner.openSessionLink(url, from: self, disposition: disposition)
     }
 
     convenience init(

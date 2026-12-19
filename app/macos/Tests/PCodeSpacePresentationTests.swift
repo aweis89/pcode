@@ -1,0 +1,264 @@
+import AppKit
+import Testing
+@testable import Ghostty
+
+struct PCodeSpacePresentationTests {
+    @Test func switchingRetainsTransientStateButRestartOnlyRestoresStableReferences() throws {
+        let suite = "SpacePresentationTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let work = UUID(), personal = UUID()
+        let store = PCodeSpacePresentations(defaults: defaults)
+        var state = PCodeSpacePresentation()
+        state.layout.split(with: .browser, onLeft: true)
+        state.layout.activate(.sessions)
+        state.fraction = 0.38
+        state.boardProject = "/project"
+        state.boardSearch = "temporary search text"
+        state.collapsed = ["/project"]
+        state.expandedBacklogs = ["/second"]
+        state.unreadOnly = true
+        state.hideInactiveProjects = true
+        state.sortMode = PCodeSidebarSortMode.stable.rawValue
+        state.browserTab = UUID()
+        state.selection = try JSONDecoder().decode(PCodeSpacePane.self, from: Data(#"{"sessionID":"saved"}"#.utf8))
+        state.selection?.paneID = UUID()
+        store[work] = state
+        store[personal] = PCodeSpacePresentation()
+        #expect(store[work]?.boardSearch == state.boardSearch)
+        #expect(store[work]?.browserTab == state.browserTab)
+        #expect(store[work]?.hideInactiveProjects == true)
+        #expect(store[personal]?.hideInactiveProjects == false)
+        #expect(store[work]?.selection == state.selection)
+        let replacement = UUID()
+        store.replacePaneID(try #require(state.selection?.paneID), with: replacement)
+        #expect(store[work]?.selection?.paneID == replacement)
+        #expect(store[personal]?.layout.focused == .sessions)
+        #expect(store[personal]?.layout.right == nil)
+        #expect(store[personal]?.boardProject == nil)
+
+        let reopened = PCodeSpacePresentations(defaults: defaults)
+        let restored = try #require(reopened[work])
+        #expect(restored.selection?.sessionID == "saved")
+        #expect(restored.selection?.paneID == nil)
+        #expect(restored.layout == state.layout)
+        #expect(restored.fraction == 0.38)
+        #expect(restored.unreadOnly && restored.collapsed == ["/project"])
+        #expect(restored.expandedBacklogs == ["/second"])
+        #expect(restored.boardSearch.isEmpty)
+        #expect(!restored.hideInactiveProjects)
+        #expect(restored.sortMode == state.sortMode)
+        #expect(restored.browserTab == nil)
+        reopened[work] = nil
+        let afterDeletion = PCodeSpacePresentations(defaults: defaults)
+        #expect(afterDeletion[work] == nil)
+        #expect(afterDeletion[personal] != nil)
+    }
+
+    /// Use the test host's one Ghostty instance. Neither presentation starts
+    /// application services, attaches to a host, or creates an NSWindow.
+    @Test @MainActor func overlappingSpacesReserveLivePanesBeforeChoosingFallbacks() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let first = PCodeWorkspace(ghostty: ghostty)
+        let second = PCodeWorkspace(ghostty: ghostty, sharing: first)
+        let resources = first.resources
+        resources.activePresentations = { [weak first, weak second] in [first, second].compactMap { $0 } }
+        let registry = first.browserRegistry
+        let one = registry.activeSpaceID
+        let two = registry.addSpace(name: "Second").id
+        let root = PCodeWorkspace.normalizePath("/tmp/presentation-\(UUID())")
+        let panes = (0..<3).map { index in
+            let hostID = "cafe000\(index)"
+            let session = PCodeComposerSession(
+                directory: root, resumeSessionID: nil, launchHostID: hostID, existingHostID: hostID)
+            return PCodeSessionPane(composer: session, directory: root, projectPath: root, sessionID: "test-\(index)")
+        }
+        defer {
+            resources.spacePresentations[one] = nil
+            resources.spacePresentations[two] = nil
+            registry.stop()
+            for pane in panes { pane.browserStore.teardown(); pane.composer?.stop() }
+        }
+        resources.panes = panes
+        var saved = PCodeSpacePresentation()
+        saved.selection = PCodeSpacePane(panes[0])
+        saved.alongside = PCodeSpacePane(panes[1])
+        saved.terminal = PCodeSpacePane(panes[2])
+        resources.spacePresentations[two] = saved
+        first.presentedSpaceID = one
+        second.presentedSpaceID = two
+        first.waitingForSceneRestore = true
+        second.waitingForSceneRestore = true
+        first.restorePresentations(legacySelectionID: panes[0].sessionID)
+        #expect(first.selected == nil && first.terminalPane == nil)
+        #expect(second.selectedPane === panes[0] && second.alongsidePane === panes[1])
+        #expect(second.terminalPane === panes[2])
+        #expect(first.otherOwner(of: panes[2]) === second)
+        #expect(second.serviceOwner === first && first.browserRegistry === second.browserRegistry)
+        #expect(first.globalBrowserStore !== second.globalBrowserStore)
+        #expect(first.switchSpace(two) === second)
+        #expect(first.activeSpaceID == one && second.activeSpaceID == two)
+
+        first.pendingSelection.choose("other") { Issue.record("Redirected choice must not run again") }
+        first.select(panes[0])
+        #expect(first.selected == nil && first.pendingSelection.rowKey == nil)
+        let event = PCodeSessionAttention(id: "notice", sessionID: "test-0", kind: "question", message: "Ready?")
+        first.handleNotificationEvent(event)
+        #expect(second.attention(for: "test-0") == event)
+        #expect(first.activeSpaceID == one && first.selected == nil)
+        #expect(first.destination(for: "test-0", project: root) === second)
+        #expect(first.presentWokenPeek(panes[1]) === second)
+        #expect(first.peek.target == nil && first.selected == nil)
+        #expect(second.selectedPane === panes[0] && second.alongsidePane === panes[1])
+
+        let opened = try #require(first.openSessionFromNotification(sessionID: event.sessionID))
+        #expect(opened === panes[0])
+        #expect(first.presentation(for: opened) === second)
+        #expect(first.selected == nil && first.activeSpaceID == one)
+
+        second.pendingSelection.choose("stale") { Issue.record("Dismissed presentation must not navigate") }
+        second.detachSpacePresentation()
+        #expect(second.selected == nil && second.pendingSelection.rowKey == nil)
+        #expect(first.otherOwner(of: panes[0]) == nil)
+        #expect(first.panes.count == 3)
+        first.restoreSpacePanes(nil)
+        #expect(first.selectedPane === panes[0])
+        first.removeProjectFromSpace(root)
+        #expect(first.selected == nil && first.panes.count == 3)
+        #expect(!first.includesProject(root))
+        #expect(first.projectGroups.allSatisfy { $0.path != root })
+        #expect(first.allProjectGroups.contains { $0.path == root })
+    }
+
+    @Test @MainActor func reconnectingDraftHostsRestoresSpacesInReverseWindowOrder() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let first = PCodeWorkspace(ghostty: ghostty)
+        let second = PCodeWorkspace(ghostty: ghostty, sharing: first)
+        let resources = first.resources
+        let registry = first.browserRegistry
+        let one = registry.activeSpaceID, two = registry.addSpace(name: "Second").id
+        let path = PCodeWorkspace.normalizePath("/tmp/drafts-\(UUID())")
+        let drafts = (0..<3).map { index in
+            let host = "beef000\(index)"
+            let composer = PCodeComposerSession(
+                directory: path, resumeSessionID: nil, launchHostID: host, existingHostID: host)
+            return PCodeSessionPane(composer: composer, directory: path, projectPath: path, sessionID: nil)
+        }
+        defer {
+            resources.spacePresentations[one] = nil
+            resources.spacePresentations[two] = nil
+            registry.stop()
+            for pane in drafts { pane.browserStore.teardown(); pane.composer?.stop() }
+        }
+        resources.panes = drafts
+        resources.activePresentations = { [weak first, weak second] in [second, first].compactMap { $0 } }
+        first.presentedSpaceID = one
+        second.presentedSpaceID = two
+        var state = PCodeSpacePresentation()
+        state.selection = PCodeSpacePane(drafts[0])
+        state.alongside = PCodeSpacePane(drafts[1])
+        state.terminal = PCodeSpacePane(drafts[1])
+        resources.spacePresentations[one] = try JSONDecoder().decode(
+            PCodeSpacePresentation.self, from: JSONEncoder().encode(state))
+        // The first window restored has no preference. It must skip both reserved hosts.
+        first.waitingForSceneRestore = true
+        second.waitingForSceneRestore = true
+        first.restorePresentations(legacySelectionID: nil)
+        #expect(second.selectedPane === drafts[2])
+        #expect(first.selectedPane === drafts[0])
+        #expect(first.alongsidePane === drafts[1] && first.terminalPane === drafts[1])
+    }
+
+    @Test @MainActor func recoveryRebindsSplitsWithoutNavigating() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        defer { workspace.browserRegistry.stop() }
+        let primary = UUID(), side = UUID(), newPrimary = UUID(), newSide = UUID()
+        workspace.selected = primary
+        workspace.alongsideID = side
+        workspace.pinnedTerminalID = side
+        workspace.spaceLayout.split(with: .browser, onLeft: false)
+        workspace.spaceLayout.activate(.browser)
+        let layout = workspace.spaceLayout
+        workspace.rebindRecoveredPane(side, to: newSide)
+        workspace.rebindRecoveredPane(primary, to: newPrimary)
+        #expect(workspace.selected == newPrimary)
+        #expect(workspace.alongsideID == newSide && workspace.pinnedTerminalID == newSide)
+        #expect(workspace.spaceLayout == layout && layout.focused == .browser)
+    }
+
+    @Test @MainActor func refreshingEitherWindowPreservesStableAndRecentPages() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let recent = PCodeWorkspace(ghostty: ghostty)
+        let stable = PCodeWorkspace(ghostty: ghostty, sharing: recent)
+        let resources = recent.resources
+        resources.activePresentations = { [weak recent, weak stable] in [recent, stable].compactMap { $0 } }
+        let defaults = UserDefaults.standard
+        let groupKey = "PCodeWorkspaceSidebarLayoutMode", sortKey = "PCodeWorkspaceSidebarSortMode"
+        let group = defaults.string(forKey: groupKey), sort = defaults.string(forKey: sortKey)
+        defer {
+            defaults.set(group, forKey: groupKey)
+            defaults.set(sort, forKey: sortKey)
+            recent.browserRegistry.stop()
+        }
+        recent.sidebarGroupMode = .project
+        recent.sidebarSortMode = .classic
+        stable.sidebarGroupMode = .project
+        stable.sidebarSortMode = .stable
+        let path = PCodeWorkspace.normalizePath("/tmp/page-\(UUID())")
+        let outside = path + "-other"
+        let registry = recent.browserRegistry
+        recent.presentedSpaceID = registry.activeSpaceID
+        registry.updateSpace(recent.activeSpaceID) { $0.projectScope = .explicit([path]) }
+        stable.presentedSpaceID = registry.addSpace(name: "Stable").id
+        // Undated rows sort by ID in Stable. The on-disk index is newest update first.
+        let rows = try (0...PCodeWorkspace.initialRecentLimit).reversed().map { index in
+            try PCodeSessionSearchTests.info("page-\(index)", name: "Test", workspace: path)
+        }
+        resources.allHistory = rows + [try PCodeSessionSearchTests.info("other", name: "Other", workspace: outside)]
+        resources.stableSessionOrder.invalidateHistory()
+        resources.historyByID = Dictionary(uniqueKeysWithValues: resources.allHistory.map { ($0.id, $0) })
+        resources.activeDiskGeneration &+= 1
+        func page(_ workspace: PCodeWorkspace) -> Set<String> {
+            Set(workspace.sidebarProjectGroups.first { $0.path == path }?.recentSessions.map(\.id) ?? [])
+        }
+        for window in [recent, stable] {
+            window.resetSidebarHistory()
+            #expect(page(recent) == Set(rows.dropLast().map(\.id)))
+            #expect(page(stable) == Set(rows.dropFirst().map(\.id)))
+            #expect(!recent.projectGroups.contains { $0.path == outside })
+            #expect(recent.allProjectGroups.contains { $0.path == outside })
+            #expect(stable.projectGroups.contains { $0.path == outside })
+        }
+        stable.hideInactiveProjects = true
+        #expect(page(stable).isEmpty)
+        #expect(!page(recent).isEmpty)
+        #expect(stable.allProjectGroups.contains { $0.path == path })
+    }
+
+    @Test @MainActor func projectPickerScopesHistoryAndHomeEvenWhenTheSidebarIsEmpty() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        defer { workspace.browserRegistry.stop() }
+        let id = workspace.browserRegistry.activeSpaceID
+        let root = PCodeWorkspace.normalizePath("/tmp/launcher-\(UUID())")
+        let saved = try PCodeSessionSearchTests.info("aa000001", name: "Saved", workspace: root + "/.worktrees/a", project: root)
+        workspace.resources.allHistory = [saved, try PCodeSessionSearchTests.info("aa000002", name: "Other", workspace: "/other")]
+        workspace.resources.hiddenFolders = [root]
+        workspace.updateProjectScope(.explicit([]), in: id)
+        #expect(workspace.pickerCandidates.isEmpty)
+        workspace.updateProjectScope(.explicit([root]), in: id)
+        #expect(workspace.pickerCandidates.map(\.path) == [root])
+        #expect(workspace.pickerCandidates.first?.recentCount == 1)
+        workspace.updateProjectScope(.all, in: id)
+        #expect(workspace.pickerCandidates.contains { $0.path == PCodeWorkspace.normalizePath(NSHomeDirectory()) })
+    }
+
+    @Test func damagedLayoutCannotMountTheSameSurfaceTwice() throws {
+        let data = Data(#"{"left":"terminal","right":"terminal","focused":"board","maximized":true}"#.utf8)
+        let layout = try JSONDecoder().decode(PCodeSpaceLayout.self, from: data)
+        #expect(layout.visible == [.terminal])
+        #expect(layout.focused == .terminal)
+        #expect(layout.right == nil && !layout.maximized)
+    }
+}

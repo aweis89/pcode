@@ -192,6 +192,14 @@ def _observer_argument_mode(obj: dict) -> str:
     return "capped" if inferred_kind in OBSERVER_ACTIVITY_ARGUMENT_KINDS else "drop"
 
 
+def _hello_notifications(hello: dict) -> frozenset[str] | None:
+    """The view calls a `hello` asks to be sent, or None (no list) for all of them."""
+    wanted = hello.get("notifications")
+    if not isinstance(wanted, list):
+        return None
+    return frozenset(name for name in wanted if isinstance(name, str))
+
+
 def _client_kwargs(method: str, kwargs: dict, *, prompt_source: bool = False) -> dict:
     """Strip observer-only kwargs so older PROTOCOL=2 terminals keep working."""
     drop: set[str] = set()
@@ -409,6 +417,13 @@ class _Client:
         self.unseen_before = False
         # Advertised in `hello` once the terminal's `user`/`turn_started` accept `source`.
         self.prompt_source = False
+        # The view calls this client wants broadcast (`hello`'s `notifications`); None is
+        # all of them. Pcode.app's composer draws no transcript (its observer connection
+        # does), so it skips the per-delta encode and send of every streamed event.
+        self.notifications: frozenset[str] | None = None
+
+    def wants(self, method: str) -> bool:
+        return self.notifications is None or method in self.notifications
 
     # Intents: the controller's, with commands tagged by who sent them.
 
@@ -1236,6 +1251,7 @@ class SessionHost:
         writer.write(dumps({"type": "ready", "protocol": PROTOCOL}))
         client = _Client(self, next(self._numbers))
         client.prompt_source = bool(hello.get("prompt_source"))
+        client.notifications = _hello_notifications(hello)
         client.peer = Peer(reader, writer, client, allowed=INTENTS | HOST_CALLS)
         try:
             await client.peer.serve()
@@ -1517,6 +1533,7 @@ class SessionHost:
                     encode(_client_kwargs(name, kwargs, prompt_source=client.prompt_source)),
                 ]
                 for name, args, kwargs in self.buffer
+                if client.wants(name)
             ],
         }
 
@@ -1694,6 +1711,8 @@ class SessionHost:
                 )
             self.own_jobs()
         for client in list(self.clients.values()):
+            if not client.wants(method):
+                continue
             client_kwargs = _client_kwargs(method, kwargs, prompt_source=client.prompt_source)
             client.peer.notify(method, *args, **client_kwargs)
         if method in REPLAYS:

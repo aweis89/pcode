@@ -27,6 +27,19 @@ final class PCodeOpenURLServer {
         let fromSystem: Bool
         let checkOnly: Bool
 
+        /// A shell always supplies its cwd. Only a known project (or an explicit
+        /// --project) should navigate away from the current Space.
+        func destinationProject(history: [PCodeSessionInfo], projects: [String]) -> String? {
+            guard let path = projectPath ?? cwd, !path.isEmpty else { return nil }
+            let normalized = PCodeWorkspace.normalizePath(path)
+            if let session = history.first(where: { PCodeWorkspace.normalizePath($0.workspace) == normalized }) {
+                return session.normalizedProjectPath
+            }
+            if projectPath != nil { return normalized }
+            return projects.filter { normalized == $0 || normalized.hasPrefix($0 + "/") }
+                .max { $0.count < $1.count }
+        }
+
         init(
             url: URL,
             cwd: String? = nil,
@@ -592,7 +605,7 @@ final class PCodeOpenURLServer {
     static func handleWorkspaceRequest(
         _ request: Request,
         settings: PCodeBrowserSettingsStore = .shared,
-        workspace: PCodeWorkspace? = PCodeWorkspaceController.existing?.workspace,
+        workspace: @autoclosure @MainActor () -> PCodeWorkspace? = PCodeWorkspaceController.navigationWorkspace(),
         activateMainWindow: (() -> Void)? = nil
     ) -> Response {
         guard settings.openLinksIn == .pcode || request.fromSystem else {
@@ -601,14 +614,18 @@ final class PCodeOpenURLServer {
         if request.fromShim && !settings.isTerminalOpenRoutingEnabled {
             return Response(ok: false, fallback: true, error: "terminal routing disabled")
         }
+        guard PCodeBrowserLinkTarget.isWebLink(request.url) else {
+            return Response(ok: false, fallback: true, error: "invalid web link")
+        }
         if request.checkOnly {
             return Response(ok: true)
         }
-        guard let workspace else {
+        // Resolving the destination can reopen the last closed window.
+        guard let workspace = workspace() else {
             return Response(ok: false, fallback: true, error: "no workspace window")
         }
         let isTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-        let bringToFront: (Bool) -> Void = { bringMainWindow in
+        let bringToFront: (PCodeWorkspace, Bool) -> Void = { destination, bringMainWindow in
             if let activateMainWindow {
                 if bringMainWindow { activateMainWindow() }
                 return
@@ -616,7 +633,7 @@ final class PCodeOpenURLServer {
             guard !isTest else { return }
             NSApp.activate(ignoringOtherApps: true)
             if bringMainWindow {
-                PCodeWorkspaceController.existing?.window?.makeKeyAndOrderFront(nil)
+                destination.window?.makeKeyAndOrderFront(nil)
             }
         }
 
@@ -656,26 +673,27 @@ final class PCodeOpenURLServer {
             return pane
         }()
 
-        if let pane = matchedPane, pane.openWebLink(request.url, checkSetting: false) {
-            bringToFront(true)
-            let profile = pane.browserStore.profileForNewTab()
-            let spaceID = workspace.browserRegistry.matchingSpaceID(forProfileID: profile.id)
-                ?? workspace.browserRegistry.activeSpaceID
-            let spaceName = workspace.browserRegistry.spaces.first { $0.id == spaceID }?.name
-            return Response(ok: true, profile: profile.name, space: spaceName)
+        if let pane = matchedPane {
+            let destination = workspace.otherOwner(of: pane)
+                ?? workspace.revealProject(workspace.projectPath(for: pane))
+            if destination.openSessionLink(request.url, from: pane) {
+                bringToFront(destination, true)
+                let profile = pane.browserStore.profileForNewTab()
+                return Response(ok: true, profile: profile.name, space: destination.activeSpace.name)
+            }
         }
 
-        // No live pane matched (or explicit profile/project override):
-        // open in Global Browser using the resolved profile and its matching space.
-        let projectPath = request.projectPath ?? request.cwd
-        let profile = explicitProfile ?? settings.defaultProfile(forProject: projectPath)
-
-        guard workspace.openExternalWebLink(request.url, profileID: profile.id) != nil else {
+        // A profile selects an identity, never a destination Space.
+        let project = request.destinationProject(history: workspace.allHistory, projects: workspace.allProjectGroups.map(\.path))
+        let destination = project.map { workspace.revealProject($0) } ?? workspace
+        let preferred = project == nil && request.cwd == nil
+            ? destination.activeSpace.profileID.flatMap { settings.profile(id: $0) } : nil
+        let profile = explicitProfile ?? preferred ?? settings.defaultProfile(forProject: project ?? request.cwd)
+        guard destination.openExternalWebLink(request.url, profileID: profile.id) != nil else {
             return Response(ok: false, fallback: true, error: "could not open link")
         }
-        bringToFront(!workspace.isGlobalBrowserPoppedOut)
-        let spaceName = workspace.browserRegistry.activeSpace.name
-        return Response(ok: true, profile: profile.name, space: spaceName)
+        bringToFront(destination, !destination.isGlobalBrowserPoppedOut)
+        return Response(ok: true, profile: profile.name, space: destination.activeSpace.name)
     }
 
     // MARK: - Low-level Socket Helpers

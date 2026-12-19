@@ -11,6 +11,8 @@ import SwiftUI
 @MainActor
 final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
     let store: PCodeInspectorBrowserStore
+    weak var workspace: PCodeWorkspace?
+    var homeSpaceID: UUID?
     /// Where each tab moved in from the main Browser sat, so it goes back there on close
     /// (the registry forgets a tab's folder, space and name once it leaves).
     var homes: [UUID: (folder: String?, spaceID: UUID?, customTitle: String?)] = [:]
@@ -123,13 +125,13 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
         case .zoom(let action):
             tab.zoom(action)
         case .copyURL:
-            PCodeWorkspaceController.existing?.workspace.copyBrowserURL(of: tab)
+            (workspace ?? PCodeWorkspaceController.existing?.workspace)?.copyBrowserURL(of: tab)
         case .print:
             if !tab.printPage() { NSSound.beep() }
         case .reopenClosedTab:
             guard !store.settings.isBitwardenIsolated else { return true }
             // Closed tabs reopen in the main Browser, which owns the closed-tab list.
-            if PCodeWorkspaceController.existing?.workspace.reopenClosedBrowserTab() != true { NSSound.beep() }
+            if workspace?.reopenClosedBrowserTab(in: homeSpaceID) != true { NSSound.beep() }
         }
         return true
     }
@@ -289,6 +291,8 @@ extension PCodeWorkspace {
         let controller = PCodeBrowserWindowController(store: store, ghostty: ghostty) { [weak self] closed in
             self?.browserWindowDidClose(closed)
         }
+        controller.workspace = self
+        controller.homeSpaceID = home?.spaceID ?? activeSpaceID
         if let tabID, let home { controller.homes[tabID] = home }
         browserWindowControllers.append(controller)
         installBrowserWindowTerminateObserver()
@@ -328,7 +332,8 @@ extension PCodeWorkspace {
             store.closeTab(tab.id)
         }
         let returning = Set(store.tabs.map(\.id))
-        store.retireTabs(to: globalBrowserStore)
+        let home = controller.homeSpaceID ?? activeSpaceID
+        store.retireTabs(to: browserRegistry.globalStore(for: home), activate: false)
         guard browserRegistry.started else { return }
         browserRegistry.refresh()
         for (id, home) in controller.homes where returning.contains(id) {

@@ -63,6 +63,25 @@ struct PCodeBrowserSpacesTests {
         #expect(registry.dormant.isEmpty)
     }
 
+    @Test func autoArchiveProtectsBothSidesOfIdleSplit() async throws {
+        let global = makeStore(PCodeBrowserProfileTrustTests.makeSettings())
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [])
+        let left = tab(global, "https://example.org/left")
+        let right = tab(global, "https://example.org/right")
+        registry.globalBrowserSplitTabIDs = { [left.id, right.id] }
+        await settle()
+        registry.setLastActive(left.id, .distantPast)
+        registry.setLastActive(right.id, .distantPast)
+        #expect(global.activeTabID == right.id)
+        #expect(registry.archiveInactiveTabs() == 0)
+        #expect(!left.isClosed && !right.isClosed)
+        registry.globalBrowserSplitTabIDs = { [] }
+        #expect(registry.archiveInactiveTabs() == 1)
+        #expect(left.isClosed && !right.isClosed)
+    }
+
     @Test func autoArchiveOnlyTakesIdleTabsNobodyIsUsing() async throws {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let global = makeStore(settings)

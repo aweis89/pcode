@@ -29,8 +29,15 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     let history: PCodeBrowserHistory
     /// Supplies the address bar's search engine.
     let settings: PCodeBrowserSettingsStore
+    private var _contentBlocker: PCodeBrowserContentBlocker?
     /// Compiles and caches the built-in WebKit ad/tracker content rule list.
-    let contentBlocker: PCodeBrowserContentBlocker
+    /// Resolved lazily on first web-view use so deferred/placeholder tabs pay zero WebKit setup cost at launch.
+    var contentBlocker: PCodeBrowserContentBlocker {
+        if let _contentBlocker { return _contentBlocker }
+        let shared = PCodeBrowserContentBlocker.shared
+        _contentBlocker = shared
+        return shared
+    }
     /// True while the compiled content-blocker rule list is attached to this tab's web view.
     @Published var isContentBlockingActive: Bool = false
     /// Count of reloads triggered on this tab by content-blocking setting or allowlist toggles.
@@ -760,7 +767,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         self.profileID = profileID
         self.history = history ?? .shared
         self.settings = settings ?? .shared
-        self.contentBlocker = contentBlocker ?? .shared
+        self._contentBlocker = contentBlocker
         super.init()
         self.settings.browserTabs.add(self)
         self.downloads.list = self.settings.downloadList
@@ -1304,7 +1311,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         let openPopups = popups
         popups.removeAll()
         for popup in openPopups {
-            contentBlocker.unregister(owner: popup)
+            _contentBlocker?.unregister(owner: popup)
             humanInputTracker.clear(for: popup.webView)
             popup.teardown(closeWindow: true)
         }
@@ -1377,7 +1384,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         contentBlockingSubscription = nil
         contentRuleListSubscription?.cancel()
         contentRuleListSubscription = nil
-        contentBlocker.unregister(owner: self)
+        _contentBlocker?.unregister(owner: self)
         pendingContentBlockingReload = false
         let wasExtensionView = isExtensionPageWebView
         if let view = _webView {

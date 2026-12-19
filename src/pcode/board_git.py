@@ -26,8 +26,16 @@ class _Blocked(Exception):
     pass
 
 
+class _Unverified(_Blocked):
+    """Insufficient attribution, not evidence that delivery needs intervention."""
+
+
 class _Pending(_Blocked):
     """Checks are still running; there's no decision to make yet."""
+
+
+class _LandedGate(_Blocked):
+    """The baseline already contains the work. Never offer another merge."""
 
 
 class _Checks:
@@ -74,6 +82,7 @@ class _Checks:
         unscoped: bool,
         *,
         merged: bool = False,
+        delivery_base: str | None = None,
     ) -> tuple[list[str], str | None]:
         paths = {str(Path(p)) for p in paths}
         try:
@@ -110,7 +119,12 @@ class _Checks:
             # Match both sides of renames as separate repo-relative paths (XY path\0).
             dirty = {entry[3:] for entry in status.split("\0") if entry}
         head = None if shared else self.git("rev-parse", "HEAD", cwd=workspace)
-        return self.verify_commits(commits, relative, dirty), head
+        try:
+            return self.verify_commits(commits, relative, dirty), head
+        except _Unverified as exc:
+            if head and delivery_base and not self.contains(delivery_base, [head]):
+                raise _Blocked(f"{exc}. Worktree has unmerged commits; review manually") from exc
+            raise
 
     def session_merges(self, session_id: str, candidates: tuple[str, ...]) -> list[str]:
         """Confirm actual merges of this session's branch, not unrelated log output."""
@@ -135,9 +149,75 @@ class _Checks:
                 merges.append(parts[0])
         return merges
 
+    def session_fast_forward(
+        self, session_id: str, start: str, candidate: str, baseline: object, paths: list[str]
+    ) -> list[str]:
+        """Recover quiet commits only from an uninterrupted series of session merges."""
+        if (
+            not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f-]+)?", session_id)
+            or not re.fullmatch(r"[0-9a-f]{40}", start)
+            or not re.fullmatch(r"[0-9a-f]{7,40}", candidate)
+            or not isinstance(baseline, str)
+        ):
+            return []
+        ref = f"refs/heads/{self.baseline(baseline)}"
+        tip = self.git("rev-parse", "--verify", f"{candidate}^{{commit}}")
+        if not tip.startswith(candidate) or not self.contains(ref, [tip]):
+            return []
+
+        # A fast-forward leaves no merge commit. Require the baseline's own
+        # reflog to identify every advance back to the saved session start.
+        # Missing/expired entries, intervening work or a nonlinear range fail closed.
+        message = f"merge pcode-{session_id[:8]}: Fast-forward"
+        # `git reflog show` omits old OIDs. Adjacent displayed entries need
+        # not connect after reflog expiry or deletion. Read only the bounded
+        # tail of a file-backed log; other backends lack this proof.
+        path = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", f"logs/{ref}"))
+        if not path.is_file() or path.is_symlink():
+            return []
+        with path.open("rb") as stream:
+            offset = max(0, stream.seek(0, os.SEEK_END) - 256 * 1024)
+            stream.seek(offset)
+            if offset:
+                stream.readline(256 * 1024)
+            log = stream.read(256 * 1024).splitlines()[-512:]
+        advances = []
+        expected = tip.encode()
+        for raw in reversed(log):
+            header, _, action = raw.partition(b"\t")
+            old, new, _ = header.split(b" ", 2)
+            if not advances and new != expected:
+                continue
+            if new != expected or action != message.encode():
+                return []
+            advances.append(new.decode())
+            expected = old
+            if expected == start.encode():
+                break
+        else:
+            return []
+        rows = self.git("rev-list", "--parents", "-n", "65", f"{start}..{tip}").splitlines()
+        commits = []
+        expected = tip
+        for row in rows:
+            parts = row.split()
+            if len(parts) != 2 or parts[0] != expected:
+                return []
+            commits.append(expected)
+            expected = parts[1]
+        history = iter(commits)
+        if expected != start or len(commits) > 64 or any(oid not in history for oid in advances):
+            return []
+        changed = self.git("diff", "--no-renames", "--name-only", "-z", start, tip, "--")
+        if not set(paths).issubset(changed.split("\0")):
+            return []
+        return commits[::-1]
+
     def verify_commits(
         self, commits: list[str], paths: set[str], dirty: set[str] | None = None
     ) -> list[str]:
+        if not commits:
+            raise _Unverified("No commit could be attributed to this session")
         missing = paths.copy()
         verified = []
         for sha in dict.fromkeys(commits):
@@ -165,7 +245,7 @@ class _Checks:
                     raise _Blocked("Uncommitted changes remain in the workspace")
                 missing.difference_update(touched)
         if missing:
-            raise _Blocked(f"Session commits do not cover {min(missing)}")
+            raise _Unverified(f"Session commits do not cover {min(missing)}")
         return verified
 
     def baseline(self, name: str) -> str:
@@ -185,6 +265,46 @@ class _Checks:
 
     def contains(self, tip: str, commits: list[str]) -> bool:
         return not self.git("rev-list", "--max-count=1", *commits, "--not", tip)
+
+    def _landed_receipts(self, tip: str, commits: list[str]) -> list[str] | None:
+        """Map rewritten receipts to exact changes, only for automatic merged checks.
+
+        Rebase/cherry-pick normally preserves the author timestamp. Use that as a
+        bounded lookup, not proof: compare every old/new blob, mode and path. Git's
+        patch-id alone ignores whitespace, which can change program behavior.
+        """
+        # Limit traversal on diverged histories. The caller rechecks containment
+        # of the entire translated list, so truncation cannot count as delivery.
+        missing = set(commits).intersection(
+            self.git("rev-list", "--max-count=256", *commits, "--not", tip).splitlines()
+        )
+        if not missing or len(missing) > 16:
+            return None
+        candidates: dict[str, list[str]] = {}
+        for line in self.git(
+            "log", "-512", "--no-merges", "--format=%H %at", tip, "--not", *missing, "--"
+        ).splitlines():
+            oid, timestamp = line.split()
+            candidates.setdefault(timestamp, []).append(oid)
+
+        def delta(oid: str) -> str:
+            return self.git(
+                "diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", "--no-commit-id", oid, "--"
+            )
+
+        replacements = {}
+        for oid in missing:
+            info = self.git("show", "-s", "--format=%at %P", oid, "--").split()
+            if len(info) != 2:  # No root or merge receipts.
+                return None
+            options = candidates.get(info[0], [])
+            if not options or len(options) > 16 or not (change := delta(oid)):
+                return None
+            matches = [other for other in options if delta(other) == change]
+            if len(matches) != 1 or matches[0] in replacements.values():
+                return None
+            replacements[oid] = matches[0]
+        return [replacements.get(oid, oid) for oid in commits]
 
     def pushed(self, commits: list[str], branch: str | None) -> None:
         # A stale tracking ref alone isn't proof. Compare it with the live origin.
@@ -266,8 +386,9 @@ class _Checks:
         )
         # A later commit may lack a recorded receipt. In a dedicated worktree,
         # don't call the session merged or pushed while its tip is still outstanding.
-        if head and head != verified[-1]:
-            verified.append(head)
+        extra_tip = head if head and head != verified[-1] else None
+        if extra_tip:
+            verified.append(extra_tip)
         tip = verified[-1]
         branch = None
         if mode in ("merged", "pr"):
@@ -278,13 +399,27 @@ class _Checks:
         if mode == "merged":
             tip = self.git("rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
             if not self.contains(tip, verified):
-                raise _Blocked(f"Session commits not merged into {branch}")
+                # Never infer delivery of an unrecorded worktree tip by similarity.
+                if extra_tip and not self.contains(tip, [extra_tip]):
+                    raise _Blocked(f"Worktree tip not merged into {branch}")
+                landed = self._landed_receipts(tip, verified)
+                if not landed or not self.contains(tip, landed):
+                    raise _Blocked(f"Session commits not merged into {branch}")
+                verified = landed
+            try:
+                if policy.get("requirePush"):
+                    self.pushed(verified, branch)
+                if policy.get("requireCI"):
+                    self.ci(tip)
+            except _Blocked as exc:
+                raise _LandedGate(f"Merged into {branch}; {exc}") from exc
+            return f"Merged into {branch}"
         elif not self.contains(tip, verified):
             raise _Blocked("Session commits not all included in the latest commit")
         if mode == "committed" and self.git("rev-list", "--max-count=1", tip, "--not", "--all"):
             raise _Blocked("Session commit is no longer reachable from a Git ref")
         if mode == "pushed" or policy.get("requirePush"):
-            self.pushed(verified, branch if mode == "merged" else None)
+            self.pushed(verified, None)
         repo = ""
         if mode == "pr":
             assert branch is not None
@@ -313,7 +448,6 @@ class _Checks:
         if policy.get("requireCI"):
             self.ci(tip, repo=repo)
         return {
-            "merged": f"Merged into {branch}",
             "pr": f"PR opened into {branch}",
             "committed": f"Committed {tip[:8]}",
             "pushed": "Pushed to origin",
@@ -331,6 +465,8 @@ def completion_reason(
     session_id: str = "",
     merge_candidates: tuple[str, ...] = (),
     withdrawn: tuple[str, ...] = (),
+    start_commit: str | None = None,
+    report_gates: bool = False,
 ) -> str | None:
     """Return a positive completion reason only when all checks succeeded."""
     try:
@@ -341,8 +477,28 @@ def completion_reason(
                 paths = [path for path in paths if path not in withdrawn]
             if paths:
                 commits = commits + merges
+            if (
+                not commits
+                and start_commit
+                and len(merge_candidates) == 1
+                and not workspace.exists()
+                and paths
+            ):
+                commits = checks.session_fast_forward(
+                    session_id,
+                    start_commit,
+                    merge_candidates[0],
+                    policy.get("baseline", "auto"),
+                    paths,
+                )
         if not commits:
             return None
         return checks.check(workspace, commits, set(paths), policy, unscoped)
+    except _LandedGate as exc:
+        if report_gates:
+            if isinstance(exc.__cause__, _Pending):
+                raise _Pending(str(exc)) from exc
+            raise
+        return None
     except _Blocked, OSError, ValueError, TypeError:
         return None

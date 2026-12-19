@@ -283,22 +283,19 @@ final class PCodeBrowserWebNotificationCenter {
 
     /// The user clicked a page notification: bring its tab forward and tell the page.
     func handleClick(userInfo: [AnyHashable: Any]) {
-        NSApp.activate(ignoringOtherApps: true)
         guard let tabID = (userInfo["tab_id"] as? String).flatMap(UUID.init(uuidString:)),
               let tab = tabs[tabID]?.tab, !tab.isClosed
         else { return }
         let id = PCodeBrowserNotificationMessage.validID(userInfo["id"])
         let origin = userInfo["origin"] as? String
-        if let workspace = PCodeWorkspaceController.existing?.workspace {
-            if let entry = workspace.browserRegistry.entries.first(where: { $0.id == tabID }),
-               let space = workspace.browserRegistry.owningSpace(of: entry),
-               space != workspace.browserRegistry.activeSpaceID {
-                workspace.browserRegistry.selectSpace(space)
-            }
-            workspace.showBrowserTab(tabID)
+        NSApp.activate(ignoringOtherApps: true)
+        if let owner = PCodeWorkspaceController.navigationWorkspace()?.revealBrowserTab(tabID) {
+            // The web view may still be detached or mounted in the previous window.
+            if !owner.isGlobalBrowserPoppedOut { owner.window?.makeKeyAndOrderFront(nil) }
+        } else {
+            tab._webView?.window?.makeKeyAndOrderFront(nil)
         }
         guard let view = tab._webView else { return }
-        view.window?.makeKeyAndOrderFront(nil)
         guard let id, let origin, tab.mediaPermissionOrigin == origin else { return }
         view.callAsyncJavaScript(
             "const f = window.__pcodeNotificationEvent; if (typeof f === 'function') f(id, 'click');",

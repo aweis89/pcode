@@ -31,7 +31,7 @@
 
 - **Stale modules in running sessions:** `make install` is editable, so a running session keeps whatever source was on disk when each module was first imported; a mid-turn fix does not reach it until restart. Before hunting an unreproducible failure, compare its timestamp against file mtimes and check whether another session was editing.
 - **Failed turns:** Full frames are saved to `<session-dir>/errors.log`; the transcript's `turn_failed` record carries only a type and message.
-- **Pcode.app freezes:** When the UI is frozen for over 5 seconds the app saves stack samples to `~/Library/Logs/<bundle id>/hangs/` (`hang-<UTC time>.txt`, summary in `hangs.log`). Read those before guessing at a freeze.
+- **Pcode.app freezes:** After 1, 5 and 30 seconds without a main-thread heartbeat the app saves stack samples and recent UI activity labels to `~/Library/Logs/<bundle id>/hangs/` (`hang-<UTC time>.txt`, summary in `hangs.log`). Read those before guessing at a freeze.
 - **Library warnings:** `logging` warnings and `warnings.warn` never reach the terminal — `library_log.install()` sends `WARNING` and above (plus `ANTHROPIC_LOG=debug` etc.) to `~/.local/state/pcode/library.log` (or the host log for hosted sessions).
 
 ## References

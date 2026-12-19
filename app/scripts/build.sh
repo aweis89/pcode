@@ -628,6 +628,10 @@ if [ "$need_zig" = 1 ]; then
     rm -f "$real_src/.pcode-zig-stamp"
     extra_xcframework_flag=""
     [ "$has_xcframework_target" = 0 ] && extra_xcframework_flag="-Dxcframework-target=native"
+    # Fetch every package up front. When a lazily fetched package fails to
+    # download mid-build, Zig 0.17 reports nothing and segfaults at
+    # 0xaaaaaaaaaaaaaaaa; a separate fetch surfaces the real error instead.
+    (cd "$real_src" && zig build --fetch=all)
     # shellcheck disable=SC2086
     (cd "$real_src" && run_throttled zig build \
         -Doptimize=ReleaseFast \

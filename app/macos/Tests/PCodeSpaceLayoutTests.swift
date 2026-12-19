@@ -4,15 +4,15 @@ import Testing
 
 struct PCodeSpaceLayoutTests {
     @Test func allPairsFocusAndReplaceWithoutDuplicates() {
-        for first in PCodeSpace.allCases {
-            for second in PCodeSpace.allCases where second != first {
+        for first in PCodeSurface.allCases {
+            for second in PCodeSurface.allCases where second != first {
                 var layout = PCodeSpaceLayout()
                 layout.activate(first)
                 layout.split(with: second)
                 #expect(layout.visible == [first, second])
                 layout.activate(first)
                 #expect(layout.visible == [first, second])
-                let third = PCodeSpace.allCases.first { !layout.visible.contains($0) }!
+                let third = PCodeSurface.allCases.first { !layout.visible.contains($0) }!
                 layout.activate(third)
                 #expect(layout.visible == [third, second])
                 layout.maximize()
@@ -33,7 +33,7 @@ struct PCodeSpaceLayoutTests {
         solo.dockTerminal()
         #expect(solo.visible == [.sessions])
 
-        for neighbor in [PCodeSpace.sessions, .browser, .board] {
+        for neighbor in [PCodeSurface.sessions, .browser, .board] {
             for left in [true, false] {
                 var layout = PCodeSpaceLayout()
                 layout.activate(neighbor)
