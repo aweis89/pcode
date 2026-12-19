@@ -1205,6 +1205,54 @@ def test_diagnostics_reuse_only_the_answering_streams_prepared_tools(world, monk
     assert observed == [("lookup",)]
 
 
+@pytest.mark.parametrize("failover", [False, True])
+def test_runtime_reset_releases_only_its_own_claude_request_cache(world, failover):
+    from pcode.fallback_chains import FailoverModel
+    from pcode.live import AgentRuntime
+
+    agent, _ = make_agent()
+    model = agent.model
+    other = claude.claude_model(f"claude:{MODEL}")
+    other._lineage.prepare([{"role": "user", "content": "unrelated"}])
+    world.replies = [[("text", "ok")]]
+    run(lambda: agent.run("first conversation"))
+    assert model._lineage._last[0] and model._pcode_prepared_tools
+    if failover:
+        # The retired conversation may have used a now-inactive fallback.
+        primary = claude.claude_model("claude:primary")
+        agent = Agent(
+            FailoverModel.from_models(
+                "chain:test", [("claude:primary", primary), (f"claude:{MODEL}", model)]
+            )
+        )
+    runtime = AgentRuntime(agent)
+    try:
+        runtime.reset()  # Both /new and /delete keep the agent and reset the runtime.
+        assert model._lineage._last == ([], [])
+        assert getattr(model, "_pcode_prepared_tools", None) is None
+        assert other._lineage._last[0]
+    finally:
+        runtime.close()
+
+
+def test_pending_request_cannot_repopulate_reset_lineage(world, monkeypatch):
+    agent, _ = make_agent()
+    model = agent.model
+    original = model._map_message
+
+    async def reset_during_mapping(*args):
+        monkeypatch.setattr(model, "_map_message", original)
+        mapped = await original(*args)
+        model.reset()
+        return mapped
+
+    monkeypatch.setattr(model, "_map_message", reset_during_mapping)
+    world.replies = [[("text", "ok")]]
+    run(lambda: agent.run("earlier conversation"))
+    assert model._lineage._last == ([], [])
+    assert getattr(model, "_pcode_prepared_tools", None) is None
+
+
 def test_cached_lineage_matches_cold_replay_across_edits_and_forks(monkeypatch):
     from pcode.claude_sdk import messages
 

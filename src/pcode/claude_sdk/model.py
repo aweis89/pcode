@@ -116,6 +116,11 @@ class ClaudeModel(AnthropicModel):
     def _lineage(self) -> Lineage:
         return Lineage()
 
+    def reset(self) -> None:
+        """Drop the last conversation's request content, not other models' sessions."""
+        self.__dict__.pop("_lineage", None)
+        self.__dict__.pop("_pcode_prepared_tools", None)
+
     @cached_property
     def profile(self):
         # No Anthropic server tool reaches the model through the CLI, but the
@@ -189,10 +194,12 @@ class ClaudeModel(AnthropicModel):
         check_allow_model_requests()
         settings, parameters = self.prepare_request(model_settings, model_request_parameters)
         settings = dict(settings or {})
+        # A reset while mapping or connecting detaches this request's cache.
+        lineage = self._lineage
         system, mapped = await self._map_message(messages, parameters, settings)
         tools, _ = self._prepare_tools_and_tool_choice(settings, parameters)
         config = self.session_config(system, tools, settings, parameters.native_tools)
-        mapped, chain = self._lineage.prepare(mapped)
+        mapped, chain = lineage.prepare(mapped)
         keep_warm = bool(settings.get(KEEP_WARM_SETTING, True)) and current_keep_warm()
         run_id = getattr(run_context, "run_id", None) or current_run_id()
         sessions = pool()
@@ -207,7 +214,8 @@ class ClaudeModel(AnthropicModel):
             stream = await self._process_streamed_response(events, parameters, settings)
             # Let cache diagnostics see the actual tool visibility without
             # running the provider's full prepare_request a second time.
-            self._pcode_prepared_tools = stream.timestamp, resolved_tools(parameters)
+            if self._lineage is lineage:
+                self._pcode_prepared_tools = stream.timestamp, resolved_tools(parameters)
             yield stream
             # Anything short of the whole message leaves the process mid-turn.
             # A whole one is a fork point even if the process has since died.

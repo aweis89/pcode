@@ -286,10 +286,12 @@ def test_journal_rechecks_a_rewritten_tail_of_the_same_size(tmp_path):
     try:
         saved.event(Message("first"))
         path = saved.directory / "transcript.jsonl"
+        stamp = path.stat()
         with path.open("r+b") as file:
             file.seek(-1, os.SEEK_END)
             file.write(b" ")
-        os.utime(path, (1, 1))  # Distinct even with coarse filesystem timestamps.
+        # Even a rewrite preserving the inode, size and mtime can tear the last line.
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         saved.event(Message("second"))
         assert [r["markdown"] for r in saved.records()] == ["first", "second"]
     finally:

@@ -86,20 +86,25 @@ def _matches(value, saved, memo, seen):
             if not _matches(item, saved[i], memo, seen):
                 return False
         return True
-    if cls is dict:
-        if len(value) != len(saved):
+    if cls in _PLAIN:
+        # deepcopy updates the new object's __dict__ from a separate state
+        # dict. Compare the fields, but don't alias a payload of vars(value)
+        # to the saved object's own attributes via the memo.
+        value, saved = vars(value), vars(saved)
+    elif cls is not dict:
+        return False
+    if len(value) != len(saved):
+        return False
+    keys = iter(saved)
+    for key, v in value.items():
+        if type(key) is not str or key is not next(keys):
             return False
-        keys = iter(saved)
-        for key, v in value.items():
-            if type(key) is not str or key is not next(keys):
-                return False
-            s = saved[key]
-            if v is s and type(v) in _ATOMIC:
-                continue
-            if not _matches(v, s, memo, seen):
-                return False
-        return True
-    return cls in _PLAIN and _matches(vars(value), vars(saved), memo, seen)
+        s = saved[key]
+        if v is s and type(v) in _ATOMIC:
+            continue
+        if not _matches(v, s, memo, seen):
+            return False
+    return True
 
 
 def _checkpoint(messages, previous):

@@ -1264,7 +1264,6 @@ class SavedSession(SessionJournal):
             file = self._journal_writer()
             file.write(line)
             file.flush()  # Mirrors and mid-turn readers must see each complete line.
-            self._journal_stat = os.fstat(file.fileno())
             if sync:
                 os.fsync(file.fileno())
         except BaseException:
@@ -1274,28 +1273,21 @@ class SavedSession(SessionJournal):
         self.tree.consume(record)
 
     def _journal_writer(self) -> BinaryIO:
-        """Reuse the locked owner's writer while the on-disk tail is still ours."""
-        if self._journal is not None:
-            try:
-                stat = self._journal_path.stat()
-            except FileNotFoundError:
-                pass  # Recreate it below, just as on first append.
-            else:
-                last = self._journal_stat
-                if (
-                    stat.st_size == last.st_size
-                    and stat.st_mtime_ns == last.st_mtime_ns
-                    and os.path.samestat(stat, last)
-                ):
-                    return self._journal
+        """Reuse the locked owner's writer, but always check the actual last byte."""
+        file = self._journal
+        try:
+            stat = self._journal_path.stat()
+        except FileNotFoundError:
+            stat = None  # Recreate it below, just as on first append.
+        if file is None or stat is None or not os.path.samestat(stat, self._journal_stat):
             self._close_journal()
+            self._journal = file = self._journal_path.open("ab+")
+            self._journal_stat = stat = os.fstat(file.fileno())
 
-        self._journal = file = self._journal_path.open("ab+")
-        if file.tell():
-            file.seek(-1, os.SEEK_END)
-            if file.read(1) != b"\n":
-                # Keep a torn final record for debugging without gluing the next one to it.
-                file.write(b"\n")
+        # A rewrite can preserve size and timestamps. Read through the descriptor
+        # without moving the writer's cursor or relying on its buffered reads.
+        if stat.st_size and os.pread(file.fileno(), 1, stat.st_size - 1) != b"\n":
+            file.write(b"\n")
         return file
 
     def _close_journal(self) -> None:

@@ -77,6 +77,19 @@ def test_nested_mutation_alias_split_and_invalid_boundary():
     assert retries._checkpoint([*messages[2:], messages[-1]], current[2:]) is None
 
 
+def test_tool_payload_of_message_attributes_has_deepcopy_aliases():
+    request = ModelRequest([UserPromptPart("hi")])
+    previous = retries._checkpoint([request], None)
+    messages = [request, *pair(1, vars(request))]
+    saved = retries._checkpoint(messages, previous)
+    assert saved == deepcopy(messages)
+    payload = saved[-1].parts[0].content
+    # deepcopy restores a dataclass from a copy of its state, not that dict itself.
+    assert payload["parts"] is saved[0].parts
+    payload.clear()
+    assert saved[0] == request
+
+
 def test_a_read_checkpoint_never_becomes_shared_with_another_attempt():
     checkpoint = retries.RequestCheckpoint()
     ctx = SimpleNamespace(run_step=1)
