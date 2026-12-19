@@ -6556,6 +6556,7 @@ final class PCodeWorkspace: ObservableObject {
     /// A click on `row` in the sidebar: its highlight moves at once, and the session is
     /// shown (`activate`) once that is on screen, so a slow switch still answers the click.
     func choose(_ row: PCodeSidebarRow) {
+        PCodeHangWatchdog.shared.record(.sidebarClick)
         navigationGeneration &+= 1
         pendingSplit = nil
         if case .pane(let pane) = row, pane.id == selected { return select(pane) }
@@ -6743,6 +6744,8 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
         waitingForSceneRestore = false
+        PCodeHangWatchdog.shared.record(selected == pane.id ? .reselectBegin : .selectBegin)
+        defer { PCodeHangWatchdog.shared.record(.selectEnd) }
         if recordHistory && (showingBoard || selected != pane.id) { leaveNavigationLocation() }
         if !preservePeekPromotion {
             peekPromotion = peek.promoteToActive(
