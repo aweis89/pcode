@@ -181,7 +181,7 @@ extension PCodeWorkspace {
                 }
                 return true
             }
-            guard let id = PCodeBrowserShortcut.tab(forDigit: digit, in: browserRegistry.sidebarRows) else {
+            guard let id = PCodeBrowserShortcut.tab(forDigit: digit, in: browserRegistry.sidebarRows(in: activeSpace)) else {
                 NSSound.beep()
                 return true
             }
