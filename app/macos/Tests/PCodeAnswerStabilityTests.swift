@@ -1463,7 +1463,9 @@ extension PCodeTranscriptTests {
         doc.appendStreamingDelta("Patched the constants.\n\n", reveal: false)
         scrollView.layoutSubtreeIfNeeded()
         let ansID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
-        let answerYBefore = try #require(Self.screenY(ansID, doc, scrollView))
+        // The view is pinned and the turn's closing rows scroll it, so compare the answer's
+        // place in the document: a row above it shrinking would lower that.
+        let answerYBefore = try #require(doc.indexOfItem(id: ansID).map { doc.layoutEngine.entries[$0].yOffset })
 
         reducer.apply(.toolSummary(
             callID: "e1", parentCallID: "", name: "edit_file", detail: "app.swift", command: "",
@@ -1477,6 +1479,56 @@ extension PCodeTranscriptTests {
         let settledIdx = try #require(doc.indexOfItem(id: "call-e1"))
         #expect(doc.isItemExpanded(id: "call-e1"))
         #expect(abs(doc.layoutEngine.entries[settledIdx].height - openHeight) < 0.5)
-        #expect(try #require(Self.screenY(ansID, doc, scrollView)) >= answerYBefore - 0.5)
+        let answerYAfter = try #require(doc.indexOfItem(id: ansID).map { doc.layoutEngine.entries[$0].yOffset })
+        #expect(answerYAfter >= answerYBefore - 0.5)
+    }
+
+    /// Chrome above the transcript appearing or going away (the active agents strip, the
+    /// attention banner) moves the viewport's top edge. A reader scrolled up in the
+    /// transcript keeps the text where it is in the window, both ways.
+    @Test @MainActor func chromeAboveTheTranscriptNeverMovesTextForAReaderScrolledUp() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 720, height: 480),
+            styleMask: [.borderless], backing: .buffered, defer: true)
+        defer { withExtendedLifetime(window) {} }
+        let container = NSView(frame: CGRect(x: 0, y: 0, width: 720, height: 480))
+        window.contentView = container
+        container.addSubview(scrollView)
+        scrollView.frame = container.bounds
+        doc.setItems((0..<60).map { Self.prose("p-\($0)", "Paragraph \($0) of a long finished answer.") },
+                     pinToBottom: true)
+        scrollView.layoutSubtreeIfNeeded()
+
+        doc.unpinFromBottom()
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: 400))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(!doc.stickyBottom.shouldProgrammaticallyPin)
+
+        // Distance of a row below the window's top edge.
+        func windowY(_ id: String) throws -> CGFloat {
+            let rowY = try #require(Self.screenY(id, doc, scrollView))
+            return (window.frame.height - scrollView.convert(scrollView.bounds, to: nil).maxY) + rowY
+        }
+        let rowID = "p-30"
+        let before = try windowY(rowID)
+
+        // A 36pt strip appears above: the top edge drops, the bottom edge stays.
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 444)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(abs(try windowY(rowID) - before) <= 0.5)
+
+        // It goes away again (the next turn starts): nothing moves up.
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(abs(try windowY(rowID) - before) <= 0.5)
+
+        // The composer growing moves the bottom edge only, and the origin stays put.
+        let origin = scrollView.contentView.bounds.origin.y
+        scrollView.frame = CGRect(x: 0, y: 40, width: 720, height: 440)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(abs(scrollView.contentView.bounds.origin.y - origin) <= 0.5)
+        #expect(abs(try windowY(rowID) - before) <= 0.5)
     }
 }

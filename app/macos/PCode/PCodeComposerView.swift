@@ -324,7 +324,6 @@ struct PCodeNativeSessionPaneContent: View {
                     PCodeActiveAgentsPaneLayer(
                         pane: pane,
                         session: session,
-                        agentsStore: pane.agentsStore,
                         ui: pane.activeAgentsUI,
                         theme: theme,
                         background: baseBackgroundColor,

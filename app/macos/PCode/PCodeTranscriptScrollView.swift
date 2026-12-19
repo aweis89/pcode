@@ -298,6 +298,13 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     private var bottomContentInsetValue: CGFloat = 0
     private var extraBottomScrollPaddingValue: CGFloat = 0
     private var lastClipHeight: CGFloat = 0
+    /// How far this view's top edge sat below the window's at the last layout.
+    private var lastTopEdgeInWindow: CGFloat?
+
+    private func topEdgeInWindow() -> CGFloat? {
+        guard let window else { return nil }
+        return window.frame.height - convert(bounds, to: nil).maxY
+    }
     /// Optional predicate gating `⌘F`/`⌘G`/`⌘⇧G` so the scroll view never steals shortcuts
     /// from overlays, `/btw` drawer, or the `⌘J` bottom shell.
     var canHandleFindShortcut: (() -> Bool)?
@@ -814,15 +821,27 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         if clipWidth > 0, abs(transcriptDocumentView.frame.width - clipWidth) > 0.5 {
             transcriptDocumentView.frame.size.width = clipWidth
         }
+        let topEdge = topEdgeInWindow()
         if clipHeight > 0, abs(clipHeight - lastClipHeight) > 0.5 {
+            let heightDelta = lastClipHeight > 0 ? clipHeight - lastClipHeight : nil
             lastClipHeight = clipHeight
             if transcriptDocumentView.stickyBottom.shouldProgrammaticallyPin {
                 transcriptDocumentView.repinToBottomForInsetChange()
             } else {
+                // Chrome above the transcript came or went (the active agents strip, the
+                // attention banner): the top edge moved and the bottom did not. A reader
+                // scrolled up keeps the text where it is on screen instead of riding the edge.
+                if let heightDelta, let topEdge, let lastTopEdge = lastTopEdgeInWindow {
+                    let topDelta = topEdge - lastTopEdge
+                    if abs(topDelta) > 0.5, abs(heightDelta + topDelta) <= 0.5 {
+                        transcriptDocumentView.shiftScrollOrigin(by: topDelta)
+                    }
+                }
                 transcriptDocumentView.wakeRevealIfVisible()
             }
             transcriptDocumentView.refreshJumpToBottomVisibility()
         }
+        lastTopEdgeInWindow = topEdge
         transcriptDocumentView.resolvePendingAnswerReveal()
         let dissolveH: CGFloat = 28
         let bottomOffset = bottomContentInsetValue

@@ -1996,9 +1996,13 @@ struct PCodeTranscriptTests {
         reducer.apply(.textDelta("After."), reveal: false)
         reducer.apply(.message(markdown: "After."), reveal: false)
         #expect(doc.rawItems.filter { $0.kind == .prose }.count == 3)
-        // Notes stay full-size prose by default (opt-in dimming is tested with `demoteNotes = true`).
+        // Notes are full-size prose unless the reader opts into dimming them.
+        doc.demoteNotes = false
         #expect(doc.items.filter { $0.kind == .prose }.count == 3)
         #expect(doc.items.filter { $0.kind == .narration }.isEmpty)
+        doc.demoteNotes = true
+        #expect(doc.items.filter { $0.kind == .prose }.count == 1)
+        #expect(doc.items.filter { $0.kind == .narration }.count == 2)
     }
 
     @Test @MainActor func eventReducerHandlesUpsertsParentNestingDiffsAndThinking() {
@@ -6619,12 +6623,15 @@ struct PCodeTranscriptTests {
         }
         // Group payload summary formatting still appends the quiet failure count when a group carries failures.
         let failedSummary = PCodeToolGroupPayload(
-            id: "grp-fail",
-            entries: [
-                .init(id: "r1", toolName: "read_file", detail: "f1.swift", failed: false, elapsedSeconds: 0.1, added: nil, removed: nil, kind: .tool),
-                .init(id: "r2", toolName: "read_file", detail: "f2.swift", failed: false, elapsedSeconds: 0.1, added: nil, removed: nil, kind: .tool),
-                .init(id: "r3", toolName: "read_file", detail: "missing.swift", failed: true, elapsedSeconds: 0.1, added: nil, removed: nil, kind: .tool),
-            ],
+            entries: [("r1", "f1.swift", false), ("r2", "f2.swift", false), ("r3", "missing.swift", true)]
+                .enumerated().map { index, row in
+                    PCodeToolGroupEntry(
+                        id: row.0,
+                        content: .tool(PCodePeekToolCall(
+                            id: index + 1, name: "read_file", detail: row.1, failed: row.2,
+                            elapsedSeconds: 0.1, command: "")),
+                        depth: 0)
+                },
             isExpanded: false)
         #expect(failedSummary.plainSummaryText == "3 reads · 1 failed")
         #expect(PCodeToolGroupCardView.attributedText(for: failedSummary, typography: snap, theme: theme).string == "3 reads · 1 failed")

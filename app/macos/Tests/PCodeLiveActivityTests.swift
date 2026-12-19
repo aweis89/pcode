@@ -47,11 +47,11 @@ extension PCodeTranscriptTests {
         return (scrollView, doc)
     }
 
-    @MainActor private static func activityScreenY(
-        _ id: String, _ doc: PCodeTranscriptDocumentView, _ scrollView: PCodeTranscriptScrollView
-    ) -> CGFloat? {
+    /// Where a row sits in the document. The view is pinned and follows new text, so a row
+    /// above shrinking shows as this dropping, whatever the scroll position does.
+    @MainActor private static func activityDocumentY(_ id: String, _ doc: PCodeTranscriptDocumentView) -> CGFloat? {
         guard let idx = doc.indexOfItem(id: id) else { return nil }
-        return doc.layoutEngine.entries[idx].yOffset - scrollView.contentView.bounds.origin.y
+        return doc.layoutEngine.entries[idx].yOffset
     }
 
     // MARK: Notes
@@ -104,8 +104,8 @@ extension PCodeTranscriptTests {
             return false
         })
         let prose = doc.items.compactMap { item -> (text: String, copies: Bool)? in
-            guard case .prose(let markdown, _, let copyMarkdown, _, _, _) = item.payload else { return nil }
-            return (markdown, copyMarkdown != nil)
+            guard case .prose(let markdown, _, _, let showCopyButton, _, _) = item.payload else { return nil }
+            return (markdown, showCopyButton)
         }
         #expect(prose.map(\.text) == ["Looking at the parser first.", "Fixed the off-by-one."])
         let answerActions = doc.items.contains { $0.kind == .answerActions }
@@ -354,7 +354,7 @@ extension PCodeTranscriptTests {
         doc.appendStreamingDelta("Changed the constant.\n\n", reveal: false)
         scrollView.layoutSubtreeIfNeeded()
         let answerID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
-        let before = try #require(Self.activityScreenY(answerID, doc, scrollView))
+        let before = try #require(Self.activityDocumentY(answerID, doc))
 
         doc.appendStreamingDelta("Tests still pass.\n\n", reveal: false)
         doc.finishStreamingMessage(reveal: false)
@@ -365,6 +365,6 @@ extension PCodeTranscriptTests {
         #expect(doc.isItemExpanded(id: "call-e1"))
         let settledIndex = try #require(doc.indexOfItem(id: "call-e1"))
         #expect(abs(doc.layoutEngine.entries[settledIndex].height - openHeight) < 0.5)
-        #expect(try #require(Self.activityScreenY(answerID, doc, scrollView)) >= before - 0.5)
+        #expect(try #require(Self.activityDocumentY(answerID, doc)) >= before - 0.5)
     }
 }

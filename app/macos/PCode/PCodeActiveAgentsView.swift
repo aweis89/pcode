@@ -8,20 +8,60 @@ import SwiftUI
 // Main never disturbs its scroll position, pin or answer hold.
 
 /// Wraps the Activity transcript with the Active Agents strip and optional worker overlay.
-/// Kept as its own view so worker-store updates do not re-render `PCodeNativeSessionPaneContent`.
+/// It observes only the selection: the worker store and the composer's status are read by
+/// the strip and the overlay themselves, so a worker's tool call never re-renders the
+/// transcript's host.
 struct PCodeActiveAgentsPaneLayer<Transcript: View>: View {
-    @ObservedObject var pane: PCodeSessionPane
-    @ObservedObject var session: PCodeComposerSession
-    @ObservedObject var agentsStore: PCodeInspectorAgentsStore
+    let pane: PCodeSessionPane
+    let session: PCodeComposerSession
     @ObservedObject var ui: PCodeActiveAgentsUIState
     let theme: PCodeTranscriptTheme
     let background: Color
     let enabled: Bool
     @ViewBuilder let transcript: () -> Transcript
 
-    private var model: PCodeActiveAgents {
-        guard enabled else { return PCodeActiveAgents() }
-        return PCodeActiveAgents.build(
+    var body: some View {
+        let selectedID = enabled ? ui.selectedAgentID : nil
+        VStack(spacing: 0) {
+            if enabled {
+                PCodeActiveAgentsStripHost(
+                    session: session,
+                    agentsStore: pane.agentsStore,
+                    ui: ui,
+                    background: background)
+            }
+
+            ZStack {
+                transcript()
+                    .opacity(selectedID == nil ? 1 : 0)
+                    .allowsHitTesting(selectedID == nil)
+                    .accessibilityHidden(selectedID != nil)
+
+                if let selectedID {
+                    PCodeActiveAgentStreamOverlayHost(
+                        pane: pane,
+                        session: session,
+                        agentsStore: pane.agentsStore,
+                        agentID: selectedID,
+                        theme: theme,
+                        background: background,
+                        onBackToMain: { ui.select(PCodeActiveAgents.mainID) })
+                }
+            }
+        }
+    }
+}
+
+/// Builds the strip's model from the worker store and the composer's status, and drops a
+/// selection whose worker has left the strip.
+private struct PCodeActiveAgentsStripHost: View {
+    @ObservedObject var session: PCodeComposerSession
+    @ObservedObject var agentsStore: PCodeInspectorAgentsStore
+    @ObservedObject var ui: PCodeActiveAgentsUIState
+    let background: Color
+
+    var body: some View {
+        let model = PCodeActiveAgents.build(
             agents: agentsStore.agents,
             currentTurnIndex: agentsStore.currentTurnIndex,
             mainBusy: session.composerStatus.busy,
@@ -29,45 +69,39 @@ struct PCodeActiveAgentsPaneLayer<Transcript: View>: View {
             mainStartedAt: session.phaseStartedAt,
             selection: ui.selectedAgentID,
             finishedExpanded: ui.finishedExpanded)
+        Group {
+            if model.isVisible {
+                PCodeActiveAgentsStrip(model: model, ui: ui, background: background)
+            }
+        }
+        .onAppear { ui.reconcile(with: model) }
+        .onChange(of: model) { ui.reconcile(with: $0) }
     }
+}
+
+/// Looks the selected worker up as the store changes, so the overlay follows its status.
+private struct PCodeActiveAgentStreamOverlayHost: View {
+    let pane: PCodeSessionPane
+    let session: PCodeComposerSession
+    @ObservedObject var agentsStore: PCodeInspectorAgentsStore
+    let agentID: String
+    let theme: PCodeTranscriptTheme
+    let background: Color
+    let onBackToMain: () -> Void
 
     var body: some View {
-        let current = model
-        let selectedAgent: PCodeInspectorAgentItem? = current.selectedWorkerID.flatMap { id in
-            agentsStore.agents.first { $0.id == id }
-        }
-
-        VStack(spacing: 0) {
-            if current.isVisible {
-                PCodeActiveAgentsStrip(
-                    model: current,
-                    ui: ui,
-                    background: background)
-            }
-
-            ZStack {
-                transcript()
-                    .opacity(selectedAgent == nil ? 1 : 0)
-                    .allowsHitTesting(selectedAgent == nil)
-                    .accessibilityHidden(selectedAgent != nil)
-
-                if let selectedAgent {
-                    PCodeActiveAgentStreamOverlay(
-                        pane: pane,
-                        session: session,
-                        agentsStore: agentsStore,
-                        agent: selectedAgent,
-                        theme: theme,
-                        background: background,
-                        onBackToMain: { ui.select(PCodeActiveAgents.mainID) })
-                }
-            }
-        }
-        .onChange(of: current.selectedWorkerID) { _ in
-            ui.reconcile(with: current)
-        }
-        .onChange(of: current.isVisible) { _ in
-            ui.reconcile(with: current)
+        if let agent = agentsStore.agents.first(where: { $0.id == agentID }) {
+            PCodeActiveAgentStreamOverlay(
+                pane: pane,
+                session: session,
+                agentsStore: agentsStore,
+                agent: agent,
+                theme: theme,
+                background: background,
+                onBackToMain: onBackToMain)
+        } else {
+            // Gone from the store; the strip's reconcile returns the pane to Main.
+            background
         }
     }
 }
@@ -274,9 +308,9 @@ struct PCodeActiveAgentsStrip: View {
 /// The selected worker's live transcript and question/message controls, layered over the
 /// main transcript without unmounting it.
 struct PCodeActiveAgentStreamOverlay: View {
-    @ObservedObject var pane: PCodeSessionPane
-    @ObservedObject var session: PCodeComposerSession
-    @ObservedObject var agentsStore: PCodeInspectorAgentsStore
+    let pane: PCodeSessionPane
+    let session: PCodeComposerSession
+    let agentsStore: PCodeInspectorAgentsStore
     let agent: PCodeInspectorAgentItem
     let theme: PCodeTranscriptTheme
     let background: Color
@@ -377,15 +411,8 @@ struct PCodeActiveAgentStreamOverlay: View {
                 .foregroundStyle(.primary)
                 .lineLimit(1)
 
-            if let model = agent.model, !model.isEmpty {
-                let parsed = PCodeAgentModelPresentation.parse(model)
-                Text(parsed?.label ?? model)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(parsed?.palette.tint(isDark: isDark) ?? Color.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(Capsule().fill(Color.primary.opacity(isDark ? 0.06 : 0.05)))
-                    .lineLimit(1)
+            if let presentation = PCodeAgentModelPresentation.parse(agent.model) {
+                PCodeAgentModelBadge(presentation: presentation, isQuiet: true)
             }
 
             if agent.isActive, let startedAt = agent.startedAt {

@@ -4751,6 +4751,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         isApplyingDocumentHeight = false
     }
 
+    /// Move the scroll origin by `delta` without it reading as the reader scrolling: the
+    /// viewport's top edge moved by that much and the text should stay where it is on screen.
+    func shiftScrollOrigin(by delta: CGFloat) {
+        guard let scrollView = enclosingScrollView else { return }
+        scrollClip(toY: scrollView.contentView.bounds.origin.y + delta, in: scrollView)
+    }
+
     func navigationPosition() -> PCodeTranscriptPosition? {
         guard let scrollView = enclosingScrollView else { return nil }
         if stickyBottom.shouldProgrammaticallyPin { return .bottom }
