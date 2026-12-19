@@ -455,7 +455,9 @@ def test_delivered_change_stays_done_and_next_edit_starts_a_new_change(repo, ses
     assert first["status"] == "done" and first["changes"] == []
     # A follow-up question after delivery: nothing new to verify or reopen.
     session = sessions["session"]
-    sessions["session"] = replace(session, commits=[], paths=[], revision="question")
+    sessions["session"] = replace(
+        session, commits=[], paths=[], read_only=True, revision="question"
+    )
     again = review.perform(repo, AUTO, "probe", "session")
     assert again["status"] == "done" and again["changeID"] == first["changeID"]
     assert not again["canMerge"] and not again["revision"]
@@ -469,3 +471,36 @@ def test_delivered_change_stays_done_and_next_edit_starts_a_new_change(repo, ses
     assert second["changeID"] != first["changeID"] and second["status"] == "review"
     assert [c["changeID"] for c in second["changes"]] == [first["changeID"]]
     assert second["changes"][0]["status"] == "done" and second["paths"] == ["next"]
+
+
+def test_follow_up_shell_work_and_policy_changes_are_not_silently_done(repo, sessions):
+    git(repo, "merge", "--ff-only", "topic")
+    first = review.perform(repo, AUTO, "probe", "session")
+    assert first["status"] == "done"
+    session = sessions["session"]
+    # A later shell turn may have changed files: never reuse the receipt.
+    sessions["session"] = replace(session, commits=[], paths=[], read_only=False, revision="sh")
+    assert review.perform(repo, AUTO, "probe", "session")["status"] != "done"
+    sessions["session"] = replace(session, commits=[], paths=[], read_only=True, revision="q")
+    assert review.perform(repo, AUTO, "probe", "session")["status"] == "done"
+    # A stricter policy, or a rewound baseline, makes the old receipt unverified.
+    stricter = review.perform(repo, AUTO | {"requirePush": True}, "probe", "session")
+    assert stricter["status"] == "unverified" and "policy" in stricter["reason"]
+    git(repo, "reset", "-q", "--hard", "HEAD~1")
+    rewound = review.perform(repo, AUTO, "probe", "session")
+    assert rewound["status"] == "unverified" and not rewound["canMerge"]
+
+
+def test_a_stale_probe_cannot_rewind_the_delivery_checkpoint(repo, sessions):
+    from pcode import deliveries
+
+    row = {"sessionID": "session", "status": "done", "changeID": "a"}
+    deliveries.record("session", row, since="", revision="r2", landed="", policy={})
+    deliveries.record(
+        "session", row | {"changeID": "b"}, since="", revision="r1", landed="", policy={}
+    )
+    assert [e["revision"] for e in deliveries.load("session")] == ["r2"]
+    deliveries.record(
+        "session", row | {"changeID": "c"}, since="r2", revision="r3", landed="", policy={}
+    )
+    assert deliveries.checkpoint(deliveries.load("session"))[0] == "r3"

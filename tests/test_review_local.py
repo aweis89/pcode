@@ -214,3 +214,14 @@ def test_worker_integration_expands_only_its_recorded_range(repo):
     assert found == git(repo, "rev-list", "--reverse", f"{base}..{tip}").splitlines()
     assert checks.integrated(((tip, base),)) == []  # Rewritten or reversed: no proof.
     assert checks.integrated((("x" * 40, tip),)) == []
+
+
+def test_uncommitted_edit_in_a_sibling_worktree_blocks_delivery(repo):
+    tree = worktree.create(repo, "sibling").path
+    commit(tree, "x.py")
+    checks = _Checks(repo)
+    checks.clean_others(((str(tree), ("x.py",)),))
+    (tree / "x.py").write_text("again\n")
+    with pytest.raises(_Blocked, match="Uncommitted changes remain in sibling"):
+        checks.clean_others(((str(tree), ("x.py",)),))
+    checks.clean_others(((str(tree / "removed"), ("x.py",)),))

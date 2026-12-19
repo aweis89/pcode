@@ -10,6 +10,7 @@ Only the read-only probe writes it, into the session's own directory.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -90,22 +91,51 @@ def checkpoint(entries: list[dict]) -> tuple[str, str | None]:
     return last["revision"], landed if re.fullmatch(r"[0-9a-f]{40,64}", landed) else None
 
 
-def record(session_id: str, row: dict, *, since: str, revision: str, landed: str) -> list[dict]:
-    """Append a verified done row once per turn; return the ledger."""
-    entries = load(session_id)
+def record(
+    session_id: str, row: dict, *, since: str, revision: str, landed: str, policy: dict
+) -> list[dict]:
+    """Append a verified done row once per checkpoint; return the ledger.
+
+    Probes for one session can overlap. Each reads its evidence from the same
+    checkpoint, so the first delivery recorded from it wins. A slower probe of
+    an older turn must not land after it and rewind the checkpoint.
+    """
+    path = _path(session_id)
     if not revision or row.get("status") != "done" or row.get("sessionID") != session_id:
-        return entries
-    if any(e["revision"] == revision for e in entries):
+        return load(session_id)
+    if path is None:
+        return []
+    try:
+        lock = os.open(
+            path.with_name(".deliveries.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
+        )
+    except OSError:
+        return load(session_id)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _append(path, session_id, row, since, revision, landed, policy)
+    finally:
+        os.close(lock)
+
+
+def _append(
+    path: Path, session_id: str, row: dict, since: str, revision: str, landed: str, policy: dict
+) -> list[dict]:
+    entries = load(session_id)
+    if since != checkpoint(entries)[0] or any(e["revision"] == revision for e in entries):
         return entries
     # A receipt never carries a click revision or an action.
     stored = {k: v for k, v in row.items() if k != "changes"}
     stored.update(revision="", canMerge=False, canAccept=False)
     stored.setdefault("changedAt", time.time())
-    entry = {"revision": revision, "since": since, "landed": landed, "row": stored}
+    entry = {
+        "revision": revision,
+        "since": since,
+        "landed": landed,
+        "policy": policy,
+        "row": stored,
+    }
     entries = [*entries, entry][-_LIMIT:]
-    path = _path(session_id)
-    if path is None:
-        return entries
     with suppress(OSError):
         fd, name = tempfile.mkstemp(prefix=".deliveries.", suffix=".tmp", dir=path.parent)
         try:

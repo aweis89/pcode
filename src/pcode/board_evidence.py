@@ -27,6 +27,9 @@ class Evidence:
     start_commit: str | None = None
     # Isolated worker results merged by this session: (base, head) receipts.
     integrations: tuple[tuple[str, str], ...] = ()
+    # Edits in sibling worktrees: (worktree root, repository paths). Their own
+    # checkouts must be clean too; the session checkout says nothing about them.
+    others: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 _KINDS = (
@@ -161,6 +164,20 @@ def _relative_path(workspace: Path, value: object) -> str | None:
     return str(path)
 
 
+def _sibling_root(workspace: Path, value: object) -> Path | None:
+    """The Pcode worktree a legacy edit path went through, if any."""
+    if not isinstance(value, str):
+        return None
+    path = Path(value)
+    if path.is_absolute():
+        if not path.is_relative_to(workspace):
+            return None
+        path = path.relative_to(workspace)
+    if len(path.parts) > 2 and path.parts[0] == WORKTREES_DIR and ".." not in path.parts[:2]:
+        return workspace / path.parts[0] / path.parts[1]
+    return None
+
+
 def evidence(
     project: Path, session_id: str, since: str = "", start: str | None = None
 ) -> Evidence | None:
@@ -210,14 +227,16 @@ def _extract(
 ) -> Evidence | None:
     # Structured receipts recorded while the tools ran. Edits in another worktree
     # of the same repository map to repository paths, not the session checkout's.
-    edited: dict[str, str] = {}
+    edited: dict[tuple[str, str], tuple[str, Path]] = {}
     receipts: dict[str, list[ChangeEvent]] = {}
     for event in events:
         if event.kind == "edit" and event.call_id and len(event.paths) == 1:
-            edited[event.call_id] = event.paths[0]
-        elif event.kind in ("commit", "integration") and event.head:
+            edited[(event.run_id, event.call_id)] = (event.paths[0], event.workspace)
+        elif event.kind in ("commit", "integration", "unscoped"):
             receipts.setdefault(event.run_id, []).append(event)
     integrations: dict[tuple[str, str], None] = {}
+    others: dict[str, set[str]] = {}
+    seen_since = not since
     commits: dict[str, None] = {}
     paths: dict[str, None] = {}
     merge_candidates: dict[str, None] = {}
@@ -245,17 +264,21 @@ def _extract(
             complete = kind == "turn_completed" and run == revision
             for event in receipts.pop(run, ()):
                 read_only = False
-                if event.kind == "commit":
+                if event.kind == "unscoped":
+                    unscoped = True  # A commit whose transition couldn't be read.
+                elif event.kind == "commit" and event.head:
                     commits[event.head] = None
-                elif event.base:
+                elif event.base and event.head:
                     integrations[(event.base, event.head)] = None
             if since and run == since:
+                seen_since = True
                 # Delivered: later turns start a new change in the same session.
                 commits.clear()
                 paths.clear()
                 merge_candidates.clear()
                 withdrawn.clear()
                 integrations.clear()
+                others.clear()
                 read_only, unscoped = True, False
         elif kind == "Message" and (not run or run == revision):
             text = record.get("markdown")
@@ -273,8 +296,12 @@ def _extract(
         elif kind == "EditCompleted":
             read_only = False
             call = record.get("call_id")
-            path = edited.get(call) if isinstance(call, str) else None
-            if path := path or _relative_path(workspace, record.get("path")):
+            mapped = edited.get((run, call)) if isinstance(call, str) else None
+            root = mapped[1] if mapped else _sibling_root(workspace, record.get("path"))
+            path = mapped[0] if mapped else _relative_path(workspace, record.get("path"))
+            if path and root is not None and root != workspace:
+                others.setdefault(str(root), set()).add(path)
+            if path:
                 merge_candidates.clear()
                 paths[path] = None
                 withdrawn.discard(path)
@@ -326,6 +353,7 @@ def _extract(
                     unscoped = True
     if (
         not revision
+        or not seen_since
         or not complete
         or pending
         or not answer
@@ -343,4 +371,5 @@ def _extract(
         tuple(sorted(withdrawn)),
         start_commit,
         tuple(integrations),
+        tuple((root, tuple(sorted(found))) for root, found in sorted(others.items())),
     )

@@ -94,7 +94,7 @@ By default, sessions use the project's configured `gh` account. To keep agent wo
 
 A pinned bot's PR then shows **Approve…** and **Request Changes on GitHub…** in the review sheet. They're available only for an open, non-draft PR when you're looking at its full current diff. Pcode asks for Touch ID or your password every time, rechecks the PR's author, branches and exact commit, then submits the review for that commit. Requested changes also go to the session that wrote the PR. Approving doesn't merge the PR or complete the task.
 
-These defaults guide agent commands. They're not a sandbox: a command can still switch accounts on purpose. Agents launched through Claude Code, Codex or Antigravity run their own shells and don't get the bot identity. **Remove…** deletes the stored token from this Mac; revoke it on GitHub as well.
+These defaults guide agent commands. They're not a sandbox: a command can still switch accounts on purpose. Agents launched through Claude Code, Codex or Antigravity run their own shells, and commands Conductor runs for a session don't use it either, so neither gets the bot identity. With a bot pinned, the first command of a session fails if GitHub can't confirm the token, for example when you're offline. **Remove…** deletes the stored token from this Mac; revoke it on GitHub as well.
 
 ## Starting tasks, taking them here, or launching in batches
 

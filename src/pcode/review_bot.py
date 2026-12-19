@@ -44,6 +44,18 @@ def _verify(workspace: Path, env: dict[str, str], login: str) -> str:
     raise ValueError(f"Could not verify {_TOKEN} as @{login}; check the project credentials")
 
 
+def _mentions_bot(workspace: Path) -> bool:
+    from pcode.tasks import TaskStore
+
+    try:
+        text = (TaskStore(workspace).directory / ".review-policy.json").read_bytes()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # Unreadable: can't rule out a pinned bot.
+    return b"botLogin" in text
+
+
 class BotShell:
     """Cache a successful /user lookup only for this run and exact credential."""
 
@@ -51,7 +63,14 @@ class BotShell:
         self._verified: tuple[str, str, str] | None = None
 
     def environment(self, workspace: Path, env: dict[str, str] | None) -> dict[str, str] | None:
-        login = bot_login(project_policy(workspace))
+        try:
+            login = bot_login(project_policy(workspace))
+        except ValueError:
+            # Fail closed only where a bot may be pinned. A damaged policy that
+            # never named one mustn't stop every command in unrelated projects.
+            if _mentions_bot(workspace):
+                raise
+            return env
         if not login:
             return env
         # Honor Harness's filtered environment, including hidden profile secrets.

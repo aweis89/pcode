@@ -236,3 +236,18 @@ def test_legacy_edit_through_sibling_worktree_maps_to_repository_path(tmp_path):
     repo = tmp_path / "repo"
     edit = dict(kind="EditCompleted", call_id="e", path=str(repo / ".worktrees/x/app/a.swift"))
     assert _extract(repo, turn(edit), None).paths == ["app/a.swift"]
+
+
+def test_missing_checkpoint_turn_and_run_scoped_edits(tmp_path):
+    from pcode.board_evidence import _extract
+    from pcode.change_events import ChangeEvent
+
+    repo = tmp_path / "repo"
+    other = repo / ".worktrees" / "b"
+    edit = dict(kind="EditCompleted", call_id="e", path=str(other / "x.py"), run_id="one")
+    # A delivered turn that's no longer on this branch: don't mix old and new work.
+    assert _extract(repo, turn(edit, run="one"), None, since="gone") is None
+    # The same call ID in another run doesn't borrow this run's mapping.
+    wrong = ChangeEvent("two", "edit", other, repo / ".git", ("elsewhere.py",), call_id="e")
+    found = _extract(repo, turn(edit, run="one"), None, events=[wrong])
+    assert found.paths == ["x.py"] and found.others == ((str(other), ("x.py",)),)

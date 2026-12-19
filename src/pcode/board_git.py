@@ -266,6 +266,30 @@ class _Checks:
         self.git("check-ref-format", f"refs/heads/{name}")
         return name
 
+    def clean_others(self, others: tuple[tuple[str, tuple[str, ...]], ...]) -> None:
+        """Edits made through a sibling worktree must be committed there too."""
+        for root, paths in others[:16]:
+            tree = Path(root)
+            try:
+                tree.stat()
+            except FileNotFoundError:
+                continue  # Removed: its commits, if any, are verified elsewhere.
+            common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+            if self.git(*common, cwd=tree) != self.git(*common):
+                raise _Blocked("Edited worktree is not in this repository")
+            status = self.git(
+                "--literal-pathspecs",
+                "status",
+                "--porcelain",
+                "-z",
+                "--untracked-files=all",
+                "--",
+                *paths,
+                cwd=tree,
+            )
+            if status:
+                raise _Blocked(f"Uncommitted changes remain in {tree.name}")
+
     def integrated(self, integrations: tuple[tuple[str, str], ...]) -> list[str]:
         """Commits of isolated worker results this session merged, oldest first.
 
@@ -490,10 +514,12 @@ def completion_reason(
     start_commit: str | None = None,
     report_gates: bool = False,
     integrations: tuple[tuple[str, str], ...] = (),
+    others: tuple[tuple[str, tuple[str, ...]], ...] = (),
 ) -> str | None:
     """Return a positive completion reason only when all checks succeeded."""
     try:
         checks = _Checks(project)
+        checks.clean_others(others)
         if integrations:
             commits = commits + [c for c in checks.integrated(integrations) if c not in commits]
         if policy.get("requirement", "merged") == "merged" and merge_candidates and paths:

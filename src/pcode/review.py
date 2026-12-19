@@ -118,6 +118,7 @@ def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, obj
             ]
             if not commits:
                 raise _Blocked("No verified session commits")
+            checks.clean_others(session.others)
             reason = checks.check(
                 session.workspace, commits, set(session.paths), policy, session.unscoped
             )
@@ -144,6 +145,7 @@ def _inspect(checks: _Checks, sid: str, session: Evidence, policy: dict[str, obj
             start_commit=session.start_commit,
             report_gates=True,
             integrations=session.integrations,
+            others=session.others,
         )
         if reason:
             return _with_range(checks, sid, session, policy, Work("done", reason, "local"), origin)
@@ -241,15 +243,39 @@ def _delivered_since(session: Evidence) -> bool:
     )
 
 
+def _follow_up_only(session: Evidence) -> bool:
+    """Later turns only read and talked: shell or unknown tools may have changed files."""
+    return _delivered_since(session) and session.read_only and not session.unscoped
+
+
+def _stored(entries: list[dict], policy: dict[str, object], checks: _Checks) -> dict[str, object]:
+    """The last delivered change, still done only under the policy and history it passed."""
+    row = dict(entries[-1]["row"])
+    row["changes"] = deliveries.history(entries[:-1])
+    reason = ""
+    if entries[-1].get("policy") != policy:
+        reason = "Delivery policy changed since this change was verified"
+    elif policy.get("requirement", "merged") == "merged" and row.get("source") == "local":
+        try:
+            base = checks.git("rev-parse", "--verify", f"refs/heads/{row.get('base')}^{{commit}}")
+            if not row.get("head") or not checks.contains(base, [str(row["head"])]):
+                reason = f"No longer on {row.get('base')}; check the baseline"
+        except _Blocked:
+            reason = "Could not recheck the delivered change"
+    if reason:
+        row.update(status="unverified", reason=reason)
+    return row
+
+
 def _current(project: Path, sid: str, entries: list[dict]) -> tuple[Evidence | None, str]:
     since, start = deliveries.checkpoint(entries)
     return evidence(project, sid, since, start), since
 
 
 def inspect(
-    checks: _Checks, sid: str, policy: dict[str, object], session: Evidence | None = None
+    checks: _Checks, sid: str, policy: dict[str, object], session: Evidence | None
 ) -> Projection:
-    session = session or evidence(checks.project, sid)
+    """Inspect evidence the caller read, from the right delivery checkpoint."""
     if session is None:
         return Projection(Work("manual", "Session not ready or evidence unavailable"))
     try:
@@ -331,17 +357,15 @@ def perform(
             raise _Blocked("The session has changed since this delivery.")
         return _detail(checks, change, since)
     session, mark = _current(project, sid, entries)
-    if entries and session is not None and _delivered_since(session):
+    if entries and session is not None and _follow_up_only(session):
         # The last change stays delivered. There is nothing to act on.
         if action != "probe":
             raise _Blocked("This work is not ready to complete")
-        row = dict(entries[-1]["row"])
-        row["changes"] = deliveries.history(entries[:-1])
-        return row
+        return _stored(entries, policy, checks)
     current = inspect(checks, sid, policy, session)
     row = _annotate(current.snapshot(sid, policy), sid, session, mark, entries)
     if action == "probe":
-        return _remember(row, sid, current, session, mark)
+        return _remember(row, sid, current, session, mark, policy)
     if action == "finish":
         check_viewer(viewer, current.work.viewer)
     if expected != row["revision"]:
@@ -384,7 +408,7 @@ def perform(
         landed = resolve_change(fresh, sid, change.evidence, policy)
         result = provider.inspect(fresh, landed, policy)
         updated = _annotate(
-            Projection(result, landed).snapshot(sid, policy), sid, session, since, entries
+            Projection(result, landed).snapshot(sid, policy), sid, session, mark, entries
         )
     except _Blocked, OSError, ValueError, TypeError, subprocess.SubprocessError:
         raise _Blocked(submitted) from None
@@ -394,7 +418,7 @@ def perform(
         or result.status not in ("done", "waiting", "blocked")
     ):
         raise _Blocked(submitted)
-    return _remember(updated, sid, Projection(result, landed), session, mark)
+    return _remember(updated, sid, Projection(result, landed), session, mark, policy)
 
 
 def _annotate(
@@ -408,7 +432,12 @@ def _annotate(
 
 
 def _remember(
-    row: dict[str, object], sid: str, current: Projection, session: Evidence | None, since: str
+    row: dict[str, object],
+    sid: str,
+    current: Projection,
+    session: Evidence | None,
+    since: str,
+    policy: dict[str, object],
 ) -> dict[str, object]:
     # Only a delivered change is a checkpoint; a read-only result depends on policy.
     if row["status"] == "done" and session is not None and not _delivered_since(session):
@@ -419,6 +448,7 @@ def _remember(
             since=since,
             revision=session.revision,
             landed=change.base_oid if change else "",
+            policy=policy,
         )
     return row
 
