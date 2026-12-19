@@ -7644,8 +7644,7 @@ final class PCodeWorkspace: ObservableObject {
         guard !restarting else { return }
         UserDefaults.standard.set(panes.compactMap(\.sessionID) + dormant.map(\.id), forKey: Self.openKey)
         let hostPanes = panes.compactMap { pane -> SavedHostPane? in
-            guard pane.sessionID == nil, let composer = pane.composer,
-                  let hostID = composer.hostID ?? pane.hostID else { return nil }
+            guard let hostID = pane.draftHostID else { return nil }
             return SavedHostPane(hostID: hostID, directory: pane.directory, projectPath: pane.projectPath)
         }
         UserDefaults.standard.set(try? JSONEncoder().encode(hostPanes), forKey: Self.openHostsKey)

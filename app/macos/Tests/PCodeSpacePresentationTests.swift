@@ -130,6 +130,45 @@ struct PCodeSpacePresentationTests {
         #expect(first.allProjectGroups.contains { $0.path == root })
     }
 
+    @Test @MainActor func reconnectingDraftHostsRestoresSpacesInReverseWindowOrder() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let first = PCodeWorkspace(ghostty: ghostty)
+        let second = PCodeWorkspace(ghostty: ghostty, sharing: first)
+        let resources = first.resources
+        let registry = first.browserRegistry
+        let one = registry.activeSpaceID, two = registry.addSpace(name: "Second").id
+        let path = PCodeWorkspace.normalizePath("/tmp/drafts-\(UUID())")
+        let drafts = (0..<3).map { index in
+            let host = "beef000\(index)"
+            let composer = PCodeComposerSession(
+                directory: path, resumeSessionID: nil, launchHostID: host, existingHostID: host)
+            return PCodeSessionPane(composer: composer, directory: path, projectPath: path, sessionID: nil)
+        }
+        defer {
+            resources.spacePresentations[one] = nil
+            resources.spacePresentations[two] = nil
+            registry.stop()
+            for pane in drafts { pane.browserStore.teardown(); pane.composer?.stop() }
+        }
+        resources.panes = drafts
+        resources.activePresentations = { [weak first, weak second] in [second, first].compactMap { $0 } }
+        first.presentedSpaceID = one
+        second.presentedSpaceID = two
+        var state = PCodeSpacePresentation()
+        state.selection = PCodeSpacePane(drafts[0])
+        state.alongside = PCodeSpacePane(drafts[1])
+        state.terminal = PCodeSpacePane(drafts[1])
+        resources.spacePresentations[one] = try JSONDecoder().decode(
+            PCodeSpacePresentation.self, from: JSONEncoder().encode(state))
+        // The first window restored has no preference. It must skip both reserved hosts.
+        first.waitingForSceneRestore = true
+        second.waitingForSceneRestore = true
+        first.restorePresentations(legacySelectionID: nil)
+        #expect(second.selectedPane === drafts[2])
+        #expect(first.selectedPane === drafts[0])
+        #expect(first.alongsidePane === drafts[1] && first.terminalPane === drafts[1])
+    }
+
     @Test @MainActor func recoveryRebindsSplitsWithoutNavigating() throws {
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
         let workspace = PCodeWorkspace(ghostty: ghostty)

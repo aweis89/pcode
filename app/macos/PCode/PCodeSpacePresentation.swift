@@ -2,15 +2,30 @@ import AppKit
 import Foundation
 
 /// A reference to a pane, not another copy of a running process. The pane ID
-/// covers unsent drafts in memory. Only stable session IDs survive a restart.
+/// lives only in memory. A sessionless draft can reconnect to its existing host.
 struct PCodeSpacePane: Codable, Equatable {
     let sessionID: String?
+    let hostID: String?
     var paneID: UUID?
-    private enum CodingKeys: CodingKey { case sessionID }
+    private enum CodingKeys: CodingKey { case sessionID, hostID }
 
     init(_ pane: PCodeSessionPane) {
         sessionID = pane.sessionID
+        hostID = sessionID == nil ? pane.draftHostID : nil
         paneID = pane.id
+    }
+
+    func matches(_ pane: PCodeSessionPane) -> Bool {
+        pane.id == paneID || (sessionID != nil && sessionID == pane.sessionID)
+            || (hostID != nil && hostID == pane.composer?.existingHostID)
+    }
+}
+
+extension PCodeSessionPane {
+    /// Use the same identifier for the open-host list and Space selection.
+    var draftHostID: String? {
+        guard sessionID == nil, let composer else { return nil }
+        return composer.hostID ?? hostID ?? composer.existingHostID
     }
 }
 
@@ -20,7 +35,8 @@ struct PCodeSpacePresentation: Codable {
     var selection: PCodeSpacePane?
     var alongside: PCodeSpacePane?
     var terminal: PCodeSpacePane?
-    var sessionIDs: [String] { [selection, alongside, terminal].compactMap { $0?.sessionID } }
+    var paneReferences: [PCodeSpacePane] { [selection, alongside, terminal].compactMap { $0 } }
+    var sessionIDs: [String] { paneReferences.compactMap(\.sessionID) }
     var layout = PCodeSpaceLayout()
     var fraction: CGFloat = 0.5
     var boardProject: String?
@@ -357,11 +373,12 @@ extension PCodeWorkspace {
     func restorePresentations(legacySelectionID: String?) {
         let pending = presentations.filter(\.waitingForSceneRestore)
         let saved = pending.map { resources.spacePresentations[$0.activeSpaceID] }
-        let reserved = Set(saved.compactMap { $0 }.flatMap(\.sessionIDs))
+        let reserved = saved.compactMap { $0 }.flatMap(\.paneReferences)
         for (workspace, state) in zip(pending, saved) {
             guard workspace.selected == nil else { workspace.waitingForSceneRestore = false; continue }
-            if workspace === self, state == nil, let legacySelectionID, !reserved.contains(legacySelectionID),
+            if workspace === self, state == nil, let legacySelectionID,
                let pane = panes.first(where: { $0.sessionID == legacySelectionID }),
+               !reserved.contains(where: { $0.matches(pane) }),
                includesProject(projectPath(for: pane)), otherOwner(of: pane) == nil {
                 waitingForSceneRestore = false
                 selected = pane.id
@@ -373,14 +390,14 @@ extension PCodeWorkspace {
         }
     }
 
-    func restoreSpacePanes(_ state: PCodeSpacePresentation?, reserving reserved: Set<String> = []) {
+    func restoreSpacePanes(_ state: PCodeSpacePresentation?, reserving reserved: [PCodeSpacePane] = []) {
         waitingForSceneRestore = false
         func available(_ pane: PCodeSessionPane) -> Bool {
             includesProject(projectPath(for: pane)) && otherOwner(of: pane) == nil
         }
         func resolve(_ ref: PCodeSpacePane?) -> PCodeSessionPane? {
             guard let ref else { return nil }
-            if let pane = panes.first(where: { $0.id == ref.paneID || ($0.sessionID != nil && $0.sessionID == ref.sessionID) }) {
+            if let pane = panes.first(where: ref.matches) {
                 return available(pane) ? pane : nil
             }
             guard let id = ref.sessionID, let info = dormant.first(where: { $0.id == id }),
@@ -388,13 +405,14 @@ extension PCodeWorkspace {
             return open(info, select: false)
         }
         let preferred = resolve(state?.selection) ?? panes.first { pane in
-            pane.sessionID.map(reserved.contains) != true && available(pane)
+            !reserved.contains(where: { $0.matches(pane) }) && available(pane)
         }
         if let pane = preferred {
             selected = pane.id
             pane.lastShownAt = Date()
-        } else if let info = dormant.first(where: {
-            !reserved.contains($0.id) && includesProject($0.normalizedProjectPath) && resources.releasing[$0.id] == nil
+        } else if let info = dormant.first(where: { info in
+            !reserved.contains(where: { $0.sessionID == info.id }) && includesProject(info.normalizedProjectPath)
+                && resources.releasing[info.id] == nil
         }) {
             selected = open(info, select: false)?.id
         }
