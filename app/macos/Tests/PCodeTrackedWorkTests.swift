@@ -29,6 +29,7 @@ struct PCodeTrackedWorkTests {
         let items = try fixture()
         let index = PCodeTrackedWorkIndex(["repo": items, "worktree": items])
         #expect(index.inbox.map(\.id) == ["done3", "wait2", "decision1"])
+        #expect(index.inbox[1].statusLine == "pull-request · Waiting")
         #expect(index.requests.map(\.id) == ["decision1"])
         #expect(index.bySession["session1"]?.map(\.state) == ["Needs you", "Waiting"])
         #expect(index.board["repo"]?["session2"] == nil)
