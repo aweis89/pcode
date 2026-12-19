@@ -152,6 +152,20 @@ struct PCodeSidebarScheduleSection: View {
     }
 
     @ViewBuilder private func menu(_ schedule: PCodeSchedule) -> some View {
+        if schedule.isWorkWake {
+            Button("Open Session") {
+                workspace.presentSchedule(schedule, projectPath: projectPath)
+            }
+        } else {
+            promptActions(schedule)
+        }
+        Divider()
+        Button("Delete", role: .destructive) {
+            workspace.confirmDeleteSchedule(schedule, projectPath: projectPath)
+        }
+    }
+
+    @ViewBuilder private func promptActions(_ schedule: PCodeSchedule) -> some View {
         Button("Run Now") {
             workspace.scheduleAction("run", schedule: schedule, projectPath: projectPath)
         }
@@ -173,10 +187,6 @@ struct PCodeSidebarScheduleSection: View {
             Button("Open Last Run") {
                 workspace.openSessionByID(last)
             }
-        }
-        Divider()
-        Button("Delete", role: .destructive) {
-            workspace.confirmDeleteSchedule(schedule, projectPath: projectPath)
         }
     }
 }

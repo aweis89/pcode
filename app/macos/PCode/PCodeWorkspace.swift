@@ -4559,7 +4559,7 @@ final class PCodeWorkspace: ObservableObject {
         guard schedulesByProject != map else { return }
         var titles: [String: String] = [:]
         for schedule in map.values.joined() {
-            for id in schedule.runs + [schedule.sessionID] where !id.isEmpty && titles[id] == nil {
+            for id in schedule.badgeSessionIDs where !id.isEmpty && titles[id] == nil {
                 titles[id] = schedule.title
             }
         }
@@ -4599,6 +4599,18 @@ final class PCodeWorkspace: ObservableObject {
 
     func presentSchedule(_ schedule: PCodeSchedule, projectPath: String) {
         peek.dismiss(restoreFocus: false)
+        if schedule.isWorkWake {
+            // Both sidebar and transcript arrive here. Unlike openSessionByID, never match a prefix.
+            let id = schedule.sessionID
+            if !id.isEmpty, let pane = panes.first(where: { $0.sessionID == id }) {
+                select(pane)
+            } else if let info = savedSession(id) {
+                open(info)
+            } else {
+                selectedPane?.composer?.showToast("Check-in session not found.")
+            }
+            return
+        }
         let title = schedule.sessionID.isEmpty ? "" : (savedSession(schedule.sessionID)?.label ?? "")
         editingSchedule = PCodeScheduleEditTarget(
             projectPath: Self.normalizePath(projectPath), schedule: schedule,
@@ -4655,7 +4667,9 @@ final class PCodeWorkspace: ObservableObject {
     func confirmDeleteSchedule(_ schedule: PCodeSchedule, projectPath: String) {
         let alert = NSAlert()
         alert.messageText = "Delete the schedule “\(schedule.title)”?"
-        alert.informativeText = "It stops running. The sessions it already started are kept."
+        alert.informativeText = schedule.isWorkWake
+            ? "Deleting this timer cancels any pending check-in. It won’t stop a turn already in progress."
+            : "It stops running. The sessions it already started are kept."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Delete").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
