@@ -78,6 +78,7 @@ def test_bundled_extension_is_discovered_last_and_shadowed_by_user_files(tmp_pat
         "session_history (bundled): 2 tools",
         "tasks (bundled): 4 tools",
         "web_research (bundled): 2 tools",
+        "work (bundled): 9 tools, 1 hooks, /work, /add-work-type, /work-from-session",
         "workflows (bundled): off by default (/extensions on workflows)",
     ]
 
