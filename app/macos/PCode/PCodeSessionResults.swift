@@ -711,11 +711,16 @@ struct PCodeSessionResults: Equatable {
         return tokens
     }
 
-    private static func positionalArgs(_ lowerArgs: [String], valueFlags: Set<String>, skipLeadingPlus: Bool = false) -> [String] {
+    private static func positionalArgs(
+        _ args: [String],
+        valueFlags: Set<String>,
+        optionalNumericValueFlags: Set<String> = [],
+        skipLeadingPlus: Bool = false
+    ) -> [String] {
         var result: [String] = []
         var i = 0
-        while i < lowerArgs.count {
-            let arg = lowerArgs[i]
+        while i < args.count {
+            let arg = args[i]
             if skipLeadingPlus, result.isEmpty, arg.hasPrefix("+") {
                 i += 1
                 continue
@@ -724,11 +729,19 @@ struct PCodeSessionResults: Equatable {
                 i += 2
                 continue
             }
+            if optionalNumericValueFlags.contains(arg) {
+                if i + 1 < args.count, let first = args[i + 1].first, first.isASCII && first.isNumber {
+                    i += 2
+                } else {
+                    i += 1
+                }
+                continue
+            }
             if arg.hasPrefix("-") || arg.contains("=") {
                 i += 1
                 continue
             }
-            result.append(arg)
+            result.append(arg.lowercased())
             i += 1
         }
         return result
@@ -891,7 +904,10 @@ struct PCodeSessionResults: Equatable {
 
         // make
         if executable == "make" {
-            let targets = positionalArgs(lowerArgs, valueFlags: ["-c", "-f", "-i", "-j", "-l", "-o", "-w", "--directory", "--file", "--makefile"])
+            let targets = positionalArgs(
+                args,
+                valueFlags: ["-C", "-f", "-I", "-o", "-W", "--directory", "--file", "--makefile"],
+                optionalNumericValueFlags: ["-j", "-l"])
             var best: VerificationResult.Kind?
             for target in targets {
                 if target == "test" || target.hasPrefix("test-") || target.hasSuffix("-test") || target == "check" {
@@ -900,7 +916,7 @@ struct PCodeSessionResults: Equatable {
                     best = strongerVerificationKind(best, .typecheck)
                 } else if target == "lint" || target.hasPrefix("lint-") || target == "docs" || target == "fmt-check" {
                     best = strongerVerificationKind(best, .lint)
-                } else if target == "build" || target == "app" || target == "dist" {
+                } else if target == "build" || target.hasSuffix("-build") || target == "app" || target == "dist" {
                     best = strongerVerificationKind(best, .build)
                 }
             }
@@ -910,8 +926,8 @@ struct PCodeSessionResults: Equatable {
         // npm / pnpm / yarn / bun
         if ["npm", "pnpm", "yarn", "bun"].contains(executable) {
             let pkgArgs = positionalArgs(
-                lowerArgs,
-                valueFlags: ["--prefix", "-c", "--dir", "--filter", "-f", "--cwd", "--workspace", "-w"])
+                args,
+                valueFlags: ["--prefix", "-C", "--dir", "--filter", "-F", "--cwd", "--workspace", "-w"])
             let sub = pkgArgs.first == "run" ? pkgArgs.dropFirst().first : pkgArgs.first
             guard let sub else { return nil }
             if sub == "test" || sub.hasPrefix("test:") || sub.hasPrefix("test-") || sub == "vitest" || sub == "jest" {

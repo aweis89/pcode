@@ -18,7 +18,10 @@ struct PCodeActiveAgentsPaneLayer<Transcript: View>: View {
     let theme: PCodeTranscriptTheme
     let background: Color
     let enabled: Bool
+    var isCoveredByResults = false
     @ViewBuilder let transcript: () -> Transcript
+
+    @Environment(\.pcodeWindowOnScreen) private var windowOnScreen
 
     var body: some View {
         let selectedID = enabled ? ui.selectedAgentID : nil
@@ -33,11 +36,12 @@ struct PCodeActiveAgentsPaneLayer<Transcript: View>: View {
 
             ZStack {
                 transcript()
+                    .environment(\.pcodeWindowOnScreen, windowOnScreen && selectedID == nil)
                     .opacity(selectedID == nil ? 1 : 0)
                     .allowsHitTesting(selectedID == nil)
                     .accessibilityHidden(selectedID != nil)
 
-                if let selectedID {
+                if let selectedID, !isCoveredByResults {
                     PCodeActiveAgentStreamOverlayHost(
                         pane: pane,
                         session: session,
@@ -319,6 +323,7 @@ struct PCodeActiveAgentStreamOverlay: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var draft = ""
     @State private var isSending = false
+    @State private var activeRequestToken: UUID?
     @State private var feedback: (token: UUID, text: String, isError: Bool)?
     @FocusState private var replyFocused: Bool
 
@@ -380,6 +385,7 @@ struct PCodeActiveAgentStreamOverlay: View {
             draft = ""
             feedback = nil
             isSending = false
+            activeRequestToken = nil
         }
         .onAppear {
             if trimmedQuestion != nil {
@@ -581,7 +587,10 @@ struct PCodeActiveAgentStreamOverlay: View {
         isSending = true
         feedback = nil
         let token = UUID()
+        activeRequestToken = token
         pane.manageWorker(action: action, workerID: workerID, text: body) { result in
+            guard activeRequestToken == token else { return }
+            activeRequestToken = nil
             isSending = false
             switch result {
             case .success(let message):

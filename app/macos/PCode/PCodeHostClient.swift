@@ -2347,8 +2347,10 @@ final class PCodeTranscriptEventReducer {
                 failed: existingTool?.failed ?? existingDiff?.failed ?? false,
                 elapsedSeconds: existingTool?.elapsedSeconds ?? existingDiff?.elapsedSeconds)
             diffsByCallID[callID] = payload
-            // A live edit opens as it starts streaming and stays as the reader leaves it.
-            let isExpanded = isNewRow
+            // A live edit opens as it starts streaming (including when replacing an
+            // unexpanded plain `.tool` row from `toolStarted`) and stays as the reader leaves it.
+            let opensFresh = isNewRow || (existingTool != nil && existingDiff == nil && !doc.isItemExpanded(id: itemID))
+            let isExpanded = opensFresh
                 ? liveClock && doc.opensLiveEdit(depth: depth, lineCount: nil)
                 : doc.isItemExpanded(id: itemID)
             let item = PCodeTranscriptItem(

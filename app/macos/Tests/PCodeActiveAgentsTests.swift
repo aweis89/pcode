@@ -132,6 +132,18 @@ struct PCodeActiveAgentsTests {
             .toolStarted(callID: "d0", parentCallID: "", name: "delegate_task", detail: "old", command: "", purpose: ""),
             .turnEnded(status: .complete),
         ]
+        let backgroundWorkerStillActive: [PCodeHostEvent] = completed + [
+            .workerStatus(
+                callID: "d0", workerID: "w1", question: "Proceed?", answered: false,
+                status: "waiting", fallback: nil, tokens: nil, review: nil,
+                workspace: nil, model: nil, lead: nil, reason: nil),
+        ]
+        let backgroundWorkerFinished: [PCodeHostEvent] = backgroundWorkerStillActive + [
+            .workerStatus(
+                callID: "d0", workerID: "w1", question: nil, answered: true,
+                status: "done", fallback: nil, tokens: nil, review: nil,
+                workspace: nil, model: nil, lead: nil, reason: nil),
+        ]
         let openWithSubAgent: [PCodeHostEvent] = [
             .turnStarted(prompt: "one", isSide: false, runID: "r1"),
             .toolStarted(callID: "d0", parentCallID: "", name: "delegate_task", detail: "live", command: "", purpose: ""),
@@ -141,6 +153,8 @@ struct PCodeActiveAgentsTests {
             .toolStarted(callID: "c1", parentCallID: "", name: "shell", detail: "make test", command: "make test", purpose: ""),
         ]
         #expect(!PCodeSessionPane.latestOpenTurnHasSubAgents(completed))
+        #expect(PCodeSessionPane.latestOpenTurnHasSubAgents(backgroundWorkerStillActive))
+        #expect(!PCodeSessionPane.latestOpenTurnHasSubAgents(backgroundWorkerFinished))
         #expect(PCodeSessionPane.latestOpenTurnHasSubAgents(openWithSubAgent))
         #expect(!PCodeSessionPane.latestOpenTurnHasSubAgents(openWithoutSubAgent))
         // A completed side turn while the main turn is still open does not close the main turn.

@@ -305,6 +305,18 @@ extension PCodeTranscriptTests {
             patch: long, added: 61, removed: 0, truncated: false), reveal: false, isLive: true)
         #expect(!doc.isItemExpanded(id: "call-e3"))
 
+        // An edit whose toolStarted arrived before editPreview still opens live.
+        reducer.apply(.toolStarted(
+            callID: "e4", parentCallID: "", name: "edit_file", detail: "d.swift", command: "", purpose: ""),
+            reveal: false, isLive: true)
+        reducer.apply(.editPreview(callID: "e4", path: "d.swift", text: "+let d = 4", kind: "edit"),
+                      reveal: false, isLive: true)
+        #expect(doc.isItemExpanded(id: "call-e4"))
+        reducer.apply(.editCompleted(
+            callID: "e4", parentCallID: "", path: "d.swift", operation: "edit",
+            patch: "-let d = 0\n+let d = 4", added: 1, removed: 1, truncated: false), reveal: false, isLive: true)
+        #expect(doc.isItemExpanded(id: "call-e4"))
+
         // The reader closing one is kept when the row updates again.
         doc.toggleExpansionForAccessibility(id: "call-e2")
         #expect(!doc.isItemExpanded(id: "call-e2"))

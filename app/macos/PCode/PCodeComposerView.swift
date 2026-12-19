@@ -55,6 +55,7 @@ struct PCodeNativeSessionPaneContent: View {
     @Environment(\.pcodeWorkspace) private var workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pcodeOverviewHidesComposer) private var overviewHidesComposer
+    @Environment(\.pcodeWindowOnScreen) private var windowOnScreen
     @State private var contentHeight: CGFloat = 40
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
@@ -328,7 +329,8 @@ struct PCodeNativeSessionPaneContent: View {
                         ui: pane.activeAgentsUI,
                         theme: theme,
                         background: baseBackgroundColor,
-                        enabled: switchesViews
+                        enabled: switchesViews,
+                        isCoveredByResults: showsResults
                     ) {
                         VStack(spacing: 0) {
                             if switchesViews, let workspace {
@@ -342,6 +344,7 @@ struct PCodeNativeSessionPaneContent: View {
                                 surfaceBackground: surfaceBackground)
                         }
                     }
+                    .environment(\.pcodeWindowOnScreen, windowOnScreen && !showsResults)
                     .opacity(showsResults ? 0 : 1)
                     .allowsHitTesting(!showsResults)
                     .accessibilityHidden(showsResults)
@@ -429,7 +432,7 @@ struct PCodeNativeSessionPaneContent: View {
                             activeAgentsStripEnabled: switchesViews && !showsResults,
                             colorScheme: colorScheme,
                             showsCompactStop: hideComposer && session.composerStatus.busy && interactive,
-                            onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
+                            onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil && !showsResults) } : nil,
                             onOpenWaitingWorker: (interactive && switchesViews) ? { agentID in
                                 pane.showActiveAgent(agentID)
                             } : nil,
@@ -514,13 +517,14 @@ struct PCodeNativeSessionPaneContent: View {
                 if empty { planPopoverShown = false }
             }
             .onChange(of: planCardWidth != nil) { _, cardFits in
+                guard !showsResults else { return }
                 PCodePlanCardLayout.reconcileForWidth(
                     pinned: &session.planCardPinned,
                     popoverShown: &planPopoverShown,
                     cardFits: cardFits)
             }
             .onChange(of: session.planToggleToken) { _, _ in
-                if interactive { togglePlan(cardFits: planCardWidth != nil) }
+                if interactive { togglePlan(cardFits: planCardWidth != nil && !showsResults) }
             }
             .onReceive(pane.inspectorState.$visibleInlinePlan) { inspectorInlinePlan = $0 }
             .onReceive(session.btwDrawer.$visible.combineLatest(session.btwDrawer.$thread)

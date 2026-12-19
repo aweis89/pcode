@@ -534,13 +534,16 @@ extension PCodeWorkspace {
             }
         }
         browserRegistry.sync(workspace: self)
-        let selectedSwitchesViews = !showingDirectoryPicker && !isGlobalBrowserFullWidth && !showingBoard
-            && (selectedPane.map {
-                PCodeSessionViewSwitcherPlacement.applies(
-                    interactive: true,
-                    isConductor: $0.composer?.isConductor ?? false,
-                    inPeek: false,
-                    isBlank: $0.isBlank)
+        let selectedSwitchesViews = !showingDirectoryPicker && !isGlobalBrowserFullWidth
+            && !showingBoard && !isConductorSplitOverlay
+            && (selectedPane.flatMap { pane in
+                pane.composer.map { composer in
+                    PCodeSessionViewSwitcherPlacement.applies(
+                        interactive: true,
+                        isConductor: composer.isConductor,
+                        inPeek: false,
+                        isBlank: pane.isBlank)
+                }
             } ?? false)
         let commands = PCodeCommandPalette.Command.all.filter {
             switch $0 {

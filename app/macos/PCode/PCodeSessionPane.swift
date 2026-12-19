@@ -221,9 +221,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// arrival time so live elapsed timers stay accurate if flushed mid-run. Flushed on Inspector
     /// open, item inspection, or live background-job activity.
     private var pendingDeferredInspectorEvents: [(event: PCodeHostEvent, receivedAt: Date)]?
-    /// Incremented whenever closed-inspector events are buffered, so a mounted Results view
-    /// flushes late history/reconnect replays without disturbing unselected background panes.
-    @Published private(set) var deferredInspectorEventRevision: Int = 0
+    /// Fires when `.history` is buffered while the Inspector is closed, so a mounted Results
+    /// view flushes late history/reconnect replays without triggering `pane.objectWillChange`
+    /// on every deferred tool or command event.
+    let deferredInspectorEventsBuffered = PassthroughSubject<Void, Never>()
     /// Set when `openForWorkerQuestion()` fires before a woken session's agents arrive.
     private var pendingWorkerQuestionSelection = false
     /// Whether `filesStore`, `agentsStore`, and `commandsStore` have a deferred history waiting.
@@ -372,10 +373,14 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         }
         guard let queued = pendingDeferredInspectorEvents else { return }
         pendingDeferredInspectorEvents = nil
-        for item in queued {
-            filesStore.apply(item.event)
-            agentsStore.apply(item.event, now: item.receivedAt)
-            commandsStore.apply(item.event, now: item.receivedAt)
+        agentsStore.coalescingRebuilds {
+            commandsStore.coalescingRebuilds {
+                for item in queued {
+                    filesStore.apply(item.event)
+                    agentsStore.apply(item.event, now: item.receivedAt)
+                    commandsStore.apply(item.event, now: item.receivedAt)
+                }
+            }
         }
         resolvePendingWorkerQuestionSelectionIfNeeded()
     }
@@ -405,7 +410,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             }
             // Replace any older buffered history + live tail; the Inspector only needs the latest.
             pendingDeferredInspectorEvents = [(event, now)]
-            deferredInspectorEventRevision &+= 1
+            deferredInspectorEventsBuffered.send()
         case .conversationReset:
             pendingDeferredInspectorEvents = nil
             filesStore.apply(event)
@@ -436,18 +441,20 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 commandsStore.apply(event, now: now)
             } else {
                 pendingDeferredInspectorEvents?.append((event, now))
-                deferredInspectorEventRevision &+= 1
             }
         }
     }
 
-    /// Whether `events` ends inside an open main turn that delegated to a sub-agent.
-    /// Completed histories stay deferred while the Inspector is shut; an open turn needs
-    /// `agentsStore` hydrated now so Activity's agents strip has its workers after a relaunch.
+    /// Whether `events` ends inside an open main turn that delegated to a sub-agent, or has
+    /// active/waiting worker status events after the last turn ended (a background worker
+    /// still running past turn end). Settled histories stay deferred while the Inspector is
+    /// shut; active turns/workers need `agentsStore` hydrated now so Activity's agents strip
+    /// and waiting-worker badge appear right after a relaunch.
     static func latestOpenTurnHasSubAgents(_ events: [PCodeHostEvent]) -> Bool {
         var mainOpen = false
         var sideOpen = false
         var mainHasSubAgents = false
+        var activeWorkerAfterTurnEnd: Set<String> = []
         for event in events {
             switch event {
             case .turnStarted(_, let isSide, _, _, _):
@@ -463,17 +470,27 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 } else {
                     mainOpen = false
                     mainHasSubAgents = false
+                    activeWorkerAfterTurnEnd.removeAll()
                 }
             case .toolStarted(_, _, let name, _, _, _, _, _, _, _, _, _, _, _),
                  .toolSummary(_, _, let name, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
                 if mainOpen && !sideOpen && PCodeToolGrouper.isDelegateTool(name) {
                     mainHasSubAgents = true
                 }
+            case .workerStatus(let callID, _, let question, let answered, let status, _, _, _, _, _, _, _):
+                guard !callID.isEmpty else { continue }
+                let lower = status?.lowercased()
+                let isWaitingQuestion = !(question?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) && answered != true
+                if lower == "running" || lower == "waiting" || isWaitingQuestion {
+                    activeWorkerAfterTurnEnd.insert(callID)
+                } else if lower == "done" || lower == "completed" || lower == "failed" || lower == "cancelled" || answered == true {
+                    activeWorkerAfterTurnEnd.remove(callID)
+                }
             default:
                 break
             }
         }
-        return mainOpen && mainHasSubAgents
+        return (mainOpen && mainHasSubAgents) || !activeWorkerAfterTurnEnd.isEmpty
     }
 
     /// The overview and the composer's job pills need live data even with the inspector shut.
@@ -1120,6 +1137,11 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 failed: status != .complete)
             // A new answer is read from its start, not from where the last one was left.
             if before != .results || status == .complete { resultsUI.scrollY = 0 }
+        case .conversationReset:
+            viewModeTurnOpen = false
+            viewModeSideTurnOpen = false
+            pendingWorkerQuestionSelection = false
+            resultsUI.scrollY = 0
         default:
             break
         }

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import Ghostty
@@ -304,7 +305,14 @@ struct PCodeSessionViewModePolicyTests {
         defer { session.stop() }
         let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: "s-idle")
         pane.inspectorState.close()
-        let beforeRevision = pane.deferredInspectorEventRevision
+        var bufferedCount = 0
+        var paneChangedCount = 0
+        let bufferedSub = pane.deferredInspectorEventsBuffered.sink { bufferedCount += 1 }
+        let changeSub = pane.objectWillChange.sink { _ in paneChangedCount += 1 }
+        defer {
+            bufferedSub.cancel()
+            changeSub.cancel()
+        }
         let history: [PCodeHostEvent] = [
             .turnStarted(prompt: "Verify changes", isSide: false, runID: "t1"),
             .toolStarted(
@@ -323,16 +331,23 @@ struct PCodeSessionViewModePolicyTests {
                 elapsedSeconds: 3.4, error: "", result: "Looks good", isBackgroundJob: false),
             .turnEnded(status: .complete),
         ]
-        // Closed inspector defers settled history for unselected/background panes and bumps revision.
+        // Closed inspector defers settled history for unselected/background panes and signals
+        // the non-@Published subject without firing pane.objectWillChange on buffered tool events.
         pane.applyInspectorEvent(.history(history))
-        #expect(pane.deferredInspectorEventRevision == beforeRevision + 1)
+        #expect(bufferedCount == 1)
         #expect(pane.agentsStore.agents.isEmpty)
         #expect(pane.commandsStore.commands.isEmpty)
+        let changesAfterHistory = paneChangedCount
+        pane.applyInspectorEvent(.toolStarted(
+            callID: "cmd-2", parentCallID: "", name: "shell",
+            detail: "ls", command: "ls", purpose: ""))
+        #expect(paneChangedCount == changesAfterHistory)
+        #expect(bufferedCount == 1)
 
-        // When Results appears (or observes the revision bump), flushing hydrates both stores.
+        // When Results appears (or receives deferredInspectorEventsBuffered), flushing hydrates both stores.
         pane.flushDeferredInspectorEvents()
         #expect(pane.agentsStore.agents.count == 1)
-        #expect(pane.commandsStore.commands.count == 1)
+        #expect(pane.commandsStore.commands.count == 2)
         let results = PCodeSessionResults.build(
             tree: pane.treeStore.tree,
             agents: pane.agentsStore.agents,
@@ -891,5 +906,15 @@ struct PCodeSessionResultsTests {
         #expect(results.workerOutcomes[1].reportMarkdown == "## Findings\nLooks solid.")
         #expect(results.workerOutcomes[1].turnTitle == "Implement Phase 3")
         #expect(!results.isEmpty)
+    }
+
+    @Test func verificationClassifierHandlesCaseSensitiveBooleanFlagsAndOptionalJobsCount() {
+        #expect(PCodeSessionResults.classifyVerificationCommand("make -w test") == .test)
+        #expect(PCodeSessionResults.classifyVerificationCommand("make -i test") == .test)
+        #expect(PCodeSessionResults.classifyVerificationCommand("make -j test") == .test)
+        #expect(PCodeSessionResults.classifyVerificationCommand("make -j 4 test") == .test)
+        #expect(PCodeSessionResults.classifyVerificationCommand("make -C sub app-build") == .build)
+        #expect(PCodeSessionResults.classifyVerificationCommand("npm -f test") == .test)
+        #expect(PCodeSessionResults.classifyVerificationCommand("pnpm -F web typecheck") == .typecheck)
     }
 }

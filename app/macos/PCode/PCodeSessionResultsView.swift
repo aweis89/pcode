@@ -134,7 +134,7 @@ struct PCodeSessionViewSwitcher: View {
 struct PCodeSessionResultsView: View {
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
-    /// Nil where there is no workspace (tests): work and attention are then left out.
+    /// Nil where there is no workspace (e.g. non-workspace previews), in which case the view stays empty.
     let workspace: PCodeWorkspace?
     let theme: PCodeTranscriptTheme
     /// The widest the text column may be: the composer card's width.
@@ -349,7 +349,7 @@ private struct PCodeSessionResultsBody: View {
             pastPRChecks = [:]
             isLoadingPastPRs = false
         }
-        .onChange(of: pane.deferredInspectorEventRevision) { _, _ in
+        .onReceive(pane.deferredInspectorEventsBuffered) {
             // Flush late history or reconnect replays arriving while Results is already mounted.
             pane.flushDeferredInspectorEvents()
         }
@@ -1570,11 +1570,7 @@ private struct PCodeSessionResultsBody: View {
             switch result {
             case .success:
                 pane.showActivityForReveal()
-                if let surface = pane.surface {
-                    DispatchQueue.main.async { Ghostty.moveFocus(to: surface) }
-                } else {
-                    DispatchQueue.main.async { pane.focusInput() }
-                }
+                DispatchQueue.main.async { pane.refocusAfterTreeNavigation() }
             case .failure(let error):
                 if let composer = pane.composer {
                     composer.showToast(error.localizedDescription)
@@ -1595,12 +1591,18 @@ private struct PCodeSessionResultsBody: View {
         workspace.presentForkSheet(target)
     }
 
+    @MainActor
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter
+    }()
+
+    @MainActor
     static func relativeTime(_ date: Date?, now: Date = Date()) -> String? {
         guard let date else { return nil }
         if now.timeIntervalSince(date) < 60 { return "just now" }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: date, relativeTo: now)
+        return relativeFormatter.localizedString(for: date, relativeTo: now)
     }
 }
 
