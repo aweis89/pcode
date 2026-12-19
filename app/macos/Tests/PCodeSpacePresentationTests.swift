@@ -54,8 +54,7 @@ struct PCodeSpacePresentationTests {
         let second = PCodeWorkspace(ghostty: ghostty, sharing: first)
         let resources = first.resources
         resources.activePresentations = { [weak first, weak second] in [first, second].compactMap { $0 } }
-        let registry = PCodeBrowserRegistry(file: nil, settings: PCodeBrowserProfileTrustTests.makeSettings())
-        resources.browserRegistry = registry
+        let registry = first.browserRegistry
         let one = registry.activeSpaceID
         let two = registry.addSpace(name: "Second").id
         let root = PCodeWorkspace.normalizePath("/tmp/presentation-\(UUID())")
@@ -99,6 +98,9 @@ struct PCodeSpacePresentationTests {
         #expect(second.attention(for: "test-0") == event)
         #expect(first.activeSpaceID == one && first.selected == nil)
         #expect(first.destination(for: "test-0", project: root) === second)
+        #expect(first.presentWokenPeek(panes[1]) === second)
+        #expect(first.peek.target == nil && first.selected == nil)
+        #expect(second.selectedPane === panes[0] && second.alongsidePane === panes[1])
 
         second.pendingSelection.choose("stale") { Issue.record("Dismissed presentation must not navigate") }
         second.detachSpacePresentation()

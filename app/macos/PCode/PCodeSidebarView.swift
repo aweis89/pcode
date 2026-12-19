@@ -998,6 +998,8 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             onArchive: archive,
             onHoverChange: { hovering in
                 guard pane.id != workspace.selected, pane.id != workspace.alongsideID else { return }
+                // A new draft has no saved transcript to preview in a second window.
+                if hovering, workspace.otherOwner(of: pane) != nil, workspace.info(for: pane) == nil { return }
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: pane), hovering: hovering)
             }
         ) { rowActions }

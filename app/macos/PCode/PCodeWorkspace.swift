@@ -2473,6 +2473,10 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     func openBrowser(for pane: PCodeSessionPane) {
+        if let owner = otherOwner(of: pane) {
+            PCodeWorkspaceController.focus(owner)
+            return owner.openBrowser(for: pane)
+        }
         dismissDockedConductorIfNeeded()
         pane.browserPreviewID = nil
         select(pane)
@@ -4001,8 +4005,12 @@ final class PCodeWorkspace: ObservableObject {
         let project = info.normalizedProjectPath
         var createdPane: PCodeSessionPane?
         withDeferredFolderOrderSync {
-            hiddenFolders.remove(project)
-            collapsedFolders.remove(project)
+            // Startup reconnects sessions for every Space through the service
+            // owner. Only an interactive open should expand its sidebar.
+            if shouldSelect {
+                hiddenFolders.remove(project)
+                collapsedFolders.remove(project)
+            }
             guard let pane = makePane(
                 args: ["--host", "-c", info.id],
                 directory: info.workspace,
@@ -4221,7 +4229,7 @@ final class PCodeWorkspace: ObservableObject {
     func wakePeekTarget(_ target: PCodePeekTarget, action: PCodePeekWakeAction) {
         openForPeek(target) { [weak self] pane in
             guard let self else { return }
-            MainActor.assumeIsolated { self.presentWokenPeek(pane) }
+            MainActor.assumeIsolated { _ = self.presentWokenPeek(pane) }
             guard let composer = pane.composer else {
                 DispatchQueue.main.async { pane.focusInput() }
                 return
@@ -4247,16 +4255,32 @@ final class PCodeWorkspace: ObservableObject {
     /// The main and alongside editors cannot also mount inside Peek. Use them in
     /// place when visible: selecting the alongside pane would tear down the split.
     @MainActor
-    private func presentWokenPeek(_ pane: PCodeSessionPane) {
+    func presentWokenPeek(_ pane: PCodeSessionPane) -> PCodeWorkspace {
+        // The saved transcript may have been opened from another Space, or
+        // another window may have claimed the session while its host released.
+        let owner = otherOwner(of: pane)
+        if owner != nil || !includesProject(projectPath(for: pane)) {
+            endSessionSearch(openedID: pane.sessionID)
+            peek.dismiss(restoreFocus: false)
+            let target = owner ?? revealProject(projectPath(for: pane))
+            if owner != nil { PCodeWorkspaceController.focus(target) }
+            if target.selected != pane.id && target.alongsideID != pane.id {
+                target.select(pane)
+            } else if target.spaceLayout.focused != .sessions || (target.alongsideID == pane.id && target.spaceLayout.isSplit) {
+                target.select(pane)
+            }
+            return target
+        }
         guard pane.id == selected || pane.id == alongsideID else {
             peek.promoteToLive(peekTarget(for: pane))
-            return
+            return self
         }
         endSessionSearch(openedID: pane.sessionID)
         peek.dismiss(restoreFocus: false)
         if spaceLayout.focused != .sessions || (pane.id == alongsideID && spaceLayout.isSplit) {
             select(pane)
         }
+        return self
     }
 
     /// Route ⌘L to Conductor when it is focused (or in narrow overlay mode), to the
@@ -4300,11 +4324,11 @@ final class PCodeWorkspace: ObservableObject {
             } else if !target.isOpen {
                 openForPeek(target) { [weak self] pane in
                     guard let self else { return }
-                    MainActor.assumeIsolated { self.presentWokenPeek(pane) }
+                    let host = MainActor.assumeIsolated { self.presentWokenPeek(pane) }
                     pane.composer?.adjustEffort(direction)
                     // A mounted editor replaces search and its focused field. A
                     // newly live preview leaves search open for keyboard navigation.
-                    if !self.peek.isShowing { DispatchQueue.main.async { pane.focusInput() } }
+                    if !host.peek.isShowing { DispatchQueue.main.async { pane.focusInput() } }
                 }
             }
             return
@@ -5405,7 +5429,11 @@ final class PCodeWorkspace: ObservableObject {
     /// same in `reopen`.
     func sweepExpiredOpen(now: Date = Date()) {
         guard hasRestored, !resources.restoring, !restarting else { return }
-        let inUse = Set(presentations.flatMap { Array($0.pendingWakes.keys) + [$0.peek.target?.sessionID].compactMap { $0 } })
+        var inUse = Set<String>()
+        for workspace in presentations {
+            inUse.formUnion(workspace.pendingWakes.keys)
+            if let id = workspace.peek.target?.sessionID { inUse.insert(id) }
+        }
         let candidates = dormant.filter { !inUse.contains($0.id) && resources.releasing[$0.id] == nil }
         let expired = Self.expiredOpenIDs(
             candidates.map { historyByID[$0.id] ?? $0 }, touched: resources.openTouched, unseen: unseenIDs, now: now)

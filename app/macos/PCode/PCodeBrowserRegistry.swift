@@ -305,9 +305,10 @@ final class PCodeBrowserRegistry: ObservableObject {
     func sync(workspace: PCodeWorkspace) {
         guard started else { return }
         sync(global: workspace.globalBrowserStore, sessions: workspace.panes.map { pane in
-            (pane.id, { [weak workspace, weak pane] in
-                guard let workspace, let pane else { return "" }
-                return workspace.displayTitle(for: pane)
+            // The window that triggered a sync may close before the next refresh.
+            (pane.id, { [weak owner = workspace.serviceOwner, weak pane] in
+                guard let owner, let pane else { return "" }
+                return owner.displayTitle(for: pane)
             }, pane.browserStore)
         })
         for pane in workspace.panes {
