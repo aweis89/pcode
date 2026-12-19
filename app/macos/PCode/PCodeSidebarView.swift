@@ -107,6 +107,7 @@ struct PCodeSidebarView: View {
                 groupMode: workspace.sidebarGroupMode,
                 sortMode: workspace.sidebarSortMode,
                 unreadOnly: $workspace.unreadFilterOn,
+                hideInactive: $workspace.hideInactiveProjects,
                 unreadCount: workspace.unreadCount,
                 onSelectGroup: {
                     workspace.unreadFilterOn = false
@@ -180,14 +181,13 @@ struct PCodeSidebarView: View {
         let itemsByPath: [String: [PCodeSidebarFolderItem]]
         let orderKeysByPath: [String: [String]]
         let autoFitOrderSignature: [String: [String]]
-        let activeGroups: [PCodeProjectGroup]
-        let inactiveGroups: [PCodeProjectGroup]
+        let groups: [PCodeProjectGroup]
         let collapsed: Set<String>
         let customHeightPaths: [String]
     }
 
     private func sidebarFolderLayoutSnapshot() -> SidebarFolderLayoutSnapshot {
-        let groups = workspace.projectGroups
+        let groups = workspace.sidebarProjectGroups
         let collapsed = workspace.collapsedFolders
         let customHeights = workspace.folderHeights
         var itemsByPath: [String: [PCodeSidebarFolderItem]] = [:]
@@ -208,8 +208,7 @@ struct PCodeSidebarView: View {
             itemsByPath: itemsByPath,
             orderKeysByPath: orderKeysByPath,
             autoFitOrderSignature: autoFitOrderSignature,
-            activeGroups: groups.filter(\.isActive),
-            inactiveGroups: groups.filter { !$0.isActive },
+            groups: groups,
             collapsed: collapsed,
             customHeightPaths: customHeights.keys.sorted()
         )
@@ -244,42 +243,24 @@ struct PCodeSidebarView: View {
                             }
                         } else {
                             let layout = sidebarFolderLayoutSnapshot()
-                            let activePaths = layout.activeGroups.map(\.path)
+                            let paths = layout.groups.map(\.path)
+                            if paths.isEmpty && workspace.hideInactiveProjects {
+                                Button("Show inactive projects") { workspace.hideInactiveProjects = false }
+                                    .buttonStyle(.plain)
+                                    .padding(8)
+                            }
                             // Animate auto-fit expanded folders at the folder-list level so section-header
                             // changes glide the resize divider and lower folders in sync. Suppress the
                             // spring when folders collapse/expand or switch to/from custom heights.
                             VStack(alignment: .leading, spacing: 2) {
-                                if !layout.activeGroups.isEmpty {
-                                    // No "Active" label: active folders lead the list, and the
-                                    // `Inactive · N` line below marks the boundary.
-                                    ForEach(layout.activeGroups) { group in
-                                        folderSection(
-                                            group,
-                                            displayItems: layout.itemsByPath[group.path] ?? [],
-                                            orderKeys: layout.orderKeysByPath[group.path] ?? [],
-                                            sectionPaths: activePaths,
-                                            now: now
-                                        )
-                                    }
-                                }
-                                if !layout.inactiveGroups.isEmpty {
-                                    PCodeInactiveFolderList(
-                                        groups: layout.inactiveGroups,
-                                        collapsible: PCodeInactiveFolders.isCollapsible(
-                                            activeCount: layout.activeGroups.count,
-                                            inactiveCount: layout.inactiveGroups.count),
-                                        expanded: workspace.inactiveFoldersExpanded,
-                                        onToggle: { workspace.toggleInactiveFolders() }
-                                    ) { group, sectionPaths in
-                                        folderSection(
-                                            group,
-                                            displayItems: layout.itemsByPath[group.path] ?? [],
-                                            orderKeys: layout.orderKeysByPath[group.path] ?? [],
-                                            sectionPaths: sectionPaths,
-                                            now: now,
-                                            inactiveStyle: true
-                                        )
-                                    }
+                                ForEach(layout.groups) { group in
+                                    folderSection(
+                                        group,
+                                        displayItems: layout.itemsByPath[group.path] ?? [],
+                                        orderKeys: layout.orderKeysByPath[group.path] ?? [],
+                                        sectionPaths: paths,
+                                        now: now
+                                    )
                                 }
                             }
                             // Inner `.animation(nil, value:)` modifiers override the outer spring so
@@ -318,8 +299,7 @@ struct PCodeSidebarView: View {
         displayItems: [PCodeSidebarFolderItem],
         orderKeys: [String],
         sectionPaths: [String],
-        now: Date,
-        inactiveStyle: Bool = false
+        now: Date
     ) -> some View {
         PCodeFolderSectionView(
             workspace: workspace,
@@ -329,7 +309,6 @@ struct PCodeSidebarView: View {
             orderKeys: orderKeys,
             sectionPaths: sectionPaths,
             now: now,
-            inactiveStyle: inactiveStyle,
             sidebarBackground: sidebarBackground,
             folderMenu: { folderMenu(group, sectionPaths: sectionPaths) },
             rowMenu: { rowMenu($0) }
@@ -407,8 +386,8 @@ struct PCodeSidebarView: View {
         Button("New Schedule…") { workspace.presentNewSchedule(projectPath: group.path) }
         Button("Project Settings…") { onEditProjectSettings(group) }
         if let first = sectionPaths.first, first != group.path {
-            Button("Move to Top of Section") {
-                workspace.moveFolder(group.path, relativeTo: first, edge: .before, isActive: group.isActive)
+            Button("Move to Top") {
+                workspace.moveFolder(group.path, relativeTo: first, edge: .before)
             }
         }
         if workspace.folderHeights[group.path] != nil {
@@ -687,7 +666,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     @ObservedObject var pendingSelection: PCodePendingSelection
     /// Re-resolves the short-id map when a pane is retitled (`PCodeSidebarTitleDetail`).
     @ObservedObject var paneTitles: PCodePaneTitleSignal
-    let sections: [(kind: PCodeSidebarFlatSectionKind, entries: [(row: PCodeSidebarRow, folder: String, folderPath: String)])]
+    let sections: [PCodeWorkspace.FlatSidebarSection]
     let now: Date
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
 
@@ -750,7 +729,8 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(sections, id: \.kind) { section in
                 let folded = collapsed(section.kind).wrappedValue
-                let count = section.entries.count + (section.kind == .idle ? workspace.olderSidebarCount : 0)
+                let olderCount = section.kind == .idle ? workspace.olderSidebarCount : 0
+                let count = section.entries.count + olderCount
                 let visible = section.kind == .idle && !folded ? PCodeSidebarPreview.rows(
                     section.entries, budget: workspace.sidebarHistoryLimit,
                     priority: { entry in
@@ -760,7 +740,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                     selected: { $0.row.key == selectedKey }
                 ) : section.entries
                 VStack(alignment: .leading, spacing: 2) {
-                    header(section.kind, count: count)
+                    header(section.kind, count: section.liveCount + olderCount)
                     ForEach(folded ? [] : visible, id: \.row.id) { entry in
                         PCodeSidebarRowView(
                             workspace: workspace,

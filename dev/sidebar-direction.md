@@ -31,4 +31,9 @@ The test: leave ten agents working across five projects. A minute later you shou
 3. Align queue order and recency clocks. Add a fixed activity summary above the list if needed for discoverability; it should navigate or filter and restore the previous viewport. Only then retire pin promotion for urgent work.
 4. Protect pointer targets and viewport anchors during bursts, refine motion, and test with dozens of sessions. Exercise menu clicks during completions, keyboard triage, last unread in a section, new approvals, collapsed folders, draft saves, forks, app restart and Reduce Motion. Verify both logical order and on-screen coordinates in an isolated app.
 
-Keep completed slices and remaining gaps below as this rolls out. Don't treat an unchecked interaction as verified by a sorting unit test.
+## Rollout ledger
+
+- First slice: one remembered folder list, migration from both legacy lists, temporary Hide Inactive Projects, Stable by default for unset project preferences, draft creation dates, parent-anchored forks and creation-based paging. An explicitly chosen Status or Recent sort is retained. Recent within projects now uses the global activity clock, while still grouping drafts, pins and forks.
+- Queue slice: oldest-first unread in both status sorts, no read-time boost in Idle, and temporary placement with live counts for selected replies, running work and resolved attention. New blockers can still promote a selection. Scroll-to-selection is already limited to explicit view changes.
+- Next: manual ordering of session families and pins, Earlier sessions, and compact local status headings. Extra surfaced history in Stable currently lasts for the workspace lifetime. Legacy undated sessions fall back to ID order.
+- Then: attention navigation before permanent pin placement, input and scroll anchoring, burst coalescing and motion checks. Keep global Status pins eligible for Running and Needs You until attention is discoverable without promotion. Don't treat an ordering unit test as verification of pointer or viewport stability.

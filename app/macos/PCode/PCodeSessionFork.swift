@@ -348,7 +348,8 @@ enum PCodeSidebarForkTree {
         expandedActiveParents: Set<String> = [],
         foldQuietBranches: Bool = false,
         externalParentTitles: [String: String] = [:],
-        preserveRootOrder: Bool = false
+        preserveRootOrder: Bool = false,
+        anchorAtParent: Bool = false
     ) -> [Node<ID>] {
         guard !items.isEmpty else { return [] }
 
@@ -424,7 +425,8 @@ enum PCodeSidebarForkTree {
                 analyze(child)
                 total += 1 + descendantCounts[child]
                 if effectiveTier[child] < bestTier { bestTier = effectiveTier[child] }
-                if earliestOffset[child] < firstOffset { firstOffset = earliestOffset[child] }
+                // Stable order inherits pins but a new fork must not bump its parent's family.
+                if !anchorAtParent && earliestOffset[child] < firstOffset { firstOffset = earliestOffset[child] }
                 if hasActiveInSubtree[child] { active = true }
             }
             descendantCounts[idx] = total

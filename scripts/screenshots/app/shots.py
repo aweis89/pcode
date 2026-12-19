@@ -259,7 +259,6 @@ def setup(args: argparse.Namespace) -> None:
     defaults("write", BUNDLE_ID, "PCodeWorkspaceLastSeenTurns", "-dict", *seen)
     defaults("write", BUNDLE_ID, "PCodeWorkspaceLastSeenTurnsSeeded", "-bool", "true")
     defaults("write", BUNDLE_ID, "PCodeWorkspaceStarredSessions", "-array", *flagged["starred"])
-    defaults("write", BUNDLE_ID, "PCodeWorkspaceInactiveFoldersExpanded", "-bool", "true")
     defaults("write", BUNDLE_ID, "PCodeConductorScope", "currentProject")
     seed_usage_cache()
     (ROOT / "sessions.json").write_text(json.dumps(flagged, indent=2))
