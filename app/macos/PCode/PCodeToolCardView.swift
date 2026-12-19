@@ -92,7 +92,7 @@ final class PCodeRunningSpinnerView: NSView {
     }
 
     private func updateBackingScale() {
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let scale = PCodeDisplayScale.of(self)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         spinnerContainer.contentsScale = scale

@@ -476,7 +476,7 @@ private final class PCodeGyroSpinnerNSView: NSView {
     }
 
     private func applyBackingScale() {
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let scale = PCodeDisplayScale.of(self)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         spinnerLayer.contentsScale = scale
@@ -862,7 +862,7 @@ private final class PCodeMinimalArcNSView: NSView {
     private func refreshImage() {
         let side = min(bounds.width, bounds.height)
         guard side > 1 else { return }
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let scale = PCodeDisplayScale.of(self)
         let img = PCodeTaperedArcImageCache.image(
             side: side,
             scale: scale,

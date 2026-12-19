@@ -541,7 +541,7 @@ final class PCodePeekRevealHostView: NSView {
     }
 
     private func updateBackingScale() {
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let scale = PCodeDisplayScale.of(self)
         layer?.contentsScale = scale
         veilLayer.contentsScale = scale
         reduceMotionLayer.contentsScale = scale
