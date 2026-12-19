@@ -245,13 +245,10 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 return .failed("The session host didn't start in time.")
             }
             guard let pane = workspace.pane(for: composer) else { return .keepWaiting }
-            let owner = workspace.presentation(for: pane)
-            return owner.withSelectFocusSuppressed(when: !isManual || owner.window?.isKeyWindow != true) {
-                owner.handleHostUnavailable(
-                    for: composer,
-                    isManual: isManual,
-                    unavailableDuration: unavailableDuration)
-            }
+            return workspace.presentation(for: pane).handleHostUnavailable(
+                for: composer,
+                isManual: isManual,
+                unavailableDuration: unavailableDuration)
         }
         controller.onConnected = {
             guard let composer, let workspace = PCodeWorkspaceController.existing?.workspace,

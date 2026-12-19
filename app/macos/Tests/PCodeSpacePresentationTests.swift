@@ -30,6 +30,9 @@ struct PCodeSpacePresentationTests {
         #expect(store[work]?.hideInactiveProjects == true)
         #expect(store[personal]?.hideInactiveProjects == false)
         #expect(store[work]?.selection == state.selection)
+        let replacement = UUID()
+        store.replacePaneID(try #require(state.selection?.paneID), with: replacement)
+        #expect(store[work]?.selection?.paneID == replacement)
         #expect(store[personal]?.layout.focused == .sessions)
         #expect(store[personal]?.layout.right == nil)
         #expect(store[personal]?.boardProject == nil)
@@ -120,6 +123,24 @@ struct PCodeSpacePresentationTests {
         #expect(!first.includesProject(root))
         #expect(first.projectGroups.allSatisfy { $0.path != root })
         #expect(first.allProjectGroups.contains { $0.path == root })
+    }
+
+    @Test @MainActor func recoveryRebindsSplitsWithoutNavigating() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        defer { workspace.browserRegistry.stop() }
+        let primary = UUID(), side = UUID(), newPrimary = UUID(), newSide = UUID()
+        workspace.selected = primary
+        workspace.alongsideID = side
+        workspace.pinnedTerminalID = side
+        workspace.spaceLayout.split(with: .browser, onLeft: false)
+        workspace.spaceLayout.activate(.browser)
+        let layout = workspace.spaceLayout
+        workspace.rebindRecoveredPane(side, to: newSide)
+        workspace.rebindRecoveredPane(primary, to: newPrimary)
+        #expect(workspace.selected == newPrimary)
+        #expect(workspace.alongsideID == newSide && workspace.pinnedTerminalID == newSide)
+        #expect(workspace.spaceLayout == layout && layout.focused == .browser)
     }
 
     @Test @MainActor func refreshingEitherWindowPreservesStableAndRecentPages() throws {

@@ -57,6 +57,16 @@ final class PCodeSpacePresentations {
 
     private func key(_ id: UUID) -> String { "PCodeSpace.v1.\(id.uuidString)" }
 
+    /// Detached Spaces can still refer to a draft without a stable session ID.
+    /// Pane IDs are memory-only, so no defaults write is needed.
+    func replacePaneID(_ old: UUID, with replacement: UUID) {
+        for (id, state) in cache {
+            if state.selection?.paneID == old { cache[id]?.selection?.paneID = replacement }
+            if state.alongside?.paneID == old { cache[id]?.alongside?.paneID = replacement }
+            if state.terminal?.paneID == old { cache[id]?.terminal?.paneID = replacement }
+        }
+    }
+
     subscript(id: UUID) -> PCodeSpacePresentation? {
         get {
             if let value = cache[id] { return value }

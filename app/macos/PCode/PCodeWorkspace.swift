@@ -6952,20 +6952,37 @@ final class PCodeWorkspace: ObservableObject {
             fresh.shellVisible = pane.shellVisible
         }
         adopt(fresh)
-        peek.clearHover(paneID: pane.id)
-        let wasSelected = (selected == pane.id)
         panes[index] = fresh
-        if pinnedTerminalID == pane.id { pinnedTerminalID = fresh.id }
+        resources.pendingTakenTasks[fresh.id] = resources.pendingTakenTasks.removeValue(forKey: pane.id)
+        resources.spacePresentations.replacePaneID(pane.id, with: fresh.id)
+        for workspace in presentations {
+            workspace.rebindRecoveredPane(pane.id, to: fresh.id)
+        }
         if let surface = pane.surface { PCode.retire(surface) }
         pane.detachAgentHandlers()
         pane.composer?.stop()
         schedulePresize()
-        if wasSelected {
-            select(fresh, recordHistory: false)
-        } else {
-            syncOcclusion()
+        syncOcclusion()
+        if isManual, selected == fresh.id {
+            DispatchQueue.main.async { [weak self, weak fresh] in
+                guard let self, let fresh, self.selectedPane === fresh, self.window?.isKeyWindow == true,
+                      self.spaceLayout.focused == .sessions, !self.isConductorSplitOverlay else { return }
+                fresh.focusInput()
+            }
         }
         return .relaunched(attempt: attempt, maxAttempts: maxAttempts)
+    }
+
+    /// Recovery replaces a resource, not a navigation destination. Calling select
+    /// here would switch a window away from its current surface and settle pending clicks.
+    func rebindRecoveredPane(_ old: UUID, to replacement: UUID) {
+        peek.clearHover(paneID: old)
+        if alongsideID == old { alongsideID = replacement }
+        if pinnedTerminalID == old { pinnedTerminalID = replacement }
+        if selected == old {
+            selected = replacement
+            restartDwell()
+        }
     }
 
     /// Ask to close `pane`: pcode's terminal reports back through the close
