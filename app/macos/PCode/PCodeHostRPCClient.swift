@@ -50,6 +50,14 @@ final class PCodeHostRPCClient {
     private var pending: [Int: (Any?, String?) -> Void] = [:]
     /// Writes keep their order and never block the main thread.
     private let writer = DispatchQueue(label: "pcode.host.rpc.writer", qos: .userInitiated)
+    /// The notifies this client handles; nil is all of them. Sent in `hello` so the host
+    /// skips the rest, and checked on the reader thread too (an older host sends
+    /// everything), so an ignored call never costs a main-queue hop.
+    let notifications: Set<String>?
+
+    init(notifications: Set<String>? = nil) {
+        self.notifications = notifications
+    }
 
     deinit { close() }
 
@@ -134,8 +142,10 @@ final class PCodeHostRPCClient {
         return data
     }
 
-    static func helloLine() -> Data {
-        encode(["type": "hello", "protocol": protocolVersion])!
+    static func helloLine(notifications: Set<String>? = nil) -> Data {
+        var hello: [String: Any] = ["type": "hello", "protocol": protocolVersion]
+        if let notifications { hello["notifications"] = notifications.sorted() }
+        return encode(hello)!
     }
 
     /// The host's answer to `hello`: nil when ready, else the message to show.
@@ -212,7 +222,7 @@ final class PCodeHostRPCClient {
         fd = sock
         lock.unlock()
 
-        guard PCodeHostLineSocket.writeAll(sock, Self.helloLine()) else {
+        guard PCodeHostLineSocket.writeAll(sock, Self.helloLine(notifications: notifications)) else {
             return finish(.lost("Failed to send the session host handshake."))
         }
         var lines = PCodeLineBuffer()
@@ -262,6 +272,7 @@ final class PCodeHostRPCClient {
     private func deliver(_ message: Message) {
         switch message {
         case .notify(let method, let args, let kwargs):
+            if let notifications, !notifications.contains(method) { return }
             DispatchQueue.main.async { [weak self] in self?.onNotify?(method, args, kwargs) }
         case .request(let id, let method, let args, let kwargs):
             DispatchQueue.main.async { [weak self] in self?.onRequest?(id, method, args, kwargs) }
@@ -773,6 +784,18 @@ struct PCodeHostClientState: Equatable {
             .trimmingCharacters(in: .whitespaces)
         let phase = text.components(separatedBy: " · ").first ?? ""
         return phase.isEmpty ? "Thinking" : phase
+    }
+
+    /// What the running tool is working on, which the host writes after the phase
+    /// ("Running command · make test…"): the command's purpose or text, the file being read.
+    /// Empty when the status has no such part or is not a turn's.
+    var phaseTarget: String {
+        guard !startupPending, promptState == "running", promptKind == "user" else { return "" }
+        let text = status.trimmingCharacters(in: .whitespaces)
+        guard let separator = text.range(of: " · ") else { return "" }
+        var target = String(text[separator.upperBound...])
+        if target.hasSuffix("…") { target.removeLast() }
+        return target.trimmingCharacters(in: .whitespaces)
     }
 
     /// Messages waiting while a turn runs: steering ones and the rest.

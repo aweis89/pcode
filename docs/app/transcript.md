@@ -5,7 +5,20 @@ The transcript renders your conversation natively with Swift and AppKit: no Elec
 ![Native transcript showing prompt band, inline thinking block, collapsed tool summaries, Markdown answer, and Python code block](../assets/screenshots/app/transcript-light.png#only-light)
 ![Native transcript showing prompt band, inline thinking block, collapsed tool summaries, Markdown answer, and Python code block](../assets/screenshots/app/transcript-dark.png#only-dark)
 
-*A finished turn in the native transcript: full-bleed prompt band, muted thinking block, collapsed tool groups, rich Markdown, and syntax-highlighted code with Copy.*
+*A finished turn in the native transcript: full-bleed prompt band, inline thinking block, collapsed tool groups, rich Markdown, and syntax-highlighted code with Copy.*
+
+## Activity and Results
+
+A session has two views, switched with **Activity | Results** at the top of its pane. **Activity** is the transcript described on this page: what the session is doing, in the order it happened. **Results** is what came out of it:
+
+- **Needs you** lists anything waiting on you (a question, an approval, a sub-agent's question, work that is ready for review or blocked), each with its action. Answering a sub-agent's question jumps straight to that worker in Activity so you can reply inline without opening the inspector.
+- **Current work** stays compact above the answer, showing the session's active pull request (`branch → base`, checks, review status, last-checked time, and a **Refresh** button to re-check GitHub without starting another turn) and an expandable list of changed files that opens directly in [Files](files.md).
+- **Answer** is the latest final answer in full, exactly as the model wrote it, with **Copy**, **Show in transcript**, **Branch** (on earlier turns), and **Fork**. Earlier answers are listed below it, newest first, each named by the prompt that produced it.
+- **Completed artifacts and evidence** sit below the answer so they never push it down: earlier pull requests opened by the session with live GitHub status, observed verification runs (tests, lint, typecheck, and build commands with pass/fail status, exit codes, and expandable output), finished sub-agent outcomes and review findings with expandable Markdown reports, newly created documents, browser pages and downloads, and model-reported **Plan steps** (kept clearly separate from verified command and GitHub state).
+
+Pcode picks the view for you. Sending a prompt or opening a running session shows Activity. Opening an idle session, a review item, or a past pull request shows Results, and so does a turn finishing while you are following along. Opening a worker question switches straight to Activity with that worker selected. If you have scrolled up to read earlier activity when a turn finishes, the view stays where it is and offers **View results**. When you switch by hand, your choice is kept for that session until the next prompt or the end of the next turn. Each view keeps its own scroll position.
+
+While a turn is running, Results keeps showing the last finished answer and marks the session as working; a half-written reply is never shown as the answer.
 
 ## Native rendering, smooth reveal, and layout stability
 
@@ -13,7 +26,7 @@ Visible answer text on screen never jumps upward because a row above it changed 
 
 Prose and code render directly through native macOS text layout: **Sans + Mono** by default (Avenir for prose and bundled JetBrains Mono for code and tool rows, or all-**Mono**), with tabular digits, right-aligned numeric table columns, syntax-highlighted code blocks with copy buttons, and horizontal scrolling for wide tables and code blocks. File paths the agent mentions (such as `src/orders.py:42`) resolve against your workspace on hover and open directly to that line in the [Files tab](files.md).
 
-Completed Markdown blocks settle before they appear, so streamed replies never flash raw `**bold**` markers or re-wrap mid-word. You can pick **Rows** (default), **Typed**, or **Off** in **Settings > General > Streaming**, optionally layering **Blur and rise** or **Accent tint** edge effects and previewing them live in **Window > Text Reveal Playground**. Scrolling up pauses auto-follow so new output never yanks you back down.
+Completed Markdown blocks settle before they appear, so streamed replies never flash raw `**bold**` markers or re-wrap mid-word. You can pick **Rows** (default), **Typed**, or **Off** in **Settings > Transcript > Streaming**, optionally layering **Blur and rise** or **Accent tint** edge effects and previewing them live in **Window > Text Reveal Playground**. Scrolling up pauses auto-follow so new output never yanks you back down.
 
 When you open an unread session after the turn finishes, the transcript shows the start of the latest answer. Click the up chevron to return to your previous position, or to the **New** divider if only the unread boundary is available.
 
@@ -23,15 +36,17 @@ Prompts keep your literal text, style inline `` `code` `` spans, and link worksp
 
 Automated messages use **event cards** instead of your prompt style. Click a card header to expand or collapse it. Successful jobs, scheduled follow-ups, and agent reports start compact; failures, questions, and instructions from Conductor or a side thread open with their text visible. Adjacent routine results share a summary you can expand to see each one. Use the action on a card to inspect output or answer a worker without losing your place.
 
-Short progress notes the agent writes before calling tools are automatically dimmed and clamped to two lines so final answers stand out (click to expand, or disable in **Settings > General > Notes**). Final answers and direct replies to steering messages stay full size, with actions to copy raw Markdown, branch, or fork into a new session.
+Progress notes the agent writes between tool calls render at full size in Activity so you can follow its investigation and decisions as they happen (final answers still stand out with their copy, branch, and fork actions). If you prefer quieter transcripts, turn on **Dim progress notes** in **Settings > Transcript** to clamp them to two dimmed lines and fold them into work groups. Final answers and direct replies to steering messages always stay full size.
 
-Model reasoning renders inline as muted text beside a left hairline rail that pulses while streaming. Toggle reasoning session-wide with the **Thinking** pill above the composer or `/show-thinking`; hidden thoughts stay recorded and appear immediately when turned back on.
+Model reasoning is shown by default in Activity, set slightly back from final answers beside a left hairline rail that pulses while streaming. Toggle reasoning per session with the **Thinking** pill above the composer or `/show-thinking`; hidden thoughts stay recorded and appear immediately when turned back on.
+
+When a turn spawns sub-agents, a compact **Active agents** strip stays pinned below the **Activity | Results** switcher showing **Main** and each worker's current operation, live elapsed clock, and status. Finished workers collapse into a count you can expand. Click any worker chip to watch its live stream in place without losing your scroll position in Main, or to answer a worker's pending question directly.
 
 ## Expandable tool calls, diffs, and hover peek
 
 Running tools stay inline with an accent-colored spinner and a right-aligned clock. Waiting for a running background job updates its original row rather than adding another clock. With tool grouping enabled, a failed delegation followed immediately by a successful retry of the same task is tucked under the replacement agent. Expand it to see the earlier attempt.
 
-Running shell commands stream their newest output line (`⎿ …`) directly underneath so you can follow progress without opening the inspector. Once two or more consecutive tool or edit calls finish, they fold into a single expandable summary row showing the count, then file edits and the other top categories, and any failures (such as `18 tools · 4 edits · 11 shells · 3 reads`). Sub-agents keep their own row with a live step ticker, expanding to reveal their report and nested calls. Toggle grouping with `/group-tools` or in **Settings > Transcript**.
+Running shell commands stream up to their five newest output lines (`│` / `╰`) directly underneath so you can follow a build or test run without opening the inspector. Live file edits (up to 60 lines) open with their inline diff while they arrive when **Edits and writes** auto-expand is on, and stay open until you close them. Failed tool calls and commands that exit non-zero with output keep their own row with their closing lines in failure colour instead of folding into a collapsed group. Once two or more consecutive routine tool or edit calls finish, they fold into a single expandable summary row showing the count, file edits, and the other top categories (such as `18 tools · 4 edits · 11 shells · 3 reads`). Sub-agents keep their own row with a live step ticker, expanding to reveal their report and nested calls. Toggle grouping with `/group-tools` or in **Settings > Transcript**.
 
 In **Settings > Transcript > Auto-expand tool groups**, choose which calls open their containing groups. **Edits and writes** is on by default so you can see filenames and line counts without opening each diff. Searches and file listings, file reads, and shell commands are opt-in. You can still collapse a group yourself.
 
@@ -71,4 +86,4 @@ You can also click **Start fresh** on **Conversation start** to begin an empty c
 
 ## Relationship to the terminal transcript
 
-Pcode.app shares the same session history and preferences as the terminal `pcode` CLI: `/show-thinking`, `/group-tools`, `/tree`, and `/copy` work in both. Terminal-only scrollback toggles (`/show-edits`, `/show-commands`, `/show-activity`, `/redraw`, and their `Ctrl` keys) are unnecessary in the app because diffs and commands stay folded inline and appear in full in [Files](files.md) and [Activity](activity.md). See [the terminal transcript](../transcript.md) for the CLI view.
+Pcode.app shares the same session history and preferences as the terminal `pcode` CLI: `/show-thinking`, `/group-tools`, `/tree`, and `/copy` work in both. Terminal-only scrollback toggles (`/show-edits`, `/show-commands`, `/show-activity`, `/redraw`, and their `Ctrl` keys) are unnecessary in the app because historical diffs and commands stay folded inline, live edits open automatically when **Edits and writes** auto-expand is on, and full details appear in [Files](files.md) and [Activity](activity.md). See [the terminal transcript](../transcript.md) for the CLI view.

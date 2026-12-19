@@ -7,7 +7,7 @@ import AppKit
 /// header above the message's own rows.
 final class PCodeNarrationRowView: NSView, PCodeTranscriptRowHosting {
     /// Same scale and muted colours as `PCodeThinkingCardView`, the transcript's other quiet text.
-    static let bodyScale: CGFloat = PCodeThinkingCardView.bodyScale
+    static let bodyScale: CGFloat = 0.9
     static let headerScale: CGFloat = 0.8
     static let maxCollapsedLines = 2
     static let verticalPadding: CGFloat = 2

@@ -208,8 +208,15 @@ extension PCodeBrowserTab {
     /// to Global Browser): any lingering handoff/waiter is cancelled, never resumed.
     func clearPauseState() {
         if #available(macOS 15.4, *) {
+            if !settings.isBitwardenIsolated {
+                PCodeBitwardenBrowser.shared.end(sourceID: id)
+            }
             (extensionWindow as? PCodeBrowserExtensionWindow)?.dismissPopup(for: self)
         }
+        if settings.isManualSignInSource(id) {
+            settings.setManualSignIn(false, source: id)
+        }
+        if settings.loginBoundary?.source === self { settings.loginBoundary?.stop() }
         let wasAuth = isAuthBlocked || needsPostAuthCleanup
         let hadBlocks = isAgentBlocked
         extensionPageBlock = nil

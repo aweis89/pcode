@@ -128,6 +128,31 @@ final class PCodeRealSessionReplayBenchmark {
                 doc.projectionCount - projectionsBefore))
         }
 
+        // Live streaming of the last turn on top of all the history before it: what a long
+        // session pays per event, which should track the turn rather than the history.
+        if let last = turnRanges.last, last.lowerBound > 0 {
+            let scroll = Self.makeScrollView()
+            let doc = scroll.transcriptDocumentView
+            let reducer = PCodeTranscriptEventReducer(documentView: doc)
+            reducer.loadPreparedHistory(PCodeTranscriptEventReducer.prepareHistory(Array(events[..<last.lowerBound])))
+            let projectionsBefore = doc.projectionCount
+            var worst = 0.0
+            var incremental = 0
+            let start = CACurrentMediaTime()
+            for event in events[last] {
+                let before = doc.projectionCount
+                let t0 = CACurrentMediaTime()
+                reducer.apply(event, reveal: true, isLive: true)
+                worst = max(worst, CACurrentMediaTime() - t0)
+                if doc.projectionCount != before, doc.lastProjectionWasIncremental { incremental += 1 }
+            }
+            let total = CACurrentMediaTime() - start
+            report.append(String(
+                format: "%-46@ %8.1f ms (%d events, worst event %.1f ms, %d projections, %d incremental)",
+                "MAIN live stream last turn" as NSString, total * 1000, last.count, worst * 1000,
+                doc.projectionCount - projectionsBefore, incremental))
+        }
+
         let text = report.joined(separator: "\n") + "\n"
         try text.write(toFile: out, atomically: true, encoding: .utf8)
     }

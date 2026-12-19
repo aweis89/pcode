@@ -373,7 +373,7 @@ final class PCodeCanvasSpinnerHostView: NSView {
         let slotSize = bounds.size
         guard slotSize.width > 0.5, slotSize.height > 0.5 else { return }
         let paused = effectiveTier() == .hidden
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let scale = PCodeDisplayScale.of(self)
 
         engine.step(
             rawTarget: rawTarget,

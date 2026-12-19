@@ -114,7 +114,9 @@ final class PCodeInspectorAgentsStore: ObservableObject {
     private var nextNestedIntID: Int = 1
     private var syntheticAgentCounter: Int = 0
     private var sequence: Int = 0
-    private var currentTurnIndex: Int = 0
+    /// The main turn the session is on (1-based, 0 before the first). `agents` holds every
+    /// turn's workers; this tells the current turn's apart (`PCodeActiveAgents`).
+    private(set) var currentTurnIndex: Int = 0
     private var currentTurnID: String?
     private var currentTurnTitle: String?
 

@@ -58,6 +58,29 @@ Measured on macOS arm64 (36 GB RAM, 11 logical CPUs) during active multi-session
 
 ## Fixed
 
+- [x] **#11 Stop hot-plugging a virtual display per test run and GUI sandbox session** (`397e28e7`, `b47bd6bf` — 2026-12-18)
+  - **Impact:** The likely trigger of a machine-wide UI lockup that needed a power-button reset (2026-12-18 22:04). Each `CGVirtualDisplay` create or destroy made ~68 GUI processes time out on `kCGSDisplayDidReconfigure2`; 49 Pcode displays were created between noon and the lockup, and ColorSync's display-info request rate ratcheted up with every cycle (237/min at 20:00, ~750/min by 21:10, 24/min after reboot; `colorsync.displayservices` flagged at 62% CPU).
+  - **Where:** `app/macos/PCode/PCodeVirtualDisplay.swift`, `app/macos/Tests/PCodeTestDisplay.swift`, `PCodeAppHooksImpl.swift`; design in `dev/gui-sandbox.md`.
+  - **Root cause:** The test bundle made, placed and destroyed its own display in every test process (three reconfigures per run, serial = PID, so a new monitor to macOS each time); the GUI sandbox destroyed its display as soon as the last session left.
+  - **Fix:** One display per login with a fixed identity; any process adopts the one online; creation serialised by a bounded `flock`; owned display lingers 30 min; test processes ask the installed Pcode.app (distributed notification) to own it.
+  - **Verification:** `make app-test` `PCodeGUISandboxLifecycleTests`, `PCodeTestDisplayTests`, `PCodeComposerTests`: 139/139. Cross-process handoff to be confirmed after install via `log show` (see `dev/gui-sandbox.md`).
+
+- [x] **#12 Drop synchronous `NSScreen.main` lookups from view attach, layout and offscreen measuring** (`6f2a43c1` — 2026-12-18)
+  - **Impact:** A 7.1 s hang (21:56) had ~half its main-thread samples in `PCodeRunningSpinnerView.viewDidMoveToWindow → updateBackingScale → NSScreen.main → SLSWindowServerClientSpaceCopyOwners` while the transcript unmounted rows.
+  - **Fix:** `PCodeDisplayScale` caches the fallback scale, refreshed on `didChangeScreenParameters`; 11 call sites.
+
+- [x] **#13 Send Pcode.app's composer connection only the view calls it handles** (`69c910e7`, `b47bd6bf` — 2026-12-18)
+  - **Impact:** Every streamed transcript delta was encoded and sent to both the composer and transcript connections, and the composer hopped each one to the main queue only to ignore it.
+  - **Fix:** `hello` carries `notifications`; the host skips the rest (live and in the attach replay), and the client filters on its reader thread for older hosts.
+  - **Verification:** `tests/test_session_host.py -k only_the_view_calls`, `PCodeComposerTests`.
+
+- [x] **#14 Re-project only the live turn on grouped transcript updates** (`e5f80d1a` — 2026-12-18)
+  - **Impact:** `PCodeRealSessionReplayBenchmark` on a 35 MB session (9,256 events, 3,029 raw rows): live-streaming the biggest turn 73.2 s -> 19.0 s main-thread, worst event 90.3 -> 34.2 ms; coalesced catch-up 979 -> 582 ms. 864/865 projections in the last turn were incremental.
+  - **Where:** new `app/macos/PCode/PCodeIncrementalProjection.swift`, `PCodeTranscriptView.swift`.
+  - **Fix:** Cache the projection before the latest main-turn prompt (a wall for every grouping pass); announced `rawItems` mutations; full projection on any doubt. `PCODE_VERIFY_INCREMENTAL_PROJECTION=1` checks every result in debug builds.
+  - **Not changed:** `syncProjectedItems`' prefix/suffix diff and display-index rebuild are still history-sized (most of the remaining per-event cost). A command-section hold on the previous turn briefly forces full projections.
+  - **Verification:** 417 tests (`PCodeIncrementalProjectionTests`, `PCodeTranscriptTests` incl. answer-stability and command-fold extensions, `PCodeInProgressSectionTests`, `PCodeHistoryLoadPerfTests`) with verification on.
+
 - [x] **#1 Cap and reap parked/worker `claude` subprocesses** (`e9c1b4b4`, `111f68df` — 2026-12-18)
   - **Where:** `src/pcode/claude_sdk/{session_pool,session,model,workspace}.py`, `src/pcode/memory_pressure.py`, `src/pcode/agent.py`, `src/pcode/aside_guard.py`, `src/pcode/compaction.py`, `src/pcode/extensions/workflows.py`.
   - **Fix:** Bounded parked sessions (`MAX_PARKED_SESSIONS = 4`, evicting `keep_warm=False` workers before parents; `PARKED_SECONDS = 600`), added run-scoped reaping on run end/cancel and supersession dropping without touching concurrent runs, bound `run_id`/`keep_warm` via `ContextVar` + `_KeepWarmModel` so workers, `/btw` asides, compaction summaries, workflow workers, and mixed `FailoverModel` chains drop their CLI on finish without leaking settings or breaking tool-round reuse/fork indexing, and added zero-subprocess macOS kernel VM pressure detection (`kern.memorystatus_vm_pressure_level >= 2`).

@@ -1996,6 +1996,11 @@ struct PCodeTranscriptTests {
         reducer.apply(.textDelta("After."), reveal: false)
         reducer.apply(.message(markdown: "After."), reveal: false)
         #expect(doc.rawItems.filter { $0.kind == .prose }.count == 3)
+        // Notes are full-size prose unless the reader opts into dimming them.
+        doc.demoteNotes = false
+        #expect(doc.items.filter { $0.kind == .prose }.count == 3)
+        #expect(doc.items.filter { $0.kind == .narration }.isEmpty)
+        doc.demoteNotes = true
         #expect(doc.items.filter { $0.kind == .prose }.count == 1)
         #expect(doc.items.filter { $0.kind == .narration }.count == 2)
     }
@@ -2293,10 +2298,9 @@ struct PCodeTranscriptTests {
         #expect(!compact.string.contains("async"))
         #expect(!compact.string.contains("j3"))
         #expect(PCodeToolCardView.trailingMetaText(for: call, isExpanded: false) == "j3 · 2 lines")
-        // The newest line streams on a row of its own under a dim connector, with no label.
-        #expect(compact.string.hasSuffix("\n╰\tchecks: 2/12"))
+        // The newest lines stream on rows of their own under a dim connector, with no label.
+        #expect(compact.string.hasSuffix("\n│\tchecks: 1/12\n╰\tchecks: 2/12"))
         #expect(!compact.string.contains("live"))
-        #expect(!compact.string.contains("checks: 1/12"))
         #expect(!compact.string.contains("wait_for_job"))
         #expect(call.canExpand)
 
@@ -3846,14 +3850,17 @@ struct PCodeTranscriptTests {
         // Active edit preview stays below the settled group until it completes.
         reducer.apply(.editPreview(callID: "e3", path: "c.swift", text: "+wip", kind: "edit"), reveal: false)
 
-        #expect(doc.items.count == 3) // prompt + toolGroup([e1, e2, s1]) + e3(preview)
+        // Failed calls keep their own conspicuous row rather than being buried in a group.
+        #expect(doc.items.count == 4) // prompt + toolGroup([e1, e2]) + failed tool(s1) + e3(preview)
         #expect(doc.items[1].kind == .toolGroup)
-        #expect(doc.items[2].kind == .diff)
+        #expect(doc.items[2].kind == .tool)
+        #expect(doc.items[2].id == "call-s1")
+        #expect(doc.items[3].kind == .diff)
         if case .toolGroup(let payload) = doc.items[1].payload {
-            #expect(payload.totalCount == 3)
+            #expect(payload.totalCount == 2)
             #expect(payload.succeededCount == 2)
-            #expect(payload.failedCount == 1)
-            #expect(payload.plainSummaryText == "3 tools · 2 edits · 1 shell · 1 failed")
+            #expect(payload.failedCount == 0)
+            #expect(payload.plainSummaryText == "2 edits")
         } else {
             Issue.record("Expected toolGroup payload")
         }
@@ -6592,7 +6599,7 @@ struct PCodeTranscriptTests {
             Issue.record("Expected single-category toolGroup for 5 reads")
         }
 
-        // Adding a failure in the same category keeps the single-category lead with a quiet trailing count.
+        // A failed call stays on its own conspicuous row instead of folding into the group.
         var withFailure = Array(fiveReads.prefix(2))
         withFailure.append(PCodeTranscriptItem(
             id: "call-fail",
@@ -6600,18 +6607,34 @@ struct PCodeTranscriptTests {
                 PCodePeekToolCall(id: 9, name: "read_file", detail: "missing.swift", failed: true, elapsedSeconds: 0.1, command: ""),
                 isExpanded: false),
             spacingAfter: 4))
-        let failedGroup = PCodeToolGrouper.project(
+        let failedProjection = PCodeToolGrouper.project(
             rawItems: withFailure,
             groupTools: true,
             expandedGroupIDs: [],
             absorbPulses: [:])
-        if case .toolGroup(let payload) = failedGroup.items[0].payload {
-            #expect(payload.plainSummaryText == "3 reads · 1 failed")
+        #expect(failedProjection.items.map(\.kind) == [.toolGroup, .tool])
+        #expect(failedProjection.items[1].id == "call-fail")
+        if case .toolGroup(let payload) = failedProjection.items[0].payload {
+            #expect(payload.plainSummaryText == "2 reads")
             let rendered = PCodeToolGroupCardView.attributedText(for: payload, typography: snap, theme: theme)
-            #expect(rendered.string == "3 reads · 1 failed")
+            #expect(rendered.string == "2 reads")
         } else {
-            Issue.record("Expected failed single-category toolGroup")
+            Issue.record("Expected single-category toolGroup before failed row")
         }
+        // Group payload summary formatting still appends the quiet failure count when a group carries failures.
+        let failedSummary = PCodeToolGroupPayload(
+            entries: [("r1", "f1.swift", false), ("r2", "f2.swift", false), ("r3", "missing.swift", true)]
+                .enumerated().map { index, row in
+                    PCodeToolGroupEntry(
+                        id: row.0,
+                        content: .tool(PCodePeekToolCall(
+                            id: index + 1, name: "read_file", detail: row.1, failed: row.2,
+                            elapsedSeconds: 0.1, command: "")),
+                        depth: 0)
+                },
+            isExpanded: false)
+        #expect(failedSummary.plainSummaryText == "3 reads · 1 failed")
+        #expect(PCodeToolGroupCardView.attributedText(for: failedSummary, typography: snap, theme: theme).string == "3 reads · 1 failed")
     }
 
     @Test @MainActor func flushHeldOpenToolFoldsWhenProseCommitsAndSkipsExpandedCard() {
@@ -6908,12 +6931,12 @@ struct PCodeTranscriptTests {
         let height = card.configure(
             call: call, isExpanded: false, attributedText: text, width: 600, theme: theme,
             selectedRange: nil, onToggle: {})
-        let lines = card.textView.lineFrames(limit: 3).frames
-        #expect(lines.count == 2)
-        // Glyph through the widest line, and both lines tall: one click target for the block.
+        let lines = card.textView.lineFrames(limit: 4).frames
+        #expect(lines.count == 3)
+        // Glyph through the widest line, and all live lines tall: one click target for the block.
         #expect(card.hugRect.height > PCodeToolRowHeader.height)
         #expect(card.hugRect.maxY >= card.textView.frame.minY + (lines.last?.maxY ?? 0))
-        #expect(card.hugRect.maxX >= card.textView.frame.minX + PCodeToolRowHeader.usedWidth(of: card.textView, lines: 2))
+        #expect(card.hugRect.maxX >= card.textView.frame.minX + PCodeToolRowHeader.usedWidth(of: card.textView, lines: 3))
         #expect(card.hugRect.maxY <= height)
         #expect(card.headerTapButton.frame == card.hugRect)
         // A running row doesn't peek.

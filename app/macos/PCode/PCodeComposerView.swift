@@ -39,6 +39,8 @@ struct PCodeNativeSessionPaneContent: View {
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
+    /// `pane.viewMode`: Activity (the transcript) or Results, where this pane switches views.
+    @ObservedObject var viewMode: PCodeSessionViewModeState
     /// False for a non-interactive snapshot; true for both the active pane and interactive Peek.
     var interactive = true
     /// True where the pane has a Session Inspector to jump into (false in Peek).
@@ -53,6 +55,7 @@ struct PCodeNativeSessionPaneContent: View {
     @Environment(\.pcodeWorkspace) private var workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pcodeOverviewHidesComposer) private var overviewHidesComposer
+    @Environment(\.pcodeWindowOnScreen) private var windowOnScreen
     @State private var contentHeight: CGFloat = 40
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
@@ -296,21 +299,61 @@ struct PCodeNativeSessionPaneContent: View {
                 : nil
             let planCardWidth = PCodePlanCardLayout.cardWidth(
                 paneWidth: geometry.size.width, typography: typography.snapshot)
+            let switchesViews = PCodeSessionViewSwitcherPlacement.applies(
+                interactive: interactive, isConductor: session.isConductor,
+                inPeek: onInteract != nil, isBlank: pane.isBlank)
+            let showsResults = switchesViews && viewMode.mode == .results
             let showsPlanCard = interactive && PCodePlanPlacement.showsFloatingCard(
                 pinned: session.planCardPinned, cardFits: planCardWidth != nil,
-                hasPlan: !session.state.plan.isEmpty, inlineVisible: inlinePlan != nil)
+                hasPlan: !session.state.plan.isEmpty, inlineVisible: inlinePlan != nil,
+                showingResults: showsResults)
             let hideComposer = overviewHidesComposer
             let showStrip = !hideComposer || showsActivityStrip
             let noticeVerticalPadding: CGFloat = (hideComposer && !showsActivityStrip) ? 6 : 0
             VStack(spacing: 0) {
+                if switchesViews {
+                    PCodeSessionViewSwitcher(
+                        viewMode: viewMode, sessionID: pane.sessionID,
+                        isRunning: pane.isTurnInFlight, background: baseBackgroundColor)
+                }
                 // Upper region: transcript, ending cleanly above the composer tray.
                 ZStack(alignment: .bottom) {
-                    PCodeMainWindowTranscriptView(
-                        sessionID: pane.sessionID,
-                        hostID: session.hostID,
-                        bottomContentInset: 0,
-                        nativePane: pane,
-                        surfaceBackground: surfaceBackground)
+                    // Results is laid over the transcript, never in place of it: the
+                    // transcript stays mounted so its pin, answer hold and scroll position
+                    // are exactly as the reader left them. The attention banner and active
+                    // agents strip stay in the layout with it, so switching views never
+                    // resizes the transcript either.
+                    PCodeActiveAgentsPaneLayer(
+                        pane: pane,
+                        session: session,
+                        ui: pane.activeAgentsUI,
+                        theme: theme,
+                        background: baseBackgroundColor,
+                        enabled: switchesViews,
+                        isCoveredByResults: showsResults
+                    ) {
+                        VStack(spacing: 0) {
+                            if switchesViews, let workspace {
+                                PCodeSessionAttentionHost(workspace: workspace, pane: pane)
+                            }
+                            PCodeMainWindowTranscriptView(
+                                sessionID: pane.sessionID,
+                                hostID: session.hostID,
+                                bottomContentInset: 0,
+                                nativePane: pane,
+                                surfaceBackground: surfaceBackground)
+                        }
+                    }
+                    .environment(\.pcodeWindowOnScreen, windowOnScreen && !showsResults)
+                    .opacity(showsResults ? 0 : 1)
+                    .allowsHitTesting(!showsResults)
+                    .accessibilityHidden(showsResults)
+
+                    if showsResults {
+                        PCodeSessionResultsView(
+                            pane: pane, session: session, workspace: workspace, theme: theme,
+                            contentWidth: cardWidth, canOpenInspector: canOpenInspector)
+                    }
 
                     // Soft bottom dissolve so scrolled lines melt into the composer tray.
                     LinearGradient(
@@ -364,7 +407,7 @@ struct PCodeNativeSessionPaneContent: View {
 
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
                 VStack(spacing: Self.stripCardSpacing) {
-                    cards(verticalPadding: noticeVerticalPadding)
+                    cards(verticalPadding: noticeVerticalPadding, showingResults: showsResults)
                     // Always laid out while the composer shows so toggling the row never
                     // jolts the transcript; tucked away when idle and docked sub-agents hide
                     // the composer to give the conversation more room.
@@ -383,10 +426,16 @@ struct PCodeNativeSessionPaneContent: View {
                             session: session,
                             btwDrawer: session.btwDrawer,
                             commandsStore: pane.commandsStore,
+                            agentsStore: pane.agentsStore,
                             showsThinking: pane.showsThinking,
+                            showsThinkingToggle: interactive && !showsResults,
+                            activeAgentsStripEnabled: switchesViews && !showsResults,
                             colorScheme: colorScheme,
                             showsCompactStop: hideComposer && session.composerStatus.busy && interactive,
-                            onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
+                            onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil && !showsResults) } : nil,
+                            onOpenWaitingWorker: (interactive && switchesViews) ? { agentID in
+                                pane.showActiveAgent(agentID)
+                            } : nil,
                             onOpenJobsPill: (interactive && canOpenInspector) ? {
                                 workspace?.dismissDockedConductorIfNeeded()
                                 pane.flushDeferredInspectorEvents()
@@ -457,6 +506,10 @@ struct PCodeNativeSessionPaneContent: View {
                 value: session.toast)
             .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: isFocused)
             .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: draftMode)
+            .onAppear {
+                // The pane restored at launch is shown without ever being selected.
+                if switchesViews { pane.noteOpenedForViewMode(onlyIfNew: true) }
+            }
             .onChange(of: session.mcpState.shouldShowIndicator) { _, visible in
                 if !visible { mcpPopoverShown = false }
             }
@@ -464,13 +517,14 @@ struct PCodeNativeSessionPaneContent: View {
                 if empty { planPopoverShown = false }
             }
             .onChange(of: planCardWidth != nil) { _, cardFits in
+                guard !showsResults else { return }
                 PCodePlanCardLayout.reconcileForWidth(
                     pinned: &session.planCardPinned,
                     popoverShown: &planPopoverShown,
                     cardFits: cardFits)
             }
             .onChange(of: session.planToggleToken) { _, _ in
-                if interactive { togglePlan(cardFits: planCardWidth != nil) }
+                if interactive { togglePlan(cardFits: planCardWidth != nil && !showsResults) }
             }
             .onReceive(pane.inspectorState.$visibleInlinePlan) { inspectorInlinePlan = $0 }
             .onReceive(session.btwDrawer.$visible.combineLatest(session.btwDrawer.$thread)
@@ -1248,8 +1302,10 @@ struct PCodeNativeSessionPaneContent: View {
     }
 
     /// Startup and turn-error notices above the composer: approval, trust, host/agent failure, or interrupted/failed turn.
-    @ViewBuilder private func cards(verticalPadding: CGFloat) -> some View {
-        if let approval = session.pendingApproval {
+    /// While Results is showing, pending approvals appear in Results' "Needs you" section
+    /// instead of duplicating the card above the composer.
+    @ViewBuilder private func cards(verticalPadding: CGFloat, showingResults: Bool) -> some View {
+        if !showingResults, let approval = session.pendingApproval {
             PCodeApprovalCard(approval: approval) { session.resolveApproval($0, id: approval.id) }
                 .id(approval.id)
                 .padding(.vertical, verticalPadding)

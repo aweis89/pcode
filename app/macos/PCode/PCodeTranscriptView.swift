@@ -310,7 +310,31 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let appearanceGeneration: UInt64
     }
 
-    private(set) var rawItems: [PCodeTranscriptItem] = []
+    /// No `oldValue`, so element edits stay in place.
+    private(set) var rawItems: [PCodeTranscriptItem] = [] {
+        didSet { rawItemsMutationCount &+= 1 }
+    }
+    /// Projects only the live turn when the rows before it are untouched.
+    private var incrementalProjector = PCodeIncrementalProjector()
+    /// Every `rawItems` mutation since the last projection, counted by `didSet`.
+    private var rawItemsMutationCount = 0
+    /// Mutations announced with `noteRawItemsMutation` since the last projection. When the
+    /// two counts disagree some edit went unannounced, so nothing is assumed unchanged.
+    private var rawItemsNotedMutationCount = 0
+    /// Rows before this index are unchanged since the last projection, if the counts agree.
+    private var rawItemsUnchangedPrefix = 0
+
+    /// Call just before mutating `rawItems` at `index` or later (inserting, removing or
+    /// replacing), so the next projection can reuse the history before it.
+    private func noteRawItemsMutation(from index: Int) {
+        rawItemsUnchangedPrefix = min(rawItemsUnchangedPrefix, max(0, index))
+        rawItemsNotedMutationCount &+= 1
+    }
+
+    /// Diagnostics for tests and benchmarks: how the last projection ran.
+    var lastProjectionWasIncremental: Bool { incrementalProjector.lastPath == .incremental }
+    var lastProjectedRawRowCount: Int { incrementalProjector.lastProjectedRowCount }
+
     private(set) var items: [PCodeTranscriptItem] = [] {
         // No `oldValue`, so element edits stay in place.
         didSet {
@@ -377,7 +401,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 bypassCommandSectionHolds: true)
         }
     }
-    /// When `true` (default), an assistant message followed by a tool row in the same turn
+    /// When `true` (opt-in, default off), an assistant message followed by a tool row in the same turn
     /// collapses to one dimmed, two-line `.narration` row that expands in place.
     var demoteNotes: Bool = PCodeTranscriptPreferences.shared.demoteNotes {
         didSet {
@@ -1769,6 +1793,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
+    /// The longest diff a live edit opens with. Longer ones (a new file, a rewrite) arrive
+    /// as their one-line row: a screenful of patch per edit is not watching, it is scrolling.
+    static let liveEditOpenLineLimit = 60
+
+    /// Whether an edit arriving live opens with its diff showing: a top-level edit, short
+    /// enough to read in passing (a streaming preview always is, while it streams), with
+    /// "Edits and writes" on under Auto-expand. It then stays open until the reader closes
+    /// it, so nothing above later text ever shrinks on its own; a reloaded history starts
+    /// folded like any other fresh view.
+    func opensLiveEdit(depth: Int, lineCount: Int?) -> Bool {
+        guard !isReloadingHistory, depth == 0, autoExpand.contains(.edits) else { return false }
+        return (lineCount ?? 0) <= Self.liveEditOpenLineLimit
+    }
+
     private struct FoldSnapshot {
         let targetGroupID: String?
         let rawItemID: String?
@@ -2114,6 +2152,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if let rawIdx = existingRawIdx {
                 let prev = rawItems[rawIdx]
                 let bumpedRev = (prev.kind == item.kind) ? max(item.revision, prev.revision &+ 1) : item.revision
+                noteRawItemsMutation(from: rawIdx)
                 rawItems[rawIdx] = PCodeTranscriptItem(
                     id: item.id,
                     payload: item.payload,
@@ -2124,9 +2163,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             let targetIdx = insertAt.map { min(max(0, $0), rawItems.count) } ?? rawItems.count
             if targetIdx == rawItems.count {
+                noteRawItemsMutation(from: rawItems.count)
                 rawItems.append(item)
                 rawItemIndexByID[item.id] = targetIdx
             } else {
+                noteRawItemsMutation(from: targetIdx)
                 rawItems.insert(item, at: targetIdx)
                 for idx in targetIdx..<rawItems.count {
                     rawItemIndexByID[rawItems[idx].id] = idx
@@ -2147,7 +2188,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         // A nested call settles in place inside its parent's window: no hold, ghost or pulse.
         let isNested = item.depth > 0
+        // A call that settles as a failure keeps its own row (`PCodeToolGrouper.isGroupable`):
+        // it folds nowhere, so it has nothing to wait for or animate towards.
         var settlesLive = reveal && isGroupableItem && !isNested && wasActiveBefore && !isActiveAfter
+            && PCodeToolGrouper.isGroupable(item)
         let settlesInExpandedGroup = settlesLive && groupTools && isRawItemInExpandedGroup(rawIndex: existingRawIdx)
         var foldingBatchIDs: [String] = []
         if !isActiveAfter {
@@ -2221,6 +2265,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let rawIdx = existingRawIdx {
             let prev = rawItems[rawIdx]
             let bumpedRev = (prev.kind == item.kind) ? max(item.revision, prev.revision &+ 1) : item.revision
+            noteRawItemsMutation(from: rawIdx)
             rawItems[rawIdx] = PCodeTranscriptItem(
                 id: item.id,
                 payload: item.payload,
@@ -2232,9 +2277,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         } else {
             let targetIdx = insertAt.map { min(max(0, $0), rawItems.count) } ?? rawItems.count
             if targetIdx == rawItems.count {
+                noteRawItemsMutation(from: rawItems.count)
                 rawItems.append(item)
                 rawItemIndexByID[item.id] = targetIdx
             } else {
+                noteRawItemsMutation(from: targetIdx)
                 rawItems.insert(item, at: targetIdx)
                 // Only rows at or after the insert point move. Nested calls land inside their
                 // parent's window near the tail, so this stays cheap where a full rebuild per
@@ -2348,6 +2395,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             break
         }
         var firstID = item.id
+        var runMemberIDs: Set<String> = [item.id]
         var scan = idx - 1
         while scan >= 0 {
             let candidate = rawItems[scan]
@@ -2357,18 +2405,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             guard candidate.depth == runDepth, PCodeToolGrouper.isGroupable(candidate) else { break }
             firstID = candidate.id
+            runMemberIDs.insert(candidate.id)
             scan -= 1
         }
         let innerGroupID = "tool-group-\(firstID)"
         if expandedGroupIDs.contains(innerGroupID) {
             let hiddenInCollapsedWorkGroup = runDepth == 0
                 && itemIndexByID[innerGroupID] == nil
+                && itemIndexByID[firstID] == nil
                 && (groupIDByRawItemID[firstID]?.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) == true)
             if !hiddenInCollapsedWorkGroup {
                 return innerGroupID
             }
         }
-        guard demoteNotes, runDepth == 0, firstID == item.id else { return nil }
+        guard runDepth == 0 else { return nil }
         func owningExpandedWorkGroupID(forRawID rawID: String) -> String? {
             if let owner = groupIDByRawItemID[rawID],
                owner.hasPrefix(PCodeToolGrouper.workGroupIDPrefix),
@@ -2393,10 +2443,42 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             return nil
         }
-        if let owner = owningExpandedWorkGroupID(forRawID: firstID) {
+        func runIsInlinedUnderWorkGroup(_ ownerID: String) -> Bool {
+            guard itemIndexByID[innerGroupID] == nil,
+                  let ownerIdx = itemIndexByID[ownerID],
+                  items.indices.contains(ownerIdx),
+                  case .toolGroup(let wg) = items[ownerIdx].payload,
+                  wg.isWorkGroup
+            else { return false }
+            if wg.isExpanded {
+                // Already expanded: `firstID` is inlined iff it is mounted directly at depth 1.
+                guard let firstIdx = itemIndexByID[firstID], items.indices.contains(firstIdx) else {
+                    return false
+                }
+                return items[firstIdx].depth == 1
+            }
+            // Currently collapsed (about to expand in `toggleToolGroupExpansion`): `firstID`'s
+            // run will inline iff the work group has no inner `.toolGroup` steps and no tool
+            // entries outside `runMemberIDs` (otherwise `firstID` + `item` would form a collapsed
+            // inner `tool-group-\(firstID)` inside a multi-run group/digest).
+            for step in wg.workSteps {
+                switch step {
+                case .toolGroup:
+                    return false
+                case .entry(let entry):
+                    if !runMemberIDs.contains(entry.id) { return false }
+                case .note, .marker:
+                    break
+                }
+            }
+            return true
+        }
+        if let owner = owningExpandedWorkGroupID(forRawID: firstID),
+           firstID == item.id || runIsInlinedUnderWorkGroup(owner)
+        {
             return owner
         }
-        if scan >= 0, rawItems[scan].depth == runDepth {
+        if firstID == item.id, scan >= 0, rawItems[scan].depth == runDepth {
             return owningExpandedWorkGroupID(forRawID: rawItems[scan].id)
         }
         return nil
@@ -2409,8 +2491,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func projectRawItems() -> PCodeToolGrouper.Projection {
-        PCodeToolGrouper.project(
-            rawItems: rawItems,
+        let inputs = PCodeProjectionInputs(
             groupTools: groupTools,
             hideThinking: !showThinking,
             expandedGroupIDs: expandedGroupIDs,
@@ -2419,7 +2500,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             demoteNotes: demoteNotes,
             expandedNoteIDs: expandedNoteIDs,
             expansion: .init(automatic: autoExpand, collapsed: collapsedGroupIDs),
-            listedSectionIDs: listedSectionIDs).groupingEvents(open: toggledEventIDs)
+            listedSectionIDs: listedSectionIDs,
+            openEventIDs: toggledEventIDs)
+        let unchanged = rawItemsNotedMutationCount == rawItemsMutationCount ? rawItemsUnchangedPrefix : 0
+        let projection = incrementalProjector.project(
+            rows: rawItems, unchangedPrefixCount: unchanged, inputs: inputs)
+        rawItemsMutationCount = 0
+        rawItemsNotedMutationCount = 0
+        rawItemsUnchangedPrefix = rawItems.count
+        return projection
     }
 
     // MARK: Folding a `Commands` section
@@ -2880,22 +2969,38 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             var autoOpened = false
             for projectedItem in projection.items {
                 guard case .toolGroup(let payload) = projectedItem.payload,
-                      payload.isWorkGroup,
                       !payload.isExpanded, !collapsedGroupIDs.contains(projectedItem.id),
                       itemIndexByID[projectedItem.id] == nil
                 else { continue }
-                let hasExpandedChild = payload.workSteps.contains { step in
-                    switch step {
-                    case .note(let id, _, _): return expandedNoteIDs.contains(id)
-                    case .toolGroup(let id, _, _, _, _): return expandedGroupIDs.contains(id)
-                    case .entry(let entry): return isRawItemExpanded(entry.id)
-                    // Its row is in the `Commands` or `Sub-agents` section, not the rollup.
-                    case .marker: return false
+                if payload.isWorkGroup {
+                    let hasExpandedChild = payload.workSteps.contains { step in
+                        switch step {
+                        case .note(let id, _, _): return expandedNoteIDs.contains(id)
+                        case .toolGroup(let id, _, _, _, _): return expandedGroupIDs.contains(id)
+                        case .entry(let entry):
+                            return (isRawItemExpanded(entry.id) && itemIndexByID[entry.id] != nil)
+                                || expandedGroupIDs.contains("tool-group-\(entry.id)")
+                        // Its row is in the `Commands` or `Sub-agents` section, not the rollup.
+                        case .marker: return false
+                        }
                     }
-                }
-                if hasExpandedChild {
-                    expandedGroupIDs.insert(projectedItem.id)
-                    autoOpened = true
+                    if hasExpandedChild {
+                        expandedGroupIDs.insert(projectedItem.id)
+                        autoOpened = true
+                    }
+                } else if !payload.isNestedGroup, projectedItem.depth > 0 {
+                    // An expanded single-run work group grew a second tool run, materializing
+                    // an inner tool group over rows that were already mounted directly at depth 1.
+                    let hadVisibleInlinedChild = payload.entries.contains { entry in
+                        guard let oldIdx = itemIndexByID[entry.id], items.indices.contains(oldIdx) else {
+                            return false
+                        }
+                        return items[oldIdx].depth == 1
+                    }
+                    if hadVisibleInlinedChild {
+                        expandedGroupIDs.insert(projectedItem.id)
+                        autoOpened = true
+                    }
                 }
             }
             if autoOpened {
@@ -3587,6 +3692,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             return
         }
+        noteRawItemsMutation(from: rawIdx)
         rawItems[rawIdx] = item
         rawItemIndexByID.removeValue(forKey: oldID)
         rawItemIndexByID[item.id] = rawIdx
@@ -3607,6 +3713,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             flushPendingProjection()
         }
         if let rawIdx = rawItemIndexByID.removeValue(forKey: id) {
+            noteRawItemsMutation(from: rawIdx)
             rawItems.remove(at: rawIdx)
             for idx in rawIdx..<rawItems.count {
                 rawItemIndexByID[rawItems[idx].id] = idx
@@ -3730,6 +3837,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if isReloadingHistory {
             for item in finalItems {
                 let rawIdx = rawItems.count
+                noteRawItemsMutation(from: rawItems.count)
                 rawItems.append(item)
                 rawItemIndexByID[item.id] = rawIdx
             }
@@ -3744,6 +3852,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         notifySearchContentWillChange()
         for item in finalItems {
             let rawIdx = rawItems.count
+            noteRawItemsMutation(from: rawItems.count)
             rawItems.append(item)
             rawItemIndexByID[item.id] = rawIdx
             let estHeight = estimatedHeight(for: item)
@@ -3842,6 +3951,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             ) {
                 if let rawIdx {
                     let cur = rawItems[rawIdx]
+                    noteRawItemsMutation(from: rawIdx)
                     rawItems[rawIdx] = PCodeTranscriptItem(
                         id: expected.id,
                         payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
@@ -3901,6 +4011,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     }
                     appliedStates.removeValue(forKey: itemID)
                     if let rawIdx = rawItems.lastIndex(where: { $0.id == itemID }) {
+                        noteRawItemsMutation(from: rawIdx)
                         rawItems.remove(at: rawIdx)
                     }
                     if let idx = items.lastIndex(where: { $0.id == itemID }) {
@@ -4063,6 +4174,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// and layout engine together).
     private func raiseSpacingAfter(ofItemID id: String, to spacing: CGFloat) {
         if let rawIdx = rawItemIndexByID[id], rawItems[rawIdx].spacingAfter < spacing {
+            noteRawItemsMutation(from: rawIdx)
             rawItems[rawIdx] = rawItems[rawIdx].withSpacingAfter(spacing)
         }
         if let idx = itemIndexByID[id], items[idx].spacingAfter < spacing {
@@ -4108,6 +4220,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         notifySearchContentWillChange()
         for item in appended {
             let rawIdx = rawItems.count
+            noteRawItemsMutation(from: rawItems.count)
             rawItems.append(item)
             rawItemIndexByID[item.id] = rawIdx
             let estHeight = estimatedHeight(for: item)
@@ -4189,6 +4302,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard let index = itemIndexByID[id] else { return }
         let isBottom = index == items.count - 1
         if let rawIdx = rawItemIndexByID[id] ?? (isBottom ? rawItems.indices.last : nil) {
+            noteRawItemsMutation(from: rawIdx)
             rawItems[rawIdx] = rawItems[rawIdx].withSpacingAfter(spacing)
         }
         items[index] = items[index].withSpacingAfter(spacing)
@@ -4208,6 +4322,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                rawItemIndexByID[item.id] == nil
             {
                 let lastIdx = rawItems.count - 1
+                noteRawItemsMutation(from: lastIdx)
                 rawItems[lastIdx] = rawItems[lastIdx].withSpacingAfter(tail.spacingAfter)
                 failedTurnTail = (id: item.id, spacingAfter: item.spacingAfter)
                 upsertItem(item.withSpacingAfter(Self.turnEndSpacing), reveal: reveal)
@@ -4271,6 +4386,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 } else if let lastRawIdx = rawItems.indices.last {
                     let last = rawItems[lastRawIdx]
                     failedTurnTail = (id: last.id, spacingAfter: last.spacingAfter)
+                    noteRawItemsMutation(from: lastRawIdx)
                     rawItems[lastRawIdx] = last.withSpacingAfter(Self.turnEndSpacing)
                 }
             } else {
@@ -4281,6 +4397,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     if case .prose(let md, let refDefs, let copyMD, _, let indent, nil) = rawItems[lastRawIdx].payload,
                        indent.quoteDepth == 0
                     {
+                        noteRawItemsMutation(from: lastRawIdx)
                         rawItems[lastRawIdx] = PCodeTranscriptItem(
                             id: answer.lastItemID,
                             payload: .prose(
@@ -4296,18 +4413,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                             turnID: rawItems[lastRawIdx].turnID)
                         return
                     } else {
+                        noteRawItemsMutation(from: lastRawIdx)
                         rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(4)
                         let actionsItem = PCodeTranscriptItem(
                             id: "\(answer.messageID)-actions",
                             payload: .answerActions(copyMarkdown: answer.fullMarkdown),
                             spacingAfter: 28)
                         let rawIdx = rawItems.count
+                        noteRawItemsMutation(from: rawItems.count)
                         rawItems.append(actionsItem)
                         rawItemIndexByID[actionsItem.id] = rawIdx
                         return
                     }
                 }
                 if let lastRawIdx = rawItems.indices.last {
+                    noteRawItemsMutation(from: lastRawIdx)
                     rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(28)
                 }
             }
@@ -4333,6 +4453,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                    indent.quoteDepth == 0
                 {
                     if let lastRawIdx = rawItemIndexByID[answer.lastItemID] {
+                        noteRawItemsMutation(from: lastRawIdx)
                         rawItems[lastRawIdx] = PCodeTranscriptItem(
                             id: answer.lastItemID,
                             payload: .prose(
@@ -4365,6 +4486,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     return
                 } else {
                     if let lastRawIdx = rawItemIndexByID[answer.lastItemID] {
+                        noteRawItemsMutation(from: lastRawIdx)
                         rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(4)
                     }
                     items[lastIdx] = items[lastIdx].withSpacingAfter(4)
@@ -4376,6 +4498,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                         payload: .answerActions(copyMarkdown: answer.fullMarkdown),
                         spacingAfter: 28)
                     let rawIdx = rawItems.count
+                    noteRawItemsMutation(from: rawItems.count)
                     rawItems.append(actionsItem)
                     rawItemIndexByID[actionsItem.id] = rawIdx
                     let estHeight = estimatedHeight(for: actionsItem)
@@ -4401,6 +4524,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             if let lastIdx = items.indices.last {
                 if let lastRawIdx = rawItems.indices.last {
+                    noteRawItemsMutation(from: lastRawIdx)
                     rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(28)
                 }
                 items[lastIdx] = items[lastIdx].withSpacingAfter(28)
@@ -4792,6 +4916,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         isApplyingDocumentHeight = false
     }
 
+    /// Move the scroll origin by `delta` without it reading as the reader scrolling: the
+    /// viewport's top edge moved by that much and the text should stay where it is on screen.
+    func shiftScrollOrigin(by delta: CGFloat) {
+        guard let scrollView = enclosingScrollView else { return }
+        scrollClip(toY: scrollView.contentView.bounds.origin.y + delta, in: scrollView)
+    }
+
     func navigationPosition(snapshotBottom: Bool = false) -> PCodeTranscriptPosition? {
         guard let scrollView = enclosingScrollView else { return nil }
         if !snapshotBottom && stickyBottom.shouldProgrammaticallyPin { return .bottom }
@@ -4893,6 +5024,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                case .tool(let ownerCall, let ownerExpanded) = rawItems[rawOwnerIdx].payload
             {
                 guard !ownerExpanded else { break }
+                noteRawItemsMutation(from: rawOwnerIdx)
                 rawItems[rawOwnerIdx] = PCodeTranscriptItem(
                     id: ownerID,
                     payload: .tool(ownerCall, isExpanded: true),
@@ -6532,6 +6664,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let rawIdx = rawItemIndexByID[id], rawItems.indices.contains(rawIdx) {
             let parentDepth = rawItems[rawIdx].depth
             rawHasNestedChildren = (rawIdx + 1) < rawItems.count && rawItems[rawIdx + 1].depth > parentDepth
+            noteRawItemsMutation(from: rawIdx)
             rawItems[rawIdx] = PCodeTranscriptItem(
                 id: id,
                 payload: .tool(call.withNestedSummary(nil), isExpanded: !isExpanded),
@@ -6590,6 +6723,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         notifySearchContentWillChange()
         removeAttributedCache(for: id)
         if let rawIdx = rawItemIndexByID[id], rawItems.indices.contains(rawIdx) {
+            noteRawItemsMutation(from: rawIdx)
             rawItems[rawIdx] = PCodeTranscriptItem(
                 id: id,
                 payload: .diff(payload, isExpanded: !isExpanded),

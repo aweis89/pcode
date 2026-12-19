@@ -1085,7 +1085,7 @@ final class PCodeShimmerLabelNSView: NSView {
     private func rebuildTextMaskIfNeeded(force: Bool) {
         let size = bounds.size
         guard size.width > 0.5, size.height > 0.5 else { return }
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let scale = PCodeDisplayScale.of(self)
         if !force,
            abs(size.width - lastRenderedBounds.width) < 0.5,
            abs(size.height - lastRenderedBounds.height) < 0.5,
@@ -1264,7 +1264,7 @@ final class PCodePulseDotNSView: NSView {
     @objc private func systemColorsChanged() { applyColor() }
 
     private func applyBackingScale() {
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let scale = PCodeDisplayScale.of(self)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         dotLayer.contentsScale = scale

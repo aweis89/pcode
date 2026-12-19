@@ -39,6 +39,23 @@ struct PCodeConversationTurnNode: Identifiable, Equatable, Sendable {
     var editCount: Int
     /// Insertion sequence for deterministic sibling ordering.
     let order: Int
+    /// A top-level tool call or edit came after `response`, so the transcript shows that
+    /// message as a progress note and the turn has no answer row.
+    var toolAfterResponse = false
+    /// When the turn ended (the journal record's `time`); nil while it runs or streams live.
+    var endedAt: Date? = nil
+
+    /// The turn's final answer as the transcript marks it (the row that gets the copy
+    /// button in `PCodeTranscriptDocumentView.finishStreamingTurn`): the last top-level
+    /// message of a completed turn with nothing tool-like after it. `response` alone is
+    /// not that: it is whatever message came last, also in a running, failed or cancelled
+    /// turn, and also when the model went back to work after writing it. A reply to a
+    /// mid-turn steering message is an earlier message, so it is never the final answer.
+    var finalAnswer: String? {
+        guard kind == .turn, status == .completed, !toolAfterResponse,
+              !response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return response
+    }
 
     var isSyntheticLive: Bool {
         id.hasPrefix("__live_turn_") || id.hasPrefix("history-turn-")
@@ -421,6 +438,7 @@ struct PCodeConversationTree: Equatable, Sendable {
                         }
                         node.response = markdown
                     }
+                    if !trimmed.isEmpty { node.toolAfterResponse = false }
                 }
             case "ToolStarted":
                 let parentCall = (record["parent_call_id"] as? String) ?? ""
@@ -429,6 +447,7 @@ struct PCodeConversationTree: Equatable, Sendable {
                     if callID.isEmpty || seenToolCallIDsByTurn[targetID, default: []].insert(callID).inserted {
                         node.toolCount += 1
                     }
+                    if !node.response.isEmpty { node.toolAfterResponse = true }
                 }
             case "ToolSummary":
                 let parentCall = (record["parent_call_id"] as? String) ?? ""
@@ -439,13 +458,17 @@ struct PCodeConversationTree: Equatable, Sendable {
                 let parentCall = (record["parent_call_id"] as? String) ?? ""
                 if parentCall.isEmpty {
                     node.editCount += 1
+                    if !node.response.isEmpty { node.toolAfterResponse = true }
                 }
             case "turn_completed":
                 node.status = .completed
+                node.endedAt = Self.journalTime(record)
             case "turn_failed":
                 node.status = .failed
+                node.endedAt = Self.journalTime(record)
             case "turn_cancelled":
                 node.status = .cancelled
+                node.endedAt = Self.journalTime(record)
             default:
                 return
             }
@@ -507,6 +530,7 @@ struct PCodeConversationTree: Equatable, Sendable {
         guard var node = nodesByID[id] else { return }
         if let response, !response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             node.response = response
+            node.toolAfterResponse = false
         }
         if let status {
             node.status = status
@@ -514,7 +538,22 @@ struct PCodeConversationTree: Equatable, Sendable {
         if incrementTools { node.toolCount += 1 }
         if incrementFailedTools { node.failedToolCount += 1 }
         if incrementEdits { node.editCount += 1 }
+        if (incrementTools || incrementEdits), !node.response.isEmpty { node.toolAfterResponse = true }
         nodesByID[id] = node
+    }
+
+    /// A journal record's `time` (ISO 8601 with microseconds, as Python's `isoformat` writes it).
+    static func journalTime(_ record: [String: Any]) -> Date? {
+        guard let raw = record["time"] as? String, !raw.isEmpty else { return nil }
+        // `ISO8601DateFormatter` takes milliseconds at most: drop the fraction.
+        var text = raw
+        if let dot = text.firstIndex(of: ".") {
+            let zone = text[dot...].firstIndex(where: { $0 == "+" || $0 == "-" || $0 == "Z" }) ?? text.endIndex
+            text.removeSubrange(dot..<zone)
+        }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: text)
     }
 
     // MARK: - Journal Parsing
