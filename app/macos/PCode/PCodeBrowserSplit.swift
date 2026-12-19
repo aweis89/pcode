@@ -270,9 +270,23 @@ extension PCodeWorkspace {
         let split = globalBrowserSplit
         guard split.isActive else { return }
         if let survivor = split.reconcile(isLive: { browserSplitTab($0) != nil }) {
-            focusBrowserSplitTab(survivor)
+            keepBrowserSplitTab(survivor)
         }
         syncGlobalBrowserSplit()
+    }
+
+    /// Reclaim keyboard focus after the surviving page remounts, unless the
+    /// presentation or selection has already changed again.
+    func keepBrowserSplitTab(_ id: UUID) {
+        focusBrowserSplitTab(id)
+        let owner = globalBrowserSplit.owner
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.globalBrowserSplit.owner == owner, !self.globalBrowserSplit.isActive,
+                  self.displayedBrowserStore.activeTabID == id,
+                  let webView = self.browserSplitTab(id)?.tab.loadedWebView,
+                  let window = webView.window else { return }
+            window.makeFirstResponder(webView)
+        }
     }
 
     func syncGlobalBrowserSplit() {

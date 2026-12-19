@@ -261,18 +261,8 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
 
     private func endSplit() {
         guard workspace.globalBrowserSplit === split, let kept = split.end() else { return }
-        keep(kept)
+        workspace.keepBrowserSplitTab(kept)
         workspace.clearGlobalBrowserSplit(owner: split.owner)
-    }
-
-    private func keep(_ id: UUID) {
-        workspace.focusBrowserSplitTab(id)
-        DispatchQueue.main.async { [weak workspace, weak split] in
-            guard let workspace, let split, workspace.globalBrowserSplit === split,
-                  let webView = workspace.browserSplitTab(id)?.tab.webView,
-                  let window = webView.window else { return }
-            window.makeFirstResponder(webView)
-        }
     }
 
     /// Publishers fire before the change lands, so look at the stores on the next turn.
