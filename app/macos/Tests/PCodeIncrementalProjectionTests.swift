@@ -234,12 +234,25 @@ struct PCodeIncrementalProjectionTests {
         let result = projector.project(rows: rows, unchangedPrefixCount: last, inputs: inputs)
         #expect(projector.lastPath == .incremental)
         #expect(projector.lastProjectedRowCount == 2)
+        let historyCount = result.items.prefix { $0.id != "live" }.count
+        #expect(projector.reusedItemCount == historyCount)
         #expect(PCodeIncrementalProjector.difference(result, inputs.project(rows)) == nil)
+
+        // Advancing the wall reprojects the previous live turn. Even though it's now
+        // cached, only the already frozen display rows can skip comparison this time.
+        rows[last] = rows[last].withSpacingAfter(17)
+        rows.append(Self.prompt("next"))
+        let advanced = projector.project(rows: rows, unchangedPrefixCount: last, inputs: inputs)
+        #expect(projector.reusedItemCount == historyCount)
+        #expect(PCodeIncrementalProjector.difference(advanced, inputs.project(rows)) == nil)
+        _ = projector.project(rows: rows, unchangedPrefixCount: rows.count, inputs: inputs)
+        #expect(projector.reusedItemCount == advanced.items.count - 1)
 
         // An edit above the live turn starts over from the top.
         rows[3] = rows[3].withSpacingAfter(9)
         _ = projector.project(rows: rows, unchangedPrefixCount: 3, inputs: inputs)
         #expect(projector.lastPath == .full)
+        #expect(projector.reusedItemCount == 0)
     }
 
     @Test func workerReportAnchoredPastTheWallFallsBack() throws {

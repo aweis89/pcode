@@ -335,9 +335,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var lastProjectionWasIncremental: Bool { incrementalProjector.lastPath == .incremental }
     var lastProjectedRawRowCount: Int { incrementalProjector.lastProjectedRowCount }
 
+    /// Leading displayed rows already compared equal to the most recent projection, after
+    /// spacing normalization and excluding held tickers. Only the diff's own writes announce
+    /// their index; direct updates, history replacement and any other edit discard the proof.
+    private var matchingDisplayPrefix = 0
+    private var nextDiffWriteIndex = 0
+    private(set) var lastSkippedDisplayComparisons = 0
+
     private(set) var items: [PCodeTranscriptItem] = [] {
         // No `oldValue`, so element edits stay in place.
         didSet {
+            matchingDisplayPrefix = min(matchingDisplayPrefix, nextDiffWriteIndex)
+            nextDiffWriteIndex = 0
             lastMountedState = nil
             if items.isEmpty == reportedHasItems { reportedHasItems.toggle(); onHasItemsChange?(reportedHasItems) }
         }
@@ -2507,6 +2516,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let unchanged = rawItemsNotedMutationCount == rawItemsMutationCount ? rawItemsUnchangedPrefix : 0
         let projection = incrementalProjector.project(
             rows: rawItems, unchangedPrefixCount: unchanged, inputs: inputs)
+        // Intersect across *every* pass, including probes, command holds and pulse retries.
+        // Spacing depends on the following row, so compare the seam again too.
+        matchingDisplayPrefix = min(matchingDisplayPrefix, max(0, incrementalProjector.reusedItemCount - 1))
         rawItemsMutationCount = 0
         rawItemsNotedMutationCount = 0
         rawItemsUnchangedPrefix = rawItems.count
@@ -3021,17 +3033,31 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let oldItems = items
         let oldNarrationMap = narrationIDByRawItemID
         var newItems = projection.items
-        holdTickers(in: &newItems)
+        let firstHeld = holdTickers(in: &newItems)
         Self.normalizeStackedToolSpacings(&newItems)
         groupIDByRawItemID = projection.groupIDByRawItemID
         narrationIDByRawItemID = projection.narrationIDByRawItemID
 
         let oldCount = oldItems.count
         let newCount = newItems.count
-        var prefix = 0
+        // Ticker dwell can change even if projection inputs didn't. Never skip a held row
+        // (or its spacing predecessor) on either side of the comparison.
+        let stableLimit = firstHeld.map { max(0, $0 - 1) } ?? newCount
+        var prefix = min(matchingDisplayPrefix, stableLimit)
+        lastSkippedDisplayComparisons = prefix
+        #if DEBUG
+        if PCodeIncrementalProjector.verifiesAgainstFullProjection {
+            for i in 0..<prefix where !Self.displayItemsMatch(oldItems[i], newItems[i]) {
+                PCodeIncrementalProjector.recordMismatch("display prefix differs at \(i)")
+                prefix = i
+                break
+            }
+        }
+        #endif
         while prefix < oldCount && prefix < newCount && Self.displayItemsMatch(oldItems[prefix], newItems[prefix]) {
             prefix += 1
         }
+        matchingDisplayPrefix = min(prefix, stableLimit)
         var suffix = 0
         while suffix < (oldCount - prefix) && suffix < (newCount - prefix)
             && Self.displayItemsMatch(oldItems[oldCount - 1 - suffix], newItems[newCount - 1 - suffix])
@@ -3269,6 +3295,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     let nextRevision: UInt64 = newItem.isProjectionOnly
                         ? max(newItem.revision, oldItem.revision &+ 1)
                         : newItem.revision
+                    nextDiffWriteIndex = idx
                     items[idx] = PCodeTranscriptItem(
                         id: newItem.id,
                         payload: newItem.payload,
@@ -3280,6 +3307,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     layoutEngine.updateSpacingAfter(at: idx, spacingAfter: newItem.spacingAfter)
                     if mountedViews[newItem.id] == nil { layoutEngine.markUnmeasured(at: idx) }
                 } else {
+                    nextDiffWriteIndex = idx
                     items[idx] = newItem
                     if let saved = oldLayoutByID[newItem.id], saved.kind == newItem.kind {
                         layoutEngine.replaceEntry(
@@ -3305,6 +3333,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             for idx in oldMid.reversed() {
                 layoutEngine.remove(at: idx)
             }
+            nextDiffWriteIndex = oldMid.lowerBound
             items.replaceSubrange(oldMid, with: newItems[newMid])
             for idx in newMid {
                 var it = items[idx]
@@ -3317,6 +3346,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                         depth: it.depth,
                         turnID: it.turnID,
                         isMainTurnPrompt: it.isMainTurnPrompt, promptSource: it.promptSource)
+                    nextDiffWriteIndex = idx
                     items[idx] = it
                 }
                 if let saved = oldLayoutByID[it.id], saved.kind == it.kind {
@@ -3449,11 +3479,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// shows until that has been up for `minimumRunningLookSeconds`, then let it jump to
     /// whatever is current. A sub-agent can make a dozen calls a second, and a line
     /// rewritten that fast cannot be read; counts and state on the row stay current.
-    private func holdTickers(in projected: inout [PCodeTranscriptItem]) {
+    /// Returns the first row overridden by dwell, if any.
+    private func holdTickers(in projected: inout [PCodeTranscriptItem]) -> Int? {
         guard window != nil, minimumRunningLookSeconds > 0 else {
             tickerDwellByRowID.removeAll(keepingCapacity: false)
-            return
+            return nil
         }
+        var firstHeld: Int?
         let now = CACurrentMediaTime()
         var liveRowIDs: Set<String> = []
         var nextChange: CFTimeInterval?
@@ -3481,17 +3513,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 tickerDwellByRowID[row.id] = TickerDwell(shown: current, since: now)
                 continue
             }
+            if firstHeld == nil { firstHeld = index }
             projected[index] = held
             nextChange = min(nextChange ?? until, until)
         }
         tickerDwellByRowID = tickerDwellByRowID.filter { liveRowIDs.contains($0.key) }
-        guard let nextChange else { return }
+        guard let nextChange else { return nil }
         tickerRefreshToken &+= 1
         let token = tickerRefreshToken
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0, nextChange - now)) { [weak self] in
             guard let self, self.tickerRefreshToken == token else { return }
             self.syncProjectedItems(revealNewIDs: [], foldSnapshot: nil)
         }
+        return firstHeld
     }
 
     /// `row` still showing `shown` on its ticker, or nil when it no longer can (the call a
