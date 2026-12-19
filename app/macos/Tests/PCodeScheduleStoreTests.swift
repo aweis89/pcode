@@ -253,6 +253,12 @@ struct PCodeScheduleStoreTests {
         workspace.presentSchedule(target, projectPath: root)
         #expect(workspace.editingSchedule == nil)
         #expect(workspace.selected != pane.id)
+        workspace.resources.restarting = true  // Don't persist the test selection.
+        var exact = timer
+        exact.sessionID = id
+        workspace.presentSchedule(exact, projectPath: root)
+        #expect(workspace.selected == pane.id)
+        #expect(workspace.editingSchedule == nil)
         var ordinary = timer
         ordinary.id = "abc"
         workspace.presentSchedule(ordinary, projectPath: root)
