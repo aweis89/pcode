@@ -1615,10 +1615,14 @@ extension PCodeTranscriptTests {
         doc.toggleExpansionForAccessibility(id: "call-t2")
         #expect(doc.indexOfItem(id: "call-t2") != nil)
 
-        // Expanding the multi-run work group above `call-t2` must NOT swallow the held/in-use `call-t2` into a collapsed inner `tool-group-call-t1`.
+        // Expanding the multi-run work group above `call-t2` keeps the held/in-use card visible and
+        // moves it straight into the flattened work group at depth 1, not left outside at depth 0.
         doc.toggleExpansionForAccessibility(id: "work-group-call-t0")
         #expect(doc.indexOfItem(id: "call-t2") != nil)
         #expect(doc.isItemExpanded(id: "call-t2"))
+        #expect(doc.items.first { $0.id == "call-t2" }?.depth == 1)
+        #expect(doc.indexOfItem(id: "tool-group-call-t1") == nil)
+        #expect(doc.items.filter { $0.id.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) }.count == 1)
     }
 
     @Test @MainActor func hiddenExpandedRawToolInsideCollapsedInnerGroupDoesNotAutoOpenNewWorkGroup() {
