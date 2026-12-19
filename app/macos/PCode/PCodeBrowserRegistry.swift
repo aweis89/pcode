@@ -17,7 +17,7 @@ struct PCodeBrowserEntry: Identifiable {
     var folder: String? = nil
     /// Stable opening order for the Tabs view; recency only orders `entries`.
     var order = 0
-    /// The space whose sidebar lists this tab. Session tabs show in every space.
+    /// The space whose sidebar lists this tab. Connected tabs instead follow project membership.
     var spaceID: UUID? = nil
     /// Set when the user renamed the tab; clearing it shows the page title again.
     var customTitle: String? = nil
@@ -31,6 +31,12 @@ struct PCodeBrowserEntry: Identifiable {
     /// Whether the sidebar shows this tab while `space` is active.
     func belongs(to space: UUID?) -> Bool {
         sessionID != nil || spaceID == nil || spaceID == space
+    }
+
+    @MainActor
+    func belongs(to space: PCodeBrowserSpace) -> Bool {
+        if sessionID != nil, let projectPath { return space.includesProject(projectPath) }
+        return belongs(to: space.id)
     }
 
     func matches(_ query: String) -> Bool {
@@ -52,7 +58,10 @@ final class PCodeBrowserRegistry: ObservableObject {
 
     var spaces: [PCodeBrowserSpace] { state.spaces }
     /// The favourites the active space shows: its own plus the shared ones.
-    var favorites: [PCodeBrowserFavorite] { state.favorites.filter { $0.isVisible(in: activeSpaceID) } }
+    var favorites: [PCodeBrowserFavorite] { favorites(in: activeSpaceID) }
+    func favorites(in space: UUID) -> [PCodeBrowserFavorite] {
+        state.favorites.filter { $0.isVisible(in: space) }
+    }
     /// Every space's favourites.
     var allFavorites: [PCodeBrowserFavorite] { state.favorites }
     var libraryBookmarks: [PCodeBrowserLibraryBookmark] { state.libraryBookmarks }
@@ -103,11 +112,32 @@ final class PCodeBrowserRegistry: ObservableObject {
     }
 
     private let file: URL?
+    private let hasSavedTabs: Bool
     private let spacesFile: URL?
     /// Injectable for auto-archive tests.
     var now: () -> Date = Date.init
     private var restored = false
-    private var global: PCodeInspectorBrowserStore?
+    // A window borrows its Space's store. Hiding the Space never retires its pages.
+    // Direct sync(global:sessions:) callers may instead supply one store for every Space.
+    private let settings: PCodeBrowserSettingsStore?
+    private var pooled: [UUID: PCodeInspectorBrowserStore] = [:]
+    private var injected: PCodeInspectorBrowserStore?
+    var globalStores: [PCodeInspectorBrowserStore] { injected.map { [$0] } ?? Array(pooled.values) }
+    private var global: PCodeInspectorBrowserStore? { injected ?? pooled[activeSpaceID] ?? pooled.values.first }
+
+    func globalStore(for requestedID: UUID) -> PCodeInspectorBrowserStore {
+        let id = spaces.contains { $0.id == requestedID } ? requestedID : activeSpaceID
+        if let store = injected ?? pooled[id] { return store }
+        let store = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        pooled[id] = store
+        observe(store)
+        return store
+    }
+
+    func spaceID(for store: PCodeInspectorBrowserStore) -> UUID? {
+        pooled.first { $0.value === store }?.key
+    }
+
     private var sessions: [(id: UUID, name: () -> String, store: PCodeInspectorBrowserStore)] = []
     private var subscriptions: [AnyCancellable] = []
     private var tabSubscriptions: [UUID: AnyCancellable] = [:]
@@ -123,22 +153,21 @@ final class PCodeBrowserRegistry: ObservableObject {
     /// The sidebar's visible rows, top to bottom, as the navigator last drew them (for ⌘1–9).
     /// Before a navigator has drawn, pinned tabs then the Tabs view's opening order for the active space.
     var sidebarRows: [UUID] {
-        get {
-            let live = Set(entries.map(\.id))
-            if hasDrawnSidebarRows { return drawnSidebarRows.filter(live.contains) }
-            let space = activeSpaceID
-            return entries
-                .filter { $0.favoriteID == nil && $0.belongs(to: space) }
-                .sorted { ($0.pinned ? 1 : 0, $0.order) > ($1.pinned ? 1 : 0, $1.order) }
-                .map(\.id)
-        }
-        set {
-            hasDrawnSidebarRows = true
-            drawnSidebarRows = newValue
-        }
+        get { sidebarRows(in: activeSpace) }
+        set { drawnSidebarRows[activeSpaceID] = newValue }
     }
-    private var hasDrawnSidebarRows = false
-    private var drawnSidebarRows: [UUID] = []
+    private var drawnSidebarRows: [UUID: [UUID]] = [:]
+
+    func setSidebarRows(_ rows: [UUID], in space: UUID) { drawnSidebarRows[space] = rows }
+
+    func sidebarRows(in space: PCodeBrowserSpace) -> [UUID] {
+        let visible = entries.filter { $0.favoriteID == nil && $0.belongs(to: space) }
+        if let rows = drawnSidebarRows[space.id] {
+            let live = Set(visible.map(\.id))
+            return rows.filter(live.contains)
+        }
+        return visible.sorted { ($0.pinned ? 1 : 0, $0.order) > ($1.pinned ? 1 : 0, $1.order) }.map(\.id)
+    }
     /// Tabs being closed into the Archive; excluded from the ⇧⌘T closed-tab stack.
     private var archivingTabIDs: Set<UUID> = []
 
@@ -150,9 +179,18 @@ final class PCodeBrowserRegistry: ObservableObject {
     private var savedState: PCodeBrowserSpacesState?
     private var archiveTimer: Timer?
 
-    init(file: URL? = PCodeBrowserRegistry.defaultFile, spacesFile: URL? = nil) {
+    init(file: URL? = PCodeBrowserRegistry.defaultFile, spacesFile: URL? = nil,
+         settings: PCodeBrowserSettingsStore? = nil) {
+        self.settings = settings
         self.file = file
+        self.hasSavedTabs = file.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         self.spacesFile = spacesFile ?? file.map(Self.spacesFile(for:))
+        // Workspace selection (and therefore the first store) must see the persisted IDs.
+        if let url = self.spacesFile, let data = try? Data(contentsOf: url),
+           let loaded = try? JSONDecoder().decode(PCodeBrowserSpacesState.self, from: data) {
+            state = loaded
+            savedState = loaded.saved
+        }
     }
 
     private var draining: [PCodeInspectorBrowserStore] = []
@@ -193,7 +231,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         global: PCodeInspectorBrowserStore,
         sessions: [(id: UUID, name: () -> String, store: PCodeInspectorBrowserStore)]
     ) {
-        self.global = global
+        if pooled.isEmpty { injected = global }
         // An agent action may still hold the tab lock after the pane disappears.
         // Keep those pages indexed without a connection until the transfer completes.
         for old in self.sessions where !sessions.contains(where: { $0.store === old.store }) {
@@ -201,23 +239,25 @@ final class PCodeBrowserRegistry: ObservableObject {
         }
         self.sessions = sessions
         subscriptions.removeAll()
-        for store in [global] + sessions.map(\.store) {
-            store.openedChildTab.sink { [weak self] pair in
-                guard let self, let opener = self.metadata[pair.opener] else { return }
-                self.move(pair.child, toFolder: opener.folder)
-                self.metadata[pair.child]?.spaceID = opener.spaceID
-                self.refresh()
-            }.store(in: &subscriptions)
-            store.$tabs.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
-            store.$activeTabID.dropFirst().sink { [weak self, weak store] id in
-                // Published fires before the change: the tab being left was in use until now.
-                if let self, let store { self.metadata[store.activeTabID]?.lastActive = self.now() }
-                self?.markRecent(id)
-                self?.scheduleRefresh()
-            }.store(in: &subscriptions)
-        }
+        for store in globalStores + sessions.map(\.store) { observe(store) }
         global.settings.$settings.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
         refresh()
+    }
+
+    private func observe(_ store: PCodeInspectorBrowserStore) {
+        store.openedChildTab.sink { [weak self] pair in
+            guard let self, let opener = self.metadata[pair.opener] else { return }
+            self.move(pair.child, toFolder: opener.folder)
+            self.metadata[pair.child]?.spaceID = opener.spaceID
+            self.refresh()
+        }.store(in: &subscriptions)
+        store.$tabs.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
+        store.$activeTabID.dropFirst().sink { [weak self, weak store] id in
+            // Published fires before the change: the tab being left was in use until now.
+            if let self, let store { self.metadata[store.activeTabID]?.lastActive = self.now() }
+            self?.markRecent(id)
+            self?.scheduleRefresh()
+        }.store(in: &subscriptions)
     }
 
     /// Selection and moves can arrive in the same run loop as a session switch.
@@ -291,10 +331,13 @@ final class PCodeBrowserRegistry: ObservableObject {
     }
 
     /// Folders exist only while they hold tabs, so renaming moves every member.
-    func renameFolder(_ old: String, to new: String?) {
+    func renameFolder(_ old: String, to new: String?, in space: PCodeBrowserSpace? = nil) {
         if refreshPending { refresh() }
         let name = Self.folderName(new)
-        for id in metadata.keys where metadata[id]?.folder == old { metadata[id]?.folder = name }
+        for entry in entries where entry.folder == old {
+            if let space, !entry.belongs(to: space) { continue }
+            metadata[entry.id]?.folder = name
+        }
         refresh()
     }
 
@@ -357,6 +400,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         var live = Set<UUID>()
         var result: [PCodeBrowserEntry] = []
         func collect(_ store: PCodeInspectorBrowserStore, sessionID: UUID?, sessionName: String?) {
+            let owner = spaceID(for: store)
             for tab in store.tabs where !tab.isClosed && live.insert(tab.id).inserted {
                 if tabSubscriptions[tab.id] == nil {
                     tabSubscriptions[tab.id] = tab.objectWillChange.sink { [weak self] in self?.scheduleRefresh() }
@@ -373,13 +417,24 @@ final class PCodeBrowserRegistry: ObservableObject {
                             order: old.order, spaceID: old.spaceID, customTitle: old.customTitle, lastActive: time)
                     } else {
                         opened += 1
-                        let initialSpaceID = sessionID != nil
-                            ? (matchingSpaceID(forProfileID: tab.historyProfileID) ?? activeSpaceID)
-                            : activeSpaceID
+                        let initialSpaceID: UUID
+                        if sessionID != nil, let path = store.projectPath, injected == nil {
+                            // A connected tab's Space is only a fallback for reopening it
+                            // standalone. Membership, not the login, decides visibility.
+                            initialSpaceID = activeSpace.includesProject(path) ? activeSpaceID
+                                : state.spaces.first { $0.includesProject(path) }?.id ?? activeSpaceID
+                        } else if sessionID != nil {
+                            initialSpaceID = matchingSpaceID(forProfileID: tab.historyProfileID) ?? activeSpaceID
+                        } else {
+                            initialSpaceID = owner ?? activeSpaceID
+                        }
                         metadata[tab.id] = Metadata(recency: rank, order: opened,
                                                     spaceID: initialSpaceID, lastActive: time)
                     }
                 }
+                // Transfers (including a retiring session) keep the page and its identity,
+                // but a standalone tab must be filed where its store can display it.
+                if let owner { metadata[tab.id]?.spaceID = owner }
                 // The tab on screen is in use, however long it sits there.
                 // Throttle passive bumps while active so noisy tab updates don't rewrite disk every tick.
                 if let rank = activations[tab.id] { metadata[tab.id]?.recency = rank }
@@ -402,7 +457,7 @@ final class PCodeBrowserRegistry: ObservableObject {
                     favoriteID: info.favoriteID))
             }
         }
-        collect(global, sessionID: nil, sessionName: nil)
+        for store in globalStores { collect(store, sessionID: nil, sessionName: nil) }
         for session in sessions { collect(session.store, sessionID: session.id, sessionName: session.name()) }
         draining.removeAll { !$0.tabs.contains(where: \.agentActionLockHeld) }
         for store in draining { collect(store, sessionID: nil, sessionName: nil) }
@@ -410,7 +465,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         // Only a closed tab can come back with ⇧⌘T; one moving between stores stays live,
         // tabs torn down with a closed session's store weren't closed by the user,
         // and pinned/archived/deleted-profile tabs have their own lifecycle.
-        let tracked = [global] + sessions.map(\.store)
+        let tracked = globalStores + sessions.map(\.store)
         for entry in entries where !live.contains(entry.id) && entry.tab.isClosed
             && tracked.contains(where: { $0 === entry.store }) {
             if archivingTabIDs.contains(entry.id) { continue }
@@ -492,20 +547,9 @@ final class PCodeBrowserRegistry: ObservableObject {
     func restore() {
         guard !restored, let global, let file else { return }
         restored = true
-        if let spacesFile, let data = try? Data(contentsOf: spacesFile),
-           var loaded = try? JSONDecoder().decode(PCodeBrowserSpacesState.self, from: data) {
-            let hadStale = loaded.favorites.contains { global.settings.profile(id: $0.profileID) == nil }
-                || loaded.libraryBookmarks.contains { global.settings.profile(id: $0.profileID) == nil }
-                || loaded.archive.contains { global.settings.profile(id: $0.profileID) == nil }
-            loaded.favorites.removeAll { global.settings.profile(id: $0.profileID) == nil }
-            loaded.libraryBookmarks.removeAll { global.settings.profile(id: $0.profileID) == nil }
-            loaded.archive.removeAll { global.settings.profile(id: $0.profileID) == nil }
-            state = loaded
-            savedState = hadStale ? nil : loaded.saved
-        }
         guard let data = try? Data(contentsOf: file),
               let saved = try? JSONDecoder().decode([SavedTab].self, from: data) else { return }
-        let placeholder = global.isPristineBlank && global.activeTab.isPlaceholder ? global.activeTab : nil
+        var placeholders: [UUID: PCodeInspectorBrowserStore] = [:]
         // The file lists tabs by recency; `order` restores the Tabs view's opening order.
         // Files from before `order` existed fall back to oldest-used first.
         var restoredOrder = [Int: Int]()
@@ -530,7 +574,11 @@ final class PCodeBrowserRegistry: ObservableObject {
                     customTitle: customTitle, pageTitle: nil, folder: Self.folderName(record.folder), order: order))
                 continue
             }
-            let tab = global.newTab(profileID: record.profileID)
+            let destination = globalStore(for: space(record.spaceID))
+            if destination.isPristineBlank, destination.activeTab.isPlaceholder {
+                placeholders[destination.activeTabID] = destination
+            }
+            let tab = destination.newTab(profileID: record.profileID)
             clock += 1
             metadata[tab.id] = Metadata(
                 pinned: record.pinned, recency: clock,
@@ -545,8 +593,8 @@ final class PCodeBrowserRegistry: ObservableObject {
         if global.settings.contentBlocking.enabled {
             PCodeBrowserContentBlocker.shared.prepareIfNeeded()
         }
-        if let placeholder, global.tabs.count > 1 { global.closeTab(placeholder.id) }
-        global.activeTab.hydrate()
+        for (placeholder, store) in placeholders { store.closeTab(placeholder) }
+        (injected ?? pooled[activeSpaceID])?.activeTab.hydrate()
         refresh()
     }
 
@@ -563,7 +611,10 @@ final class PCodeBrowserRegistry: ObservableObject {
         subscriptions.removeAll()
         tabSubscriptions.removeAll()
         refreshPending = false
-        global = nil
+        for store in pooled.values { store.teardown() }
+        pooled.removeAll()
+        drawnSidebarRows.removeAll()
+        injected = nil
         sessions.removeAll()
         draining.removeAll()
         started = false
@@ -581,6 +632,9 @@ final class PCodeBrowserRegistry: ObservableObject {
     private func save() {
         pendingSave = nil
         guard let file else { return }
+        // Workspace construction can resolve a store before start() restores the
+        // shared snapshot. An early flush must not overwrite tabs from last launch.
+        guard restored || injected != nil || !hasSavedTabs else { return }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
@@ -642,6 +696,17 @@ final class PCodeBrowserRegistry: ObservableObject {
         guard state.spaces.count > 1, let index = state.spaces.firstIndex(where: { $0.id == id }) else { return }
         if refreshPending { refresh() }
         let heir = state.spaces[index == 0 ? 1 : index - 1].id
+        if let source = pooled[id] {
+            let pages = source.tabs.filter { !$0.isPlaceholder }
+            guard pages.allSatisfy({ source.canTransferTab($0.id) }) else { return }
+            let destination = globalStore(for: heir)
+            for page in pages {
+                guard transfer(page.id, from: source, to: destination) else { return }
+            }
+            pooled[id] = nil
+            source.teardown()
+        }
+        drawnSidebarRows[id] = nil
         for key in metadata.keys where metadata[key]?.spaceID == id { metadata[key]?.spaceID = heir }
         dormant = dormant.map { $0.spaceID == id ? $0.with(spaceID: heir) : $0 }
         updateState { state in
@@ -658,17 +723,29 @@ final class PCodeBrowserRegistry: ObservableObject {
     }
 
     /// The neighbouring space for a swipe, wrapping at the ends.
-    func adjacentSpace(_ step: Int) -> PCodeBrowserSpace? {
-        guard state.spaces.count > 1, let index = state.spaces.firstIndex(where: { $0.id == activeSpaceID }) else {
+    func adjacentSpace(_ step: Int, from id: UUID? = nil) -> PCodeBrowserSpace? {
+        guard state.spaces.count > 1, let index = state.spaces.firstIndex(where: { $0.id == (id ?? activeSpaceID) }) else {
             return nil
         }
         return state.spaces[(index + step + state.spaces.count) % state.spaces.count]
+    }
+
+    // A move should not navigate a second window away from its current page.
+    private func transfer(_ id: UUID, from source: PCodeInspectorBrowserStore,
+                          to destination: PCodeInspectorBrowserStore) -> Bool {
+        let previous = destination.activeTab
+        guard source.transferTab(id, to: destination) != nil else { return false }
+        if !previous.isPlaceholder { destination.selectTab(previous.id) }
+        return true
     }
 
     func move(_ ids: [UUID], toSpace space: UUID) {
         guard state.spaces.contains(where: { $0.id == space }) else { return }
         if refreshPending { refresh() }
         for id in ids {
+            if let source = entries.first(where: { $0.id == id })?.store,
+               let origin = spaceID(for: source), origin != space,
+               !transfer(id, from: source, to: globalStore(for: space)) { continue }
             metadata[id]?.spaceID = space
             if let index = dormant.firstIndex(where: { $0.id == id }) { dormant[index] = dormant[index].with(spaceID: space) }
         }
@@ -676,11 +753,14 @@ final class PCodeBrowserRegistry: ObservableObject {
     }
 
     /// The Browser window's own store, whose tabs spaces organise.
-    func isGlobal(_ store: PCodeInspectorBrowserStore) -> Bool { store === global }
+    func isGlobal(_ store: PCodeInspectorBrowserStore) -> Bool { store === injected || spaceID(for: store) != nil }
 
     /// The profile a new tab in the active space should use, if the space picks one.
-    var activeSpaceProfileID: UUID? {
-        guard let id = activeSpace.profileID, global?.settings.profile(id: id) != nil else { return nil }
+    var activeSpaceProfileID: UUID? { profileID(in: activeSpaceID) }
+
+    func profileID(in space: UUID) -> UUID? {
+        guard let id = state.spaces.first(where: { $0.id == space })?.profileID,
+              global?.settings.profile(id: id) != nil else { return nil }
         return id
     }
 
@@ -717,9 +797,9 @@ final class PCodeBrowserRegistry: ObservableObject {
     @discardableResult
     func reopen(_ id: UUID, activate: Bool = true) -> PCodeBrowserTab? {
         if refreshPending { refresh() }
-        guard let global, let index = dormant.firstIndex(where: { $0.id == id }) else { return nil }
+        guard global != nil, let index = dormant.firstIndex(where: { $0.id == id }) else { return nil }
         let old = dormant.remove(at: index)
-        let tab = global.newTab(url: URL(string: old.url), profileID: old.profileID, activate: activate)
+        let tab = globalStore(for: old.spaceID ?? activeSpaceID).newTab(url: URL(string: old.url), profileID: old.profileID, activate: activate)
         tab.currentURLString = old.url
         clock += 1
         metadata[tab.id] = Metadata(
@@ -832,12 +912,12 @@ final class PCodeBrowserRegistry: ObservableObject {
     /// Favourites keep the tab's scrubbed address and profile; the tab joins the active
     /// space's grid.
     @discardableResult
-    func addFavorite(from id: UUID) -> PCodeBrowserFavorite? {
+    func addFavorite(from id: UUID, in space: UUID? = nil) -> PCodeBrowserFavorite? {
         if refreshPending { refresh() }
         guard let entry = entries.first(where: { $0.id == id }), entry.favoriteID == nil,
               let url = Self.safeURL(entry.url) else { return nil }
         let favorite = PCodeBrowserFavorite(url: url, profileID: entry.tab.historyProfileID,
-                                            customTitle: entry.customTitle, spaceID: activeSpaceID)
+                                            customTitle: entry.customTitle, spaceID: space ?? activeSpaceID)
         metadata[id]?.favoriteID = favorite.id
         metadata[id]?.pinned = false
         updateState { $0.favorites.append(favorite) }
@@ -898,15 +978,16 @@ final class PCodeBrowserRegistry: ObservableObject {
     /// The favourite's open tab, else a new one at its saved address in its profile.
     /// With `newTab: true`, always opens a fresh copy in the favourite's profile.
     @discardableResult
-    func open(favorite id: UUID, newTab: Bool = false) -> PCodeBrowserEntry? {
+    func open(favorite id: UUID, newTab: Bool = false, in space: UUID? = nil) -> PCodeBrowserEntry? {
         if !newTab, let entry = tab(for: id) { return entry }
         guard let global, let favorite = state.favorites.first(where: { $0.id == id }),
               global.settings.profile(id: favorite.profileID) != nil else { return nil }
-        let tab = global.newTab(url: URL(string: favorite.url), profileID: favorite.profileID)
+        let target = space ?? activeSpaceID
+        let tab = globalStore(for: target).newTab(url: URL(string: favorite.url), profileID: favorite.profileID)
         tab.currentURLString = favorite.url
         clock += 1
         opened += 1
-        metadata[tab.id] = Metadata(recency: clock, order: opened, spaceID: activeSpaceID,
+        metadata[tab.id] = Metadata(recency: clock, order: opened, spaceID: target,
                                     customTitle: newTab ? nil : favorite.customTitle,
                                     favoriteID: newTab ? nil : id, lastActive: now(),
                                     lastURL: favorite.url, profileID: favorite.profileID)
@@ -925,16 +1006,18 @@ final class PCodeBrowserRegistry: ObservableObject {
 
     /// A link dragged from a page opens as a background tab in the active space, filed in `folder`.
     @discardableResult
-    func openLink(_ url: URL, folder: String? = nil, pinned: Bool = false) -> PCodeBrowserTab? {
-        guard let global, PCodeBrowserLinkTarget.isWebLink(url) else { return nil }
+    func openLink(_ url: URL, folder: String? = nil, pinned: Bool = false, in space: UUID? = nil) -> PCodeBrowserTab? {
+        guard global != nil, PCodeBrowserLinkTarget.isWebLink(url) else { return nil }
         if refreshPending { refresh() }
-        let tab = global.newTab(url: url, profileID: activeSpaceProfileID ?? global.activeTab.historyProfileID,
+        let target = space ?? activeSpaceID
+        let destination = globalStore(for: target)
+        let tab = destination.newTab(url: url, profileID: profileID(in: target) ?? destination.activeTab.historyProfileID,
                                 activate: false)
         tab.currentURLString = url.absoluteString
         clock += 1
         opened += 1
         metadata[tab.id] = Metadata(pinned: pinned, recency: -clock,
-                                    folder: Self.folderName(folder), order: opened, spaceID: activeSpaceID,
+                                    folder: Self.folderName(folder), order: opened, spaceID: target,
                                     lastActive: now(), lastURL: Self.safeURL(url.absoluteString),
                                     profileID: tab.historyProfileID)
         refresh()
@@ -945,12 +1028,12 @@ final class PCodeBrowserRegistry: ObservableObject {
     /// live session pane) in `global` using `profileID`, switching to and filing the tab
     /// in the matching space for `profileID`.
     @discardableResult
-    func openExternalLink(_ url: URL, profileID: UUID) -> PCodeBrowserTab? {
-        guard let global, PCodeBrowserLinkTarget.isWebLink(url) else { return nil }
+    func openExternalLink(_ url: URL, profileID: UUID, in space: UUID? = nil) -> PCodeBrowserTab? {
+        guard global != nil, PCodeBrowserLinkTarget.isWebLink(url) else { return nil }
         if refreshPending { refresh() }
-        let targetSpace = matchingSpaceID(forProfileID: profileID) ?? activeSpaceID
-        selectSpace(targetSpace)
-        let tab = global.newTab(profileID: profileID, activate: true)
+        let targetSpace = space ?? matchingSpaceID(forProfileID: profileID) ?? activeSpaceID
+        if space == nil { selectSpace(targetSpace) }
+        let tab = globalStore(for: targetSpace).newTab(profileID: profileID, activate: true)
         tab.open(url)
         clock += 1
         opened += 1
@@ -968,11 +1051,11 @@ final class PCodeBrowserRegistry: ObservableObject {
     /// session owns, one an agent is driving or holds, one waiting on the user, or the
     /// tab on screen.
     func canAutoArchive(_ entry: PCodeBrowserEntry) -> Bool {
-        guard !entry.pinned, entry.favoriteID == nil, entry.sessionID == nil, let global, entry.store === global
+        guard !entry.pinned, entry.favoriteID == nil, entry.sessionID == nil, isGlobal(entry.store)
         else { return false }
         let tab = entry.tab
-        return global.activeTabID != entry.id && !tab.isPausedOrWaiting && tab.handoff == nil
-            && global.canTransferTab(entry.id) && Self.safeURL(entry.url) != nil
+        return entry.store.activeTabID != entry.id && !tab.isPausedOrWaiting && tab.handoff == nil
+            && entry.store.canTransferTab(entry.id) && Self.safeURL(entry.url) != nil
     }
 
     /// Closes tabs into the Archive. Returns how many were archived.
@@ -1018,7 +1101,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         guard let global, let item = state.archive.first(where: { $0.id == id }),
               global.settings.profile(id: item.profileID) != nil else { return nil }
         if refreshPending { refresh() }
-        let tab = global.newTab(url: URL(string: item.url), profileID: item.profileID, activate: activate)
+        let tab = globalStore(for: item.spaceID ?? activeSpaceID).newTab(url: URL(string: item.url), profileID: item.profileID, activate: activate)
         tab.currentURLString = item.url
         clock += 1
         opened += 1

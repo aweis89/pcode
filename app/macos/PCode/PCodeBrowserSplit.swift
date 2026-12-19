@@ -243,6 +243,9 @@ extension PCodeWorkspace {
     func browserSplitTab(_ id: UUID?) -> PCodeBrowserSplitTab? {
         guard let id else { return nil }
         for store in browserSplitStores {
+            guard otherBrowserOwner(of: store) == nil else { continue }
+            if let space = browserRegistry.spaceID(for: store), space != activeSpaceID { continue }
+            if let project = store.projectPath, !activeSpace.includesProject(project) { continue }
             if let tab = store.tabs.first(where: { $0.id == id }), !tab.isClosed {
                 return PCodeBrowserSplitTab(tab: tab, store: store)
             }
