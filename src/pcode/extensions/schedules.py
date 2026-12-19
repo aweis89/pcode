@@ -52,6 +52,9 @@ def setup(pcode) -> None:
 
         if _is_side(ctx):
             raise ToolFailed("Only the main conversation can manage schedules.")
+        # An existing interactive host has these tools even during a scheduled turn.
+        if (getattr(ctx, "metadata", None) or {}).get("pcode_source") == "schedule":
+            raise ToolFailed("Scheduled turns cannot manage schedules.")
 
     def store_for(project: str, *, allow_missing: bool = False) -> ScheduleStore:
         raw = project.strip()

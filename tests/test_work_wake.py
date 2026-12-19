@@ -251,7 +251,9 @@ def test_simultaneous_checks_serialize_resume_but_do_not_share_results(project, 
     assert work.get(SESSION, other.id).status == "done"
 
 
-@pytest.mark.parametrize("scenario", ["switched", "policy", "updated", "handoff", "later-turn"])
+@pytest.mark.parametrize(
+    "scenario", ["switched", "policy", "updated", "handoff", "later-turn", "failed"]
+)
 def test_guard_at_actual_dequeue_and_per_message_completion(project, monkeypatch, scenario):
     work = WorkStore(project)
     timers = ScheduleStore(project)
@@ -267,6 +269,8 @@ def test_guard_at_actual_dequeue_and_per_message_completion(project, monkeypatch
             monkeypatch.setattr(work_wake.sandbox, "is_enabled", lambda: True)
             token = wait(project, sid, item.id, "result", "5m").wake_token
             submit = host.controller.submit
+            if scenario == "failed":
+                monkeypatch.setattr(work_wake, "_prompt", lambda _: "fail at once")
 
             def on_submit(text, mode, **kwargs):
                 submit(text, mode, **kwargs)
@@ -287,8 +291,8 @@ def test_guard_at_actual_dequeue_and_per_message_completion(project, monkeypatch
             result = await asyncio.wait_for(
                 schedule_runner.run(timers, token, due=True, now=due), timeout=5
             )
-            if scenario == "later-turn":
-                assert result == "completed"
+            if scenario in ("later-turn", "failed"):
+                assert result == ("failed" if scenario == "failed" else "completed")
                 await until(lambda: len(script.requests) == 3)
                 assert host.entry.state == "working"
             else:
@@ -298,6 +302,65 @@ def test_guard_at_actual_dequeue_and_per_message_completion(project, monkeypatch
                 assert work.get(sid, item.id).state == expected
         finally:
             script.release("hang user turn")
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("action", ["restart", "cancel", "cancel-during-reload"])
+def test_guarded_check_cannot_survive_restart_or_cancellation(project, monkeypatch, action):
+    from pcode.remote import request_host
+
+    async def run():
+        script = Script()
+        host = await start_host("aaaa1111", project, script)
+        controller = host.controller
+        reloading, release = asyncio.Event(), asyncio.Event()
+
+        async def reload_extensions():
+            reloading.set()
+            await release.wait()
+            controller.reload_pending = False
+
+        try:
+            await gateway.send_nowait(host.entry, "initial")
+            await until(lambda: host.entry.session_id and host.entry.turns == 1)
+            sid = host.entry.session_id
+            item = WorkStore(project).create(sid, "investigation", "Review")
+            token = wait(project, sid, item.id, "result", "5m").wake_token
+            timers = ScheduleStore(project)
+            due = parse_stamp(timers.get(token).next_run)
+            monkeypatch.setattr(work_wake, "_prompt", lambda _: "hang check-in")
+            if action == "cancel-during-reload":
+                monkeypatch.setattr(controller, "reload_extensions", reload_extensions)
+                controller.reload_pending = True
+            follower = asyncio.create_task(schedule_runner.run(timers, token, due=True, now=due))
+            if action == "cancel-during-reload":
+                await asyncio.wait_for(reloading.wait(), timeout=5)
+                controller.cancel()
+                release.set()
+            else:
+                await until(lambda: "hang check-in" in script.gates)
+                assert not controller._never_recorded(controller.live_message)
+                controller.submit("user follow-up", "queue")
+                if action == "restart":
+                    await request_host(host.entry, "restart", True)
+                    await asyncio.wait_for(host.stopped.wait(), timeout=5)
+                    assert host.carry["continue"] is False
+                    assert host.carry["messages"] == [("user follow-up", "queue")]
+                else:
+                    controller.cancel()
+            result = await asyncio.wait_for(follower, timeout=5)
+            if action == "restart":
+                # Host shutdown may close the RPC before the cancellation reply arrives.
+                assert result in ("cancelled", "failed")
+            else:
+                assert result == "cancelled"
+                assert not controller.activity.queued_prompts
+            assert len(script.requests) == (1 if action == "cancel-during-reload" else 2)
+        finally:
+            release.set()
+            script.release("hang check-in")
             await stop_host(host)
 
     asyncio.run(run())

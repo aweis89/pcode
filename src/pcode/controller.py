@@ -2491,14 +2491,14 @@ class SessionController:
         # Until `consume` is between messages, `after_turn` included. A message
         # waiting on a reload (`apply_pending_reload`) is put back, not started.
         await self.turn_idle.wait()
-        if live is not None and self._never_recorded(live):
+        if live is not None and isinstance(live[2], GuardedMessageOwner):
+            # Neither replay nor automatic /continue carries the guard to another host.
+            interrupted = False
+        elif live is not None and self._never_recorded(live):
             # Cancelled before its turn was journaled: nothing to `/continue`,
             # so the prompt itself goes back to the front of the queue.
-            text, mode, owner, _active, source = live
-            if isinstance(owner, GuardedMessageOwner):
-                # No journaled turn to continue; replay would lose its guard.
-                interrupted = False
-            elif mode in RESENT_MODES:
+            text, mode, _owner, _active, source = live
+            if mode in RESENT_MODES:
                 # Without its owner: a headless sender was told this turn
                 # started and then (`after_turn`) that it was cancelled, which
                 # is its result. Telling it again would break "exactly once",
@@ -2579,9 +2579,9 @@ class SessionController:
         if messages:
             self.view.redraw()
 
-    def turn_ended(self, success: bool) -> None:
-        """Settle the queue after a turn: a failure drops what was waiting behind it."""
-        if not success and not self.interrupt_pending:
+    def turn_ended(self, success: bool, *, preserve_queue: bool = False) -> None:
+        """A failed interactive turn drops follow-ups that may depend on it."""
+        if not success and not self.interrupt_pending and not preserve_queue:
             self.clear_queue()
         self.interrupt_pending = False
         self.refresh_busy()
@@ -2877,15 +2877,16 @@ class SessionController:
                 self.refresh_busy()
                 self.view.session_changed()
                 return True
-        if not self.handoff_idle.is_set():
-            # A move began while the reload or coordination check ran: carry the message.
-            self.prompts.put(text, mode, first=True, owner=owner, source=source)
-            return True
-        if isinstance(owner, GuardedMessageOwner) and not owner.can_start():
-            # Reload or a queued command may have changed the session since submission.
+        guarded = isinstance(owner, GuardedMessageOwner)
+        if guarded and (generation != self.prompts.generation or not owner.can_start()):
+            # Ctrl+C during reload also revokes a message already taken off the queue.
             owner.dropped()
             self.refresh_busy()
             self.view.session_changed()
+            return True
+        if not self.handoff_idle.is_set():
+            # A move began while the reload or coordination check ran: carry the message.
+            self.prompts.put(text, mode, first=True, owner=owner, source=source)
             return True
         self.live_message = (text, mode, owner, self._active_node(), source)
         if owner is not None:
@@ -2964,11 +2965,16 @@ class SessionController:
             self.live_message = None
         if self.closing():
             return False
-        self.turn_ended(success)
+        if guarded:
+            # A background failure must not discard a user's independent prompts or
+            # commands. Explicit cancellation has already cleared the queue in cancel().
+            self.turn_ended(success, preserve_queue=True)
+        else:
+            self.turn_ended(success)
         await self.apply_pending_reload()
         self.view.session_changed()
         await self.view.after_turn()
-        if isinstance(owner, GuardedMessageOwner):
+        if guarded:
             owner.finished(self.activity.turn_outcome or ("done" if success else "failed"))
         return True
 

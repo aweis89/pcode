@@ -429,6 +429,28 @@ def test_agent_tools_create_list_update_delete(tmp_path, monkeypatch):
         asyncio.run(tools["schedule_create"](ctx, "x", "every 1h"))
 
 
+def test_scheduled_turn_cannot_mutate_schedules_on_an_interactive_host(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from pydantic_ai.exceptions import ToolFailed
+
+    monkeypatch.delenv(schedules.RUN_ENV, raising=False)
+    tools, _ = schedule_tools(tmp_path, monkeypatch, tmp_path)
+    ctx = SimpleNamespace(conversation_id="sess1234", metadata={})
+    created = asyncio.run(tools["schedule_create"](ctx, "check CI", "daily 9"))
+    id = created["id"]
+    asyncio.run(tools["schedule_update"](ctx, id, enabled=False))
+    ctx.metadata["pcode_source"] = "schedule"
+    with pytest.raises(ToolFailed, match="Scheduled turns"):
+        asyncio.run(tools["schedule_create"](ctx, "keep checking", "every 1h"))
+    with pytest.raises(ToolFailed, match="Scheduled turns"):
+        asyncio.run(tools["schedule_update"](ctx, id, enabled=True))
+    with pytest.raises(ToolFailed, match="Scheduled turns"):
+        asyncio.run(tools["schedule_delete"](ctx, id))
+    (saved,) = asyncio.run(tools["schedule_list"](ctx))["schedules"]
+    assert saved["id"] == id and not saved["enabled"]
+
+
 def test_agent_tools_are_withheld_where_a_schedule_must_not_be_left_behind(tmp_path, monkeypatch):
     project = tmp_path / "project"
     project.mkdir()
