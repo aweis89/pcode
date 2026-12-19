@@ -422,7 +422,6 @@ struct PCodeNativeSessionPaneContent: View {
                             session: session,
                             btwDrawer: session.btwDrawer,
                             commandsStore: pane.commandsStore,
-                            runningCommands: pane.runningCommands,
                             agentsStore: pane.agentsStore,
                             showsThinking: pane.showsThinking,
                             colorScheme: colorScheme,

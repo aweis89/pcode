@@ -121,6 +121,40 @@ struct PCodeSessionViewModePolicyTests {
         #expect(store.choice(for: "s\(PCodeSessionViewModeStore.limit + 4)") == .results)
     }
 
+    /// The app attached to a session after a relaunch: it read as idle when it was opened,
+    /// then its history showed a turn still running. A running session opens on Activity,
+    /// unless the reader has chosen since.
+    @Test func aSessionFoundRunningAfterItOpenedIdleMovesToActivity() {
+        let suite = "PCodeSessionViewModeStateTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PCodeSessionViewModeStore(defaults: defaults)
+
+        let state = PCodeSessionViewModeState(store: store)
+        state.opened(sessionID: "s", running: false, hasAnswer: true)
+        #expect(state.mode == .results)
+        state.attachedMidTurn(sessionID: "s")
+        #expect(state.mode == .activity)
+
+        // A choice made by hand in between stands.
+        let chosen = PCodeSessionViewModeState(store: store)
+        chosen.opened(sessionID: "t", running: false, hasAnswer: true)
+        chosen.select(.results, sessionID: "t")
+        chosen.attachedMidTurn(sessionID: "t")
+        #expect(chosen.mode == .results)
+
+        // So does a saved one, and a session that was known to be running already.
+        let saved = PCodeSessionViewModeState(store: store)
+        saved.opened(sessionID: "t", running: false, hasAnswer: true)
+        saved.attachedMidTurn(sessionID: "t")
+        #expect(saved.mode == .results)
+        let running = PCodeSessionViewModeState(store: store)
+        running.opened(sessionID: "u", running: true, hasAnswer: true)
+        running.turnEnded(sessionID: "u", followingLive: true, hasAnswer: true, failed: false)
+        running.attachedMidTurn(sessionID: "u")
+        #expect(running.mode == .results)
+    }
+
     @Test func thePaneStateAppliesItsDefaultOnceHistoryLoads() {
         let suite = "PCodeSessionViewModeStateTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

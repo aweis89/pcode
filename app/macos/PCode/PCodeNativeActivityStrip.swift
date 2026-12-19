@@ -22,7 +22,6 @@ struct PCodeNativeActivityStrip: View {
     @ObservedObject var session: PCodeComposerSession
     @ObservedObject var btwDrawer: PCodeDrawer
     @ObservedObject var commandsStore: PCodeInspectorCommandsStore
-    var runningCommands: PCodeRunningCommandsState? = nil
     var agentsStore: PCodeInspectorAgentsStore? = nil
     /// Whether the transcript shows thinking, for the trailing toggle.
     let showsThinking: Bool
@@ -101,11 +100,12 @@ struct PCodeNativeActivityStrip: View {
                 PCodeStripIdleLabel(idle: session.state.stripIdle, frozen: session.hasDraft)
             }
 
-            if status.busy, let runningCommands, let agentsStore {
+            if status.busy, let agentsStore {
                 PCodeActivityStripDetailView(
                     busy: status.busy,
                     phase: status.phase,
-                    runningCommands: runningCommands,
+                    hostPhase: session.state.phase,
+                    target: session.state.phaseTarget,
                     agentsStore: agentsStore,
                     isDark: stripColorScheme == .dark,
                     onOpenWaitingWorker: onOpenWaitingWorker)
@@ -226,12 +226,13 @@ struct PCodeNativeActivityStrip: View {
     }
 }
 
-/// Observes the foreground command and waiting-worker stores locally so changes do not
-/// re-render the rest of the composer tray.
+/// Observes the worker store locally so its changes do not re-render the rest of the
+/// composer tray.
 private struct PCodeActivityStripDetailView: View {
     let busy: Bool
     let phase: String
-    @ObservedObject var runningCommands: PCodeRunningCommandsState
+    let hostPhase: String
+    let target: String
     @ObservedObject var agentsStore: PCodeInspectorAgentsStore
     let isDark: Bool
     let onOpenWaitingWorker: ((String) -> Void)?
@@ -243,17 +244,18 @@ private struct PCodeActivityStripDetailView: View {
         if let detail = PCodeActivityStripDetail.detail(
             busy: busy,
             phase: phase,
-            command: runningCommands.running.only,
+            hostPhase: hostPhase,
+            target: target,
             workerQuestions: waitingWorkers.count
         ) {
             switch detail {
-            case .command(let command):
-                Text(command)
+            case .target(let target):
+                Text(target)
                     .font(.system(size: 10.5, weight: .regular, design: .monospaced))
                     .foregroundStyle(.secondary.opacity(0.85))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .help("Running: \(command)")
+                    .help(target)
             case .workerQuestions:
                 let label = HStack(spacing: 4) {
                     Image(systemName: "questionmark.bubble.fill")

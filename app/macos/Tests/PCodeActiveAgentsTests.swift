@@ -123,64 +123,78 @@ struct PCodeActiveAgentsTests {
         #expect(model.entries.last?.operation == "Editing · Writing tests")
     }
 
-    @Test func runningCommandsTracksOnlyTopLevelForegroundCommands() {
-        var commands = PCodeRunningCommands()
-        // Nested and background commands are ignored.
-        commands.apply(.toolStarted(
-            callID: "nested", parentCallID: "w1", name: "shell", detail: "ls", command: "ls", purpose: ""))
-        commands.apply(.toolStarted(
-            callID: "bg", parentCallID: "", name: "shell", detail: "make watch", command: "make watch",
-            purpose: "", isBackgroundJob: true))
-        #expect(commands.only == nil)
-
-        // One foreground command surfaces as `.only`.
-        commands.apply(.toolStarted(
-            callID: "c1", parentCallID: "", name: "shell", detail: "swift test", command: "swift test", purpose: ""))
-        #expect(commands.only == "swift test")
-
-        // A second concurrent foreground command clears `.only` (host shows "2 tools running").
-        commands.apply(.toolStarted(
-            callID: "c2", parentCallID: "", name: "shell", detail: "git status", command: "git status", purpose: ""))
-        #expect(commands.only == nil)
-
-        // Settling c1 leaves c2 as `.only`.
-        commands.apply(.toolSummary(
-            callID: "c1", parentCallID: "", name: "shell", detail: "swift test", command: "swift test",
-            failed: false, elapsedSeconds: 1.0, error: "", result: "ok", isBackgroundJob: false))
-        #expect(commands.only == "git status")
-
-        // Turn end clears all running commands.
-        commands.apply(.turnEnded(status: .complete))
-        #expect(commands.only == nil)
+    /// A history whose latest turn delegated is applied to the worker store with the
+    /// Inspector shut, so the strip has its agents after the app attaches mid-turn.
+    @Test func onlyTheLatestMainTurnDecidesWhetherHistoryHasSubAgents() {
+        let earlier: [PCodeHostEvent] = [
+            .turnStarted(prompt: "one", isSide: false, runID: "r1"),
+            .toolStarted(callID: "d0", parentCallID: "", name: "delegate_task", detail: "old", command: "", purpose: ""),
+            .turnEnded(status: .complete),
+        ]
+        let later: [PCodeHostEvent] = earlier + [
+            .turnStarted(prompt: "two", isSide: false, runID: "r2"),
+            .toolStarted(callID: "c1", parentCallID: "", name: "shell", detail: "make test", command: "make test", purpose: ""),
+        ]
+        #expect(PCodeSessionPane.latestTurnHasSubAgents(earlier))
+        #expect(!PCodeSessionPane.latestTurnHasSubAgents(later))
+        // A side turn in between does not end the search.
+        #expect(PCodeSessionPane.latestTurnHasSubAgents(earlier + [
+            .turnStarted(prompt: "aside", isSide: true, runID: "s1"),
+        ]))
+        #expect(PCodeSessionPane.latestTurnHasSubAgents(later + [
+            .toolStarted(callID: "d1", parentCallID: "", name: "delegate_task", detail: "new", command: "", purpose: ""),
+        ]))
+        #expect(!PCodeSessionPane.latestTurnHasSubAgents([]))
     }
 
-    @Test func activityStripDetailPrioritizesWorkerQuestionsAndShowsLoneCommand() {
-        #expect(PCodeActivityStripDetail.detail(
-            busy: false, phase: "Working", command: "swift test", workerQuestions: 1) == nil)
-        #expect(PCodeActivityStripDetail.detail(
-            busy: true, phase: "Waiting for 2 agents", command: nil, workerQuestions: 1) == .workerQuestions(1))
+    @Test func hostStatusSplitsIntoPhaseAndTarget() {
+        var state = PCodeHostClientState()
+        state.promptState = "running"
+        state.promptKind = "user"
+        state.status = "Running command · running the test suite…"
+        #expect(state.phase == "Running command")
+        #expect(state.phaseTarget == "running the test suite")
+        state.status = "Waiting for model…"
+        #expect(state.phaseTarget.isEmpty)
+        // A `!command` or an idle session has no tool target.
+        state.status = "Reading · acme/orders.py…"
+        state.promptKind = "command"
+        #expect(state.phaseTarget.isEmpty)
+        state.promptKind = "user"
+        state.promptState = ""
+        #expect(state.phaseTarget.isEmpty)
+    }
+
+    @Test func activityStripDetailPrioritizesWorkerQuestionsAndShowsTheToolTarget() {
+        func detail(
+            busy: Bool = true, phase: String = "Running command", hostPhase: String = "Running command",
+            target: String = "", questions: Int = 0
+        ) -> PCodeActivityStripDetail? {
+            PCodeActivityStripDetail.detail(
+                busy: busy, phase: phase, hostPhase: hostPhase, target: target, workerQuestions: questions)
+        }
+        #expect(detail(busy: false, target: "swift test", questions: 1) == nil)
+        #expect(detail(phase: "Waiting for 2 sub-agents", hostPhase: "Waiting for 2 sub-agents", questions: 1)
+            == .workerQuestions(1))
         #expect(PCodeActivityStripDetail.workerQuestions(1).text == "1 needs your answer")
         #expect(PCodeActivityStripDetail.workerQuestions(2).text == "2 need your answer")
 
-        // Worker questions beat a lone command.
-        #expect(PCodeActivityStripDetail.detail(
-            busy: true, phase: "Working", command: "swift test", workerQuestions: 2) == .workerQuestions(2))
+        // Worker questions beat the tool's target.
+        #expect(detail(target: "swift test", questions: 2) == .workerQuestions(2))
 
-        // Lone command shows on "Working", using only the first line and bounded to commandLimit.
-        #expect(PCodeActivityStripDetail.detail(
-            busy: true, phase: "Working", command: "pytest tests/test_a.py\necho done", workerQuestions: 0)
-            == .command("pytest tests/test_a.py"))
-        #expect(PCodeActivityStripDetail.detail(
-            busy: true, phase: "Generating", command: "pytest", workerQuestions: 0) == nil)
+        // The target shows beside the host's own phase: first line only, bounded.
+        #expect(detail(target: "pytest tests/test_a.py\necho done") == .target("pytest tests/test_a.py"))
+        #expect(detail(target: "") == nil)
+        // Not beside a phase the strip worded itself.
+        #expect(detail(phase: "Working with 2 agents", target: "pytest") == nil)
+        #expect(detail(phase: "Waiting for approval", target: "rm -rf build") == nil)
 
-        let longCmd = String(repeating: "a", count: PCodeActivityStripDetail.commandLimit + 20)
-        if case .command(let shown) = PCodeActivityStripDetail.detail(
-            busy: true, phase: "Working", command: longCmd, workerQuestions: 0)
-        {
-            #expect(shown.count == PCodeActivityStripDetail.commandLimit)
+        let long = String(repeating: "a", count: PCodeActivityStripDetail.targetLimit + 20)
+        if case .target(let shown) = detail(target: long) {
+            #expect(shown.count == PCodeActivityStripDetail.targetLimit)
             #expect(shown.hasSuffix("…"))
         } else {
-            Issue.record("Expected truncated command detail")
+            Issue.record("Expected a truncated target")
         }
     }
 }

@@ -133,6 +133,9 @@ final class PCodeSessionViewModeState: ObservableObject {
     /// there is an answer to show, unless something else decided the mode meanwhile.
     private(set) var awaitsHistory = false
     private var hasOpened = false
+    /// `mode` is still the default for an idle session, picked when it was opened: a turn
+    /// found to be running after all (`attachedMidTurn`) replaces it.
+    private var holdsIdleDefault = false
     private let store: PCodeSessionViewModeStore
 
     init(store: PCodeSessionViewModeStore = PCodeSessionViewModeStore()) {
@@ -148,6 +151,7 @@ final class PCodeSessionViewModeState: ObservableObject {
         isManual = next.isManual
         if next.mode != mode { mode = next.mode }
         if next.offersResults != offersResults { offersResults = next.offersResults }
+        holdsIdleDefault = false
     }
 
     /// The session was selected. `sessionID` is nil before the host reports one.
@@ -156,6 +160,15 @@ final class PCodeSessionViewModeState: ObservableObject {
         let manual = sessionID.flatMap { store.choice(for: $0) }
         awaitsHistory = manual == nil && !running && !hasAnswer
         apply(.opened(running: running, hasAnswer: hasAnswer, manual: manual))
+        holdsIdleDefault = manual == nil && !running && hasAnswer
+    }
+
+    /// The host's history shows a turn still running, in a session that read as idle when
+    /// it was opened (the app attached to it after a relaunch): a running session opens on
+    /// Activity. Anything the reader did since opening it stands.
+    func attachedMidTurn(sessionID: String?) {
+        guard holdsIdleDefault else { return }
+        opened(sessionID: sessionID, running: true, hasAnswer: true)
     }
 
     /// For a pane shown without having been selected (the one restored at launch).
@@ -187,6 +200,7 @@ final class PCodeSessionViewModeState: ObservableObject {
     func reveal(_ mode: PCodeSessionViewMode) {
         awaitsHistory = false
         hasOpened = true
+        holdsIdleDefault = false
         guard self.mode != mode else { return }
         self.mode = mode
         if offersResults, mode == .results { offersResults = false }

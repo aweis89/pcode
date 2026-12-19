@@ -206,8 +206,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let resultsUI = PCodeSessionResultsUIState()
     /// Whose stream Activity shows (Main or one worker) and whether finished workers are listed.
     let activeAgentsUI = PCodeActiveAgentsUIState()
-    /// The foreground commands running now, for the status strip above the composer.
-    let runningCommands = PCodeRunningCommandsState()
     private var viewModeSubscriptions: Set<AnyCancellable> = []
     /// A main turn began, so the next unpaired turn end is its end (`noteTurnEventForViewMode`).
     private var viewModeTurnOpen = false
@@ -311,7 +309,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             applyOrDeferClosedInspectorEvent(event)
         }
         treeStore.apply(event)
-        runningCommands.apply(event)
         noteTurnEventForViewMode(event)
     }
 
@@ -386,9 +383,18 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     private func applyOrDeferClosedInspectorEvent(_ event: PCodeHostEvent) {
         let now = Date()
         switch event {
-        case .history:
+        case .history(let events):
             // Applying `.history` resets `commandsStore`, including any post-turn failed job pill.
             commandsStore.clearPostTurnFailedJobs()
+            // Activity's agents strip shows the latest turn's sub-agents with the Inspector
+            // shut, so a history whose latest turn has any is applied now.
+            if Self.latestTurnHasSubAgents(events) {
+                pendingDeferredInspectorEvents = nil
+                filesStore.apply(event)
+                agentsStore.apply(event, now: now)
+                commandsStore.apply(event, now: now)
+                return
+            }
             // Replace any older buffered history + live tail; the Inspector only needs the latest.
             pendingDeferredInspectorEvents = [(event, now)]
         case .conversationReset:
@@ -423,6 +429,23 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 pendingDeferredInspectorEvents?.append((event, now))
             }
         }
+    }
+
+    /// Whether the last main turn in `events` delegated to a sub-agent. Walks back from the
+    /// end and stops at that turn's start.
+    static func latestTurnHasSubAgents(_ events: [PCodeHostEvent]) -> Bool {
+        for event in events.reversed() {
+            switch event {
+            case .toolStarted(_, _, let name, _, _, _, _, _, _, _, _, _, _, _),
+                 .toolSummary(_, _, let name, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
+                if PCodeToolGrouper.isDelegateTool(name) { return true }
+            case .turnStarted(_, let isSide, _, _, _):
+                if !isSide { return false }
+            default:
+                break
+            }
+        }
+        return false
     }
 
     /// The overview and the composer's job pills need live data even with the inspector shut.
@@ -1008,10 +1031,12 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     func noteOpenedForViewMode(onlyIfNew: Bool = false) {
         guard composer != nil else { return }
         let hasAnswer = MainActor.assumeIsolated { PCodeSessionResults.hasAnswer(in: treeStore.tree) }
+        // A turn the history showed still open counts before `activity` catches up.
+        let running = isTurnInFlight || viewModeTurnOpen
         if onlyIfNew {
-            viewMode.openIfNeeded(sessionID: sessionID, running: isTurnInFlight, hasAnswer: hasAnswer)
+            viewMode.openIfNeeded(sessionID: sessionID, running: running, hasAnswer: hasAnswer)
         } else {
-            viewMode.opened(sessionID: sessionID, running: isTurnInFlight, hasAnswer: hasAnswer)
+            viewMode.opened(sessionID: sessionID, running: running, hasAnswer: hasAnswer)
         }
     }
 
@@ -1039,6 +1064,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             }
             viewModeTurnOpen = mainOpen
             viewModeSideTurnOpen = sideOpen
+            if mainOpen { viewMode.attachedMidTurn(sessionID: sessionID) }
         case .turnStarted(_, let isSide, _, _, _):
             if isSide {
                 viewModeSideTurnOpen = true

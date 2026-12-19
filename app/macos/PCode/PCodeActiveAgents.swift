@@ -182,80 +182,38 @@ final class PCodeActiveAgentsUIState: ObservableObject {
     }
 }
 
-/// The foreground commands the main agent is running right now, from the host's tool events.
-/// The Inspector's commands store can be a whole history behind while the Inspector is shut
-/// (`PCodeSessionPane.applyOrDeferClosedInspectorEvent`), so the status strip reads this.
-struct PCodeRunningCommands: Equatable {
-    private(set) var commands: [(id: String, command: String)] = []
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.commands.map(\.id) == rhs.commands.map(\.id)
-            && lhs.commands.map(\.command) == rhs.commands.map(\.command)
-    }
-
-    /// The one command running, when it is the only one.
-    var only: String? { commands.count == 1 ? commands[0].command : nil }
-
-    mutating func apply(_ event: PCodeHostEvent) {
-        switch event {
-        case .toolStarted(let callID, let parentCallID, _, _, let command, _, _, _, _, _, let isBackgroundJob, _, _, _):
-            let text = command.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard parentCallID.isEmpty, !isBackgroundJob, !callID.isEmpty, !text.isEmpty,
-                  !commands.contains(where: { $0.id == callID }) else { return }
-            commands.append((callID, text))
-        case .toolSummary(let callID, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
-            commands.removeAll { $0.id == callID }
-        case .turnStarted(_, let isSide, _, _, _):
-            if !isSide { commands.removeAll() }
-        case .turnEnded, .history, .conversationReset:
-            commands.removeAll()
-        default:
-            break
-        }
-    }
-}
-
-/// `PCodeRunningCommands` for one pane, observed only by the status strip's detail label.
-final class PCodeRunningCommandsState: ObservableObject {
-    @Published private(set) var running = PCodeRunningCommands()
-
-    func apply(_ event: PCodeHostEvent) {
-        var next = running
-        next.apply(event)
-        if next != running { running = next }
-    }
-}
-
-/// What the status strip adds beside the host's phase, where the phase alone does not say
-/// what the session is doing: which command a lone running tool is, and that the workers
-/// the parent is waiting for are themselves waiting for an answer.
+/// What the status strip adds beside the phase, where the phase alone does not say what
+/// the session is doing: what the running tool is working on, and that the workers the
+/// parent is waiting for are themselves waiting for an answer.
 enum PCodeActivityStripDetail: Equatable {
-    case command(String)
+    case target(String)
     case workerQuestions(Int)
 
-    static let commandLimit = 64
+    static let targetLimit = 64
 
     var text: String {
         switch self {
-        case .command(let command): return command
+        case .target(let target): return target
         case .workerQuestions(let count):
             return count == 1 ? "1 needs your answer" : "\(count) need your answer"
         }
     }
 
     /// - Parameters:
-    ///   - phase: the host's phase (`PCodeComposerStatus.phase`).
-    ///   - command: `PCodeRunningCommands.only`.
+    ///   - phase: the phase the strip shows (`PCodeComposerStatus.phase`).
+    ///   - hostPhase, target: the host's own phase and what follows it
+    ///     (`PCodeHostClientState.phase`, `phaseTarget`).
     ///   - workerQuestions: active workers with a pending question.
-    static func detail(busy: Bool, phase: String, command: String?, workerQuestions: Int) -> Self? {
+    static func detail(busy: Bool, phase: String, hostPhase: String, target: String, workerQuestions: Int) -> Self? {
         guard busy else { return nil }
-        // "Waiting for 2 agents" would otherwise sit there while the wait is on the reader.
+        // "Waiting for 2 sub-agents" would otherwise sit there while the wait is on the reader.
         if workerQuestions > 0 { return .workerQuestions(workerQuestions) }
-        // The host says "Working" while exactly one tool runs.
-        guard phase == "Working", let command else { return nil }
-        let line = command.split(whereSeparator: \.isNewline).first.map(String.init)?
+        // The strip can word the phase its own way ("Working with 2 agents", "Waiting for
+        // approval"); the target belongs to the host's phase only.
+        guard phase == hostPhase else { return nil }
+        let line = target.split(whereSeparator: \.isNewline).first.map(String.init)?
             .trimmingCharacters(in: .whitespaces) ?? ""
         guard !line.isEmpty else { return nil }
-        return .command(line.count > commandLimit ? String(line.prefix(commandLimit - 1)) + "…" : line)
+        return .target(line.count > targetLimit ? String(line.prefix(targetLimit - 1)) + "…" : line)
     }
 }
