@@ -320,6 +320,14 @@ final class PCodeComposerSession: ObservableObject {
     let transcript = PCodeLiveTranscriptController()
     /// Called when the user sends anything from the composer (the workspace marks the session read).
     var onUserSubmit: (() -> Void)?
+    /// The same moment, for any number of observers. True for a prompt or follow-up meant
+    /// for the model, false for a slash or `!` command.
+    let userSubmits = PassthroughSubject<Bool, Never>()
+
+    func noteUserSubmit(isPrompt: Bool = true) {
+        onUserSubmit?()
+        userSubmits.send(isPrompt)
+    }
     /// The composer's text view and its scroll view, made on first mount and kept here so
     /// the draft survives pane switches.
     lazy var editor: PCodeComposerEditorView = {
@@ -918,7 +926,7 @@ final class PCodeComposerSession: ObservableObject {
         // Never two connections: a leftover one would keep its host attached forever.
         resolveApproval(.cancel)
         self.client?.close()
-        let client = PCodeHostRPCClient()
+        let client = PCodeHostRPCClient(notifications: Self.handledNotifications)
         self.client = client
         client.onAttached = { [weak self, weak client] welcome in
             guard let self, let client, self.client === client else { return }
@@ -1196,6 +1204,14 @@ final class PCodeComposerSession: ObservableObject {
 
     // MARK: What the host sends
 
+    /// Every method `receive` acts on. Transcript calls stream one per delta and are drawn
+    /// by the observer connection, so the host never sends them here. Keep in sync with
+    /// the `switch` below.
+    static let handledNotifications: Set<String> = [
+        "state", "session_state", "plan_changed", "aside_changed", "aside_answered",
+        "conversation_reset", "host_closed", "session_ended",
+    ]
+
     func receive(_ method: String, _ args: [Any], _ kwargs: [String: Any]) {
         switch method {
         case "state":
@@ -1449,7 +1465,9 @@ final class PCodeComposerSession: ObservableObject {
             return false
         }
         pendingPromptAfterReset = nil
-        onUserSubmit?()
+        noteUserSubmit(
+            isPrompt: (!text.hasPrefix("/") || Self.isPathPrompt(text, catalog: completion.catalog))
+                && !Self.isShellCommand(text))
         if Self.isBareBtw(text) {
             // Without a host yet there is nothing to show; queued, the host would only refuse.
             openBtw(focusInput: true)
@@ -1478,7 +1496,7 @@ final class PCodeComposerSession: ObservableObject {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         pendingPromptAfterReset = nil
-        onUserSubmit?()
+        noteUserSubmit(isPrompt: false)
         send(.command(trimmed))
     }
 
@@ -1499,7 +1517,7 @@ final class PCodeComposerSession: ObservableObject {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
         pendingPromptAfterReset = nil
-        onUserSubmit?()
+        noteUserSubmit()
         let mode = nextSendMode
         if sendModeOnce != nil { sendModeOnce = nil }
         send(.submit(text: text, mode: mode))

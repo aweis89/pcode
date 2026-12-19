@@ -15,6 +15,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         MainActor.assumeIsolated {
             PCodeSystemURLHandler.shared.install()
             PCodeGlobalHotkeys.shared.start()
+            PCodeVirtualDisplayProvider.install()
         }
     }
 

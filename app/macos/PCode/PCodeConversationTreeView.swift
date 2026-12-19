@@ -60,6 +60,7 @@ enum PCodeConversationTreePopup {
             },
             scrollToTurn: { [weak pane] turnID in
                 dismiss()
+                pane?.showActivityForReveal()
                 _ = pane?.onScrollToTurn?(turnID)
                 pane?.refocusAfterTreeNavigation()
             },

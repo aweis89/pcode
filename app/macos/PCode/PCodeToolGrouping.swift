@@ -139,7 +139,11 @@ final class PCodeTranscriptPreferences: ObservableObject {
 
     private enum Keys {
         static let groupTools = "PCodeTranscriptGroupTools"
-        static let demoteNotes = "PCodeTranscriptDemoteNotes"
+        /// Opt-in since Activity became the view for watching work (`dev/session-display.md`).
+        static let dimNotes = "PCodeTranscriptDimNotes"
+        /// The same switch from when it defaulted to on. Its stored value is dropped rather
+        /// than migrated: `true` there cannot be told apart from never having chosen.
+        static let legacyDemoteNotes = "PCodeTranscriptDemoteNotes"
         static let foldSummaryFade = "PCodeTranscriptFoldSummaryFade"
         static let promptStyle = "PCodeTranscriptPromptStyle"
         static let revealBlurRise = "PCodeTranscriptRevealBlurRise"
@@ -166,13 +170,20 @@ final class PCodeTranscriptPreferences: ObservableObject {
         }
     }
 
-    /// When `true` (default), an assistant message followed by a tool call in the same turn
+    /// When `true` (default off), an assistant message followed by a tool call in the same turn
     /// shows dimmed and clamped to two lines, expandable in place; the turn's answer is untouched.
+    /// Off, progress notes read at full size, which is what Activity is for.
     @Published var demoteNotes: Bool {
         didSet {
             guard demoteNotes != oldValue else { return }
-            defaults.set(demoteNotes, forKey: Keys.demoteNotes)
+            defaults.set(demoteNotes, forKey: Keys.dimNotes)
         }
+    }
+
+    /// The stored `demoteNotes` choice, readable off the main thread (history is projected
+    /// there before a transcript exists to ask).
+    static func storedDemoteNotes(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: Keys.dimNotes)
     }
 
     /// When `true` (default off), a group's summary cross-fades to its new text as a tool
@@ -259,11 +270,8 @@ final class PCodeTranscriptPreferences: ObservableObject {
         } else {
             self.groupTools = defaults.bool(forKey: Keys.groupTools)
         }
-        if defaults.object(forKey: Keys.demoteNotes) == nil {
-            self.demoteNotes = true
-        } else {
-            self.demoteNotes = defaults.bool(forKey: Keys.demoteNotes)
-        }
+        defaults.removeObject(forKey: Keys.legacyDemoteNotes)
+        self.demoteNotes = Self.storedDemoteNotes(defaults)
         self.promptStyle = defaults.string(forKey: Keys.promptStyle)
             .flatMap(PCodePromptStyle.init(rawValue:)) ?? .defaultStyle
     }
@@ -692,12 +700,15 @@ enum PCodeToolGrouper {
         }
     }
 
+    /// Whether a row joins a run of tool calls that folds into one group. Sub-agents and
+    /// background jobs are followed on their own rows; a failure keeps its own row so it is
+    /// never buried in a collapsed group (`PCodePeekToolCall.isConspicuousFailure`).
     static func isGroupable(_ item: PCodeTranscriptItem) -> Bool {
         switch item.payload {
         case .tool(let call, _):
-            return !isDelegateTool(call.name) && !call.isBackgroundJob
-        case .diff:
-            return true
+            return !isDelegateTool(call.name) && !call.isBackgroundJob && !call.isConspicuousFailure
+        case .diff(let diff, _):
+            return !diff.failed
         default:
             return false
         }
@@ -872,6 +883,8 @@ enum PCodeToolGrouper {
         var out: [PCodeTranscriptItem] = []
         out.reserveCapacity(rawItems.count)
         var groupMap: [String: String] = [:]
+        // Collapsed tool groups' rows, for an expanded work group to show without their header.
+        var toolGroupBodies: [String: [PCodeTranscriptItem]] = [:]
 
         /// One past the last nested child of the item at `index` (`index + 1` when it has none).
         func blockEnd(_ index: Int) -> Int {
@@ -1189,6 +1202,15 @@ enum PCodeToolGrouper {
                         setLastSpacing(isLastInRun ? trailingSpacing : 4)
                     }
                 }
+            } else if !narrationMap.isEmpty {
+                // A collapsed group's rows as an expanded work group flattens them. Run
+                // members are single rows (`memberEnd`), so each is just its raw row.
+                let lastIdx = settled.count - 1
+                toolGroupBodies[groupID] = settled.enumerated().map { idx, member in
+                    let row = rawItems[member.lowerBound]
+                    let spacing = (idx == lastIdx && active.isEmpty) ? trailingSpacing : 4
+                    return row.withDepth(row.depth + 1).withSpacingAfter(spacing)
+                }
             }
 
             let activeShift = isExpanded ? 1 : 0
@@ -1203,17 +1225,20 @@ enum PCodeToolGrouper {
 
         if demoteNotes {
             let folded = foldWorkBlocks(
-                items: out, expansion: expansion, listedEdits: listedEdits,
+                items: out,
+                expansion: expansion, listedEdits: listedEdits,
                 expandedGroupIDs: expandedGroupIDs,
                 absorbPulses: absorbPulses,
                 heldOpenIDs: heldOpenIDs,
                 narrationMap: narrationMap,
-                groupMap: groupMap)
+                groupMap: groupMap,
+                toolGroupBodies: toolGroupBodies)
             out = folded.items
             groupMap = folded.groupMap
         }
         let sectioned = sectionStretches(
             items: out,
+            rawItems: rawItems,
             expandedGroupIDs: expandedGroupIDs,
             absorbPulses: absorbPulses,
             heldOpenIDs: heldOpenIDs,
@@ -1409,12 +1434,12 @@ enum PCodeToolGrouper {
         absorbPulses: [String: UInt64],
         heldOpenIDs: Set<String>,
         narrationMap: [String: String],
-        groupMap: [String: String]
+        groupMap: [String: String],
+        toolGroupBodies: [String: [PCodeTranscriptItem]]
     ) -> (items: [PCodeTranscriptItem], groupMap: [String: String]) {
         guard !narrationMap.isEmpty, items.count > 1 else {
             return (items, groupMap)
         }
-
         struct WorkSubStretch {
             let start: Int
             let end: Int
@@ -1550,13 +1575,23 @@ enum PCodeToolGrouper {
                         }
                     }()
                     let headerSpacing: CGFloat = isExpanded ? 4 : (nextIsToolLike ? 5 : trailingSpacing)
+                    // When all of a work group's tools come from one inner tool group, that inner
+                    // pill would only repeat the outer summary and add a redundant nesting level.
+                    let toolUnitCount = units.reduce(0) { $0 + ($1.isNote ? 0 : 1) }
+                    let inlineSingleToolGroup = toolUnitCount == 1
+                    let workSteps: [PCodeToolGroupPayload.WorkStep] = units.flatMap { unit in
+                        if inlineSingleToolGroup, case .toolGroup = unit.step {
+                            return unit.entries.map(PCodeToolGroupPayload.WorkStep.entry)
+                        }
+                        return [unit.step]
+                    }
 
                     let payload = PCodeToolGroupPayload(
                         entries: entries,
                         isExpanded: isExpanded,
                         absorbPulse: absorbPulses[workGroupID] ?? 0,
                         noteCount: noteCount,
-                        workSteps: units.map(\.step))
+                        workSteps: workSteps)
                     out.append(PCodeTranscriptItem(
                         id: workGroupID,
                         payload: .toolGroup(payload),
@@ -1580,22 +1615,41 @@ enum PCodeToolGrouper {
                             out.append(child.withDepth(max(0, child.depth - 1)))
                         }
                     } else {
+                        // The work group header already summarizes its tool groups, so show
+                        // their rows directly under it rather than a second header.
+                        func flattenedRows(_ unit: WorkUnit) -> [PCodeTranscriptItem]? {
+                            guard case .toolGroup = unit.step else { return nil }
+                            // An expanded group's children already sit one level under its header.
+                            let rows = unit.isExpandedToolGroup
+                                ? Array(unit.items.dropFirst())
+                                : (toolGroupBodies[unit.step.id] ?? [])
+                            return rows.isEmpty ? nil : rows
+                        }
+                        var lastUnitFlattened = false
                         for (unitIdx, unit) in units.enumerated() {
                             let isLastUnit = (unitIdx == units.count - 1) && trailingActive.isEmpty
-                            for (itemIdx, unitItem) in unit.items.enumerated() {
-                                let shifted = unitItem.withDepth(unitItem.depth + 1)
-                                let isLastItemInUnit = (itemIdx == unit.items.count - 1)
+                            let flattened = flattenedRows(unit)
+                            let rows = flattened ?? unit.items.map { $0.withDepth($0.depth + 1) }
+                            if flattened != nil {
+                                for entry in unit.entries { newGroupMap[entry.id] = workGroupID }
+                            }
+                            lastUnitFlattened = flattened != nil && unit.isExpandedToolGroup
+                            let isGroupBody = flattened != nil || unit.isExpandedToolGroup
+                            for (itemIdx, row) in rows.enumerated() {
+                                let isLastItemInUnit = (itemIdx == rows.count - 1)
                                 if isLastUnit && isLastItemInUnit {
-                                    out.append(shifted.withSpacingAfter(trailingSpacing))
-                                } else if unit.isExpandedToolGroup && isLastItemInUnit && unit.trailingActive.isEmpty {
-                                    out.append(shifted.withSpacingAfter(max(shifted.spacingAfter, 6)))
+                                    out.append(row.withSpacingAfter(trailingSpacing))
+                                } else if isGroupBody && isLastItemInUnit && unit.trailingActive.isEmpty {
+                                    out.append(row.withSpacingAfter(max(row.spacingAfter, 6)))
                                 } else {
-                                    out.append(shifted)
+                                    out.append(row)
                                 }
                             }
                         }
+                        // Active rows trailing a flattened group sit beside its children.
+                        let activeShift = lastUnitFlattened ? 0 : 1
                         for child in trailingActive {
-                            out.append(child.withDepth(child.depth + 1))
+                            out.append(child.withDepth(child.depth + activeShift))
                         }
                     }
 
@@ -1867,6 +1921,7 @@ extension PCodeToolGrouper {
     /// (`PCodeTranscriptDocumentView.holdCommandSectionFolds`).
     static func sectionStretches(
         items: [PCodeTranscriptItem],
+        rawItems: [PCodeTranscriptItem] = [],
         expandedGroupIDs: Set<String>,
         absorbPulses: [String: UInt64],
         heldOpenIDs: Set<String>,
@@ -1876,6 +1931,13 @@ extension PCodeToolGrouper {
         listedSectionIDs: Set<String> = []
     ) -> (items: [PCodeTranscriptItem], groupMap: [String: String]) {
         guard items.count >= sectionChunkFloor else { return (items, groupMap) }
+        var rawItemByIDCache: [String: PCodeTranscriptItem]?
+        func rawItem(for id: String) -> PCodeTranscriptItem? {
+            if rawItemByIDCache == nil {
+                rawItemByIDCache = Dictionary(rawItems.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            }
+            return rawItemByIDCache?[id]
+        }
 
         // Built only once a stretch is sectioned; most transcripts pass through untouched.
         var out: [PCodeTranscriptItem]?
@@ -2156,6 +2218,27 @@ extension PCodeToolGrouper {
                     }
                 }
                 if !entries.isEmpty || noteCount > 0 {
+                    let digestStepBlocks = blocks.filter {
+                        $0.role == .step && !editIDs.contains($0.rows.lowerBound)
+                    }
+                    let inlineSingleDigestGroup: Bool = {
+                        guard digestStepBlocks.count == 1,
+                              case .toolGroup(let group) = items[digestStepBlocks[0].rows.lowerBound].payload,
+                              !group.isWorkGroup
+                        else { return false }
+                        return group.isExpanded || entries.allSatisfy { rawItem(for: $0.id) != nil }
+                    }()
+                    let finalSteps: [PCodeToolGroupPayload.WorkStep]
+                    if inlineSingleDigestGroup {
+                        finalSteps = steps.flatMap { step -> [PCodeToolGroupPayload.WorkStep] in
+                            if case .toolGroup = step {
+                                return entries.map(PCodeToolGroupPayload.WorkStep.entry)
+                            }
+                            return [step]
+                        }
+                    } else {
+                        finalSteps = steps
+                    }
                     result.append(PCodeTranscriptItem(
                         id: digestID,
                         payload: .toolGroup(PCodeToolGroupPayload(
@@ -2163,7 +2246,7 @@ extension PCodeToolGrouper {
                             isExpanded: isExpanded,
                             absorbPulse: absorbPulses[digestID] ?? 0,
                             noteCount: noteCount,
-                            workSteps: steps,
+                            workSteps: finalSteps,
                             isDigest: true)),
                         spacingAfter: isExpanded ? 4 : 5,
                         revision: 0,
@@ -2172,7 +2255,28 @@ extension PCodeToolGrouper {
                     for block in blocks where !editIDs.contains(block.rows.lowerBound) {
                         switch block.role {
                         case .step where isExpanded:
-                            for row in block.rows { result.append(items[row].withDepth(items[row].depth + 1)) }
+                            if inlineSingleDigestGroup,
+                               case .toolGroup(let group) = items[block.rows.lowerBound].payload
+                            {
+                                let children: [PCodeTranscriptItem]
+                                if group.isExpanded {
+                                    children = items[(block.rows.lowerBound + 1)..<block.rows.upperBound]
+                                        .filter { !stretchLifted.contains($0.id) }
+                                        .map { $0.withSpacingAfter(4) }
+                                } else {
+                                    children = entries.compactMap { entry in
+                                        rawItem(for: entry.id)?.withDepth(1).withSpacingAfter(4)
+                                    }
+                                }
+                                for child in children {
+                                    result.append(child)
+                                }
+                                for entry in entries {
+                                    hiddenIn[entry.id] = digestID
+                                }
+                            } else {
+                                for row in block.rows { result.append(items[row].withDepth(items[row].depth + 1)) }
+                            }
                         case .step:
                             for row in block.rows where !lifted.contains(items[row].id) {
                                 hiddenIn[items[row].id] = digestID

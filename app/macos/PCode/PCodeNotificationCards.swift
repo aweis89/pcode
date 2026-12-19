@@ -533,7 +533,11 @@ private struct NotificationHistory: View {
                             guard let saved = workspace.savedSession(row.sessionID),
                                   saved.normalizedProjectPath == row.project else { return }
                             watcher.setHistoryPresented(false, by: workspace)
-                            DispatchQueue.main.async { workspace.open(saved) }
+                            DispatchQueue.main.async {
+                                if let pane = workspace.open(saved) {
+                                    pane.openForReview()
+                                }
+                            }
                         }
                     }
                 }

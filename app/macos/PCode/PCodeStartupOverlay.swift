@@ -236,15 +236,12 @@ struct PCodeGyroSpinner: View {
         }
     }
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
         PCodeGyroSpinnerRepresentable(
             c1: RGB(primary, isLight: isLight),
             c2: RGB(secondary, isLight: isLight),
             isLight: isLight,
-            environmentOnScreen: onScreen,
-            reduceMotion: reduceMotion
+            environmentOnScreen: onScreen
         )
         .accessibilityHidden(true)
     }
@@ -325,7 +322,6 @@ private struct PCodeGyroSpinnerRepresentable: NSViewRepresentable {
     let c2: PCodeGyroSpinner.RGB
     let isLight: Bool
     let environmentOnScreen: Bool
-    let reduceMotion: Bool
 
     func makeNSView(context: Context) -> PCodeGyroSpinnerNSView {
         let view = PCodeGyroSpinnerNSView()
@@ -333,8 +329,7 @@ private struct PCodeGyroSpinnerRepresentable: NSViewRepresentable {
             c1: c1,
             c2: c2,
             isLight: isLight,
-            environmentOnScreen: environmentOnScreen,
-            reduceMotion: reduceMotion
+            environmentOnScreen: environmentOnScreen
         )
         return view
     }
@@ -344,8 +339,7 @@ private struct PCodeGyroSpinnerRepresentable: NSViewRepresentable {
             c1: c1,
             c2: c2,
             isLight: isLight,
-            environmentOnScreen: environmentOnScreen,
-            reduceMotion: reduceMotion
+            environmentOnScreen: environmentOnScreen
         )
     }
 
@@ -361,7 +355,6 @@ private final class PCodeGyroSpinnerNSView: NSView {
     private var clockToken: UUID?
     private var windowState: PCodeWindowActivityState = .hidden
     private var environmentOnScreen = true
-    private var reduceMotion = false
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -408,20 +401,16 @@ private final class PCodeGyroSpinnerNSView: NSView {
         c1: PCodeGyroSpinner.RGB,
         c2: PCodeGyroSpinner.RGB,
         isLight: Bool,
-        environmentOnScreen: Bool,
-        reduceMotion: Bool
+        environmentOnScreen: Bool
     ) {
         let changed =
             spinnerLayer.isLight != isLight
-            || spinnerLayer.reduceMotion != reduceMotion
             || spinnerLayer.c1.r != c1.r || spinnerLayer.c1.g != c1.g || spinnerLayer.c1.b != c1.b
             || spinnerLayer.c2.r != c2.r || spinnerLayer.c2.g != c2.g || spinnerLayer.c2.b != c2.b
         spinnerLayer.c1 = c1
         spinnerLayer.c2 = c2
         spinnerLayer.isLight = isLight
-        spinnerLayer.reduceMotion = reduceMotion
         self.environmentOnScreen = environmentOnScreen
-        self.reduceMotion = reduceMotion
         syncClock()
         if changed || !spinnerLayer.hasDrawnOnce {
             spinnerLayer.renderTimestamp = CFAbsoluteTimeGetCurrent()
@@ -476,7 +465,7 @@ private final class PCodeGyroSpinnerNSView: NSView {
     }
 
     private func applyBackingScale() {
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let scale = PCodeDisplayScale.of(self)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         spinnerLayer.contentsScale = scale
@@ -484,7 +473,7 @@ private final class PCodeGyroSpinnerNSView: NSView {
     }
 
     private func syncClock() {
-        let tier: PCodeWindowActivityState = (environmentOnScreen && !reduceMotion) ? windowState : .hidden
+        let tier: PCodeWindowActivityState = environmentOnScreen ? windowState : .hidden
         if tier == .hidden {
             if let token = clockToken {
                 PCodeSharedFrameClock.shared.unsubscribe(token)
@@ -514,7 +503,6 @@ private final class PCodeGyroSpinnerLayer: CALayer {
     var c1 = PCodeGyroSpinner.RGB(r: 0.35, g: 0.65, b: 0.95)
     var c2 = PCodeGyroSpinner.RGB(r: 0.65, g: 0.45, b: 0.95)
     var isLight: Bool = false
-    var reduceMotion: Bool = false
     var renderTimestamp: CFTimeInterval = CFAbsoluteTimeGetCurrent()
     private(set) var hasDrawnOnce = false
 
@@ -523,7 +511,7 @@ private final class PCodeGyroSpinnerLayer: CALayer {
         guard size.width > 0.5, size.height > 0.5 else { return }
         hasDrawnOnce = true
 
-        let t = reduceMotion ? 0.65 : renderTimestamp
+        let t = renderTimestamp
         let ang = (t.truncatingRemainder(dividingBy: Self.period) / Self.period) * (2.0 * .pi)
         let steps = 44
         let ringRadius = 0.78
@@ -789,7 +777,6 @@ private final class PCodeMinimalArcNSView: NSView {
             key: Self.spinKey,
             activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30),
             inactiveFrameRate: CAFrameRateRange(minimum: 5, maximum: 10, preferred: 10),
-            respectsReduceMotion: true,
             makeAnimation: { _ in
                 let spin = CABasicAnimation(keyPath: "transform.rotation.z")
                 spin.fromValue = 0
@@ -862,7 +849,7 @@ private final class PCodeMinimalArcNSView: NSView {
     private func refreshImage() {
         let side = min(bounds.width, bounds.height)
         guard side > 1 else { return }
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let scale = PCodeDisplayScale.of(self)
         let img = PCodeTaperedArcImageCache.image(
             side: side,
             scale: scale,
@@ -890,7 +877,6 @@ struct PCodePhaseText: View {
     let isLight: Bool
     var attention: Bool = false
     @Environment(\.pcodeWindowOnScreen) private var onScreen
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var attentionTextColor: Color {
         isLight
@@ -912,7 +898,7 @@ struct PCodePhaseText: View {
     }
 
     var body: some View {
-        if shimmer && !reduceMotion {
+        if shimmer {
             let appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
             let resolved: (base: NSColor, highlight: NSColor, steady: NSColor) = {
                 var baseNS: NSColor = .labelColor

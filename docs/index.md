@@ -94,7 +94,7 @@ Switch models mid-conversation (<kbd>⌘</kbd><kbd>L</kbd>), route a single prom
 
 Ask a Claude session in plain English to delegate a review to Gemini or a test sweep to Codex, optionally in isolated git worktrees. Workers can nest up to three levels deep, plan steps linked to workers get automatic review gates, and you can tune delegation usage and worker models independently in **Settings → Agents** or with `/agents` subcommands ([Sub-agents](subagents.md)).
 
-The [Sub-agent Overview](app/agents.md#sub-agent-overview) opens below the conversation as work starts. Follow workers side by side, answer questions, and send messages right on their cards.
+Click the **Sub-agents** bar below the conversation to open the [Sub-agent Overview](app/agents.md#sub-agent-overview). Follow workers side by side, answer questions, and send messages right on their cards.
 
 [Working with many agents →](app/agents.md){ .pcode-feature-row__link }
 </div>

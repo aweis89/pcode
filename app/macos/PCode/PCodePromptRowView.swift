@@ -293,7 +293,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         guard lastStyle == .band, lastBandSize.width > 0, lastBandSize.height > 0 else { return }
-        let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        let scale = max(1.0, PCodeDisplayScale.of(self))
         let hairline = 1.0 / scale
         let bottomY = max(0, ((lastBandSize.height - hairline) * scale).rounded(.down) / scale)
         CATransaction.begin()
@@ -421,7 +421,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             promptHeight = textHeight + topPad + bottomPad
             lastBandSize = CGSize(width: width, height: promptHeight)
             surfaceRect = CGRect(x: 0, y: 0, width: width, height: promptHeight)
-            let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+            let scale = max(1.0, PCodeDisplayScale.of(self))
             let hairline = 1.0 / scale
             let bottomY = max(0, ((promptHeight - hairline) * scale).rounded(.down) / scale)
             topRuleRect = CGRect(x: 0, y: 0, width: width, height: hairline)

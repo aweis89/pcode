@@ -22,12 +22,13 @@ wrote the first version of this note on that false premise.
 
 - **Steering reminder** (`pcode.steering.STEERING_REMINDER`): every delivery of
   steering is followed by a short note saying a question in it gets a visible
-  answer now, because thinking is not shown and a deferred answer tends to get
-  lost. It rides only requests that carry steering, after the history, so it
-  costs nothing otherwise and leaves the cached prefix alone. The journal keeps
-  only the user's own text.
+  answer now, because thinking may not be shown (in terminal sessions or when
+  toggled off) and a deferred answer tends to get lost. It rides only requests
+  that carry steering, after the history, so it costs nothing otherwise and
+  leaves the cached prefix alone. The journal keeps only the user's own text.
 - **Side-question framing** (`pcode.aside.ASIDE_FRAMING`): says the user may
-  not see thinking, so don't assume they did.
+  not see thinking, so don't assume they did. (Pcode.app now shows thinking by
+  default in Activity, but users can still toggle it off and Results hides it.)
 
 ## Side questions that "failed with a model API error"
 

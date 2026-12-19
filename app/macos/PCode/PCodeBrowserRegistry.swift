@@ -1188,7 +1188,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         else { return false }
         let tab = entry.tab
         return entry.store.activeTabID != entry.id && !isGlobalTabDisplayed(entry.id, global: entry.store)
-            && !tab.isPausedOrWaiting && tab.handoff == nil
+            && !tab.isLocallyPausedOrWaiting && tab.handoff == nil
             && entry.store.canTransferTab(entry.id) && Self.safeURL(entry.url) != nil
     }
 

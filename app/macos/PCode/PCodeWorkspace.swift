@@ -835,7 +835,10 @@ final class PCodeWorkspace: ObservableObject {
         notificationWatcher.onOpenSession = { event in
             MainActor.assumeIsolated {
                 guard !event.sessionID.isEmpty, let target = PCodeWorkspaceController.navigationWorkspace() else { return }
-                let pane = target.openSessionFromNotification(sessionID: event.sessionID, workspacePath: event.workspace)
+                let pane = target.openSessionFromNotification(
+                    sessionID: event.sessionID,
+                    workspacePath: event.workspace,
+                    event: event)
                 let owner = pane.map { target.presentation(for: $0) } ?? target
                 owner.window?.makeKeyAndOrderFront(nil)
             }
@@ -2364,31 +2367,77 @@ final class PCodeWorkspace: ObservableObject {
     func openSessionFromNotification(
         sessionID: String,
         workspacePath: String = "",
-        allowWorkspaceFallback: Bool = true
+        allowWorkspaceFallback: Bool = true,
+        event: PCodeSessionAttention? = nil
     ) -> PCodeSessionPane? {
         guard !sessionID.isEmpty else { return allowWorkspaceFallback ? selectedPane : nil }
         let project = panes.first(where: { $0.sessionID == sessionID }).map { projectPath(for: $0) }
             ?? notificationInfo(sessionID: sessionID)?.normalizedProjectPath ?? ""
         let target = destination(for: sessionID, project: project)
         if target !== self {
-            return target.openSessionFromNotification(sessionID: sessionID, workspacePath: workspacePath,
-                                                      allowWorkspaceFallback: allowWorkspaceFallback)
+            return target.openSessionFromNotification(
+                sessionID: sessionID,
+                workspacePath: workspacePath,
+                allowWorkspaceFallback: allowWorkspaceFallback,
+                event: event)
         }
         defer { if isConductorSplitOverlay { dismissConductor(recordHistory: false) } }
         if isGlobalBrowserFullWidth { dismissGlobalBrowser() }
+        let openedPane: PCodeSessionPane?
         if let pane = panes.first(where: { $0.sessionID == sessionID }) {
             select(pane)
-            return pane
-        }
-        if let info = notificationInfo(sessionID: sessionID) { return open(info, select: true) }
-        if allowWorkspaceFallback, !workspacePath.isEmpty {
+            openedPane = pane
+        } else if let info = notificationInfo(sessionID: sessionID) {
+            openedPane = open(info, select: true)
+        } else if allowWorkspaceFallback, !workspacePath.isEmpty {
             let norm = Self.normalizePath(workspacePath)
             if let pane = panes.first(where: { self.projectPath(for: $0) == norm }) {
                 select(pane)
-                return pane
+                openedPane = pane
+            } else {
+                openedPane = nil
             }
+        } else {
+            openedPane = nil
         }
-        return nil
+        if let pane = openedPane, let event, pane.sessionID == sessionID {
+            applyNotificationViewModeRoute(event, to: pane)
+        }
+        return openedPane
+    }
+
+    /// Open a session from a review sheet, review notification, or past PR row, landing on Results.
+    @MainActor
+    @discardableResult
+    func openSessionForReview(
+        sessionID: String,
+        allowWorkspaceFallback: Bool = false
+    ) -> PCodeSessionPane? {
+        guard let pane = openSessionFromNotification(
+            sessionID: sessionID,
+            allowWorkspaceFallback: allowWorkspaceFallback
+        ) else { return nil }
+        pane.openForReview()
+        return pane
+    }
+
+    @MainActor
+    private func applyNotificationViewModeRoute(_ event: PCodeSessionAttention, to pane: PCodeSessionPane) {
+        switch event.kind {
+        case "worker_question":
+            pane.openForWorkerQuestion()
+        case "question":
+            pane.flushDeferredInspectorEvents()
+            if let waitingWorker = pane.agentsStore.agents.first(where: {
+                $0.isActive && !($0.pendingQuestion?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            }) {
+                pane.openForWorkerQuestion(agentID: waitingWorker.id)
+            }
+        case "review":
+            pane.openForReview()
+        default:
+            break
+        }
     }
 
     private func notificationInfo(sessionID: String) -> PCodeSessionInfo? {
@@ -2438,7 +2487,7 @@ final class PCodeWorkspace: ObservableObject {
                 }
             }
             guard accepted else { return false }
-            composer.onUserSubmit?()
+            composer.noteUserSubmit()
         } else if inline, existing != nil, let surfaceModel = pane.surface?.surfaceModel {
             // Preserve inline chips for a live terminal. Raw keystrokes have no acceptance
             // signal, so never use them for a notification's background reply.
@@ -5849,13 +5898,14 @@ final class PCodeWorkspace: ObservableObject {
 
     /// The window became key or came on screen: the session it shows starts being read.
     func selectedMaybeSeen() {
-        // Back at a session that got a response meanwhile: mark where it starts,
-        // leaving the scroll position to the transcript's own return-to-pane glide.
+        // A session can finish while its window is in the background, without a remount.
         if let pane = selectedPane, pane.unseen, pane.newDividerPosition == nil, isViewed(pane),
            let position = pane.sessionID.flatMap({ resources.lastSeenPositions[$0] })
             .flatMap(PCodeNewDivider.Position.init(encoded:)) {
             pane.newDividerPosition = position
-            pane.shownTranscript?.transcriptDocumentView.showNewDivider(after: position, scroll: false)
+            let completed = pane.activity == .idle
+            pane.shownTranscript?.transcriptDocumentView.showNewDivider(
+                after: position, scroll: completed, preferAnswer: completed, previous: pane.previousReadingPosition)
         }
         captureSelectedPosition()
         restartDwell()
@@ -5916,8 +5966,10 @@ final class PCodeWorkspace: ObservableObject {
     /// read. Left unread (stepped past), what they had seen before still stands.
     private func recordLastSeen(_ pane: PCodeSessionPane) {
         guard !pane.unseen, let id = pane.sessionID,
-              let prompts = pane.shownTranscript?.transcriptDocumentView.mainPromptCount, prompts > 0
-        else { return }
+              let document = pane.shownTranscript?.transcriptDocumentView else { return }
+        let prompts = document.mainPromptCount
+        guard prompts > 0 else { return }
+        pane.previousReadingPosition = document.navigationPosition(snapshotBottom: true)
         resources.lastSeenPositions[id] = PCodeNewDivider.Position(
             prompts: prompts, complete: pane.activity != .running && pane.activity != .waiting).encoded
     }
@@ -6824,6 +6876,7 @@ final class PCodeWorkspace: ObservableObject {
             leaving.newDividerPosition = nil
         }
         if changing {
+            pane.noteOpenedForViewMode()
             // Unread as it is opened: the transcript marks where the new part starts.
             pane.newDividerPosition = pane.unseen
                 ? pane.sessionID.flatMap { resources.lastSeenPositions[$0] }.flatMap(PCodeNewDivider.Position.init(encoded:))

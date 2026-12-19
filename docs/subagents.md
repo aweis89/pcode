@@ -114,7 +114,7 @@ By default, sub-agent runs do not create project-level memory files. Cross-sessi
 
 ## Watching, steering, and isolating workers
 
-- **Live visibility:** Pcode.app opens the [Sub-agent Overview](app/agents.md#sub-agent-overview) automatically on delegation. Open [Activity](app/activity.md) (`⌥⌘2`) for the full session history. In the terminal, use `/agents`. Workers can nest up to three levels deep (`w1.1`, `w1.1.1`).
+- **Live visibility:** In Pcode.app, click the **Sub-agents** bar to open the [Sub-agent Overview](app/agents.md#sub-agent-overview). Open [Activity](app/activity.md) (`⌥⌘2`) for the full session history. In the terminal, use `/agents`. Workers can nest up to three levels deep (`w1.1`, `w1.1.1`).
 - **Direct steering:** answer a question or send a message from a worker's card without interrupting the parent turn. In the terminal dashboard, press `a` to answer or `m` to message. See [talking to workers](tools.md#talking-to-workers).
 - **Worktree isolation:** workers share the session's checkout by default. To give each editing worker its own git worktree and branch so parallel edits never collide, enable `worktree` and `worker_isolation`. See [worker worktrees](tools.md#worker-worktrees) and [parallel agents](guide/parallel.md).
 

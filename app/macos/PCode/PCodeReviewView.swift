@@ -191,7 +191,7 @@ private struct PCodeFocusedReview: View {
                 .accessibilityLabel("Refresh review").help("Refresh review (⌘R)")
                 .keyboardShortcut("r").disabled(loading || submitting || current == nil)
             Button("Open Session") {
-                if workspace.openSessionFromNotification(sessionID: sessionID, allowWorkspaceFallback: false) != nil {
+                if workspace.openSessionForReview(sessionID: sessionID, allowWorkspaceFallback: false) != nil {
                     close()
                 } else { errorMessage = "Could not open the original session." }
             }.disabled(submitting || !message.isEmpty)

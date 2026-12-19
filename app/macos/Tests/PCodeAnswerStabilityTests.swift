@@ -86,7 +86,7 @@ extension PCodeTranscriptTests {
                      "**\(String(repeating: "word ", count: 24))done**"] {
             let body = PCodeThinkingCardView.attributedText(for: PCodeThinkingPayload(text: text), typography: typography, theme: theme)
             let expected = PCodeTranscriptMarkdown.attributedString(
-                forProse: text, typography: typography, theme: PCodeThinkingCardView.mutedTheme(theme),
+                forProse: text, typography: typography, theme: PCodeThinkingCardView.thinkingTheme(theme),
                 scale: PCodeThinkingCardView.bodyScale)
             #expect(body.isEqual(to: expected))
         }
@@ -996,6 +996,90 @@ extension PCodeTranscriptTests {
         #expect(!doc.items.contains { $0.kind == .diff })
     }
 
+    @Test @MainActor func liveSettleIntoFlattenedSingleRunWorkGroupNeverMovesAnswerUpward() async throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.autoExpand = [.edits]
+        doc.minimumRunningLookSeconds = 0
+        doc.minimumLiveCardSeconds = 0.2
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        for n in 0..<8 {
+            reducer.apply(.turnStarted(prompt: "Old \(n)", isSide: false, runID: "old-\(n)"), reveal: false)
+            reducer.apply(.message(markdown: "Old answer \(n)."), reveal: false)
+            reducer.apply(.turnEnded(status: .complete), reveal: false)
+        }
+
+        reducer.apply(.turnStarted(prompt: "Update", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "Update the lifecycle tests:"), reveal: false)
+        reducer.apply(.toolSummary(callID: "sh1", parentCallID: "", name: "shell", detail: "rg test", command: "rg test", failed: false, elapsedSeconds: 0.1, error: "", result: "ok", isBackgroundJob: false), reveal: false)
+        reducer.apply(.editCompleted(callID: "e1", parentCallID: "", path: "Tests.swift", operation: "edit", patch: "+1", added: 1, removed: 0, truncated: false), reveal: false)
+        reducer.apply(.toolStarted(callID: "e2", parentCallID: "", name: "edit_file", detail: "host.py", command: "", purpose: ""), reveal: true)
+        reducer.apply(.editCompleted(callID: "e2", parentCallID: "", path: "host.py", operation: "edit", patch: "+1", added: 1, removed: 0, truncated: false), reveal: true)
+
+        // Start streaming answer while `e2`'s hold timer is still active, then let the hold flush.
+        doc.beginStreamingMessage(id: "ans-1")
+        doc.appendStreamingDelta("Updated both tests.\n\n", reveal: false)
+        doc.scrollToBottomAndPin()
+        doc.layoutSubtreeIfNeeded()
+
+        #expect(doc.items.filter { $0.kind == .toolGroup }.count == 1)
+        #expect(doc.items.first { $0.id == "call-e2" }?.depth == 1)
+        let answerID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        let answerIdxBefore = try #require(doc.indexOfItem(id: answerID))
+        let beforeYOffset = doc.layoutEngine.entries[answerIdxBefore].yOffset
+        let beforeY = try #require(Self.screenY(answerID, doc, scroll))
+
+        try await Task.sleep(nanoseconds: 350_000_000)
+        doc.layoutSubtreeIfNeeded()
+
+        #expect(doc.items.filter { $0.kind == .toolGroup }.count == 1)
+        #expect(doc.items.first { $0.id == "call-e2" }?.depth == 1)
+        let answerIdxAfter = try #require(doc.indexOfItem(id: answerID))
+        #expect(doc.layoutEngine.entries[answerIdxAfter].yOffset >= beforeYOffset - 0.5)
+        #expect(try #require(Self.screenY(answerID, doc, scroll)) >= beforeY - 0.5)
+
+        doc.finishStreamingMessage(reveal: false)
+        doc.finishStreamingTurn(status: .complete, reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        let answerIdxFinal = try #require(doc.indexOfItem(id: answerID))
+        #expect(doc.layoutEngine.entries[answerIdxFinal].yOffset >= beforeYOffset - 0.5)
+
+        // Growing a second tool run inside a manually expanded single-run work group above
+        // visible prose auto-opens the newly materialized inner tool group instead of collapsing
+        // rows and pulling the prose upward.
+        doc.autoExpand = []
+        doc.setItems([
+            Self.prose("p0", "Before."),
+            PCodeTranscriptItem(id: "n1", payload: .prose(markdown: "Step 1.", referenceDefinitions: "", copyMarkdown: nil), spacingAfter: 6),
+            PCodeTranscriptItem(id: "call-r1", payload: .tool(PCodePeekToolCall(id: 1, name: "read_file", detail: "a.swift", failed: false, elapsedSeconds: 0.1, command: ""), isExpanded: false), spacingAfter: 4),
+            PCodeTranscriptItem(id: "call-r2", payload: .tool(PCodePeekToolCall(id: 2, name: "read_file", detail: "b.swift", failed: false, elapsedSeconds: 0.1, command: ""), isExpanded: false), spacingAfter: 4),
+            Self.prose("below", "Visible answer below."),
+        ], pinToBottom: true)
+        let workID = try #require(doc.items.first { $0.id.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) }?.id)
+        doc.toggleExpansionForAccessibility(id: workID)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.first { $0.id == "call-r1" }?.depth == 1)
+        let belowYBefore = try #require(Self.screenY("below", doc, scroll))
+
+        // Insert a second note+tool before "below", making this a multi-run work group.
+        let insertAt = try #require(doc.rawItems.firstIndex { $0.id == "below" })
+        _ = doc.upsertItem(
+            PCodeTranscriptItem(id: "n2", payload: .prose(markdown: "Step 2.", referenceDefinitions: "", copyMarkdown: nil), spacingAfter: 6),
+            insertAt: insertAt, reveal: false)
+        _ = doc.upsertItem(
+            PCodeTranscriptItem(id: "call-r3", payload: .tool(PCodePeekToolCall(id: 3, name: "read_file", detail: "c.swift", failed: false, elapsedSeconds: 0.1, command: ""), isExpanded: false), spacingAfter: 4),
+            insertAt: insertAt + 1, reveal: false)
+        doc.layoutSubtreeIfNeeded()
+
+        // The new inner group flattens into the expanded work group, keeping `call-r1` in place.
+        #expect(doc.indexOfItem(id: "tool-group-call-r1") == nil)
+        #expect(doc.items.first { $0.id == "call-r1" }?.depth == 1)
+        #expect(try #require(Self.screenY("below", doc, scroll)) >= belowYBefore - 0.5)
+    }
+
     @Test @MainActor func backgroundJobAfterCollapsedWorkGroupSettlesInPlaceWithoutMovingAnswer() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         doc.groupTools = true
@@ -1400,6 +1484,137 @@ extension PCodeTranscriptTests {
         #expect(answerYAfter >= answerYBefore - 0.5)
     }
 
+    /// A running shell command displaying multiple live output lines that settles to a
+    /// shorter success or 3-line failure row while answer text is visible below must hold
+    /// its height so visible answer text never moves up.
+    @Test @MainActor func multiLineLiveCommandSettlingAboveVisibleAnswerNeverMovesAnswerUp() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        let fiveLines = (1...6).map { "step \($0) compiling module" }.joined(separator: "\n")
+        let running = PCodePeekToolCall(
+            id: 1, name: "shell", detail: "make build", failed: false,
+            elapsedSeconds: nil, command: "make build", output: fiveLines,
+            isRunning: true, startedAt: Date(timeIntervalSinceNow: -60))
+        var items = (0..<16).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to fill the viewport.") }
+        items.append(PCodeTranscriptItem(id: "call-cmd", payload: .tool(running, isExpanded: false), spacingAfter: 5))
+        items.append(Self.prose("answer", "The build completed cleanly."))
+        doc.setItems(items, pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+
+        let cmdIdx = try #require(doc.indexOfItem(id: "call-cmd"))
+        let liveHeight = doc.layoutEngine.entries[cmdIdx].height
+        #expect(liveHeight > PCodeToolRowHeader.height * 3)
+        let answerYBefore = try #require(Self.screenY("answer", doc, scrollView))
+
+        // Settling into a 3-line conspicuous failure (shorter than 5 live lines) must hold height.
+        let failed = PCodePeekToolCall(
+            id: 1, name: "shell", detail: "make build", failed: false,
+            elapsedSeconds: 4, command: "make build", output: fiveLines + "\nFAILED target",
+            isRunning: false, exitCode: 1)
+        doc.upsertItem(PCodeTranscriptItem(id: "call-cmd", payload: .tool(failed, isExpanded: false), spacingAfter: 5))
+        doc.layoutSubtreeIfNeeded()
+
+        #expect(doc.isHoldingShrink(id: "call-cmd"))
+        #expect(doc.layoutEngine.entries[cmdIdx].height == liveHeight)
+        #expect(try #require(Self.screenY("answer", doc, scrollView)) >= answerYBefore - 0.5)
+    }
+
+    /// An edit that opened live with its diff must keep its height when its summary and turn
+    /// end arrive while answer prose is visible below it.
+    @Test @MainActor func openLiveEditRowSettlingNeverMovesVisibleAnswerUp() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        doc.groupTools = true
+        doc.demoteNotes = false
+        doc.autoExpand = [.edits]
+        doc.setItems((0..<12).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text.") },
+                     pinToBottom: true)
+
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Patch file", isSide: false, runID: "r1"), reveal: false, isLive: true)
+        reducer.apply(.editPreview(callID: "e1", path: "app.swift", text: "+let a = 1\n+let b = 2\n+let c = 3", kind: "edit"),
+                      reveal: false, isLive: true)
+        reducer.apply(.editCompleted(
+            callID: "e1", parentCallID: "", path: "app.swift", operation: "edit",
+            patch: "-let a = 0\n+let a = 1\n+let b = 2\n+let c = 3", added: 3, removed: 1, truncated: false),
+            reveal: false, isLive: true)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.isItemExpanded(id: "call-e1"))
+        let editIdx = try #require(doc.indexOfItem(id: "call-e1"))
+        let openHeight = doc.layoutEngine.entries[editIdx].height
+
+        doc.beginStreamingMessage(id: "ans")
+        doc.appendStreamingDelta("Patched the constants.\n\n", reveal: false)
+        scrollView.layoutSubtreeIfNeeded()
+        let ansID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        // The view is pinned and the turn's closing rows scroll it, so compare the answer's
+        // place in the document: a row above it shrinking would lower that.
+        let answerYBefore = try #require(doc.indexOfItem(id: ansID).map { doc.layoutEngine.entries[$0].yOffset })
+
+        reducer.apply(.toolSummary(
+            callID: "e1", parentCallID: "", name: "edit_file", detail: "app.swift", command: "",
+            failed: false, elapsedSeconds: 0.2, error: "", result: "ok", isBackgroundJob: false),
+            reveal: false, isLive: true)
+        doc.finishStreamingMessage(reveal: false)
+        reducer.apply(.turnEnded(status: .complete), reveal: false, isLive: true)
+        doc.flushHeldOpenToolFolds()
+        scrollView.layoutSubtreeIfNeeded()
+
+        let settledIdx = try #require(doc.indexOfItem(id: "call-e1"))
+        #expect(doc.isItemExpanded(id: "call-e1"))
+        #expect(abs(doc.layoutEngine.entries[settledIdx].height - openHeight) < 0.5)
+        let answerYAfter = try #require(doc.indexOfItem(id: ansID).map { doc.layoutEngine.entries[$0].yOffset })
+        #expect(answerYAfter >= answerYBefore - 0.5)
+    }
+
+    /// Chrome above the transcript appearing or going away (the active agents strip, the
+    /// attention banner) moves the viewport's top edge. A reader scrolled up in the
+    /// transcript keeps the text where it is in the window, both ways.
+    @Test @MainActor func chromeAboveTheTranscriptNeverMovesTextForAReaderScrolledUp() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 720, height: 480),
+            styleMask: [.borderless], backing: .buffered, defer: true)
+        defer { withExtendedLifetime(window) {} }
+        let container = NSView(frame: CGRect(x: 0, y: 0, width: 720, height: 480))
+        window.contentView = container
+        container.addSubview(scrollView)
+        scrollView.frame = container.bounds
+        doc.setItems((0..<60).map { Self.prose("p-\($0)", "Paragraph \($0) of a long finished answer.") },
+                     pinToBottom: true)
+        scrollView.layoutSubtreeIfNeeded()
+
+        doc.unpinFromBottom()
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: 400))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(!doc.stickyBottom.shouldProgrammaticallyPin)
+
+        // Distance of a row below the window's top edge.
+        func windowY(_ id: String) throws -> CGFloat {
+            let rowY = try #require(Self.screenY(id, doc, scrollView))
+            return (window.frame.height - scrollView.convert(scrollView.bounds, to: nil).maxY) + rowY
+        }
+        let rowID = "p-30"
+        let before = try windowY(rowID)
+
+        // A 36pt strip appears above: the top edge drops, the bottom edge stays.
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 444)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(abs(try windowY(rowID) - before) <= 0.5)
+
+        // It goes away again (the next turn starts): nothing moves up.
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(abs(try windowY(rowID) - before) <= 0.5)
+
+        // The composer growing moves the bottom edge only, and the origin stays put.
+        let origin = scrollView.contentView.bounds.origin.y
+        scrollView.frame = CGRect(x: 0, y: 40, width: 720, height: 440)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(abs(scrollView.contentView.bounds.origin.y - origin) <= 0.5)
+        #expect(abs(try windowY(rowID) - before) <= 0.5)
+    }
 
     /// A parked transcript (`releaseCachesForParking`) lets go of its row views and spares, and
     /// mounts nothing while off screen. Back in a window the same rows mount where they were,

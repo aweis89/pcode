@@ -813,7 +813,7 @@ struct BrowserPointButton: View {
             hasLoginForm: tab.pageHasLoginForm,
             isClosed: tab.isClosed,
             agentBusy: tab.isAgentDriving || tab.agentActionLockHeld,
-            handoffActive: tab.isPausedOrWaiting,
+            handoffActive: tab.isLocallyPausedOrWaiting,
             magnified: (view?.magnification ?? 1) != 1,
             isPDF: tab.pdfDocument != nil
         )

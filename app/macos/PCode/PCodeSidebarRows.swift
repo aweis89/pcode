@@ -69,7 +69,6 @@ private struct PCodeRunningArc: NSViewRepresentable {
                 key: Self.spinKey,
                 activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30),
                 inactiveFrameRate: CAFrameRateRange(minimum: 5, maximum: 10, preferred: 10),
-                respectsReduceMotion: true,
                 makeAnimation: { _ in
                     let spin = CABasicAnimation(keyPath: "transform.rotation.z")
                     spin.fromValue = 0
@@ -152,7 +151,7 @@ private struct PCodeRunningArc: NSViewRepresentable {
         private func refreshArcImage() {
             let side = min(bounds.width, bounds.height)
             guard side > 1 else { return }
-            let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+            let scale = PCodeDisplayScale.of(self)
             var accentNS = NSColor.controlAccentColor
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 accentNS = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? NSColor.controlAccentColor

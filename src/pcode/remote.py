@@ -19,7 +19,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +34,7 @@ from pcode.controller import (
     SessionController,
     mcp_enable,
 )
+from pcode.host_mirror import MIRROR_ENV, MirrorSink, mirror_root
 from pcode.host_protocol import (
     LINE_LIMIT,
     PROTOCOL,
@@ -66,11 +67,16 @@ class JobsView(JobRegistry):
 
     Read only: nothing here launches, stops, or deletes a job (stopping is an
     intent sent to the host); `refresh` only reads what the host published.
+    `home` is the host's registry directory, or the terminal's mirror of it
+    (`pcode.host_mirror`).
     """
 
-    def __init__(self, home: Path) -> None:
+    def __init__(self, home: Path, *, mirrored: bool = False) -> None:
         super().__init__()
         self.home = home
+        # A mirror keeps each job's files under `home/<job id>`; the host's own
+        # registry names their real directories (an adopted job's is elsewhere).
+        self.mirrored = mirrored
 
     def refresh(self) -> list:
         try:
@@ -84,7 +90,9 @@ class JobsView(JobRegistry):
                     self.jobs[identity] = Job(
                         id=identity,
                         command=str(entry["command"]),
-                        directory=Path(entry["directory"]),
+                        directory=self.home / identity
+                        if self.mirrored
+                        else Path(entry["directory"]),
                         supervisor_pid=int(entry["supervisor_pid"]),
                         started_at=float(entry["started_at"]),
                         background=True,
@@ -106,7 +114,11 @@ class JobsView(JobRegistry):
 
 
 class HostedSession:
-    """The runtime a terminal attached to a host sees: the host's journal, read from disk."""
+    """The runtime a terminal attached to a host sees: the host's journal, read from disk.
+
+    From the host's own files when it runs on this machine, or from the copy
+    the host keeps sending (`mirror`) when the terminal cannot read its disk.
+    """
 
     remote = True
     agent = None
@@ -114,10 +126,14 @@ class HostedSession:
     recovery_blocked = None
     inspections = None
 
-    def __init__(self, controller: "RemoteController", welcome: dict) -> None:
+    def __init__(
+        self, controller: "RemoteController", welcome: dict, mirror: MirrorSink | None = None
+    ) -> None:
         self.controller = controller
         self.id = welcome["id"]
         self.pid = welcome["pid"]
+        self.mirror = mirror
+        self._directory = ""
         self.session = None
         self.session_id = ""
         self.jobs = None
@@ -133,6 +149,11 @@ class HostedSession:
 
         self.session_id = state.get("session_id", "")
         directory = state.get("session_directory", "")
+        home = state.get("jobs_directory", "")
+        if self.mirror is not None:
+            directory = self.mirror.session_dir(directory)
+            home = self.mirror.jobs_dir(home)
+        self._directory = directory
         if not directory:
             self.session = None
         elif self.session is None or str(self.session.directory) != directory:
@@ -142,15 +163,20 @@ class HostedSession:
                 self.session = None
         else:
             self.session.refresh()
-        home = state.get("jobs_directory", "")
         if not home:
             self.jobs = None
         elif self.jobs is None or str(self.jobs.home) != home:
-            self.jobs = JobsView(Path(home))
+            self.jobs = JobsView(Path(home), mirrored=self.mirror is not None)
 
     def refresh(self) -> None:
-        from pcode.sessions import SessionError
+        from pcode.sessions import SessionError, SessionJournal
 
+        if self.session is None and self._directory:
+            # Named before its first file was written (or copied here).
+            try:
+                self.session = SessionJournal.read(Path(self._directory))
+            except OSError, SessionError, ValueError:
+                return
         if self.session is not None:
             try:
                 self.session.refresh()
@@ -178,6 +204,10 @@ class _Calls:
         controller = self._controller
 
         def call(*args, **kwargs):
+            if name == "mirror":
+                # Applied as it comes, never held: the attach reply's journal
+                # read needs the copy the host sent just before it.
+                return controller.receive(name, args, kwargs)
             if self._held is not None:
                 self._held.append((name, args, kwargs))
                 return None
@@ -301,6 +331,8 @@ class RemoteController:
         # One per command sent and not yet answered by `after_command`, oldest
         # first: the host runs them in order and reports each exactly once.
         self._command_waits: list = []
+        # The copy of the host's files, when this terminal cannot read its disk.
+        self.mirror: MirrorSink | None = None
 
     # Connecting
 
@@ -311,19 +343,50 @@ class RemoteController:
             reader, writer = await asyncio.open_unix_connection(str(path), limit=LINE_LIMIT)
         except OSError as error:
             raise HostError(f"Cannot reach the session host at {path}: {error}") from error
+        mirror = None
+        if os.environ.get(MIRROR_ENV) == "1":
+            # Tests, and checking the remote path on one machine.
+            mirror = MirrorSink(mirror_root(path.stem))
+        return await cls.attach_stream(reader, writer, view, activity, mirror=mirror, label=path)
+
+    @classmethod
+    async def attach_stream(
+        cls,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        view,
+        activity,
+        *,
+        mirror: MirrorSink | None = None,
+        label: object = "",
+    ) -> tuple["RemoteController", dict]:
+        """Attach over an open channel to a host (a socket, or a remote environment's bridge).
+
+        With `mirror`, the host sends its journal and job state over the
+        channel and they are read from the copy under `mirror.root`.
+        """
+        where = f" at {label}" if label else ""
+        hello = {"type": "hello", "protocol": PROTOCOL, "prompt_source": True}
+        if mirror is not None:
+            hello["mirror"] = True
         try:
-            writer.write(dumps({"type": "hello", "protocol": PROTOCOL, "prompt_source": True}))
+            writer.write(dumps(hello))
             await writer.drain()
             reply = await read_message(reader)
         except (OSError, ValueError) as error:
             writer.close()
-            raise HostError(f"The session host at {path} did not answer: {error}") from error
+            if mirror is not None:
+                mirror.remove()
+            raise HostError(f"The session host{where} did not answer: {error}") from error
         if reply is None or reply.get("type") != "ready":
             writer.close()
+            if mirror is not None:
+                mirror.remove()
             message = (reply or {}).get("message") or "The session host closed the connection."
             raise HostError(message)
         controller = cls(view, activity)
-        controller.peer = Peer(reader, writer, controller._calls, allowed=VIEW_CALLS)
+        controller.mirror = mirror
+        controller.peer = Peer(reader, writer, controller._calls, allowed=VIEW_CALLS | {"mirror"})
         controller.peer.on_close = controller._closed
         controller._serving = asyncio.create_task(controller.peer.serve())
         _serving.add(controller._serving)
@@ -333,7 +396,7 @@ class RemoteController:
                 welcome = await controller.peer.request("attach")
             except ConnectionError as error:
                 raise HostError("The session host closed the connection.") from error
-            controller.runtime = HostedSession(controller, welcome)
+            controller.runtime = HostedSession(controller, welcome, mirror)
             controller.apply_state(welcome["session"])
             for name, value in welcome["activity"].items():
                 controller.apply_field(name, value)
@@ -371,6 +434,8 @@ class RemoteController:
         if self.peer is not None:
             self.peer.on_close = None
             self.peer.close()
+        if self.mirror is not None:
+            self.mirror.remove()
 
     async def detach(self) -> None:
         """`close`, then wait until what was sent has gone out."""
@@ -391,6 +456,11 @@ class RemoteController:
     # What the host sends
 
     def receive(self, name: str, args, kwargs):
+        if name == "mirror":
+            if self.mirror is not None and args and isinstance(args[0], dict):
+                if not self.mirror.apply(args[0]) and self.peer is not None:
+                    self.peer.notify("mirror_reset")
+            return None
         if name == "state":
             for field, value in args[0].items():
                 self.apply_field(field, value)
@@ -639,8 +709,22 @@ class HostLaunch:
     resume: str | None = None
     # Existing host's PID when attaching, so respawn waits for it to release `.lock`.
     pid: int | None = None
+    # A host whose socket this machine cannot reach (`pcode.envs`): opens the
+    # channel to it, and the terminal reads its journal from a mirror.
+    opener: Callable[[], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]] | None = None
+    # Where the host runs, for messages ("in gce-dev").
+    where: str = ""
 
     async def connect(self, view, activity) -> tuple[RemoteController, dict]:
+        if self.opener is not None:
+            try:
+                reader, writer = await self.opener()
+            except OSError as error:
+                raise HostError(f"Cannot reach the session host {self.where}: {error}") from error
+            mirror = MirrorSink(mirror_root(self.id))
+            return await RemoteController.attach_stream(
+                reader, writer, view, activity, mirror=mirror, label=self.where or self.id
+            )
         return await wait_for_host(
             self.id, view, activity, self.process, self.log, directory=self.directory
         )

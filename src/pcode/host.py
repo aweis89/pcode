@@ -40,6 +40,9 @@ from pathlib import Path
 from pcode import remote_profile
 from pcode.controller import COMMAND_MODE, INTENTS, SESSION_FIELDS, SessionController
 from pcode.error_report import error_message
+from pcode.host_mirror import FLUSH_SECONDS as MIRROR_FLUSH_SECONDS
+from pcode.host_mirror import MAX_DELTAS as MIRROR_MAX_DELTAS
+from pcode.host_mirror import MirrorSource, mirror_first
 from pcode.host_protocol import (
     LINE_LIMIT,
     NOTHING_TO_RESUME,
@@ -192,6 +195,14 @@ def _observer_argument_mode(obj: dict) -> str:
     return "capped" if inferred_kind in OBSERVER_ACTIVITY_ARGUMENT_KINDS else "drop"
 
 
+def _hello_notifications(hello: dict) -> frozenset[str] | None:
+    """The view calls a `hello` asks to be sent, or None (no list) for all of them."""
+    wanted = hello.get("notifications")
+    if not isinstance(wanted, list):
+        return None
+    return frozenset(name for name in wanted if isinstance(name, str))
+
+
 def _client_kwargs(method: str, kwargs: dict, *, prompt_source: bool = False) -> dict:
     """Strip observer-only kwargs so older PROTOCOL=2 terminals keep working."""
     drop: set[str] = set()
@@ -319,6 +330,7 @@ HOST_CALLS = frozenset(
         "continue_interrupted",
         "manage_worker",
         "navigate_tree",
+        "mirror_reset",
     }
 )
 
@@ -456,6 +468,41 @@ class _Client:
         self.unseen_before = False
         # Advertised in `hello` once the terminal's `user`/`turn_started` accept `source`.
         self.prompt_source = False
+        # The view calls this client wants broadcast (`hello`'s `notifications`); None is
+        # all of them. Pcode.app's composer draws no transcript (its observer connection
+        # does), so it skips the per-delta encode and send of every streamed event.
+        self.notifications: frozenset[str] | None = None
+        # Set when the terminal cannot read this host's disk (`hello`'s `mirror`):
+        # what of the journal and job state it has been sent (`pcode.host_mirror`).
+        self.mirror: MirrorSource | None = None
+
+    def wants(self, method: str) -> bool:
+        return self.notifications is None or method in self.notifications
+
+    def flush_mirror(self, *, whole: bool = True) -> None:
+        """Send what changed on disk, so the view call sent next reads a current copy.
+
+        `whole` sends delta after delta until the copy is current (bounded, so a
+        log that never stops growing cannot hold the loop); otherwise one, and
+        none while the connection is still sending earlier ones (a slow link).
+        """
+        if self.mirror is None or self.peer is None:
+            return
+        if not whole and self.peer.congested():
+            return
+        state = self.host._state
+        directories = (state.get("session_directory") or "", state.get("jobs_directory") or "")
+        for _ in range(MIRROR_MAX_DELTAS if whole else 1):
+            delta = self.mirror.delta(*directories)
+            if delta is None:
+                return
+            self.peer.notify("mirror", delta)
+
+    def mirror_reset(self) -> None:
+        """The terminal lost its copy (it could not write it): send it all again."""
+        if self.mirror is not None:
+            self.mirror.reset()
+            self.flush_mirror()
 
     # Intents: the controller's, with commands tagged by who sent them.
 
@@ -868,6 +915,7 @@ class HostView:
         if client is None:
             self._host.emit("note", (f"{method} needs an attached terminal.",), {})
             return None
+        client.flush_mirror()
         try:
             return await client.peer.request(method, *args)
         except ConnectionError:
@@ -1124,6 +1172,7 @@ class SessionHost:
         self.keep_worktree = False
         self.server: asyncio.AbstractServer | None = None
         self.tasks: list[asyncio.Task] = []
+        self._mirror_timer: asyncio.Task | None = None
         # When the host last had a terminal or work; the idle clock starts here.
         self.active_at = time.monotonic()
         # Stopped for being idle, not asked to: an unseen result is remembered.
@@ -1247,6 +1296,21 @@ class SessionHost:
         self.controller._persist_session_context()
         self.push_state()
 
+    def _start_mirror_timer(self) -> None:
+        if self._mirror_timer is None:
+            self._mirror_timer = asyncio.create_task(self._flush_mirrors())
+            self.tasks.append(self._mirror_timer)
+
+    async def _flush_mirrors(self) -> None:
+        """Keep mirroring terminals current between view calls: job logs, mostly."""
+        while True:
+            await asyncio.sleep(MIRROR_FLUSH_SECONDS)
+            for client in list(self.clients.values()):
+                try:
+                    client.flush_mirror(whole=False)
+                except Exception as error:  # noqa: BLE001 - one bad read must not end the timer.
+                    print(f"mirror flush failed: {error}", file=sys.stderr, flush=True)
+
     def start(self) -> None:
         """Run the controller's loops: turns, commands, and background jobs."""
         controller = self.controller
@@ -1294,6 +1358,10 @@ class SessionHost:
         writer.write(dumps({"type": "ready", "protocol": PROTOCOL}))
         client = _Client(self, next(self._numbers))
         client.prompt_source = bool(hello.get("prompt_source"))
+        client.notifications = _hello_notifications(hello)
+        if hello.get("mirror"):
+            client.mirror = MirrorSource()
+            self._start_mirror_timer()
         client.peer = Peer(reader, writer, client, allowed=INTENTS | HOST_CALLS)
         try:
             await client.peer.serve()
@@ -1545,6 +1613,8 @@ class SessionHost:
         # Shown now, so whatever finished while nobody watched has been seen.
         self.update(attached=len(self.terminals()), unseen=False, touch=False)
         self._state = self.controller.session_state()
+        # Ahead of this reply, which names the journal the terminal reads.
+        client.flush_mirror()
         session = getattr(self.controller.runtime, "session", None)
         # The prompt a fork left unanswered, for this terminal's editor. Read from
         # the session being resumed while the agent is still starting (never
@@ -1575,6 +1645,7 @@ class SessionHost:
                     encode(_client_kwargs(name, kwargs, prompt_source=client.prompt_source)),
                 ]
                 for name, args, kwargs in self.buffer
+                if client.wants(name)
             ],
         }
 
@@ -1751,7 +1822,12 @@ class SessionHost:
                     workspace=Path(self.entry.workspace) if self.entry.workspace else None,
                 )
             self.own_jobs()
+        first = mirror_first(method, args)
         for client in list(self.clients.values()):
+            if not client.wants(method):
+                continue
+            if first:
+                client.flush_mirror()
             client_kwargs = _client_kwargs(method, kwargs, prompt_source=client.prompt_source)
             client.peer.notify(method, *args, **client_kwargs)
         if method in REPLAYS:
@@ -1949,6 +2025,8 @@ class SessionHost:
         if state != self._state:
             self._state = state
             for client in list(self.clients.values()):
+                # A new journal (`/new`, `/resume`) is copied before the state names it.
+                client.flush_mirror()
                 client.peer.notify("session_state", state)
         metadata = {
             "model": state.get("model") or "",

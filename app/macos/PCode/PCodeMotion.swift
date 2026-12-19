@@ -206,11 +206,6 @@ enum PCodeMotion {
         reduceMotion ? nil : .snappy(duration: scaled(listReorderDuration), extraBounce: 0)
     }
 
-    /// Ambient breathing pulse (paused completely under Reduce Motion).
-    static func pulse(reduceMotion: Bool = false) -> Animation? {
-        reduceMotion ? nil : .easeInOut(duration: scaled(pulseDuration)).repeatForever(autoreverses: true)
-    }
-
     // MARK: - Reusable SwiftUI Transitions
 
     /// Centered/top modal card pop-in and fade-away (Directory Picker, Quick Add, Quick Open, Popup).
@@ -541,7 +536,7 @@ final class PCodePeekRevealHostView: NSView {
     }
 
     private func updateBackingScale() {
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let scale = PCodeDisplayScale.of(self)
         layer?.contentsScale = scale
         veilLayer.contentsScale = scale
         reduceMotionLayer.contentsScale = scale

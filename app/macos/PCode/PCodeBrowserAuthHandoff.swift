@@ -49,10 +49,12 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     @TaskLocal static var requestID: UUID?
     let request: UUID
     let owner: UUID
+    let sourceID: UUID
     let origin: URL
     let suggestedPage: URL?
     weak var source: PCodeBrowserTab?
     weak var store: PCodeInspectorBrowserStore?
+    private weak var settings: PCodeBrowserSettingsStore?
     weak var destination: PCodeInspectorBrowserStore?
     private weak var approvedTab: PCodeBrowserTab?
     private var approvedSerial = 0
@@ -128,6 +130,8 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     init(store: PCodeInspectorBrowserStore, source: PCodeBrowserTab, origin: URL, request: UUID, requested: URL? = nil) {
         self.store = store
         self.source = source
+        sourceID = source.id
+        settings = store.settings
         self.origin = origin
         suggestedPage = Self.suggestion(requested ?? source.committedURL, origin: origin)
         self.request = request
@@ -172,6 +176,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     func start() {
         guard let source, let store, !store.settings.loginPaused else { return }
         let settings = store.settings
+        self.settings = settings
         settings.loginEpoch = UUID()
         settings.loginBoundary = self
         // Invalidate calls that have passed their first check but not acquired
@@ -203,7 +208,7 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         controls = nil
         approvedText = nil
         sharing = false
-        if let settings = source?.settings ?? store?.settings, settings.loginBoundary === self {
+        if let settings = self.settings ?? source?.settings ?? store?.settings, settings.loginBoundary === self {
             settings.loginEpoch = UUID()
             settings.loginBoundary = nil
             for tab in settings.browserTabs.allObjects { tab.objectWillChange.send() }
