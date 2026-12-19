@@ -1,7 +1,6 @@
 import AppKit
 import CoreGraphics
 import Foundation
-import Markdown
 
 /// Matches pcode's `paced_scrollback` preference (`"rows"`, `"typed"`, `"off"`).
 enum PCodeStreamingPaceMode: String, CaseIterable, Equatable {
@@ -22,128 +21,83 @@ enum PCodeStreamingPaceMode: String, CaseIterable, Equatable {
 /// later text cannot mutate — eliminating raw `**bold` / `` `code `` snapping and mid-word
 /// line re-wraps. Settled blocks are laid out once at final geometry and then uncovered by
 /// `PCodeRevealQueue`.
-struct PCodeMarkdownSettler {
-    private(set) var fullMarkdown: String = ""
-    private var settledBlockCount: Int = 0
+///
+/// The stream wrapper is copied out of the transcript on every delta. Keep one owner of
+/// the growing string so appending a token doesn't copy all preceding bytes.
+final class PCodeMarkdownSettler {
+    private(set) var fullMarkdown = ""
     private(set) var lastParsedBlocks: [PCodeMarkdownBlock] = []
-    private var lastParsedUTF8Count: Int = 0
+    private var settledBlockCount = 0
+    private var windowStart = 0
+    private var tailStart = 0
+    private var emittedInWindow = 0
+    private var nextProbe = 0
+    private var probeOnBlank = false
+    private(set) var streamingParseBytes = 0
 
     var hasUnsettledTail: Bool {
-        let trimmed = fullMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        if fullMarkdown.utf8.count > lastParsedUTF8Count {
-            let tailStart = fullMarkdown.utf8.index(fullMarkdown.startIndex, offsetBy: lastParsedUTF8Count)
-            if !fullMarkdown[tailStart...].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return true
-            }
-        }
-        return settledBlockCount < lastParsedBlocks.count || lastParsedBlocks.isEmpty
+        let bytes = fullMarkdown.utf8
+        let start = bytes.index(bytes.startIndex, offsetBy: tailStart)
+        return !fullMarkdown[start...].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    mutating func reset() {
+    func reset() {
         fullMarkdown = ""
-        settledBlockCount = 0
         lastParsedBlocks = []
-        lastParsedUTF8Count = 0
+        settledBlockCount = 0
+        windowStart = 0
+        tailStart = 0
+        emittedInWindow = 0
+        nextProbe = 0
+        probeOnBlank = false
+        streamingParseBytes = 0
     }
 
-    /// Append a streaming text delta and return any newly settled top-level blocks (if any).
-    mutating func append(_ delta: String) -> [PCodeMarkdownBlock] {
-        guard !delta.isEmpty else { return [] }
+    func append(_ delta: String) -> [PCodeMarkdownBlock] {
+        let oldCount = fullMarkdown.utf8.count
         fullMarkdown.append(delta)
-        return collectNewlySettled(final: false)
-    }
-
-    /// Settle and return all remaining blocks when the assistant message finishes.
-    mutating func finish() -> [PCodeMarkdownBlock] {
-        collectNewlySettled(final: true)
-    }
-
-    private mutating func collectNewlySettled(final: Bool) -> [PCodeMarkdownBlock] {
-        let trimmed = fullMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-
-        let source: String
-        if final {
-            source = fullMarkdown
-            lastParsedUTF8Count = fullMarkdown.utf8.count
+        // Only inspect the new bytes, even on very long unterminated lines. Parse through
+        // the last LF (including split CRLF), never a partial line such as a lone table pipe.
+        guard let lf = delta.utf8.lastIndex(of: UInt8(ascii: "\n")) else { return [] }
+        let end = oldCount + delta.utf8.distance(from: delta.startIndex, to: lf) + 1
+        let bytes = fullMarkdown.utf8
+        let stop = bytes.index(bytes.startIndex, offsetBy: end)
+        if end < nextProbe {
+            guard probeOnBlank else { return [] }
+            let suffix = bytes[..<stop].suffix(3)
+            guard suffix.suffix(2).elementsEqual("\n\n".utf8) || suffix.elementsEqual("\n\r\n".utf8) else { return [] }
+            probeOnBlank = false
         } else {
-            // Only parse complete lines while streaming. An unfinished trailing line such as a
-            // bare leading `|` or `| ` causes cmark-gfm to terminate the preceding GFM table
-            // (0-column row) and open a separate paragraph, only to merge it back on the next
-            // token — which would permanently settle a truncated table. Use UTF-8 lookup for
-            // `\n` so `\r\n` grapheme clusters are matched too.
-            guard let lastLF = fullMarkdown.utf8.lastIndex(of: UInt8(ascii: "\n")) else {
-                return []
-            }
-            let completeEnd = fullMarkdown.utf8.index(after: lastLF)
-            let completeUTF8Count = fullMarkdown.utf8.distance(from: fullMarkdown.startIndex, to: completeEnd)
-            guard completeUTF8Count > lastParsedUTF8Count else {
-                return []
-            }
-            source = String(fullMarkdown[..<completeEnd])
-            lastParsedUTF8Count = completeUTF8Count
+            // A giant open block (or a window containing reference definitions) must
+            // not cost a parse per line. Double the probe interval, allowing one extra
+            // probe on a blank line so a long paragraph still settles promptly.
+            let size = end - windowStart
+            nextProbe = size >= 2048 ? end + size : end
+            probeOnBlank = true
         }
-
-        let allBlocks = PCodeTranscriptMarkdown.parseBlocks(source)
-        lastParsedBlocks = allBlocks
-        guard !allBlocks.isEmpty else { return [] }
-
-        let targetSettledCount: Int
-        if final {
-            targetSettledCount = allBlocks.count
+        let start = bytes.index(bytes.startIndex, offsetBy: windowStart)
+        streamingParseBytes += end - windowStart
+        let prefix = PCodeTranscriptMarkdown.settledPrefix(of: String(fullMarkdown[start..<stop]))
+        let newlySettled = Array(prefix.blocks.dropFirst(emittedInWindow))
+        settledBlockCount += newlySettled.count
+        tailStart = max(tailStart, windowStart + prefix.bytes)
+        if prefix.bytes > 0 && !prefix.retainContext {
+            windowStart += prefix.bytes
+            emittedInWindow = 0
+            nextProbe = 0
         } else {
-            // Everything strictly before the last top-level block is settled.
-            // Only settle the last block on a trailing blank line (`\n\n`) when that last block
-            // is a leaf block that cannot continue after a blank line (never a list, blockquote,
-            // or indented code block, which can continue after a blank line!).
-            let endsWithCode = Self.endsWithCodeBlock(allBlocks)
-            let inOpenFence = PCodeStreamingMessageDiffer.detectTrailingOpenFence(in: source) != nil
-                || (Self.endsWithNestedCode(allBlocks)
-                    && PCodeTranscriptMarkdown.endsInOpenNestedFence(source))
-                || (endsWithCode
-                    && PCodeTranscriptMarkdown.endsInContinuableTopLevelCodeBlock(source))
-            if inOpenFence {
-                var tailCodeCount = 0
-                for block in allBlocks.reversed() {
-                    if case .codeBlock = block {
-                        tailCodeCount += 1
-                    } else {
-                        break
-                    }
-                }
-                targetSettledCount = max(0, allBlocks.count - tailCodeCount)
-            } else if source.hasSuffix("\n\n") || source.hasSuffix("\r\n\r\n") {
-                let doc = Document(parsing: source, options: [])
-                let lastChild = doc.children.reversed().first
-                let canContinueAfterBlankLine = (lastChild is UnorderedList)
-                    || (lastChild is OrderedList)
-                    || (lastChild is BlockQuote)
-                    || (lastChild is HTMLBlock)
-                targetSettledCount = canContinueAfterBlankLine
-                    ? max(0, allBlocks.count - 1)
-                    : allBlocks.count
-            } else {
-                targetSettledCount = max(0, allBlocks.count - 1)
-            }
+            emittedInWindow += newlySettled.count
         }
-
-        guard targetSettledCount > settledBlockCount else { return [] }
-        let newlySettled = Array(allBlocks[settledBlockCount..<targetSettledCount])
-        settledBlockCount = targetSettledCount
         return newlySettled
     }
 
-    private static func endsWithCodeBlock(_ blocks: [PCodeMarkdownBlock]) -> Bool {
-        if case .codeBlock = blocks.last { return true }
-        return false
-    }
-
-    /// Cheap pre-check before re-parsing for an open nested fence: only a code card split out
-    /// of a list or quote can be one.
-    private static func endsWithNestedCode(_ blocks: [PCodeMarkdownBlock]) -> Bool {
-        guard case .codeBlock(_, _, _, _, _, let indent) = blocks.last else { return false }
-        return indent != .none
+    /// One authoritative parse for final reconciliation, including forward references.
+    func finish() -> [PCodeMarkdownBlock] {
+        lastParsedBlocks = PCodeTranscriptMarkdown.parseBlocks(fullMarkdown)
+        let remaining = Array(lastParsedBlocks.dropFirst(settledBlockCount))
+        settledBlockCount = lastParsedBlocks.count
+        tailStart = fullMarkdown.utf8.count
+        return remaining
     }
 }
 
@@ -491,8 +445,7 @@ struct PCodeSmoothScrollGlide: Equatable {
     }
 }
 
-/// Per-frame Markdown block differ with open-fence detection (used by `PCodeMarkdownSettler`
-/// and streaming diff unit tests).
+/// Per-frame Markdown block differ with open-fence detection.
 struct PCodeStreamingMessageDiffer {
     struct OpenFence: Equatable {
         let prefixThroughOpeningLine: String

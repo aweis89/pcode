@@ -662,7 +662,7 @@ struct PCodeTranscriptTests {
         let md = "1. Big:\n   ```txt\n" + body.map { "   \($0)\n" }.joined() + "   ```\n2. after\n\n"
             + "> ```txt\n" + body.map { "> \($0)\n" }.joined() + "> ```\n\nDone."
         let finalBlocks = PCodeTranscriptMarkdown.parseBlocks(md)
-        var settler = PCodeMarkdownSettler()
+        let settler = PCodeMarkdownSettler()
         var settled: [PCodeMarkdownBlock] = []
         var rewrites = 0
         // Line by line, each split mid-line, so partial lines are seen too.
@@ -792,7 +792,7 @@ struct PCodeTranscriptTests {
         > ```
         """
         let finalBlocks = PCodeTranscriptMarkdown.parseBlocks(md)
-        var settler = PCodeMarkdownSettler()
+        let settler = PCodeMarkdownSettler()
         var settled: [PCodeMarkdownBlock] = []
         var rewrites = 0
         for ch in md {
@@ -1611,8 +1611,62 @@ struct PCodeTranscriptTests {
         }
     }
 
+    @Test func markdownSettlerParsesOnlyTheOpenWindow() {
+        let settler = PCodeMarkdownSettler()
+        for i in 0..<512 {
+            let paragraph = "Paragraph \(i): **done**.\n\n"
+            #expect(settler.append(paragraph).count == 1)
+        }
+        // One pass per paragraph, not the whole growing answer (or a second blank-line parse).
+        #expect(settler.streamingParseBytes == settler.fullMarkdown.utf8.count)
+        #expect(settler.finish().isEmpty)
+        #expect(settler.lastParsedBlocks.count == 512)
+
+        settler.reset()
+        for _ in 0..<4096 { _ = settler.append("👩‍💻e\u{301}") }
+        #expect(settler.streamingParseBytes == 0)
+        #expect(settler.append("\r").isEmpty)
+        #expect(settler.append("\n\r").isEmpty)
+        #expect(settler.append("\n").count == 1)
+        #expect(!settler.hasUnsettledTail)
+
+        settler.reset()
+        var settled = settler.append("```swift\n")
+        for _ in 0..<2048 { settled += settler.append("let x = 123456789\n") }
+        #expect(settled.isEmpty)
+        #expect(settler.streamingParseBytes < settler.fullMarkdown.utf8.count * 8)
+        settled += settler.append("```\n\n")
+        #expect(settled.count == 11)
+        #expect(settler.finish().isEmpty)
+        #expect(settled == settler.lastParsedBlocks)
+    }
+
+    @Test func markdownSettlerRetainsContainerAndReferenceContextAcrossChunks() {
+        let inputs = [
+            "# 👩‍💻\r\nCafe\u{301}\u{2028}more\r\n\r\n9. Run\r\n   ```sh\r\n   ls\r\n   ```\r\n\r\n10. Next\r\n\r\nDone.\r\n",
+            "Start\n> Quote\n> ```\n> echo\n> ```\n> End\n\n    indented\n\n    still code\n\nDone.\n",
+            "[guide]: https://example.com/guide\n\nSee [this][guide].\n\n| [docs][guide] | A |\n|---|---|\n| x | y |\n\nDone.",
+            "Intro\n\nA\n| Name | Value |\n|---|---|\n| a | b |\n\nAfter.\n",
+        ]
+        for source in inputs {
+            let expected = PCodeTranscriptMarkdown.parseBlocks(source)
+            let settler = PCodeMarkdownSettler()
+            var settled: [PCodeMarkdownBlock] = []
+            for scalar in source.unicodeScalars {
+                let added = settler.append(String(scalar))
+                if !added.isEmpty {
+                    settled += added
+                    #expect(settled == Array(expected.prefix(settled.count)))
+                }
+            }
+            settled += settler.finish()
+            #expect(settled == expected)
+            #expect(settler.fullMarkdown.utf8.elementsEqual(source.utf8))
+        }
+    }
+
     @Test func markdownSettlerHoldsUnsettledBoldUntilBlankLineOrFinish() {
-        var settler = PCodeMarkdownSettler()
+        let settler = PCodeMarkdownSettler()
         // Partial unclosed bold must NOT emit raw `**bold`
         #expect(settler.append("Hello **bold").isEmpty)
         #expect(settler.hasUnsettledTail)
@@ -2072,7 +2126,7 @@ struct PCodeTranscriptTests {
     }
 
     @Test func markdownSettlerPreservesLooseListItemsAcrossBlankLines() {
-        var settler = PCodeMarkdownSettler()
+        let settler = PCodeMarkdownSettler()
         // A loose list followed by `\n\n` must NOT prematurely settle before item 2 arrives.
         #expect(settler.append("- item 1\n\n").isEmpty)
         #expect(settler.append("- item 2\n").isEmpty)
@@ -2103,7 +2157,7 @@ struct PCodeTranscriptTests {
         let full = deltas.joined()
         let finalBlocks = PCodeTranscriptMarkdown.parseBlocks(full)
 
-        var settler = PCodeMarkdownSettler()
+        let settler = PCodeMarkdownSettler()
         var settled: [PCodeMarkdownBlock] = []
         for delta in deltas {
             settled += settler.append(delta)
@@ -2144,7 +2198,7 @@ struct PCodeTranscriptTests {
         Closing paragraph.
         """
         let trickyFinal = PCodeTranscriptMarkdown.parseBlocks(tricky)
-        var charSettler = PCodeMarkdownSettler()
+        let charSettler = PCodeMarkdownSettler()
         var charSettled: [PCodeMarkdownBlock] = []
         var rewrites = 0
         for ch in tricky {
@@ -2163,7 +2217,7 @@ struct PCodeTranscriptTests {
             " 1 | 2 |\r\n|",
             " 3 | 4 |\r\n",
         ]
-        var crlfSettler = PCodeMarkdownSettler()
+        let crlfSettler = PCodeMarkdownSettler()
         var crlfSettled: [PCodeMarkdownBlock] = []
         for d in crlfDeltas {
             crlfSettled += crlfSettler.append(d)
