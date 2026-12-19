@@ -249,9 +249,11 @@ final class PCodeLiveTranscriptController: ObservableObject {
                let reducer
             {
                 isParked = false
+                PCodeHangWatchdog.shared.record(.resumeTranscript)
                 resume(documentView: documentView, reducer: reducer)
                 return
             }
+            PCodeHangWatchdog.shared.record(.reloadTranscript)
             // Anything else (another view or session, or a journal that moved on while
             // hidden) starts over from disk, as an attach to a new view would.
             detach()
@@ -397,6 +399,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
               let stamp = journalStamp(sessionID)
         else { return false }
         dismissFindBar()
+        PCodeHangWatchdog.shared.record(.parkTranscript)
         documentView?.releaseCachesForParking()
         parkedJournalStamp = stamp
         attachGeneration &+= 1
