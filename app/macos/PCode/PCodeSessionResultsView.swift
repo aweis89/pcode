@@ -186,12 +186,17 @@ private struct PCodeSessionResultsBody: View {
     @State private var restoredScroll = false
     @State private var copiedAnswerID: String?
     @State private var copiedDocID: String?
-    @State private var isRefreshingReview = false
+    @State private var refreshingReviewSessionID: String?
     @State private var refreshReviewError: String?
     @State private var pastPRs: [PCodePastPR] = []
     @State private var pastPRChecks: [PCodePastPR.CheckID: PCodePastPR.Check] = [:]
     @State private var isLoadingPastPRs = false
     @State private var pastPRRevision = 0
+
+    private var isRefreshingCurrentReview: Bool {
+        guard let sid = pane.sessionID else { return false }
+        return refreshingReviewSessionID == sid
+    }
 
     private var isDark: Bool { colorScheme == .dark }
 
@@ -212,14 +217,21 @@ private struct PCodeSessionResultsBody: View {
     private struct PastPRTaskKey: Equatable {
         let sessionID: String?
         let updated: String
+        let status: String
+        let isArchived: Bool
+        let isHidden: Bool
         let livePRID: String?
         let revision: Int
     }
 
     private var pastPRTaskKey: PastPRTaskKey {
-        PastPRTaskKey(
+        let saved = savedSession
+        return PastPRTaskKey(
             sessionID: pane.sessionID,
-            updated: savedSession?.updated ?? "",
+            updated: saved?.updated ?? "",
+            status: saved?.status ?? "",
+            isArchived: saved?.isArchived ?? false,
+            isHidden: saved.map { workspace.hiddenFolders.contains($0.normalizedProjectPath) } ?? false,
             livePRID: reviewItem.flatMap { PCodePastPR.liveID($0.snapshot) },
             revision: pastPRRevision)
     }
@@ -333,6 +345,13 @@ private struct PCodeSessionResultsBody: View {
         .onChange(of: pane.sessionID) { _, _ in
             pane.flushDeferredInspectorEvents()
             refreshReviewError = nil
+            pastPRs = []
+            pastPRChecks = [:]
+            isLoadingPastPRs = false
+        }
+        .onChange(of: pane.deferredInspectorEventRevision) { _, _ in
+            // Flush late history or reconnect replays arriving while Results is already mounted.
+            pane.flushDeferredInspectorEvents()
         }
         .onReceive(NotificationCenter.default.publisher(for: PCodeFolderTrust.didChangeNotification)
             .receive(on: DispatchQueue.main)) { _ in
@@ -361,7 +380,9 @@ private struct PCodeSessionResultsBody: View {
             return
         }
         isLoadingPastPRs = true
-        defer { isLoadingPastPRs = false }
+        defer {
+            if pastPRTaskKey == key { isLoadingPastPRs = false }
+        }
         let scanned = await PCodePRHistory.shared.scan(session: session)
         guard !Task.isCancelled, pastPRTaskKey == key else { return }
         pastPRs = scanned.rows
@@ -612,7 +633,7 @@ private struct PCodeSessionResultsBody: View {
             refreshLiveReview(item)
         } label: {
             HStack(spacing: 4) {
-                if isRefreshingReview {
+                if isRefreshingCurrentReview {
                     ProgressView()
                         .controlSize(.mini)
                         .scaleEffect(0.75)
@@ -635,20 +656,24 @@ private struct PCodeSessionResultsBody: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(isRefreshingReview)
+        .disabled(isRefreshingCurrentReview)
         .help("Refresh pull request and check status from GitHub")
     }
 
     private func refreshLiveReview(_ item: PCodeReviewItem) {
-        guard !isRefreshingReview else { return }
-        isRefreshingReview = true
+        guard refreshingReviewSessionID != item.id else { return }
+        refreshingReviewSessionID = item.id
         refreshReviewError = nil
         Task { @MainActor in
-            defer { isRefreshingReview = false }
+            defer {
+                if refreshingReviewSessionID == item.id { refreshingReviewSessionID = nil }
+            }
             do {
                 try await workspace.refreshReview(item)
             } catch {
-                refreshReviewError = error.localizedDescription
+                if pane.sessionID == item.id {
+                    refreshReviewError = error.localizedDescription
+                }
             }
         }
     }
@@ -871,7 +896,7 @@ private struct PCodeSessionResultsBody: View {
                 actionButton("Branch", systemImage: "arrow.triangle.branch") {
                     branchFromTurn(answer.id)
                 }
-                .disabled(pane.isTurnInFlight || treeStore.isNavigatingTree)
+                .disabled(pane.isTurnInFlight || treeStore.isBusy || treeStore.isNavigatingTree)
                 .help("Rewind context to this turn and continue on a new branch")
             }
 
@@ -1330,7 +1355,7 @@ private struct PCodeSessionResultsBody: View {
             }
             if canOpenInspector {
                 actionButton("Open", systemImage: "doc.text") {
-                    pane.openFileInInspector(path: doc.path)
+                    pane.openFileInInspector(path: doc.absolutePath ?? doc.path)
                 }
                 .help("Open \(doc.path) in Inspector")
             }
@@ -1530,7 +1555,7 @@ private struct PCodeSessionResultsBody: View {
     }
 
     private func branchFromTurn(_ turnID: String) {
-        guard !pane.isTurnInFlight, !treeStore.isNavigatingTree else { return }
+        guard !pane.isTurnInFlight, !treeStore.isBusy, !treeStore.isNavigatingTree else { return }
         treeStore.isNavigatingTree = true
         PCodeHostControlRPC.navigateTree(
             nodeID: turnID,

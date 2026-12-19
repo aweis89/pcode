@@ -425,7 +425,7 @@ struct PCodeSessionResults: Equatable {
                 url: url,
                 isActive: tab.id == store.activeTabID)
         }
-        let transferIDs = store.tabs.reduce(into: Set<String>()) { set, tab in
+        let transferIDs = store.tabs.reduce(into: store.closedTabTransferIDs) { set, tab in
             set.formUnion(tab.downloads.recordedTransferIDs)
         }
         let downloads: [BrowserDownload]
@@ -675,11 +675,70 @@ struct PCodeSessionResults: Equatable {
         return segments
     }
 
+    private static func tokenizeShellSegment(_ segment: String) -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        var quote: Character?
+        var escaped = false
+        for ch in segment {
+            if escaped {
+                current.append(ch)
+                escaped = false
+                continue
+            }
+            if ch == "\\", quote != "'" {
+                escaped = true
+                continue
+            }
+            if let q = quote {
+                if ch == q { quote = nil } else { current.append(ch) }
+                continue
+            }
+            if ch == "'" || ch == "\"" {
+                quote = ch
+                continue
+            }
+            if ch.isWhitespace {
+                if !current.isEmpty {
+                    tokens.append(current)
+                    current = ""
+                }
+                continue
+            }
+            current.append(ch)
+        }
+        if !current.isEmpty { tokens.append(current) }
+        return tokens
+    }
+
+    private static func positionalArgs(_ lowerArgs: [String], valueFlags: Set<String>, skipLeadingPlus: Bool = false) -> [String] {
+        var result: [String] = []
+        var i = 0
+        while i < lowerArgs.count {
+            let arg = lowerArgs[i]
+            if skipLeadingPlus, result.isEmpty, arg.hasPrefix("+") {
+                i += 1
+                continue
+            }
+            if valueFlags.contains(arg) {
+                i += 2
+                continue
+            }
+            if arg.hasPrefix("-") || arg.contains("=") {
+                i += 1
+                continue
+            }
+            result.append(arg)
+            i += 1
+        }
+        return result
+    }
+
     private static func classifyVerificationSegment(_ rawSegment: String) -> VerificationResult.Kind? {
         // Stop before pipes or redirects so `git log | grep pytest` never looks like pytest.
         let beforePipe = rawSegment.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).first
             .map(String.init) ?? rawSegment
-        var tokens = beforePipe.split(whereSeparator: \.isWhitespace).map(String.init)
+        var tokens = tokenizeShellSegment(beforePipe)
         guard !tokens.isEmpty else { return nil }
 
         // Strip leading env assignments (`FOO=bar`) and transparent runners (`env`, `time`, `uv run`, `npx`, etc.).
@@ -798,7 +857,11 @@ struct PCodeSessionResults: Equatable {
 
         // cargo
         if executable == "cargo" {
-            switch nonFlagArgs.first {
+            let cargoArgs = positionalArgs(
+                lowerArgs,
+                valueFlags: ["--manifest-path", "--target-dir", "--target", "-p", "--package", "--features", "--config", "-c", "--color"],
+                skipLeadingPlus: true)
+            switch cargoArgs.first {
             case "test", "nextest": return .test
             case "clippy": return .lint
             case "fmt": return lowerArgs.contains("--check") ? .lint : nil
@@ -828,8 +891,9 @@ struct PCodeSessionResults: Equatable {
 
         // make
         if executable == "make" {
+            let targets = positionalArgs(lowerArgs, valueFlags: ["-c", "-f", "-i", "-j", "-l", "-o", "-w", "--directory", "--file", "--makefile"])
             var best: VerificationResult.Kind?
-            for target in nonFlagArgs {
+            for target in targets {
                 if target == "test" || target.hasPrefix("test-") || target.hasSuffix("-test") || target == "check" {
                     best = strongerVerificationKind(best, .test)
                 } else if target == "typecheck" || target == "type-check" {
@@ -845,7 +909,10 @@ struct PCodeSessionResults: Equatable {
 
         // npm / pnpm / yarn / bun
         if ["npm", "pnpm", "yarn", "bun"].contains(executable) {
-            let sub = nonFlagArgs.first == "run" ? nonFlagArgs.dropFirst().first : nonFlagArgs.first
+            let pkgArgs = positionalArgs(
+                lowerArgs,
+                valueFlags: ["--prefix", "-c", "--dir", "--filter", "-f", "--cwd", "--workspace", "-w"])
+            let sub = pkgArgs.first == "run" ? pkgArgs.dropFirst().first : pkgArgs.first
             guard let sub else { return nil }
             if sub == "test" || sub.hasPrefix("test:") || sub.hasPrefix("test-") || sub == "vitest" || sub == "jest" {
                 return .test

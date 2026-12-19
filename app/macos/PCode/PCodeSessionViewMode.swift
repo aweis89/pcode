@@ -221,7 +221,7 @@ final class PCodeSessionViewModeState: ObservableObject {
     }
 
     /// Opened from a review item or past PR row: always land on Results without saving a manual choice.
-    func openForReview(sessionID: String? = nil) {
+    func openForReview() {
         awaitsHistory = false
         hasOpened = true
         apply(.openedForReview)
@@ -229,7 +229,7 @@ final class PCodeSessionViewModeState: ObservableObject {
 
     /// Opened from a worker question (Results "Needs you" or a notification): land on Activity
     /// without saving a manual choice.
-    func openForWorkerQuestion(sessionID: String? = nil) {
+    func openForWorkerQuestion() {
         awaitsHistory = false
         hasOpened = true
         apply(.openedForWorkerQuestion)

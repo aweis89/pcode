@@ -2277,7 +2277,7 @@ final class PCodeWorkspace: ObservableObject {
         } else {
             openedPane = nil
         }
-        if let pane = openedPane, let event {
+        if let pane = openedPane, let event, pane.sessionID == sessionID {
             applyNotificationViewModeRoute(event, to: pane)
         }
         return openedPane

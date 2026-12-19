@@ -215,7 +215,7 @@ struct PCodeSessionViewModePolicyTests {
         let state = PCodeSessionViewModeState(store: store)
         state.opened(sessionID: "s1", running: true, hasAnswer: true)
         #expect(state.mode == .activity)
-        state.openForReview(sessionID: "s1")
+        state.openForReview()
         #expect(state.mode == .results)
         #expect(!state.isManual)
         #expect(!state.awaitsHistory)
@@ -237,7 +237,7 @@ struct PCodeSessionViewModePolicyTests {
         let state = PCodeSessionViewModeState(store: store)
         state.opened(sessionID: "s1", running: false, hasAnswer: true)
         #expect(state.mode == .results)
-        state.openForWorkerQuestion(sessionID: "s1")
+        state.openForWorkerQuestion()
         #expect(state.mode == .activity)
         #expect(!state.isManual)
         #expect(!state.awaitsHistory)
@@ -253,7 +253,7 @@ struct PCodeSessionViewModePolicyTests {
             existingHostID: "deadbeef")
         defer { session.stop() }
         let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: "s-worker")
-        pane.viewMode.openForReview(sessionID: "s-worker")
+        pane.viewMode.openForReview()
         #expect(pane.viewMode.mode == .results)
 
         // Feed a live turn with a waiting worker into the closed-inspector pane and open for its question.
@@ -269,6 +269,31 @@ struct PCodeSessionViewModePolicyTests {
         #expect(pane.activeAgentsUI.selectedAgentID == "call-w1")
     }
 
+    @Test @MainActor func paneOpenForWorkerQuestionBeforeEventsArriveResolvesWhenWorkerArrives() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(
+            directory: dir,
+            resumeSessionID: nil,
+            launchHostID: "deadbeef",
+            existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: "s-woken")
+        pane.viewMode.openForReview()
+        // Woken session: openForWorkerQuestion runs before the host connects and delivers agents.
+        pane.openForWorkerQuestion()
+        #expect(pane.viewMode.mode == .activity)
+        #expect(pane.activeAgentsUI.selectedAgentID == nil)
+
+        pane.applyInspectorEvent(.turnStarted(prompt: "Check", isSide: false, runID: "t1"))
+        pane.applyInspectorEvent(.toolStarted(
+            callID: "call-w2", parentCallID: "", name: "delegate_task",
+            detail: "Reviewer", command: "", purpose: "Review"))
+        pane.applyInspectorEvent(.workerStatus(
+            callID: "call-w2", workerID: "w2", question: "Need answer",
+            answered: nil, status: "waiting"))
+        #expect(pane.activeAgentsUI.selectedAgentID == "call-w2")
+    }
+
     @Test @MainActor func flushDeferredInspectorEventsHydratesIdleSessionStoresForResults() {
         let dir = FileManager.default.temporaryDirectory.path
         let session = PCodeComposerSession(
@@ -279,6 +304,7 @@ struct PCodeSessionViewModePolicyTests {
         defer { session.stop() }
         let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: "s-idle")
         pane.inspectorState.close()
+        let beforeRevision = pane.deferredInspectorEventRevision
         let history: [PCodeHostEvent] = [
             .turnStarted(prompt: "Verify changes", isSide: false, runID: "t1"),
             .toolStarted(
@@ -297,12 +323,13 @@ struct PCodeSessionViewModePolicyTests {
                 elapsedSeconds: 3.4, error: "", result: "Looks good", isBackgroundJob: false),
             .turnEnded(status: .complete),
         ]
-        // Closed inspector defers settled history for unselected/background panes.
+        // Closed inspector defers settled history for unselected/background panes and bumps revision.
         pane.applyInspectorEvent(.history(history))
+        #expect(pane.deferredInspectorEventRevision == beforeRevision + 1)
         #expect(pane.agentsStore.agents.isEmpty)
         #expect(pane.commandsStore.commands.isEmpty)
 
-        // When Results appears, flushing deferred inspector events hydrates both stores.
+        // When Results appears (or observes the revision bump), flushing hydrates both stores.
         pane.flushDeferredInspectorEvents()
         #expect(pane.agentsStore.agents.count == 1)
         #expect(pane.commandsStore.commands.count == 1)
@@ -787,6 +814,12 @@ struct PCodeSessionResultsTests {
         #expect(PCodeSessionResults.classifyVerificationCommand("swift build") == .build)
         // Compound command prioritizes test over lint.
         #expect(PCodeSessionResults.classifyVerificationCommand("ruff check src/ && pytest tests/") == .test)
+        // Quoted env vars, toolchains, and value-taking flags before subcommands.
+        #expect(PCodeSessionResults.classifyVerificationCommand("FOO=\"a b\" pytest tests/") == .test)
+        #expect(PCodeSessionResults.classifyVerificationCommand("pnpm --filter app test") == .test)
+        #expect(PCodeSessionResults.classifyVerificationCommand("npm --prefix web run lint") == .lint)
+        #expect(PCodeSessionResults.classifyVerificationCommand("cargo +nightly test") == .test)
+        #expect(PCodeSessionResults.classifyVerificationCommand("cargo --manifest-path foo/Cargo.toml clippy") == .lint)
 
         // Ordinary shell commands must not be classified as verification.
         #expect(PCodeSessionResults.classifyVerificationCommand("git status") == nil)
@@ -795,6 +828,7 @@ struct PCodeSessionResultsTests {
         #expect(PCodeSessionResults.classifyVerificationCommand("echo running pytest") == nil)
         #expect(PCodeSessionResults.classifyVerificationCommand("cat tests/test_foo.py") == nil)
         #expect(PCodeSessionResults.classifyVerificationCommand("ls -la") == nil)
+        #expect(PCodeSessionResults.classifyVerificationCommand("make -C build clean") == nil)
     }
 
     @Test func verificationResultsCaptureObservedStatusExitCodeSnippetAndTurnAttribution() {

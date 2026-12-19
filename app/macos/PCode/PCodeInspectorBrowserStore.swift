@@ -126,6 +126,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// Tabs closed in this pane, so an agent still pinned to one is told it closed rather than
     /// that it never existed.
     var closedTabIDs: Set<UUID> = []
+    /// Opaque download transfer IDs from tabs closed in this pane (no paths/names/URLs),
+    /// so session Results still lists downloads even after their originating tab closes.
+    private(set) var closedTabTransferIDs: Set<String> = []
 
     /// The pane's project; picks the default profile for new tabs.
     let projectPath: String?
@@ -374,6 +377,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         trustSettingsVersion &+= 1
         lastCommittedTrustKey.removeAll()
         tabHostRevision.removeAll()
+        closedTabTransferIDs.removeAll()
         withdrawTrustPrompts(for: nil)
         // Keep the "never empty" invariant with a blank tab (its WebView is created lazily).
         let blank = makeTab(profileID: nil)
@@ -633,6 +637,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         agentPageApproved[id] = nil
         lastCommittedTrustKey[id] = nil
         tabHostRevision[id] = nil
+        closedTabTransferIDs.formUnion(closing.downloads.recordedTransferIDs)
         closedTabIDs.insert(id)
         withdrawTrustPrompts(for: id)
         closing.teardown()

@@ -165,7 +165,7 @@ Phase 2 (build order step 2, live Activity) is in `app/macos/PCode`:
 
 Phase 3 (build order step 3, artifact-native Results) is in `app/macos/PCode`:
 
-- **Hydrating Results on appear:** `PCodeSessionResultsBody.onAppear` calls `pane.flushDeferredInspectorEvents()` so `agentsStore.agents`, `commandsStore.commands`, and `filesStore` populate for idle sessions even when the Inspector stays closed. `applyOrDeferClosedInspectorEvent` is unchanged, so unselected and background panes keep deferring replay.
+- **Hydrating Results on appear:** `PCodeSessionResultsBody.onAppear` and `.onChange(of: pane.deferredInspectorEventRevision)` call `pane.flushDeferredInspectorEvents()` so `agentsStore.agents`, `commandsStore.commands`, and `filesStore` populate for idle sessions and late `.history`/reconnect replays even when the Inspector stays closed. `applyOrDeferClosedInspectorEvent` still defers for unselected and background panes.
 - **Current work and live PR refresh (with a clean slot for `PCodeTrackedWorkList`):**
   - `PCodeSessionResults.PullRequest` carries `branch`, `base` (`branch → base`), checks and review labels, and `checkedAt`. The live PR card in `PCodeSessionResultsView.swift` renders these alongside a lightweight **Refresh** button wired to `workspace.refreshReview(item)`, so externally merged or updated PRs refresh without another agent turn.
   - `PCodeSessionResults.LocalChanges` carries the changed files list (`ChangedFile`), shown as a compact summary with an expandable per-file list that jumps straight to that file's diff in Inspector Files (`openChanges(filePath:scope:.session)`).

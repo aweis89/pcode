@@ -221,6 +221,11 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// arrival time so live elapsed timers stay accurate if flushed mid-run. Flushed on Inspector
     /// open, item inspection, or live background-job activity.
     private var pendingDeferredInspectorEvents: [(event: PCodeHostEvent, receivedAt: Date)]?
+    /// Incremented whenever closed-inspector events are buffered, so a mounted Results view
+    /// flushes late history/reconnect replays without disturbing unselected background panes.
+    @Published private(set) var deferredInspectorEventRevision: Int = 0
+    /// Set when `openForWorkerQuestion()` fires before a woken session's agents arrive.
+    private var pendingWorkerQuestionSelection = false
     /// Whether `filesStore`, `agentsStore`, and `commandsStore` have a deferred history waiting.
     var hasDeferredInspectorEvents: Bool { pendingDeferredInspectorEvents != nil }
     private static let maxDeferredInspectorLiveEvents = 2_000
@@ -308,6 +313,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         } else {
             applyOrDeferClosedInspectorEvent(event)
         }
+        resolvePendingWorkerQuestionSelectionIfNeeded()
         treeStore.apply(event)
         noteTurnEventForViewMode(event)
     }
@@ -371,6 +377,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             agentsStore.apply(item.event, now: item.receivedAt)
             commandsStore.apply(item.event, now: item.receivedAt)
         }
+        resolvePendingWorkerQuestionSelectionIfNeeded()
     }
 
     @MainActor
@@ -398,6 +405,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             }
             // Replace any older buffered history + live tail; the Inspector only needs the latest.
             pendingDeferredInspectorEvents = [(event, now)]
+            deferredInspectorEventRevision &+= 1
         case .conversationReset:
             pendingDeferredInspectorEvents = nil
             filesStore.apply(event)
@@ -428,6 +436,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 commandsStore.apply(event, now: now)
             } else {
                 pendingDeferredInspectorEvents?.append((event, now))
+                deferredInspectorEventRevision &+= 1
             }
         }
     }
@@ -1118,6 +1127,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// tree, an inspector row): bring Activity forward, or the scroll happens out of sight.
     func showActivityForReveal() {
         guard composer != nil else { return }
+        pendingWorkerQuestionSelection = false
         activeAgentsUI.select(PCodeActiveAgents.mainID)
         viewMode.reveal(.activity)
     }
@@ -1126,6 +1136,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// cue in the status strip).
     func showActiveAgent(_ agentID: String) {
         guard composer != nil else { return }
+        pendingWorkerQuestionSelection = false
         activeAgentsUI.select(agentID)
         viewMode.reveal(.activity)
     }
@@ -1133,7 +1144,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// Opened from a review notification, review sheet, or past PR row: land on Results.
     func openForReview() {
         guard composer != nil else { return }
-        viewMode.openForReview(sessionID: sessionID)
+        pendingWorkerQuestionSelection = false
+        viewMode.openForReview()
     }
 
     /// Opened from a worker question (Results "Needs you" or a notification): switch to Activity
@@ -1142,13 +1154,34 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     func openForWorkerQuestion(agentID: String? = nil) {
         guard composer != nil else { return }
         flushDeferredInspectorEvents()
-        let targetID = agentID ?? agentsStore.agents.first(where: {
+        let targetID = agentID ?? firstWaitingWorkerID()
+        if let targetID {
+            pendingWorkerQuestionSelection = false
+            activeAgentsUI.select(targetID)
+        } else {
+            pendingWorkerQuestionSelection = true
+        }
+        viewMode.openForWorkerQuestion()
+    }
+
+    @MainActor
+    private func firstWaitingWorkerID() -> String? {
+        agentsStore.agents.first(where: {
             $0.isActive && !($0.pendingQuestion?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         })?.id
-        if let targetID {
+    }
+
+    @MainActor
+    private func resolvePendingWorkerQuestionSelectionIfNeeded() {
+        guard pendingWorkerQuestionSelection else { return }
+        if activeAgentsUI.selectedAgentID != nil {
+            pendingWorkerQuestionSelection = false
+            return
+        }
+        if let targetID = firstWaitingWorkerID() {
+            pendingWorkerQuestionSelection = false
             activeAgentsUI.select(targetID)
         }
-        viewMode.openForWorkerQuestion(sessionID: sessionID)
     }
 
     /// Dismiss the startup overlay once pcode is live.
