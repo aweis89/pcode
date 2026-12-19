@@ -1061,7 +1061,10 @@ private struct PCodeBrowserBeside: View {
     @ObservedObject var pane: PCodeSessionPane
 
     var body: some View {
-        let preview = registry.entries.first { $0.id == pane.browserPreviewID && $0.store.activeTabID == $0.id }
+        let preview = registry.entries.first {
+            $0.id == pane.browserPreviewID && $0.store.activeTabID == $0.id
+                && $0.belongs(to: workspace.activeSpace) && workspace.otherBrowserOwner(of: $0.store) == nil
+        }
         let store = preview?.store ?? pane.browserStore
         let scope = PCodeBrowserScopeMode(workspace: workspace, pane: pane)
         if workspace.spaceLayout.visible.contains(.browser),

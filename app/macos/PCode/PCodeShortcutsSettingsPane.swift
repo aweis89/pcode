@@ -17,7 +17,7 @@ struct PCodeShortcutsSettingsPane: View {
 
     private enum Recorder: Hashable {
         case action(PCodeShortcutAction)
-        case global(PCodeSpace)
+        case global(PCodeSurface)
     }
 
     var body: some View {
@@ -100,8 +100,8 @@ struct PCodeShortcutsSettingsPane: View {
         return count == 0 ? "Conflicts" : "Conflicts (\(count))"
     }
 
-    private var visibleSpaces: [PCodeSpace] {
-        filter == .conflicts ? warnings.flaggedSpaces : PCodeSpace.allCases
+    private var visibleSpaces: [PCodeSurface] {
+        filter == .conflicts ? warnings.flaggedSpaces : PCodeSurface.allCases
     }
 
     private var visibleActions: [PCodeShortcutAction] {
@@ -137,7 +137,7 @@ struct PCodeShortcutsSettingsPane: View {
             set: { recording = $0 ? recorder : (recording == recorder ? nil : recording) })
     }
 
-    private func globalRow(_ space: PCodeSpace) -> some View {
+    private func globalRow(_ space: PCodeSurface) -> some View {
         let bound = globals.hotkey(for: space) != nil
         return LabeledContent {
             HStack(spacing: 6) {
@@ -167,7 +167,7 @@ struct PCodeShortcutsSettingsPane: View {
         .settingsAnchor(PCodeSettingsSearch.Anchor.globalShortcut(space))
     }
 
-    private func globalWarning(for space: PCodeSpace) -> String? {
+    private func globalWarning(for space: PCodeSurface) -> String? {
         warnings.warning(for: space)
     }
 
@@ -222,7 +222,7 @@ struct PCodeShortcutWarnings {
         self.menuTitle = menuTitle ?? { store.foreignMenuItemTitle(for: $0) }
     }
 
-    func warning(for space: PCodeSpace) -> String? {
+    func warning(for space: PCodeSurface) -> String? {
         guard let hotkey = globals.hotkey(for: space) else { return nil }
         let clashes = globals.conflicts(for: space)
         if !clashes.isEmpty {
@@ -250,7 +250,7 @@ struct PCodeShortcutWarnings {
             return "Also used by " + clashes.map(\.title).joined(separator: ", ")
         }
         guard let shortcut = store.shortcut(for: action) else { return nil }
-        if let space = PCodeSpace.allCases.first(where: {
+        if let space = PCodeSurface.allCases.first(where: {
             $0.showAction != action && globals.hotkey(for: $0)?.shortcut == shortcut
         }) {
             return "Taken by the global Show \(space.rawValue.capitalized) shortcut"
@@ -261,8 +261,8 @@ struct PCodeShortcutWarnings {
         return nil
     }
 
-    var flaggedSpaces: [PCodeSpace] {
-        includesGlobals ? PCodeSpace.allCases.filter { warning(for: $0) != nil } : []
+    var flaggedSpaces: [PCodeSurface] {
+        includesGlobals ? PCodeSurface.allCases.filter { warning(for: $0) != nil } : []
     }
 
     var flaggedActions: [PCodeShortcutAction] {

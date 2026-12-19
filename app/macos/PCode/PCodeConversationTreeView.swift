@@ -1,6 +1,26 @@
 import AppKit
 import SwiftUI
 
+extension PCodeSessionPane {
+    /// A navigation reply still belongs to this editor after a window switch,
+    /// but must not focus it (or queue focus for its next mount).
+    @MainActor func insertTreeDraft(_ draft: String) {
+        if let surface {
+            surface.surfaceModel?.sendText(draft)
+        } else if let textView = composer?.editor.textView {
+            textView.insertText(draft, replacementRange: textView.selectedRange())
+        }
+        refocusAfterTreeNavigation()
+    }
+
+    @MainActor func refocusAfterTreeNavigation() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, (self.surface?.window ?? self.composer?.textView?.window)?.isKeyWindow == true else { return }
+            self.focusInput()
+        }
+    }
+}
+
 /// The conversation tree as a popup over the window (`/tree`, ⌥⌘T). It navigates the
 /// conversation rather than showing what the session touched, so it is a sheet like the
 /// app's other command popups and not a Session Inspector tab.
@@ -32,29 +52,16 @@ enum PCodeConversationTreePopup {
     /// branch's prompt into the composer closes the popup: the transcript or composer is where it leads.
     @MainActor
     static func actions(for pane: PCodeSessionPane, dismiss: @escaping () -> Void) -> PCodeInspectorActions {
-        let focusPaneInput: @MainActor () -> Void = { [weak pane] in
-            if let surface = pane?.surface {
-                DispatchQueue.main.async { Ghostty.moveFocus(to: surface) }
-            } else {
-                DispatchQueue.main.async { pane?.focusInput() }
-            }
-        }
         return PCodeInspectorActions(
             insertIntoComposer: { [weak pane] text in
                 guard !text.isEmpty else { return }
                 dismiss()
-                if let surface = pane?.surface {
-                    surface.surfaceModel?.sendText(text)
-                    DispatchQueue.main.async { Ghostty.moveFocus(to: surface) }
-                } else {
-                    pane?.composer?.insert(text)
-                    DispatchQueue.main.async { pane?.focusInput() }
-                }
+                pane?.insertTreeDraft(text)
             },
             scrollToTurn: { [weak pane] turnID in
                 dismiss()
                 _ = pane?.onScrollToTurn?(turnID)
-                focusPaneInput()
+                pane?.refocusAfterTreeNavigation()
             },
             navigateTree: { [weak pane] nodeID, edit, completion in
                 PCodeHostControlRPC.navigateTree(
@@ -62,17 +69,17 @@ enum PCodeConversationTreePopup {
                     edit: edit,
                     sessionID: pane?.sessionID,
                     hostID: pane?.controlHostID
-                ) { result in
+                ) { [weak pane] result in
                     completion(result)
                     if case .success(let draft) = result, !edit || draft.isEmpty {
                         dismiss()
-                        focusPaneInput()
+                        pane?.refocusAfterTreeNavigation()
                     }
                 }
             },
             forkFromTurn: { [weak pane] nodeID, turnNumber, promptExcerpt in
                 guard let pane,
-                      let workspace = PCodeWorkspaceController.existing?.workspace,
+                      let workspace = pane.commandWorkspace,
                       let target = workspace.forkTarget(
                           for: pane,
                           turnID: nodeID,
@@ -82,8 +89,8 @@ enum PCodeConversationTreePopup {
                 else { return }
                 dismiss()
                 // Present after the tree sheet dismisses so the Fork sheet attaches cleanly.
-                DispatchQueue.main.async {
-                    workspace.presentForkSheet(target)
+                DispatchQueue.main.async { [weak pane] in
+                    pane?.commandWorkspace?.presentForkSheet(target)
                 }
             }
         )

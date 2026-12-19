@@ -15,6 +15,7 @@ struct PCodeSidebarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDropTargeted = false
     @State private var workTarget: PCodeWorkTarget?
+    @Binding var spaceEditor: PCodeSpaceDraft?
     let onEditProjectSettings: (PCodeProjectGroup) -> Void
 
     private var sidebarBackground: Color {
@@ -30,7 +31,7 @@ struct PCodeSidebarView: View {
     private var sidebarHeader: some View {
         VStack(spacing: 8) {
             PCodeSpaceSwitcher(workspace: workspace,
-                               spaces: PCodeSpace.available(boardEnabled: taskBoard.enabled),
+                               spaces: PCodeSurface.available(boardEnabled: taskBoard.enabled),
                                compact: false)
             Divider()
             // Tighter than the header's 8pt so the action rows read as one group between the dividers.
@@ -156,6 +157,11 @@ struct PCodeSidebarView: View {
                     }
                 }
             }
+            Divider()
+            PCodeSpaceBar(workspace: workspace, registry: workspace.browserRegistry,
+                          editor: $spaceEditor, showsArchive: browserSidebarActive)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(sidebarBackground)
@@ -389,6 +395,8 @@ struct PCodeSidebarView: View {
         }
         Button("New Schedule…") { workspace.presentNewSchedule(projectPath: group.path) }
         Button("Project Settings…") { onEditProjectSettings(group) }
+        PCodeProjectSpaceMenu(workspace: workspace, registry: workspace.browserRegistry,
+                              editor: $spaceEditor, path: group.path)
         if let first = sectionPaths.first, first != group.path {
             Button("Move to Top") {
                 workspace.moveFolder(group.path, relativeTo: first, edge: .before)
@@ -987,6 +995,8 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             onArchive: archive,
             onHoverChange: { hovering in
                 guard pane.id != workspace.selected, pane.id != workspace.alongsideID else { return }
+                // A new draft has no saved transcript to preview in a second window.
+                if hovering, workspace.otherOwner(of: pane) != nil, workspace.info(for: pane) == nil { return }
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: pane), hovering: hovering)
             }
         ) { rowActions }

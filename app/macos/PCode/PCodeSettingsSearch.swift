@@ -108,7 +108,7 @@ enum PCodeSettingsSearch {
     /// Anchors built from a live list, shared by the index and the pane that draws the row.
     enum Anchor {
         static func shortcut(_ action: PCodeShortcutAction) -> String { "shortcuts.\(action.rawValue)" }
-        static func globalShortcut(_ space: PCodeSpace) -> String { "shortcuts.global.\(space.rawValue)" }
+        static func globalShortcut(_ space: PCodeSurface) -> String { "shortcuts.global.\(space.rawValue)" }
         static func autoExpand(_ category: PCodeAutoExpand) -> String { "transcript.autoExpand.\(category.rawValue)" }
         static func languageServer(_ id: String) -> String { "languageServers.\(id)" }
         static func login(_ provider: String) -> String { "profiles.login.\(provider)" }
@@ -206,7 +206,7 @@ enum PCodeSettingsSearch {
             }
             // Global hotkeys open workspace spaces, so the pane lists them only in workspace mode.
             if PCodeWorkspaceMode.enabled {
-                rows += PCodeSpace.allCases.map { space in
+                rows += PCodeSurface.allCases.map { space in
                     Entry(.shortcuts, Anchor.globalShortcut(space), "Show \(space.rawValue.capitalized)", in: "Global",
                           shortcutWords + ["global", "system-wide", "any app"])
                 }

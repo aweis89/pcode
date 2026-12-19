@@ -74,8 +74,8 @@ final class PCodeWorkMonitor {
         Timer.publish(every: 15, tolerance: 2, on: .main, in: .common).autoconnect()
             .sink { [weak workspace] _ in workspace?.refreshSessionWork() }
             .store(in: &subscriptions)
-        workspace.$tasksByProject.map { Set($0.keys) }.removeDuplicates()
-            .combineLatest(workspace.$trackedWorkIndex.map(\.projects).removeDuplicates())
+        workspace.resources.$tasksByProject.map { Set($0.keys) }.removeDuplicates()
+            .combineLatest(workspace.resources.$trackedWorkIndex.map(\.projects).removeDuplicates())
             .receive(on: DispatchQueue.main)
             .sink { [weak workspace] _ in workspace?.refreshSessionWork() }
             .store(in: &subscriptions)

@@ -99,9 +99,9 @@ struct PCodeBrowserNavigator: View {
     var body: some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let searching = !search.isEmpty
-        let space = registry.activeSpaceID
+        let space = workspace.activeSpaceID
         // Favourites live in their grid; other spaces' tabs stay out of sight.
-        let inSpace = registry.entries.filter { $0.favoriteID == nil && $0.belongs(to: space) }
+        let inSpace = registry.entries.filter { $0.favoriteID == nil && $0.belongs(to: workspace.activeSpace) }
         let matches = inSpace.filter { search.isEmpty || $0.matches(search) }
         let closedPins = registry.dormant.filter {
             ($0.spaceID ?? space) == space && (search.isEmpty || $0.matches(search))
@@ -118,7 +118,7 @@ struct PCodeBrowserNavigator: View {
         let shown = pinned.map(\.id) + list.visibleIDs(collapsed: searching ? [] : collapsedGroups)
         let ctx = Rows(visible: shown, order: shown + registry.entries.map(\.id))
         VStack(spacing: 8) {
-            if !registry.favorites.isEmpty { favoritesGrid }
+            if !registry.favorites(in: space).isEmpty { favoritesGrid }
             tabsHeader
             if !selection.isEmpty { selectionBar(ctx) }
             ScrollViewReader { proxy in
@@ -131,7 +131,7 @@ struct PCodeBrowserNavigator: View {
                                 .modifier(TabDrop(key: "pinned:", dropTarget: $dropTarget, registry: registry) { ids in
                                     registry.setPinned(ids, true)
                                 } openLink: { url in
-                                    registry.openLink(url, pinned: true)
+                                    registry.openLink(url, pinned: true, in: workspace.activeSpaceID)
                                 })
                             ForEach(pinnedItems) { item in
                                 switch item {
@@ -163,22 +163,15 @@ struct PCodeBrowserNavigator: View {
                 PCodeBrowserAgentActivityView(
                     workspace: workspace, registry: registry, assistant: workspace.browserAssistant,
                     selectedID: selectedID)
-                spaceBar.padding(.top, 2)
             }
         }
         .padding(9)
-        .background(registry.activeSpace.tint.opacity(0.05))
+        .background(workspace.activeSpace.tint.opacity(0.05))
         .background(.bar)
         .onExitCommand { selection.clear() }
-        .onChange(of: registry.entries.map(\.id)) { _, ids in selection.prune(keeping: Set(ids)) }
-        .onChange(of: shown, initial: true) { _, rows in registry.sidebarRows = rows }
-        // Opening a tab from another space (search, the switcher) brings its space along.
-        // Only a newly opened tab: moving the current tab to another space leaves you here.
-        .onChange(of: selected?.id) { _, _ in
-            guard let selected, let owner = registry.owningSpace(of: selected),
-                  owner != registry.activeSpaceID else { return }
-            registry.selectSpace(owner)
-        }
+        .onChange(of: inSpace.map(\.id)) { _, ids in selection.prune(keeping: Set(ids)) }
+        .onChange(of: shown, initial: true) { _, rows in registry.setSidebarRows(rows, in: space) }
+        .onChange(of: space) { _, id in registry.setSidebarRows(shown, in: id) }
     }
 
     private func looseTabDrop(_ key: String) -> TabDrop {
@@ -186,7 +179,7 @@ struct PCodeBrowserNavigator: View {
             registry.move(ids, toFolder: nil)
             registry.setPinned(ids, false)
         } openLink: { url in
-            registry.openLink(url)
+            registry.openLink(url, in: workspace.activeSpaceID)
         }
     }
 
@@ -255,10 +248,6 @@ struct PCodeBrowserNavigator: View {
                                   dropTarget: $dropTarget)
     }
 
-    private var spaceBar: some View {
-        PCodeBrowserSpaceBar(workspace: workspace, registry: registry, dropTarget: $dropTarget)
-    }
-
     private func selectionBar(_ ctx: Rows) -> some View {
         let ids = selection.ordered(in: ctx.order)
         return HStack(spacing: 8) {
@@ -317,7 +306,7 @@ struct PCodeBrowserNavigator: View {
                     registry.move(ids, toFolder: folder.name)
                     registry.setPinned(ids, false)
                 } openLink: { url in
-                    registry.openLink(url, folder: folder.name)
+                    registry.openLink(url, folder: folder.name, in: workspace.activeSpaceID)
                 })
                 .contextMenu {
                     groupItems(folder)
@@ -327,12 +316,12 @@ struct PCodeBrowserNavigator: View {
                             if collapsedGroups.remove(folder.key) != nil {
                                 collapsedGroups.insert(PCodeBrowserTabList.folderKey(name))
                             }
-                            registry.renameFolder(folder.name, to: name)
+                            registry.renameFolder(folder.name, to: name, in: workspace.activeSpace)
                         }
                     }
                     Button("Ungroup Tabs") {
                         collapsedGroups.remove(folder.key)
-                        registry.renameFolder(folder.name, to: nil)
+                        registry.renameFolder(folder.name, to: nil, in: workspace.activeSpace)
                     }
                     Divider()
                     collapseItems(list)
@@ -410,7 +399,7 @@ struct PCodeBrowserNavigator: View {
     private func row(_ entry: PCodeBrowserEntry, _ ctx: Rows, reorderable: Bool) -> some View {
         let profile = entry.store.profile(for: entry.tab)
         let foreignProfile = PCodeBrowserTabPresentation.isForeignProfile(
-            profile.id, spaceProfileID: registry.activeSpaceProfileID
+            profile.id, spaceProfileID: registry.profileID(in: workspace.activeSpaceID)
         ) ? profile : nil
         return PCodeBrowserListRow(entry: entry, selected: selectedID == entry.id,
                             marked: selection.ids.contains(entry.id),
@@ -451,7 +440,7 @@ struct PCodeBrowserNavigator: View {
                     if entry.customTitle != nil {
                         Button("Use Page Title") { registry.rename(entry.id, to: nil) }
                     }
-                    Button("Add to Favourites") { registry.addFavorite(from: entry.id) }
+                    Button("Add to Favourites") { registry.addFavorite(from: entry.id, in: workspace.activeSpaceID) }
                         .disabled(PCodeBrowserRegistry.safeURL(entry.url) == nil)
                     organizeItems([entry.id])
                     Divider()
@@ -477,7 +466,7 @@ struct PCodeBrowserNavigator: View {
     private func dormantRow(_ tab: PCodeBrowserDormantTab) -> some View {
         let profile = workspace.globalBrowserStore.settings.profile(id: tab.profileID)
         let foreignProfile = PCodeBrowserTabPresentation.isForeignProfile(
-            tab.profileID, spaceProfileID: registry.activeSpaceProfileID
+            tab.profileID, spaceProfileID: registry.profileID(in: workspace.activeSpaceID)
         ) ? profile : nil
         return PCodeBrowserDormantRow(
             tab: tab, profile: profile, foreignProfile: foreignProfile,
@@ -503,8 +492,8 @@ struct PCodeBrowserNavigator: View {
 
     @ViewBuilder
     private func spaceMenu(_ ids: [UUID]) -> some View {
-        let others = registry.spaces.filter { $0.id != registry.activeSpaceID }
-        if !others.isEmpty {
+        let others = registry.spaces.filter { $0.id != workspace.activeSpaceID }
+        if !others.isEmpty && !registry.entries.contains(where: { ids.contains($0.id) && $0.sessionID != nil }) {
             Menu("Move to Space") {
                 ForEach(others) { space in
                     Button(space.name) { registry.move(ids, toSpace: space.id) }
@@ -520,7 +509,7 @@ struct PCodeBrowserNavigator: View {
         let noun = ids.count == 1 ? "Tab" : "\(ids.count) Tabs"
         let allPinned = !members.isEmpty && members.allSatisfy(\.pinned)
         Button(allPinned ? "Unpin \(noun)" : "Pin \(noun)") { registry.setPinned(ids, !allPinned) }
-        let folders = Set(registry.entries.compactMap(\.folder))
+        let folders = Set(registry.entries.filter { $0.belongs(to: workspace.activeSpace) }.compactMap(\.folder))
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         Menu("Move to Folder") {
             Button("New Folder…") {

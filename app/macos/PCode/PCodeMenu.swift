@@ -172,6 +172,7 @@ enum PCodeMenu {
                     actions: windowWorkspaceRemovedActions,
                     submenuTitles: windowWorkspaceRemovedSubmenus
                 )
+                MainActor.assumeIsolated { PCodeSpaceMenu.shared.install(in: windowMenu) }
                 PCodeUnreadMenu.shared.install(in: windowMenu)
                 PCodeRevealPlaygroundMenu.shared.install(in: windowMenu)
             }

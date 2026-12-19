@@ -83,8 +83,8 @@ struct PCodeWindowTitleBar: View {
     @AppStorage(PCodeNotificationSettings.badgeKey) private var showBadge = true
     @State private var titleBarWidth: CGFloat = 0
 
-    private var spaces: [PCodeSpace] {
-        PCodeSpace.available(boardEnabled: taskBoard.enabled)
+    private var spaces: [PCodeSurface] {
+        PCodeSurface.available(boardEnabled: taskBoard.enabled)
     }
 
     private var windowInset: CGFloat {
@@ -248,6 +248,12 @@ struct PCodeWindowTitleBar: View {
             guard next.isFinite, abs(next - titleBarWidth) >= 1 else { return }
             titleBarWidth = next
         }
+        // The active session observes its own renames below. On every other
+        // surface, Mission Control and the Window menu identify the Space.
+        .onChange(of: sessionVisible && workspace.selectedPane != nil ? nil : workspace.activeSpace.name,
+                  initial: true) { _, name in
+            if let name { workspace.window?.title = name }
+        }
         .environment(\.colorScheme, titlebarColorScheme)
         .frame(height: workspace.titlebarHeight)
     }
@@ -308,19 +314,19 @@ extension PCodeDestinationLayout {
 
 struct PCodeSpaceSwitcher: View {
     @ObservedObject var workspace: PCodeWorkspace
-    let spaces: [PCodeSpace]
+    let spaces: [PCodeSurface]
     let compact: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var swipe: PCodeSpaceSwipeProgress
 
-    init(workspace: PCodeWorkspace, spaces: [PCodeSpace], compact: Bool) {
+    init(workspace: PCodeWorkspace, spaces: [PCodeSurface], compact: Bool) {
         self.workspace = workspace
         self.spaces = spaces
         self.compact = compact
         self.swipe = workspace.spaceSwipe
     }
 
-    private func symbol(for space: PCodeSpace) -> String {
+    private func symbol(for space: PCodeSurface) -> String {
         switch space {
         case .sessions: return "bubble.left.and.bubble.right"
         case .browser: return "globe"
@@ -365,7 +371,7 @@ struct PCodeSpaceSwitcher: View {
         }
     }
 
-    private func segment(_ space: PCodeSpace, showLabel: Bool) -> some View {
+    private func segment(_ space: PCodeSurface, showLabel: Bool) -> some View {
         let focused = workspace.spaceLayout.focused == space
         let visible = workspace.spaceLayout.visible.contains(space)
         let name = space.rawValue.capitalized
@@ -374,7 +380,7 @@ struct PCodeSpaceSwitcher: View {
             if !focused && modifiers.contains(.option) {
                 workspace.splitWith(space)
             } else {
-                workspace.activateSpace(space)
+                workspace.activateSurface(space)
             }
         } label: {
             VStack(spacing: 4) {
@@ -406,7 +412,7 @@ struct PCodeSpaceSwitcher: View {
         .onDrag {
             let provider = NSItemProvider()
             let data = Data(space.rawValue.utf8)
-            provider.registerDataRepresentation(forTypeIdentifier: PCodeSpace.dragType, visibility: .ownProcess) { completion in
+            provider.registerDataRepresentation(forTypeIdentifier: PCodeSurface.dragType, visibility: .ownProcess) { completion in
                 completion(data, nil)
                 return nil
             }
@@ -417,7 +423,7 @@ struct PCodeSpaceSwitcher: View {
 
 private struct PCodeSpaceLayoutMenu: View {
     @ObservedObject var workspace: PCodeWorkspace
-    let spaces: [PCodeSpace]
+    let spaces: [PCodeSurface]
 
     var body: some View {
         let layout = workspace.spaceLayout
@@ -431,7 +437,7 @@ private struct PCodeSpaceLayoutMenu: View {
                 Button("Equal Widths") { workspace.equalizeSpaces() }
             }
             .disabled(!layout.isSplit)
-            Button(layout.maximized ? "Restore Split" : "Maximize Focused Space") {
+            Button(layout.maximized ? "Restore Split" : "Maximize Focused Pane") {
                 workspace.toggleSpaceMaximize()
             }
             .disabled(!layout.isSplit && !layout.maximized)
@@ -440,7 +446,7 @@ private struct PCodeSpaceLayoutMenu: View {
                     workspace.spaceLayout.remove(layout.focused)
                 }
             }
-            Button("Close Other Space") { workspace.closeOtherSpace() }
+            Button("Close Other Pane") { workspace.closeOtherSpace() }
                 .disabled(!layout.isSplit && !layout.maximized)
             Divider()
             Button("Pop Out Browser") { workspace.popOutGlobalBrowser() }
@@ -452,8 +458,8 @@ private struct PCodeSpaceLayoutMenu: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .frame(width: PCodeWindowTitleBarMetrics.toggleWidth, height: PCodeChromeStyle.titleBarControlHeight)
-        .accessibilityLabel("Space Layout")
-        .help("Space Layout")
+        .accessibilityLabel("Pane Layout")
+        .help("Pane Layout")
     }
 }
 
@@ -713,7 +719,7 @@ private struct PCodeActivePaneUsageCard: View {
     }
 }
 
-/// Title bar content when no session pane is selected: keeps `"pcode"` geometrically
+/// Title bar content when no session pane is selected: keeps the Space name geometrically
 /// centered while still showing and refreshing recent providers' usage on the right.
 private struct PCodeEmptyTitleContent: View {
     @ObservedObject var workspace: PCodeWorkspace
@@ -733,7 +739,8 @@ private struct PCodeEmptyTitleContent: View {
         ) {
             Color.clear.frame(width: 0, height: 1)
                 .allowsHitTesting(false)
-            Text("pcode")
+            Text(workspace.activeSpace.name)
+                .lineLimit(1)
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .allowsHitTesting(false)
@@ -746,7 +753,6 @@ private struct PCodeEmptyTitleContent: View {
         .padding(.leading, leadingClearance)
         .padding(.trailing, trailingClearance)
         .onAppear {
-            workspace.window?.title = "pcode"
             usageClock = Date()
             usageStore.refreshRecentIfNeeded(activeModel: "", directory: NSHomeDirectory())
         }
@@ -991,13 +997,13 @@ private struct PCodeActiveSessionTitleContent: View {
         .padding(.leading, leadingClearance)
         .padding(.trailing, trailingClearance)
         .onAppear {
-            syncWindowTitle()
             wasRunning = pane.activity == .running
             usageClock = Date()
             usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.projectPath)
         }
-        .onChange(of: title) { _ in syncWindowTitle() }
-        .onChange(of: projectName) { _ in syncWindowTitle() }
+        .onChange(of: "\(workspace.activeSpace.name) — \(projectName) — \(title)", initial: true) { _, full in
+            workspace.window?.title = full
+        }
         .onChange(of: pane.modelName) { model in
             usageClock = Date()
             usageStore.refreshRecentIfNeeded(activeModel: model, directory: pane.projectPath)
@@ -1024,13 +1030,6 @@ private struct PCodeActiveSessionTitleContent: View {
             guard workspace.windowVisible() else { return }
             usageClock = Date()
             usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.projectPath)
-        }
-    }
-
-    private func syncWindowTitle() {
-        let full = "\(projectName) — \(title)"
-        if workspace.window?.title != full {
-            workspace.window?.title = full
         }
     }
 }

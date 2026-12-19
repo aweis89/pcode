@@ -392,13 +392,14 @@ struct PCodeBrowserPalette: Equatable {
         }
         guard isGlobalBrowser else { return true }
         guard !hasExplicitProject else { return false }
-        if let spaceProfile = registry.activeSpaceProfileID, tab.historyProfileID != spaceProfile {
+        let space = registry.spaceID(for: store) ?? registry.activeSpaceID
+        if let spaceProfile = registry.profileID(in: space), tab.historyProfileID != spaceProfile {
             return false
         }
         registry.refresh()
         if let entry = registry.entries.first(where: { $0.id == tab.id }) {
             return entry.favoriteID == nil && !entry.pinned && entry.customTitle == nil
-                && entry.belongs(to: registry.activeSpaceID)
+                && entry.belongs(to: space)
         }
         return tab.isPlaceholder
     }
@@ -470,7 +471,7 @@ struct PCodeBrowserPaletteView: View {
     private var store: PCodeInspectorBrowserStore { pane?.browserStore ?? workspace.displayedBrowserStore }
 
     private func buildPalette(query: String, mode current: PCodeBrowserPalette.Mode) -> PCodeBrowserPalette {
-        var entries = registry.entries
+        var entries = registry.entries.filter { $0.belongs(to: workspace.activeSpace) }
         let project = pane?.projectPath ?? newTabProject ?? workspace.browserBookmarkProject
         if pane != nil || project != nil {
             let order = PCodeBrowserTabOrder(sessionID: pane?.id, projectPath: project)
@@ -486,7 +487,7 @@ struct PCodeBrowserPaletteView: View {
             uniquingKeysWith: { first, _ in first }
         )
         let visibleEntries = current == .all ? entries.filter { $0.favoriteID == nil } : entries
-        let favorites: [PCodeBrowserPalette.Favorite] = current == .all ? registry.favorites.map { fav in
+        let favorites: [PCodeBrowserPalette.Favorite] = current == .all ? registry.favorites(in: workspace.activeSpaceID).map { fav in
             let live = openFavorites[fav.id]
             let profile = store.settings.profile(id: fav.profileID)?.name
             let details = [profile, live?.title, live?.url].compactMap { $0 }.filter { !$0.isEmpty }

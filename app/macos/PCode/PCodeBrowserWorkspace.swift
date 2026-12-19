@@ -9,8 +9,9 @@ extension PCodeBrowserRegistry {
         -> PCodeBrowserTab {
         let opener = source.activeTab
         let entry = entries.first { $0.id == opener.id }
-        let sameSpace = !isGlobal(destination) || entry?.belongs(to: activeSpaceID) == true
-        let profile = isGlobal(destination) ? (activeSpaceProfileID ?? source.profile(for: opener).id) : nil
+        let space = spaceID(for: destination) ?? activeSpaceID
+        let sameSpace = !isGlobal(destination) || entry?.belongs(to: space) == true
+        let profile = isGlobal(destination) ? (profileID(in: space) ?? source.profile(for: opener).id) : nil
         let tab = destination.newTab(profileID: profile)
         // A favourite's tab is no folder's member, and neither are its children.
         let folder = sameSpace && entry?.favoriteID == nil ? entry?.folder : nil
@@ -22,10 +23,12 @@ extension PCodeBrowserRegistry {
     func shareCandidates(
         for store: PCodeInspectorBrowserStore,
         sessionID: UUID,
-        projectPath: String?
+        projectPath: String?,
+        space: PCodeSpace? = nil
     ) -> [PCodeBrowserSharePicker.Candidate] {
         let order = PCodeBrowserTabOrder(sessionID: sessionID, projectPath: projectPath)
-        return entries.map { entry in
+        let candidates = space.map { space in entries.filter { $0.belongs(to: space) } } ?? entries
+        return candidates.map { entry in
             let here = entry.store === store
             return PCodeBrowserSharePicker.Candidate(
                 id: entry.id,
@@ -54,9 +57,47 @@ extension PCodeWorkspace {
         browserFocusStore ?? globalBrowserStore
     }
 
+    /// Session stores can be reachable from overlapping Spaces, but the WKWebView
+    /// can have only one parent. Route explicit reveals to the existing host.
+    func otherBrowserOwner(of store: PCodeInspectorBrowserStore) -> PCodeWorkspace? {
+        presentations.first { other in
+            guard other !== self else { return false }
+            if let space = browserRegistry.spaceID(for: store) { return other.activeSpaceID == space }
+            if other.browserFocusStore === store || other.globalBrowserSplitStoreIDs.contains(store.storeID) {
+                return true
+            }
+            let peeked = other.peek.target?.paneID.flatMap { id in other.panes.first { $0.id == id } }
+            return [other.selectedPane, other.alongsidePane, other.terminalPane, peeked].contains { pane in
+                guard let pane else { return false }
+                return pane.browserStore === store || pane.browserPreviewID == store.activeTabID
+            }
+        }
+    }
+
     func showBrowserTab(_ id: UUID, beside pane: PCodeSessionPane? = nil) {
+        _ = revealBrowserTab(id, beside: pane)
+    }
+
+    func revealBrowserTab(_ id: UUID, beside pane: PCodeSessionPane? = nil) -> PCodeWorkspace? {
         guard let entry = browserRegistry.entries.first(where: { $0.id == id }),
-              entry.store.tabs.contains(where: { $0.id == id }) else { return }
+              entry.store.tabs.contains(where: { $0.id == id }) else { return nil }
+        let host: PCodeWorkspace
+        if let owner = otherBrowserOwner(of: entry.store) {
+            PCodeWorkspaceController.focus(owner)
+            host = owner
+        } else if let space = browserRegistry.spaceID(for: entry.store), space != activeSpaceID {
+            host = switchSpace(space)
+        } else if let project = entry.projectPath, !activeSpace.includesProject(project) {
+            host = revealProject(project)
+        } else {
+            host = self
+        }
+        host.presentBrowserEntry(entry, beside: host === self ? pane : nil)
+        return host
+    }
+
+    private func presentBrowserEntry(_ entry: PCodeBrowserEntry, beside pane: PCodeSessionPane?) {
+        let id = entry.id
         browserRegistry.selectTab(id, in: entry.store)
         if let pane {
             if isPoppedOutBrowserDisplaying(store: entry.store) || isPoppedOutBrowserDisplaying(tabID: id) {
@@ -87,25 +128,13 @@ extension PCodeWorkspace {
         return window.isVisible && !view.isHiddenOrHasHiddenAncestor
     }
 
-    /// Arc-style: land on the space's most recent tab, or a fresh one if it has none.
-    func switchBrowserSpace(_ id: UUID) {
-        guard id != browserRegistry.activeSpaceID else { return }
-        browserRegistry.selectSpace(id)
-        if let entry = browserRegistry.mostRecentTab(inSpace: id) {
-            showBrowserTab(entry.id)
-        } else {
-            openEmptyBrowserSpace()
-        }
+    /// The Space's store remembers its own selection even while no window shows it.
+    /// Do not open the Browser surface just because the presentation changed.
+    func applyBrowserSpaceSelection() {
+        globalBrowserStore.configurePlaceholder(profileID: emptySpaceProfileID)
     }
 
-    /// A space switch has no opener: don't borrow a login or folder from the previous space.
-    func openEmptyBrowserSpace() {
-        globalBrowserStore.newTab(profileID: emptySpaceProfileID)
-        browserFocusStore = nil
-        openGlobalBrowser()
-    }
-
-    var emptySpaceProfileID: UUID? { browserRegistry.activeSpaceProfileID ?? browserProfileID }
+    var emptySpaceProfileID: UUID? { browserRegistry.profileID(in: activeSpaceID) ?? browserProfileID }
 
     /// A closed pinned tab reopens in place.
     func reopenPinnedBrowserTab(_ id: UUID) {
@@ -114,7 +143,14 @@ extension PCodeWorkspace {
     }
 
     func openBrowserFavorite(_ id: UUID, newTab: Bool = false) {
-        guard let entry = browserRegistry.open(favorite: id, newTab: newTab) else { return }
+        guard let entry = browserRegistry.open(favorite: id, newTab: newTab, in: activeSpaceID) else { return }
+        // A shared favourite in an unpresented Space can follow the request.
+        // Never pull it out of another window or disconnect it from a session.
+        if entry.favoriteID != nil, browserRegistry.owningSpace(of: entry) == nil,
+           let origin = browserRegistry.spaceID(for: entry.store), origin != activeSpaceID,
+           otherBrowserOwner(of: entry.store) == nil {
+            browserRegistry.move([entry.id], toSpace: activeSpaceID)
+        }
         showBrowserTab(entry.id)
     }
 
@@ -124,15 +160,11 @@ extension PCodeWorkspace {
     }
 
     func showRestoredBrowserTab(_ tab: PCodeBrowserTab) {
-        if let space = browserRegistry.entries.first(where: { $0.id == tab.id })?.spaceID {
-            browserRegistry.selectSpace(space)
-        }
         showBrowserTab(tab.id)
     }
 
     func popOutBrowserTab(_ id: UUID) {
-        showBrowserTab(id)
-        popOutGlobalBrowser()
+        revealBrowserTab(id)?.popOutGlobalBrowser()
     }
 
     /// Opens `url` in a newly created tab, or asks its address bar to focus when creating a blank tab.
@@ -169,10 +201,10 @@ extension PCodeWorkspace {
     }
 
     /// Opens an external web link (e.g. from `pcode open-url`) in Global Browser using
-    /// `profileID`, switching to and filing the tab under its matching space.
+    /// `profileID`. The caller already resolved the destination presentation.
     @discardableResult
     func openExternalWebLink(_ url: URL, profileID: UUID) -> PCodeBrowserTab? {
-        guard let tab = browserRegistry.openExternalLink(url, profileID: profileID) else {
+        guard let tab = browserRegistry.openExternalLink(url, profileID: profileID, in: activeSpaceID) else {
             return nil
         }
         browserFocusStore = nil
@@ -202,32 +234,14 @@ extension PCodeWorkspace {
     }
 
     /// Closes tabs from the Browser's sidebar. Stays in the active space (never jumping to
-    /// another space's tab) and opens the palette when the space or Browser has no tabs left.
+    /// another Space's tab) and opens the palette when the Browser has no tabs left.
     func closeBrowserTabs(_ ids: [UUID]) {
         let wanted = Set(ids)
         let shown = displayedBrowserStore
         let closedShown = shown.tabs.contains { wanted.contains($0.id) }
-        let closedInGlobal = browserRegistry.entries.contains { wanted.contains($0.id) && $0.store === globalBrowserStore }
-        let spaceID = browserRegistry.activeSpaceID
         for entry in browserRegistry.entries where wanted.contains(entry.id) { entry.store.closeTab(entry.id) }
         browserRegistry.refresh()
         let browserVisible = spaceLayout.visible.contains(.browser) || isGlobalBrowserPoppedOut
-        if closedInGlobal && shown === globalBrowserStore {
-            let active = globalBrowserStore.activeTab
-            let activeEntry = browserRegistry.entries.first { $0.id == active.id }
-            let driftedToOtherSpace = activeEntry
-                .flatMap { browserRegistry.owningSpace(of: $0) }.map { $0 != spaceID } ?? false
-            if driftedToOtherSpace {
-                if let stay = browserRegistry.mostRecentTab(inSpace: spaceID) {
-                    globalBrowserStore.selectTab(stay.id)
-                    browserRegistry.touch(stay.id)
-                } else {
-                    globalBrowserStore.newTab(profileID: emptySpaceProfileID)
-                    if browserVisible { showBrowserPalette() }
-                }
-                return
-            }
-        }
         if closedShown, browserVisible, Self.isEmptyBrowser(displayedBrowserStore) { showBrowserPalette() }
     }
 
@@ -252,7 +266,8 @@ extension PCodeWorkspace {
 
     /// Every open tab as the `/browser` picker lists it for `pane`.
     func browserShareCandidates(for pane: PCodeSessionPane) -> [PCodeBrowserSharePicker.Candidate] {
-        browserRegistry.shareCandidates(for: pane.browserStore, sessionID: pane.id, projectPath: pane.projectPath)
+        browserRegistry.shareCandidates(for: pane.browserStore, sessionID: pane.id, projectPath: pane.projectPath,
+                                        space: activeSpace)
     }
 
     /// Bare `/browser`: the open tabs in a picker; choosing one shares it in one step.
@@ -352,6 +367,10 @@ extension PCodeWorkspace {
         guard paneID == nil || target != nil else { return }
         let destination = target?.browserStore ?? globalBrowserStore
         guard destination !== entry.store else { return }
+        if let owner = otherBrowserOwner(of: entry.store) ?? otherBrowserOwner(of: destination) {
+            PCodeWorkspaceController.focus(owner)
+            return
+        }
         let full = spaceLayout.visible.contains(.browser) || (isGlobalBrowserPoppedOut && displayedBrowserStore === entry.store)
         guard entry.store.transferTab(id, to: destination, clearPauseState: true) != nil else {
             NSSound.beep()

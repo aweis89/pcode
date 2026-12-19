@@ -7,6 +7,36 @@ import Testing
 
 @Suite
 struct PCodeSidebarTests {
+    @MainActor @Test func newSpaceFromProjectStartsWithOnlyThatProject() {
+        let root = "/tmp/projects/one"
+        var draft = PCodeSpaceDraft(project: root)
+        #expect(draft.isNew)
+        #expect(draft.space.includesProject(root))
+        #expect(!draft.space.includesProject("/tmp/projects/two"))
+        draft.setIncluded(false, path: root)
+        #expect(draft.space.projectScope == .explicit([]))
+        #expect(PCodeSpaceDraft().space.projectScope == .all)
+    }
+
+    @MainActor @Test func editingSpaceCanExcludeRuleMatchWithoutChangingOriginal() {
+        let original = PCodeSpace(name: "Projects", icon: "star", profileID: UUID(),
+                                         projectScope: PCodeProjectScope(directories: ["/tmp/projects"]))
+        var draft = PCodeSpaceDraft(space: original)
+        draft.space.name = "  Renamed  "
+        draft.icon = " "
+        draft.setIncluded(false, path: "/tmp/projects/one")
+        #expect(!draft.isNew)
+        #expect(draft.id == original.id)
+        #expect(draft.name == "Renamed")
+        #expect(draft.space.icon == nil)
+        #expect(draft.space.profileID == original.profileID)
+        #expect(!draft.space.includesProject("/tmp/projects/one"))
+        #expect(draft.space.includesProject("/tmp/projects/two"))
+        #expect(original.includesProject("/tmp/projects/one"))
+        draft.setIncluded(true, path: "/tmp/projects/one")
+        #expect(draft.space.includesProject("/tmp/projects/one"))
+    }
+
     @MainActor @Test func splitPagesKeepHistorySwipesOverSidebarMarkers() throws {
         let frame = NSRect(x: 0, y: 0, width: 600, height: 300)
         let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -649,10 +679,28 @@ struct PCodeSidebarTests {
         }
         for size in [12, 62] {
             let slice = PCodeWorkspace.sliceHistory(
-                all, keep: ["r1"], recentLimits: [:], defaultLimit: 5, globalLimit: size, hidden: [hidden])
+                all, keep: ["r1"], recentLimits: [:], defaultLimit: 5, pages: [(size, .all)], hidden: [hidden])
             #expect(slice.sessions.filter { $0.normalizedProjectPath == busy }.count == size + 1)
             #expect(slice.remaining[busy] == 94 - size)
             #expect(slice.sessions.last?.id == "r99")
+        }
+    }
+
+    @Test func firstOlderPageIgnoresNewerRowsOutsideTheSpace() throws {
+        let busy = PCodeWorkspace.normalizePath("/tmp/busy")
+        let quiet = PCodeWorkspace.normalizePath("/tmp/quiet")
+        let all = try (0..<210).map { index in
+            try makeInfo("r\(index)", workspace: index < 150 ? busy : quiet, updated: "2026-01-01T00:00:00+00:00")
+        }
+        // An All Projects window shares the slice, but not the scoped window's budget.
+        let page = PCodeWorkspace.recentPageSize
+        for limit in [page, 2 * page] {
+            let slice = PCodeWorkspace.sliceHistory(
+                all, keep: [], recentLimits: [:], defaultLimit: 5,
+                pages: [(page, .all), (limit, .explicit([quiet]))])
+            #expect(slice.sessions.filter { $0.normalizedProjectPath == busy }.count == page)
+            #expect(slice.sessions.filter { $0.normalizedProjectPath == quiet }.count == min(limit, 60))
+            #expect(slice.remaining[quiet, default: 0] == max(60 - limit, 0))
         }
     }
 

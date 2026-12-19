@@ -612,10 +612,14 @@ class History:
         since: datetime | None = None,
         until: datetime | None = None,
         exclude_current: bool = True,
+        projects: frozenset[Path] | None = None,
     ):
         sessions = self._filtered_sessions(
             scope, since=since, until=until, exclude_current=exclude_current
         )
+        if projects is not None:
+            roots = {self._project(str(path), "") for path in projects}
+            sessions = [s for s in sessions if self._project(s.project, s.workspace) in roots]
         coverage = self._refresh(db, sessions, deadline)
         return {info.id: info for info in sessions}, coverage
 
@@ -679,6 +683,7 @@ class History:
         exclude_current: bool = True,
         prefix: bool = False,
         refresh: bool = True,
+        projects: frozenset[Path] | None = None,
     ) -> tuple[list[Chunk], Coverage]:
         """Chunks matching any query, fused across queries, best first.
 
@@ -692,6 +697,7 @@ class History:
                 since=since,
                 until=until,
                 exclude_current=exclude_current,
+                projects=projects,
             )
             exclude = self._exclude(exclude_turn)
             with self.index.snapshot(db):

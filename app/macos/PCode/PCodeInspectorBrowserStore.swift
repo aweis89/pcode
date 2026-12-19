@@ -335,9 +335,12 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         withdrawTrustPrompts(for: tab.id, ownerID: paneOnly ? storeID : nil)
     }
 
+    /// A Space receiving a draining session's tab must outlive the pending transfer.
+    private(set) var pendingTabTransfers = 0
+
     /// Session close revokes access synchronously. Keep the old store and its trust gate
     /// alive until any running WebKit call drains, even if the pane deinitializes first.
-    func retireTabs(to destination: PCodeInspectorBrowserStore) {
+    func retireTabs(to destination: PCodeInspectorBrowserStore, activate: Bool = true) {
         guard !retired, destination !== self, !destination.retired,
               !settings.isBitwardenIsolated, !destination.settings.isBitwardenIsolated else { return }
         retired = true
@@ -348,14 +351,16 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             tab.clearPauseState()
             if tab.agentActionLockHeld {
                 let id = tab.id
+                destination.pendingTabTransfers += 1
                 tab.onAgentActionsDrained = { [self] in
-                    transferTab(id, to: destination, clearPauseState: true)
+                    destination.pendingTabTransfers -= 1
+                    transferTab(id, to: destination, clearPauseState: true, activate: activate)
                 }
             }
         }
         let ready = tabs.filter { (!$0.isPlaceholder || !$0.isPristineBlank) && canTransferTab($0.id) }
         if let moved = extractTabs(ids: ready.map(\.id), clearPauseState: true) {
-            destination.receiveTabs(moved, preferredActiveID: preferred)
+            destination.receiveTabs(moved, preferredActiveID: activate ? preferred : nil)
         }
         syncExtensionWindows(closing: true)
         for tab in tabs where !tab.agentActionLockHeld { tab.teardown() }
@@ -468,6 +473,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             && tabs[0].isPlaceholder && !tabs[0].agentActionLockHeld && tabs[0].isPristineBlank
     }
 
+    /// A Space profile change must not turn the synthetic blank into a saved page.
+    func configurePlaceholder(profileID: UUID?) {
+        guard isPristineBlank, activeTab.historyProfileID != profileForNewTab(profileID).id else { return }
+        let replacement = makeTab(profileID: profileID)
+        receiveTabs([replacement], preferredActiveID: replacement.id)
+    }
+
     /// Whether a single tab can be transferred to another store right now.
     /// Refused while an agent action is actively running on the tab so its trusted-sites gate
     /// and action lock cannot be stripped mid-flight.
@@ -487,13 +499,14 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     func transferTab(
         _ id: UUID,
         to target: PCodeInspectorBrowserStore,
-        clearPauseState: Bool = false
+        clearPauseState: Bool = false,
+        activate: Bool = true
     ) -> PCodeBrowserTab? {
         guard target !== self, !target.retired, !target.settings.isBitwardenIsolated else { return nil }
         guard let moved = extractTabs(ids: [id], clearPauseState: clearPauseState), let tab = moved.first else {
             return nil
         }
-        target.receiveTabs([tab], preferredActiveID: tab.id)
+        target.receiveTabs([tab], preferredActiveID: activate ? tab.id : nil)
         syncExtensionWindows(closing: retired)
         return tab
     }
@@ -587,6 +600,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             tabHostRevision[tab.id] = nil
             adopt(tab)
             tabs.append(tab)
+        }
+        // A background move must not change selection, recency or fill state in another window.
+        if preferredActiveID == nil, placeholder == nil, !activeTab.isPlaceholder {
+            syncExtensionWindows()
+            return
         }
         if let preferredActiveID, incoming.contains(where: { $0.id == preferredActiveID }) {
             activeTabID = preferredActiveID

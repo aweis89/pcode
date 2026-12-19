@@ -1497,6 +1497,20 @@ extension PCodeTaskStoreTests {
     }
 
     @Test @MainActor
+    func quickAddCannotReintroduceAnExcludedDefaultProject() {
+        let home = NSHomeDirectory()
+        func paths(_ initial: String, groups: [String]) -> [String] {
+            PCodeQuickAddTaskOverlay.projectChoices(
+                initial: initial, scopedPaths: groups, includesProject: { $0 != home }
+            ).map(\.path)
+        }
+        #expect(paths(home, groups: []).isEmpty)
+        #expect(paths(home, groups: ["/project"]) == ["/project"])
+        #expect(paths("/new", groups: ["/project"]) == ["/new", "/project"])
+        #expect(paths("/project", groups: ["/project/"]) == ["/project"])
+    }
+
+    @Test @MainActor
     func quickAddFooterDoesNotTruncateDefaultModelPill() {
         final class Recorder {
             var pillWidth: CGFloat = 0
