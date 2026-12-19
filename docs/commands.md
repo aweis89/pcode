@@ -18,6 +18,8 @@ Commands are grouped the same way `/help` lists them. See [Keys and layout](#key
 Type `/` to open the command menu, narrow it by typing, and press Enter to accept or run. In Pcode.app (`popup_view auto`), `/` and `@` menus float natively over the conversation.
 
 - `/help` (or `/commands`): grouped command list and shortcuts.
+- `/work [type [request]]`: list [Work Types](work-types.md), inspect a brief or start tracking an outcome in this session.
+- `/add-work-type <description>` and `/work-from-session [focus]`: draft a [project work type](work-types.md#make-your-own-type) from a description or the current conversation.
 - `/config [list | diff | path | get KEY | set KEY VALUE | unset KEY | reset | project ...]`: inspect or edit user and project defaults; bare opens the interactive settings editor (or Pcode Settings in Pcode.app). See [Configuration](configuration.md).
 - `/bind` and `/unbind KEY`: map any slash command, extension command, or built-in `@action` to a prompt key, or disable a default. See [Keybindings](keybindings.md).
 - `/login [claude|openai-codex|antigravity|google-cloud|PROVIDER@PROFILE]` and `/logout [openai-codex|PROVIDER@PROFILE]`: sign in via browser (defaults to the current model's provider, or `claude`), or save a named account profile (works for API providers too, e.g. `/login anthropic@personal`). `claude` and `openai-codex` logins also work mid-turn without interrupting a running job; `antigravity` needs an idle session. See [Signing in](providers.md#signing-in).

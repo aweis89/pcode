@@ -52,6 +52,10 @@ When a session hits friction before succeeding, `/reflect` mines what happened a
 
 - Records every proposal (including declined ones) in `~/.local/state/pcode/reflect/lessons.md` so later reflections don't repeat rejected ideas and escalate lessons that didn't stick.
 
+## Reusable work types
+
+Put a `WORK.md` in `.agents/work-types/<slug>/` to describe an outcome, when to ask for input and what to deliver. Run `/work` to see what this checkout provides. See [Work Types](work-types.md) for examples, personal defaults and how overrides work across worktrees.
+
 ## Skills as slash commands
 
 Every `SKILL.md` under the workspace's `.claude`, `.agents`, `.codex`, and `.grok` directories, as well as under `skill_dirs` (default `~/.agents/skills:.agents/skills`), becomes a slash command named after its directory:

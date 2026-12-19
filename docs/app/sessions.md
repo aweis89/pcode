@@ -7,6 +7,8 @@ Pcode.app tracks sessions across every repository in one sidebar, grouped by wha
 
 *The sidebar across three projects: running and unread sessions above idle ones, a pinned session, Backlog count, and Archived footer.*
 
+Right-click a session and choose **Work Types…** to [start tracking an outcome](../work-types.md), edit a Markdown brief or turn the conversation into a reusable type. Check **Results** in the session for progress and finished items.
+
 ## Work side by side
 
 Choose **Sessions**, **Browser**, **Board**, or **Terminal** at the top of the sidebar (`⌃⌘1` through `⌃⌘4`). Narrow sidebars show just the icons. When the sidebar is hidden, the same icons appear beside the window controls. Option-click another space to put it alongside the current one, or drag its button to the left or right edge. Click a pane to focus it. Choosing a space that’s already visible focuses it; choosing a third replaces the focused pane.
