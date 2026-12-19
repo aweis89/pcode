@@ -21,8 +21,9 @@ from pydantic_ai.models import (
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
+from pcode.cache_diagnostics import resolved_tools
 from pcode.claude_sdk.errors import MISSING_SDK, ClaudeSDKMissing
-from pcode.claude_sdk.messages import _digest, lineage, normalize
+from pcode.claude_sdk.messages import Lineage, _digest, normalize
 from pcode.claude_sdk.session import SessionConfig
 from pcode.claude_sdk.session_pool import current_keep_warm, current_run_id, pool
 from pcode.claude_sdk.web import cli_tool_names
@@ -112,6 +113,10 @@ TOOL_PREFIX_NOTE = (
 
 class ClaudeModel(AnthropicModel):
     @cached_property
+    def _lineage(self) -> Lineage:
+        return Lineage()
+
+    @cached_property
     def profile(self):
         # No Anthropic server tool reaches the model through the CLI, but the
         # CLI's own WebSearch and WebFetch stand in for those two (`web.py`).
@@ -187,8 +192,7 @@ class ClaudeModel(AnthropicModel):
         system, mapped = await self._map_message(messages, parameters, settings)
         tools, _ = self._prepare_tools_and_tool_choice(settings, parameters)
         config = self.session_config(system, tools, settings, parameters.native_tools)
-        mapped = normalize(mapped)
-        chain = lineage(mapped)
+        mapped, chain = self._lineage.prepare(mapped)
         keep_warm = bool(settings.get(KEEP_WARM_SETTING, True)) and current_keep_warm()
         run_id = getattr(run_context, "run_id", None) or current_run_id()
         sessions = pool()
@@ -201,6 +205,9 @@ class ClaudeModel(AnthropicModel):
             # `_process_streamed_response` peeks the first event before reading.
             events = PeekableAsyncStream(_Events(session.response()))
             stream = await self._process_streamed_response(events, parameters, settings)
+            # Let cache diagnostics see the actual tool visibility without
+            # running the provider's full prepare_request a second time.
+            self._pcode_prepared_tools = stream.timestamp, resolved_tools(parameters)
             yield stream
             # Anything short of the whole message leaves the process mid-turn.
             # A whole one is a fork point even if the process has since died.

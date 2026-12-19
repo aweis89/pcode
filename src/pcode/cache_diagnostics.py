@@ -13,6 +13,7 @@ to a debug file would leak exactly what the rest of pcode refuses to log.
 
 import hashlib
 import json
+import marshal
 import os
 import time
 from collections import deque
@@ -77,7 +78,7 @@ def _cache_points(value) -> int:
     return 0
 
 
-def _part_text(part) -> str:
+def _part_key(part) -> tuple[str, str, str, int]:
     content = getattr(part, "content", None)
     if content is None and hasattr(part, "args"):
         # Tool calls carry their payload in `args`; `args_as_json_str` normalizes
@@ -88,7 +89,7 @@ def _part_text(part) -> str:
             content = repr(part.args)
     kind = getattr(part, "part_kind", type(part).__name__)
     name = getattr(part, "tool_name", "") or ""
-    return f"{kind}|{name}|{_content_text(content)}"
+    return kind, name, _content_text(content), _cache_points(content)
 
 
 @dataclass(frozen=True)
@@ -112,17 +113,24 @@ class MessageFingerprint:
         }
 
 
-def fingerprint_message(message) -> MessageFingerprint:
-    parts = tuple(getattr(part, "part_kind", type(part).__name__) for part in message.parts)
-    text = "\n".join(_part_text(part) for part in message.parts)
-    points = sum(_cache_points(getattr(part, "content", None)) for part in message.parts)
+def _message_key(message):
+    return getattr(message, "kind", type(message).__name__), tuple(map(_part_key, message.parts))
+
+
+def _message_digest(key) -> MessageFingerprint:
+    kind, parts = key
+    text = "\n".join(f"{k}|{name}|{content}" for k, name, content, _ in parts)
     return MessageFingerprint(
-        kind=getattr(message, "kind", type(message).__name__),
-        parts=parts,
+        kind=kind,
+        parts=tuple(part[0] for part in parts),
         chars=len(text),
         digest=_digest(text),
-        cache_points=points,
+        cache_points=sum(part[3] for part in parts),
     )
+
+
+def fingerprint_message(message) -> MessageFingerprint:
+    return _message_digest(_message_key(message))
 
 
 @dataclass(frozen=True)
@@ -162,7 +170,7 @@ class RequestFingerprint:
         }
 
 
-def _sent_tools(request_context) -> list[tuple[Any, str]]:
+def _sent_tools(request_context, response) -> list[tuple[Any, str]]:
     """Each tool whose definition the request carries, with how the provider sends it.
 
     A deferred tool stays in `function_tools` whether or not tool search has revealed
@@ -173,11 +181,21 @@ def _sent_tools(request_context) -> list[tuple[Any, str]]:
     """
     parameters = request_context.model_request_parameters
     model = getattr(request_context, "model", None)
+    # The CLI adapter has the actual provider-resolved tools. Its stream and
+    # response share one timestamp object. Never use another concurrent call's
+    # tools (or even a reconstructed timestamp with the same value).
+    prepared = getattr(model, "_pcode_prepared_tools", None)
+    if prepared is not None and prepared[0] is response.timestamp:
+        return prepared[1]
     if getattr(parameters, "tool_visibility", None) is None and model is not None:
         try:
             _, parameters = model.prepare_request(request_context.model_settings, parameters)
         except Exception:
             parameters = request_context.model_request_parameters
+    return resolved_tools(parameters)
+
+
+def resolved_tools(parameters) -> list[tuple[Any, str]]:
     visibility_of = getattr(parameters, "visibility_of", None)
     sent = []
     for tool in [
@@ -190,33 +208,71 @@ def _sent_tools(request_context) -> list[tuple[Any, str]]:
     return sent
 
 
-def fingerprint(request_context, response, step: int) -> RequestFingerprint:
+def schema_key(tools) -> bytes | None:
+    # An in-process comparison key only, never persisted or unmarshalled.
+    # v2 is value-based (no reference tracking), distinguishes True/1/1.0,
+    # and copies schema strings without JSON escaping or sorting.
+    try:
+        return marshal.dumps(tools, 2)
+    except TypeError, ValueError, OverflowError:
+        return None
+
+
+class _LastRequest:
+    """Private comparison inputs for one request only. Never part of a dump."""
+
+    def __init__(self):
+        self.messages = []
+        self.instructions = None
+        self.tools = None
+
+    def fingerprints(self, messages):
+        updated = []
+        for index, message in enumerate(messages):
+            key = _message_key(message)
+            if index < len(self.messages) and key == self.messages[index][0]:
+                updated.append(self.messages[index])
+            else:
+                updated.append((key, _message_digest(key)))
+        self.messages = updated
+        return tuple(item[1] for item in updated)
+
+
+def fingerprint(request_context, response, step: int, *, previous=None) -> RequestFingerprint:
     parameters = request_context.model_request_parameters
     instruction_text = "\n".join(
         _content_text(getattr(part, "content", None))
         for part in (getattr(parameters, "instruction_parts", None) or [])
     )
-    sent = _sent_tools(request_context)
-    tools = [tool for tool, _ in sent]
+    previous = previous or _LastRequest()
+    if previous.instructions is None or previous.instructions[0] != instruction_text:
+        previous.instructions = instruction_text, _digest(instruction_text)
+    sent = _sent_tools(request_context, response)
     # Definitions reach the provider in list order: a reordered toolset invalidates
     # the cached block just as an edited schema does, so order stays in the digest.
-    tool_text = "\n".join(
-        f"{tool.name}|{visibility}|{tool.description or ''}|"
-        f"{json.dumps(tool.parameters_json_schema, sort_keys=True, default=str)}"
-        for tool, visibility in sent
-    )
+    tools = [
+        (t.name, visibility, t.description or "", t.parameters_json_schema)
+        for t, visibility in sent
+    ]
+    key = schema_key(tools)
+    if key is None or previous.tools is None or key != previous.tools[0]:
+        tool_text = "\n".join(
+            f"{name}|{visibility}|{description}|{json.dumps(schema, sort_keys=True, default=str)}"
+            for name, visibility, description, schema in tools
+        )
+        previous.tools = key, _digest(tool_text)
     settings = request_context.model_settings or {}
     usage = response.usage
     return RequestFingerprint(
         step=step,
         model="/".join(part for part in (response.provider_name, response.model_name) if part),
         at=time.time(),
-        instructions=_digest(instruction_text),
+        instructions=previous.instructions[1],
         instruction_chars=len(instruction_text),
-        tools=_digest(tool_text),
-        tool_names=tuple(tool.name for tool in tools),
+        tools=previous.tools[1],
+        tool_names=tuple(tool.name for tool, _ in sent),
         settings={key: settings[key] for key in CACHE_SETTINGS if key in settings},
-        messages=tuple(fingerprint_message(message) for message in request_context.messages),
+        messages=previous.fingerprints(request_context.messages),
         cache_read=usage.cache_read_tokens,
         cache_write=usage.cache_write_tokens,
         input_tokens=usage.input_tokens,
@@ -290,13 +346,16 @@ class CacheDiagnostics:
 
     records: deque = field(default_factory=lambda: deque(maxlen=HISTORY))
     step: int = 0
+    _previous: _LastRequest = field(
+        default_factory=_LastRequest, init=False, repr=False, compare=False
+    )
 
     def record(self, request_context, response) -> RequestFingerprint:
         # Count separately from the window: the deque is bounded, so its length
         # stops growing and would repeat step numbers for exactly the long runs
         # a collapse is most likely to show up in.
         self.step += 1
-        current = fingerprint(request_context, response, step=self.step)
+        current = fingerprint(request_context, response, step=self.step, previous=self._previous)
         self.records.append(current)
         return current
 

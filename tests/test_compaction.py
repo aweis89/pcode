@@ -62,6 +62,31 @@ def test_auto_compaction_threshold_uses_ninety_percent_unless_reserve_binds(
     assert auto_compaction_threshold(window, max_output) == expected
 
 
+def test_schema_cache_rechecks_nested_edits_and_tool_reveals(monkeypatch):
+    from pydantic_ai.models import ModelRequestParameters
+    from pydantic_ai.tools import ToolDefinition
+
+    from pcode import compaction
+
+    schema = {"properties": {"x": {"description": "initial"}}}
+    tool = ToolDefinition(name="test", parameters_json_schema=schema)
+    hidden = ToolDefinition(name="extra", defer_loading=True)
+    params = ModelRequestParameters(function_tools=[tool, hidden])
+    cache = {}
+    initial = compaction.schema_tokens(params, cache=cache)
+    with monkeypatch.context() as patch:
+        patch.setattr(compaction.json, "dumps", lambda *a, **k: pytest.fail("schema re-encoded"))
+        assert compaction.schema_tokens(params, cache=cache) == initial
+    schema["properties"]["x"]["description"] *= 50
+    updated = compaction.schema_tokens(params, cache=cache)
+    assert updated == compaction.schema_tokens(params) > initial
+    params.revealed_tool_names = {"extra"}
+    assert (
+        compaction.schema_tokens(params, cache=cache) == compaction.schema_tokens(params) > updated
+    )
+    assert len(cache) == 1
+
+
 def test_auto_compaction_threshold_small_window_reserve_stays_proportional():
     # window // 5 caps the reserve well below window // 2 for small windows,
     # so a tiny window still leaves most of itself usable, and the reserve

@@ -76,6 +76,37 @@ def turn(text=SECRET):
     ]
 
 
+def test_only_new_or_changed_content_is_hashed(monkeypatch):
+    from pcode import cache_diagnostics as diagnostics
+
+    counts = []
+    digest = diagnostics._digest
+
+    def count(text):
+        counts.append(len(text))
+        return digest(text)
+
+    monitor = CacheDiagnostics()
+    monkeypatch.setattr(diagnostics, "_digest", count)
+    schema = {"properties": {"n": {"const": 1}}}
+    request = context(turn(), tools=[tool(schema=schema)])
+    first = monitor.record(request, reply())
+    assert len(counts) == len(request.messages) + 2
+    counts.clear()
+    request.messages.append(reply())
+    monitor.record(request, reply())
+    assert len(counts) == 1
+    counts.clear()
+    request.messages[1].parts[0].args["a"] = 2
+    schema["properties"]["n"]["const"] = True
+    changed = monitor.record(request, reply())
+    assert len(counts) == 2
+    assert changed.tools != first.tools and changed.messages[1] != first.messages[1]
+    request.messages[:] = request.messages[-1:]
+    assert monitor.record(request, reply()).messages == (fingerprint_message(request.messages[0]),)
+    assert SECRET not in repr(monitor)
+
+
 def test_identical_requests_fingerprint_identically():
     assert print_for(turn()).messages == print_for(turn()).messages
 

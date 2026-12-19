@@ -37,6 +37,7 @@ from pydantic_ai_harness.compaction import (
 from pydantic_ai_harness.compaction._shared import find_token_cutoff
 from pydantic_ai_harness.step_persistence import ContinuableSnapshot, is_provider_valid
 
+from pcode.cache_diagnostics import schema_key
 from pcode.context_usage import compact_tokens, measured_context
 from pcode.native_results import drop_orphaned_native_parts
 from pcode.output_limits import ModelOutputLimits
@@ -90,16 +91,21 @@ def effective_window(model) -> int | None:
         raise CompactionError(str(exc)) from None
 
 
-def schema_tokens(parameters) -> int:
+def schema_tokens(parameters, *, cache: dict[bytes, int] | None = None) -> int:
     revealed = getattr(parameters, "revealed_tool_names", frozenset()) or frozenset()
-    return (
-        sum(
-            len(json.dumps(tool.parameters_json_schema)) + len(tool.description or "")
-            for tool in [*parameters.function_tools, *parameters.output_tools]
-            if not getattr(tool, "defer_loading", False) or tool.name in revealed
-        )
-        // 4
-    )
+    tools = [
+        (tool.parameters_json_schema, len(tool.description or ""))
+        for tool in [*parameters.function_tools, *parameters.output_tools]
+        if not getattr(tool, "defer_loading", False) or tool.name in revealed
+    ]
+    key = schema_key(tools) if cache is not None else None
+    if cache is not None and key is not None and key in cache:
+        return cache[key]
+    tokens = sum(len(json.dumps(schema)) + size for schema, size in tools) // 4
+    if cache is not None and key is not None:
+        cache.clear()  # one toolset per capability, not every schema ever seen
+        cache[key] = tokens
+    return tokens
 
 
 def known_schema_tokens(messages) -> int | None:
@@ -112,7 +118,7 @@ def known_schema_tokens(messages) -> int | None:
     return None
 
 
-def context_estimate(messages, parameters=None) -> int:
+def context_estimate(messages, parameters=None, *, schema_cache=None) -> int:
     """Use provider usage until a rewrite invalidates it, then a marked estimate.
 
     A measured `context_used` (multi-step ACP turns) beats that turn's billing usage.
@@ -140,7 +146,7 @@ def context_estimate(messages, parameters=None) -> int:
     if estimate is None:
         estimate = estimate_context_tokens(messages, model_request_parameters=parameters)
     if parameters is not None:
-        schemas = schema_tokens(parameters)
+        schemas = schema_tokens(parameters, cache=schema_cache)
         previous = known_schema_tokens(messages)
         estimate += max(0, schemas - (previous or 0))
         estimate = max(estimate, estimate_token_count(messages) + schemas)
@@ -446,6 +452,7 @@ class ContextTracking(AbstractCapability):
         # What a request carries belongs to the turn that sent it; the prompt
         # overhead it resolves describes the agent and outlives every turn.
         self.context = context if context is not None else runtime
+        self._schemas = {}
 
     def get_ordering(self):
         # Inside compaction, so a compacted request is what gets displayed.
@@ -471,7 +478,7 @@ class ContextTracking(AbstractCapability):
     async def after_model_request(self, ctx, *, request_context, response):
         response.metadata = {
             **(response.metadata or {}),
-            SCHEMAS: schema_tokens(request_context.model_request_parameters),
+            SCHEMAS: schema_tokens(request_context.model_request_parameters, cache=self._schemas),
         }
         # Display completed request usage immediately, even while tools run.
         # Keep this separate from replay history: tool calls aren't settled yet.
@@ -502,6 +509,7 @@ class AutoCompaction(AbstractCapability):
         # The turn being compacted: its history is what gets rewritten, and its
         # snapshot is what the next request continues from.
         self.context = context
+        self._schemas = {}
 
     @property
     def run_id(self) -> str:
@@ -554,7 +562,9 @@ class AutoCompaction(AbstractCapability):
         if limit := self.runtime.auto_compact_limit:
             threshold = min(threshold, limit)
             window = min(window, limit)
-        before = context_estimate(messages, request_context.model_request_parameters)
+        before = context_estimate(
+            messages, request_context.model_request_parameters, schema_cache=self._schemas
+        )
         if before < threshold:
             return request_context
         self.runtime.compaction_notice("Compacting context automatically…")
