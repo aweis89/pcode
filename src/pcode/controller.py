@@ -6877,6 +6877,8 @@ class SessionController:
         if self.resuming:
             await runtime.restore()
             saved = getattr(runtime, "session", None)
+            if notice := getattr(saved, "repair_notice", None):
+                self.view.warning(notice)
             if (
                 saved is not None
                 and self.rate_limit_fallback_from is None

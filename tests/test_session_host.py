@@ -4221,6 +4221,56 @@ def test_in_process_preview_model_only_swaps_the_runtime(tmp_path, monkeypatch):
     asyncio.run(run())
 
 
+def test_gateway_send_lets_model_recover_a_failed_startup(tmp_path, host_dir, monkeypatch):
+    """Conductor's send reaches a host stuck on its startup error with /model, not other text."""
+    from pcode import gateway
+    from pcode.host import plan_startup
+
+    script = Script()
+    monkeypatch.setattr(
+        "pcode.agent.create_agent",
+        lambda *args, **kwargs: Agent(FunctionModel(stream_function=script.model)),
+    )
+    monkeypatch.setattr(SessionController, "_load_extensions", lambda self, *args: None)
+    monkeypatch.setattr(gateway, "changes", lambda *args: None)
+    saved = SavedSession.create("", tmp_path, tmp_path / "sessions")
+
+    async def run():
+        entry = HostEntry(
+            id="recov333",
+            pid=os.getpid(),
+            model="",
+            workspace=str(tmp_path),
+            session_id=saved.info.id,
+        )
+        write_entry(entry, host_dir)
+        host = SessionHost(entry, host_dir)
+        controller = host.controller
+        plan_startup(controller, None, saved)
+        controller.workspace = tmp_path
+        controller.session_dir = tmp_path / "sessions"
+        controller.save_sessions = True
+        await host.serve()
+        await host.boot()
+        try:
+            assert controller.startup_error is not None
+            refused = await gateway.send(entry, "hello")
+            assert refused.outcome == gateway.FAILED
+            assert controller.startup_error is not None
+            result = await gateway.send(entry, "/model function:script")
+            assert result.outcome == gateway.COMPLETED, result
+            assert controller.startup_error is None
+            assert controller.runtime.session is saved
+        finally:
+            host.stop()
+            await host.close()
+            close = getattr(controller.runtime, "close", None)
+            if close is not None:
+                close()
+
+    asyncio.run(run())
+
+
 def test_resumed_host_without_a_model_waits_for_model_to_restore(tmp_path, host_dir, monkeypatch):
     """A saved session with no model to resume with: startup settles, and /model restores it."""
     from pcode.host import plan_startup
