@@ -2226,6 +2226,14 @@ extension PCodeSidebarTests {
         }
     }
 
+    @Test func pendingVerificationKeepsUnreadWithoutPromotingProjectAttention() {
+        for status in [PCodeWorkSnapshot.Status.waiting, .unverified, .done] {
+            let row = makeGroupCandidate("reply", workStatus: status, isUnread: true)
+            #expect(PCodeSidebarGrouping.sections([row]).first?.kind == .inactive)
+            #expect(PCodeSidebarGrouping.flatSections([row]).first?.kind == .unread)
+        }
+    }
+
     @Test func selectedRunningRowStillSurfacesNewRequestsFailuresAndBlockers() throws {
         let sticky = try #require(PCodeSidebarGrouping.sticky(
             forSelectedKey: "s:mid", isDraft: false, activity: .running, waitingSince: nil, finishedAt: nil
