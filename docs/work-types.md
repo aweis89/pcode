@@ -10,7 +10,7 @@ A **work type** is the reusable brief behind that item. It's a `WORK.md` file th
 
 ## Choose a type
 
-Type `/work` to list available types or `/work investigation` to read the effective file and see its path. Add a request after the slug to start work, including partway through a conversation. In Pcode.app, right-click the session in the sidebar, choose **Work Types…**, select a type, enter the request and click **Start Work**.
+Type `/work` to list available types or `/work investigation` to read the effective file and see its path. Add a request after the slug to start work, including partway through a conversation. In Pcode.app, click the list icon beside **Sessions** for the selected session, or right-click any session and choose **Work Types…**. Select a type, enter the request and click **Start Work**.
 
 | Built-in | Example request |
 | --- | --- |
@@ -113,7 +113,7 @@ This tries to start **all** matching pending check-ins in the project immediatel
 
 ### Replace, cancel or recover a wait
 
-Ask the agent to replace the wait on the same item. Reporting active progress, requesting input or completing it cancels the pending wait; attaching a reference doesn't. To cancel by hand, find the `wake-…` schedule with `pcode schedules list` and use `pcode schedules delete ID`. Don't edit, pause or use **Run now** on a work timer. Cancelling a pending wait can't recall a prompt already sent.
+Ask the agent to replace the wait on the same item. Reporting active progress, requesting input or completing it cancels the pending wait; attaching a reference doesn't. In the app's **Scheduled** list, click the check-in to open its session or use its menu to **Delete** the timer. From the terminal, find the `wake-…` schedule with `pcode schedules list` and use `pcode schedules delete ID`. Work timers can't be edited, paused or run manually. Cancelling a pending wait can't recall a prompt already sent.
 
 The timer and signal share one opportunity to send. Pcode waits for the original session to become idle, with a 60-minute budget for the run including that wait. A busy session, a missed timer or a startup failure can use up the opportunity **without** a successful check. If the agent hasn't already updated the item, it stays active and shows the outcome, such as **Check-in missed** or **Check-in failed**. **Check-in timed out** means the runner stopped waiting for confirmation; it doesn't stop a turn already in progress. Inspect `pcode schedules show ID` and the session transcript before trying again. Fix the problem, then ask in the original session to check now or set a fresh wait. Repeating the signal won't retry a consumed wait.
 

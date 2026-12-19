@@ -8,14 +8,29 @@ struct PCodeWorkTarget: Identifiable {
     let paneID: UUID?
     let sessionID: String?
 
-    init(_ row: PCodeSidebarRow, title: String) {
-        self.title = title
+    /// The pane is launched in the project, but its host may have entered a linked checkout.
+    /// Never use a previous conversation's directory during a session switch.
+    static func checkout(sessionID: String?, host: PCodeHostClientState?, saved: String?) -> String? {
+        if let host {
+            guard host.sessionID.isEmpty || host.sessionID == sessionID else { return nil }
+            if host.sessionID == (sessionID ?? ""), !host.workspace.isEmpty { return host.workspace }
+        }
+        return saved
+    }
+
+    private static func checkout(_ pane: PCodeSessionPane, in workspace: PCodeWorkspace) -> String? {
+        checkout(sessionID: pane.sessionID, host: pane.composer?.currentState,
+                 saved: workspace.info(for: pane)?.workspace)
+    }
+
+    init(_ row: PCodeSidebarRow, in workspace: PCodeWorkspace) {
+        title = workspace.displayTitle(for: row)
         sessionID = row.sessionID
-        let directory: String
+        let directory: String?
         switch row {
         case .pane(let pane):
             paneID = pane.id
-            directory = pane.directory
+            directory = Self.checkout(pane, in: workspace)
         case .dormant(let info), .recent(let info):
             paneID = nil
             directory = info.workspace
@@ -23,20 +38,38 @@ struct PCodeWorkTarget: Identifiable {
             paneID = nil
             directory = hosted.info.workspace
         }
-        project = directory.isEmpty ? "" : PCodeWorkspace.normalizePath(directory)
+        project = directory.flatMap { $0.hasPrefix("/") ? PCodeWorkspace.normalizePath($0) : nil } ?? ""
+    }
+
+    private func matches(_ pane: PCodeSessionPane, in workspace: PCodeWorkspace) -> Bool {
+        pane.sessionID == sessionID && Self.checkout(pane, in: workspace).map(PCodeWorkspace.normalizePath) == project
+    }
+
+    func stillInCheckout(in workspace: PCodeWorkspace) -> Bool {
+        if let paneID {
+            guard let pane = workspace.panes.first(where: { $0.id == paneID }) else { return false }
+            return matches(pane, in: workspace)
+        }
+        guard let sessionID else { return false }
+        if let pane = workspace.panes.first(where: { $0.sessionID == sessionID }) {
+            return matches(pane, in: workspace)
+        }
+        return workspace.savedSession(sessionID).map { PCodeWorkspace.normalizePath($0.workspace) } == project
     }
 
     @MainActor func submit(_ command: String, in workspace: PCodeWorkspace) -> Bool {
-        guard PCodeFolderTrust.shared.isTrusted(project) else { return false }
+        guard !project.isEmpty, PCodeFolderTrust.shared.isTrusted(project) else { return false }
         let pane: PCodeSessionPane?
         if let paneID {
             pane = workspace.panes.first { $0.id == paneID }
         } else if let sessionID {
-            pane = workspace.openSessionByID(sessionID)
+            pane = workspace.openSessionFromNotification(sessionID: sessionID, allowWorkspaceFallback: false)
         } else { return false }
-        guard let pane, pane.sessionID == sessionID,
-              PCodeWorkspace.normalizePath(pane.directory) == project,
-              let composer = pane.composer, composer.submit(command) else { return false }
+        guard let pane, matches(pane, in: workspace), let composer = pane.composer,
+              !composer.isConductor, composer.currentState.saving, composer.currentState.startupError.isEmpty,
+              composer.pendingPromptAfterReset == nil else { return false }
+        if case .failed = composer.connection { return false }
+        composer.sendSessionCommand(command)
         workspace.select(pane)
         composer.focus()
         return true
@@ -121,6 +154,12 @@ struct PCodeWorkTypesSheet: View {
                             Text("Choose a work type or create a new one.").foregroundStyle(.secondary)
                         }
                     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(18)
+                }
+            } else if !outcomes.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        PCodeTrackedWorkList(items: outcomes)
+                    }.padding()
                 }
             } else { Spacer() }
             if let error {
@@ -323,6 +362,10 @@ struct PCodeWorkTypesSheet: View {
 
     private func reload(_ mutation: PCodeWorkCLI.Mutation? = nil, select slug: String? = nil) {
         guard !busy else { return }
+        guard !target.project.isEmpty else {
+            error = "Waiting for the session’s checkout. Reopen Work Types once it’s ready."
+            return
+        }
         busy = true
         error = nil
         let cli = PCodeWorkCLI(project: target.project)
@@ -330,6 +373,10 @@ struct PCodeWorkTypesSheet: View {
             defer { busy = false }
             do {
                 if let mutation {
+                    guard target.stillInCheckout(in: workspace) else {
+                        error = "This session changed checkout. Reopen Work Types before making changes."
+                        return
+                    }
                     try await Task.detached { try cli.apply(mutation) }.value
                     // A successful mutation invalidates the old versions, even if refresh fails.
                     endEdit()
