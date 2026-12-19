@@ -41,6 +41,26 @@ private final class FakeBackend: PCodeVirtualDisplayBackend {
     func bounds(of id: CGDirectDisplayID) -> CGRect {
         CGRect(origin: placedAt ?? .zero, size: PCodeVirtualDisplay.size)
     }
+
+    /// A display another process has online.
+    var existing: CGDirectDisplayID?
+    /// What the provider makes when asked (nil: no provider running).
+    var provider: CGDirectDisplayID?
+    var providerRequests = 0
+    var locked = 0
+
+    func existingDisplay() -> CGDirectDisplayID? { existing }
+    func isOnline(_ id: CGDirectDisplayID) -> Bool { id == existing }
+    func requestFromProvider() -> Bool {
+        guard let provider else { return false }
+        providerRequests += 1
+        existing = provider
+        return true
+    }
+    func withCreationLock<T>(_ body: () -> T) -> T {
+        locked += 1
+        return body()
+    }
 }
 
 /// A process table: `parents[child] = parent`, bundle ids by pid.
@@ -252,6 +272,83 @@ struct PCodeGUISandboxLifecycleTests {
         _ = display.acquire("c")
         #expect(backend.created == 2)
         display.teardown()
+    }
+
+    @Test @MainActor func anotherProcesssDisplayIsAdoptedNotRecreated() {
+        let backend = FakeBackend()
+        backend.existing = 77
+        let display = PCodeVirtualDisplay(backend: backend, linger: 600)
+        var rescued = 0
+        display.addRescuer("x") { _ in rescued += 1 }
+        #expect(display.acquire("a") == .success(77))
+        #expect(backend.created == 0)
+        #expect(backend.placedAt == nil)
+        #expect(!display.ownsDisplay)
+        // Its owner decides when it goes: releasing just forgets it, with no rescue.
+        display.release("a")
+        #expect(display.state == .idle)
+        #expect(!display.isLingering)
+        _ = display.acquire("b")
+        display.teardown()
+        #expect(rescued == 0)
+        #expect(backend.created == 0)
+    }
+
+    @Test @MainActor func adoptedDisplayVanishingResetsState() {
+        let backend = FakeBackend()
+        backend.existing = 77
+        let display = PCodeVirtualDisplay(backend: backend)
+        _ = display.acquire("a")
+        backend.existing = nil
+        display.displayVanished(77)
+        #expect(display.state == .idle)
+        #expect(display.holders.isEmpty)
+    }
+
+    @Test @MainActor func testProcessesAskTheProviderBeforeCreating() {
+        let backend = FakeBackend()
+        backend.provider = 55
+        let display = PCodeVirtualDisplay(backend: backend)
+        #expect(display.acquire("tests", providerWait: 1) == .success(55))
+        #expect(backend.providerRequests == 1)
+        #expect(backend.created == 0)
+        display.teardown()
+
+        // No provider running: fall back to making one, under the cross-process lock.
+        let alone = FakeBackend()
+        let fallback = PCodeVirtualDisplay(backend: alone)
+        guard case .success = fallback.acquire("tests", providerWait: 1) else { Issue.record("no display"); return }
+        #expect(alone.created == 1)
+        #expect(alone.locked == 1)
+        fallback.teardown()
+    }
+
+    @Test @MainActor func ownedDisplayLingersForTheNextHolder() {
+        let backend = FakeBackend()
+        let display = PCodeVirtualDisplay(backend: backend, linger: 600)
+        guard case .success(let id) = display.acquire("a") else { Issue.record("no display"); return }
+        display.release("a")
+        #expect(display.isActive)
+        #expect(display.isLingering)
+        #expect(display.acquire("b") == .success(id))
+        #expect(!display.isLingering)
+        #expect(backend.created == 1)
+        display.release("b")
+        display.lingerExpired()
+        #expect(display.state == .idle)
+    }
+
+    @Test @MainActor func leaseMakesTheDisplayWithoutHoldingIt() {
+        let backend = FakeBackend()
+        let display = PCodeVirtualDisplay(backend: backend, linger: 600)
+        display.lease()
+        #expect(display.ownsDisplay)
+        #expect(display.holders.isEmpty)
+        #expect(display.isLingering)
+        display.lease()
+        #expect(backend.created == 1)
+        display.teardown()
+        #expect(!display.isLingering)
     }
 
     @Test @MainActor func teardownRescuesWindowsFirst() {

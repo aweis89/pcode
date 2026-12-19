@@ -6,11 +6,31 @@ Python tools (`src/pcode/gui_sandbox.py`) and Pcode.app
 
 ## Shape
 
-- One `CGVirtualDisplay` per app process (1920x1080 points, HiDPI), created on
-  first use and destroyed when no session or test holds it, or on quit. Its
-  origin sits diagonally off the bottom-right corner of the union of the
+- One `CGVirtualDisplay` per **login**, not per process (1920x1080 points,
+  HiDPI). Every create or destroy is a monitor hot-plug for the whole machine:
+  WindowServer sends a synchronous reconfigure to every GUI process (each one
+  slower than 250 ms is logged `Timed out ... kCGSDisplayDidReconfigure2`),
+  ColorSync rebuilds profiles, menu bars and Spaces re-lay out. When each test
+  run made and destroyed its own display (~50 an afternoon, serial = PID),
+  ColorSync's request rate ratcheted up with every cycle (237/min to 750/min,
+  24/min after a reboot) until the machine's UI locked up. So:
+  - `acquire` adopts a Pcode display (vendor `0x5043`, product `0x4755`) any
+    process already has online; creation is serialised across processes by a
+    `flock` in `$TMPDIR`.
+  - The serial is fixed, so macOS sees the same monitor every time.
+  - An owned display lingers 30 minutes after its last holder leaves; quit
+    destroys it at once.
+  - Test processes (`PCodeTestDisplay`) post the distributed notification
+    `com.pcode.virtualDisplay.request`; the installed production app
+    (`com.pcode.terminal`) makes or keeps the display, and the test adopts it.
+    A test only creates its own when no Pcode.app answers within 5 s.
+    `TEST_RUNNER_PCODE_TESTS_VISIBLE=1` skips the display entirely.
+- Its origin sits diagonally off the bottom-right corner of the union of the
   physical displays, so the pointer can only reach it through a single corner
   point.
+- To check for churn: `log show --last 1h --predicate 'process == "WindowServer"
+  AND eventMessage CONTAINS "DisplayProductName: Pcode"'` should list few
+  creates; each is followed by ~70 reconfigure timeouts machine-wide.
 - Each coding session has its own PID allowlist: processes it started with
   `gui_launch`, their descendants, and (only with the Settings toggle) iOS
   Simulator. Pcode itself and password managers are always refused.

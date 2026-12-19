@@ -19,7 +19,10 @@ import XCTest
 /// fit the display and cascades them in test order, so assert relative geometry, not
 /// absolute frames.
 ///
-/// One display serves the whole test process; it goes away when the process exits.
+/// Tests never create and destroy the display per run: every create or destroy is a
+/// monitor hot-plug for the whole machine (see `PCodeVirtualDisplay`). The test process
+/// adopts the Pcode display already online, else asks the running Pcode.app to make it
+/// (it then lingers for the next run), and only makes its own when no Pcode.app answers.
 /// `PCODE_TESTS_VISIBLE=1` puts windows on the main screen instead, to watch a test. When
 /// macOS can't make the display (CI, an old system) windows stay where they were
 /// created, as before.
@@ -45,7 +48,8 @@ enum PCodeTestDisplay {
             return PCodeVirtualDisplay.shared.isActive ? cached : nil
         }
         var made: NSScreen?
-        if !isVisibleRequested, case .success = PCodeVirtualDisplay.shared.acquire(holder) {
+        if !isVisibleRequested, case .success = PCodeVirtualDisplay.shared.acquire(holder, providerWait: 5) {
+            lastLease = Date()
             made = PCodeVirtualDisplay.shared.waitForScreen()
             if made == nil { PCodeVirtualDisplay.shared.release(holder) }
         }
@@ -72,12 +76,22 @@ enum PCodeTestDisplay {
     }
 
     private static var shown = 0
+    private static var lastLease = Date.distantPast
+
+    /// A long run keeps renewing Pcode.app's linger, so the display it adopted isn't
+    /// taken away mid-run.
+    private static func renewLease() {
+        guard !PCodeVirtualDisplay.shared.ownsDisplay, Date().timeIntervalSince(lastLease) > 60 else { return }
+        lastLease = Date()
+        _ = PCodeCGVirtualDisplayBackend().requestFromProvider()
+    }
 
     /// Put `window` on the test display (no-op when there is none, or when it is already
     /// there). A child window moves with its whole parent chain, so anchored panels and
     /// popups keep their position relative to their parent.
     static func place(_ window: NSWindow) {
         guard let screen, !isOn(screen, window.frame) else { return }
+        renewLease()
         var root = window
         while let parent = root.parent { root = parent }
         if root !== window, isOn(screen, root.frame) {
