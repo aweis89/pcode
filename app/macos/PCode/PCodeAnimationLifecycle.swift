@@ -225,73 +225,15 @@ final class PCodeWindowActivityMonitor {
     }
 }
 
-// MARK: - Shared Reduce Motion Monitor
-
-/// Single shared observer for macOS's Reduce Motion accessibility setting.
-@MainActor
-final class PCodeReduceMotionMonitor {
-    static let shared = PCodeReduceMotionMonitor()
-
-    private struct Entry {
-        let id: UUID
-        weak var owner: AnyObject?
-        let handler: (Bool) -> Void
-    }
-
-    private var token: NSObjectProtocol?
-    private var entries: [Entry] = []
-    private(set) var reduceMotion: Bool
-
-    private init() {
-        self.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        self.token = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.refresh()
-            }
-        }
-    }
-
-    deinit {
-        if let token {
-            NSWorkspace.shared.notificationCenter.removeObserver(token)
-        }
-    }
-
-    @discardableResult
-    func addObserver(owner: AnyObject, handler: @escaping (Bool) -> Void) -> UUID {
-        entries.removeAll { $0.owner == nil }
-        refresh()
-        let id = UUID()
-        entries.append(Entry(id: id, owner: owner, handler: handler))
-        handler(reduceMotion)
-        return id
-    }
-
-    func removeObserver(_ id: UUID) {
-        entries.removeAll { $0.id == id || $0.owner == nil }
-    }
-
-    func refresh() {
-        let next = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        guard next != reduceMotion else { return }
-        reduceMotion = next
-        entries.removeAll { $0.owner == nil }
-        let snapshot = entries
-        for entry in snapshot where entry.owner != nil {
-            entry.handler(next)
-        }
-    }
-}
-
 // MARK: - Window-Aware Repeating Core Animation Controller
 
 /// Manages a repeating `CAAnimation` on a `CALayer`: caps its ProMotion frame rate,
 /// steps down or pauses when the window is inactive, and removes it completely when
-/// the window is hidden/occluded or Reduce Motion is enabled.
+/// the window is hidden/occluded.
+///
+/// These are small in-place status indicators (spinners, pulses, shimmers), so they
+/// keep running under Reduce Motion like the system spinner does: a frozen
+/// indicator reads as a hung app.
 @MainActor
 final class PCodeRepeatingAnimationController {
     private enum AppliedTier: Equatable {
@@ -304,16 +246,13 @@ final class PCodeRepeatingAnimationController {
     private let key: String
     private let activeFrameRate: CAFrameRateRange
     private let inactiveFrameRate: CAFrameRateRange?
-    private let respectsReduceMotion: Bool
     private let makeAnimation: (CAFrameRateRange) -> CAAnimation
     private let onRunningChange: ((Bool) -> Void)?
 
     private weak var monitor: PCodeWindowActivityMonitor?
     private var monitorToken: UUID?
-    private var reduceMotionToken: UUID?
 
     private var windowState: PCodeWindowActivityState = .hidden
-    private var reduceMotion: Bool = false
     private var isRequested: Bool = false
     private var environmentVisible: Bool = true
     private var appliedTier: AppliedTier = .stopped
@@ -325,7 +264,6 @@ final class PCodeRepeatingAnimationController {
         key: String,
         activeFrameRate: CAFrameRateRange,
         inactiveFrameRate: CAFrameRateRange? = nil,
-        respectsReduceMotion: Bool = true,
         makeAnimation: @escaping (CAFrameRateRange) -> CAAnimation,
         onRunningChange: ((Bool) -> Void)? = nil
     ) {
@@ -333,16 +271,8 @@ final class PCodeRepeatingAnimationController {
         self.key = key
         self.activeFrameRate = activeFrameRate
         self.inactiveFrameRate = inactiveFrameRate
-        self.respectsReduceMotion = respectsReduceMotion
         self.makeAnimation = makeAnimation
         self.onRunningChange = onRunningChange
-        if respectsReduceMotion {
-            self.reduceMotion = PCodeReduceMotionMonitor.shared.reduceMotion
-            self.reduceMotionToken = PCodeReduceMotionMonitor.shared.addObserver(owner: self) { [weak self] reduced in
-                self?.reduceMotion = reduced
-                self?.sync()
-            }
-        }
     }
 
     deinit {
@@ -397,10 +327,6 @@ final class PCodeRepeatingAnimationController {
         }
         monitor = nil
         monitorToken = nil
-        if let token = reduceMotionToken {
-            PCodeReduceMotionMonitor.shared.removeObserver(token)
-            reduceMotionToken = nil
-        }
         isRequested = false
         windowState = .hidden
         sync()
@@ -408,7 +334,6 @@ final class PCodeRepeatingAnimationController {
 
     private func targetTier() -> AppliedTier {
         guard isRequested, environmentVisible else { return .stopped }
-        if respectsReduceMotion && reduceMotion { return .stopped }
         switch windowState {
         case .active:
             return .active
@@ -959,7 +884,6 @@ final class PCodeShimmerLabelNSView: NSView {
             key: Self.sweepKey,
             activeFrameRate: CAFrameRateRange(minimum: 15, maximum: 24, preferred: 24),
             inactiveFrameRate: nil,
-            respectsReduceMotion: true,
             makeAnimation: { [weak self] _ in
                 let width = max(1, self?.bounds.width ?? 1)
                 self?.lastAnimationWidth = width
@@ -1192,7 +1116,6 @@ final class PCodePulseDotNSView: NSView {
             key: Self.pulseKey,
             activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 20, preferred: 15),
             inactiveFrameRate: nil,
-            respectsReduceMotion: true,
             makeAnimation: { _ in
                 let anim = CABasicAnimation(keyPath: "opacity")
                 anim.fromValue = Float(1.0)
@@ -1363,7 +1286,6 @@ final class PCodePulsingSymbolNSView: NSView {
                 key: Self.pulseKey,
                 activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 20, preferred: 15),
                 inactiveFrameRate: nil,
-                respectsReduceMotion: true,
                 makeAnimation: { _ in
                     let anim = CABasicAnimation(keyPath: "opacity")
                     anim.fromValue = Float(1.0)

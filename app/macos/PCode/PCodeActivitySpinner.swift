@@ -110,7 +110,6 @@ struct PCodeActivityMorphEngine: Equatable {
     static let stateCount = PCodeActivityState.allCases.count
     static let dwellSeconds: Double = 0.20
     static let springOmega: Double = 10.5
-    static let reducedMotionOmega: Double = 22.0
     static let maxStepDT: Double = 0.08
     /// Gap longer than this implies the animation clock was paused (e.g. window
     /// covered/offscreen); snap cleanly instead of replaying a stale state.
@@ -152,7 +151,6 @@ struct PCodeActivityMorphEngine: Equatable {
         rawTarget: PCodeActivityState,
         attention: Bool,
         at time: Double,
-        reduceMotion: Bool = false,
         paused: Bool = false,
         dwellSeconds: Double = Self.dwellSeconds
     ) {
@@ -196,7 +194,7 @@ struct PCodeActivityMorphEngine: Equatable {
         if rawTarget == settledTarget {
             pendingTarget = nil
             pendingSince = nil
-        } else if dwellSeconds <= 0 || rawTarget == .responding || attention || reduceMotion {
+        } else if dwellSeconds <= 0 || rawTarget == .responding || attention {
             settledTarget = rawTarget
             pendingTarget = nil
             pendingSince = nil
@@ -213,7 +211,7 @@ struct PCodeActivityMorphEngine: Equatable {
 
         guard dt > 0 else { return }
 
-        let omega = reduceMotion ? Self.reducedMotionOmega : Self.springOmega
+        let omega = Self.springOmega
         let expTerm = exp(-omega * dt)
 
         var sum = 0.0
@@ -430,7 +428,6 @@ struct PCodeMorphSpinner: View {
     var phaseStabilized: Bool = false
 
     @Environment(\.pcodeWindowOnScreen) private var onScreen
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         PCodeMorphSpinnerRepresentable(
@@ -440,8 +437,7 @@ struct PCodeMorphSpinner: View {
             baseC2: PCodeGyroSpinner.RGB(secondary, isLight: isLight),
             isLight: isLight,
             phaseStabilized: phaseStabilized,
-            environmentOnScreen: onScreen,
-            reduceMotion: reduceMotion
+            environmentOnScreen: onScreen
         )
         .accessibilityHidden(true)
     }
@@ -455,7 +451,6 @@ private struct PCodeMorphSpinnerRepresentable: NSViewRepresentable {
     let isLight: Bool
     let phaseStabilized: Bool
     let environmentOnScreen: Bool
-    let reduceMotion: Bool
 
     func makeNSView(context: Context) -> PCodeMorphSpinnerNSView {
         let view = PCodeMorphSpinnerNSView()
@@ -466,8 +461,7 @@ private struct PCodeMorphSpinnerRepresentable: NSViewRepresentable {
             baseC2: baseC2,
             isLight: isLight,
             phaseStabilized: phaseStabilized,
-            environmentOnScreen: environmentOnScreen,
-            reduceMotion: reduceMotion
+            environmentOnScreen: environmentOnScreen
         )
         return view
     }
@@ -480,8 +474,7 @@ private struct PCodeMorphSpinnerRepresentable: NSViewRepresentable {
             baseC2: baseC2,
             isLight: isLight,
             phaseStabilized: phaseStabilized,
-            environmentOnScreen: environmentOnScreen,
-            reduceMotion: reduceMotion
+            environmentOnScreen: environmentOnScreen
         )
     }
 
@@ -502,7 +495,6 @@ final class PCodeMorphSpinnerNSView: NSView {
 
     private var windowState: PCodeWindowActivityState = .hidden
     private var environmentOnScreen = true
-    private var reduceMotion = false
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -553,15 +545,13 @@ final class PCodeMorphSpinnerNSView: NSView {
         baseC2: PCodeGyroSpinner.RGB,
         isLight: Bool,
         phaseStabilized: Bool,
-        environmentOnScreen: Bool,
-        reduceMotion: Bool
+        environmentOnScreen: Bool
     ) {
         let visualChanged =
             spinnerLayer.rawTarget != rawTarget
             || spinnerLayer.attention != attention
             || spinnerLayer.isLight != isLight
             || spinnerLayer.phaseStabilized != phaseStabilized
-            || spinnerLayer.reduceMotion != reduceMotion
             || spinnerLayer.baseC1.r != baseC1.r
             || spinnerLayer.baseC1.g != baseC1.g
             || spinnerLayer.baseC1.b != baseC1.b
@@ -575,10 +565,8 @@ final class PCodeMorphSpinnerNSView: NSView {
         spinnerLayer.baseC2 = baseC2
         spinnerLayer.isLight = isLight
         spinnerLayer.phaseStabilized = phaseStabilized
-        spinnerLayer.reduceMotion = reduceMotion
 
         self.environmentOnScreen = environmentOnScreen
-        self.reduceMotion = reduceMotion
         syncClock()
 
         if visualChanged || !spinnerLayer.hasDrawnOnce {
@@ -643,7 +631,7 @@ final class PCodeMorphSpinnerNSView: NSView {
     }
 
     private func effectiveTier() -> PCodeWindowActivityState {
-        guard environmentOnScreen, !reduceMotion else { return .hidden }
+        guard environmentOnScreen else { return .hidden }
         return windowState
     }
 
@@ -711,7 +699,6 @@ final class PCodeMorphSpinnerLayer: CALayer {
     var baseC2 = PCodeGyroSpinner.RGB(r: 0.65, g: 0.45, b: 0.95)
     var isLight: Bool = false
     var phaseStabilized: Bool = false
-    var reduceMotion: Bool = false
     var isPaused: Bool = false
     var renderTimestamp: CFTimeInterval = CFAbsoluteTimeGetCurrent()
     private(set) var hasDrawnOnce: Bool = false
@@ -724,14 +711,13 @@ final class PCodeMorphSpinnerLayer: CALayer {
         hasDrawnOnce = true
 
         let now = renderTimestamp
-        let t = reduceMotion ? 0.65 : now
+        let t = now
 
         engine.step(
             rawTarget: rawTarget,
             attention: attention,
             at: now,
-            reduceMotion: reduceMotion,
-            paused: isPaused || reduceMotion,
+            paused: isPaused,
             dwellSeconds: phaseStabilized ? 0 : PCodeActivityMorphEngine.dwellSeconds
         )
 
@@ -760,7 +746,7 @@ final class PCodeMorphSpinnerLayer: CALayer {
         let execP = wExec > 0.001 ? Self.executingParticles(t: t) : nil
         let respP = wResp > 0.001 ? Self.respondingParticles(t: t) : nil
 
-        let swirlAngle = reduceMotion ? 0.0 : energy * 0.58
+        let swirlAngle = energy * 0.58
         let cosS = cos(swirlAngle)
         let sinS = sin(swirlAngle)
 

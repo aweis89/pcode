@@ -41,7 +41,6 @@ final class PCodeRunningSpinnerView: NSView {
             key: Self.animationKey,
             activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30),
             inactiveFrameRate: CAFrameRateRange(minimum: 5, maximum: 10, preferred: 10),
-            respectsReduceMotion: true,
             makeAnimation: { _ in
                 let spin = CABasicAnimation(keyPath: "transform.rotation.z")
                 spin.fromValue = 0

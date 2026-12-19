@@ -117,7 +117,6 @@ struct PCodeAnimationLifecycleTests {
             key: "test.spin",
             activeFrameRate: activeRange,
             inactiveFrameRate: inactiveRange,
-            respectsReduceMotion: false,
             makeAnimation: { _ in
                 let anim = CABasicAnimation(keyPath: "transform.rotation.z")
                 anim.fromValue = 0
@@ -183,7 +182,6 @@ struct PCodeAnimationLifecycleTests {
             key: "test.pulse",
             activeFrameRate: activeRange,
             inactiveFrameRate: nil,
-            respectsReduceMotion: false,
             makeAnimation: { _ in
                 let anim = CABasicAnimation(keyPath: "opacity")
                 anim.fromValue = 1.0
@@ -312,33 +310,30 @@ struct PCodeAnimationLifecycleTests {
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
         for state in PCodeActivityState.allCases {
             for isLight in [false, true] {
-                for reduceMotion in [false, true] {
-                    let layer = PCodeMorphSpinnerLayer()
-                    layer.isGeometryFlipped = true
-                    layer.bounds = CGRect(x: 0, y: 0, width: 28, height: 22)
-                    layer.rawTarget = state
-                    layer.isLight = isLight
-                    layer.reduceMotion = reduceMotion
-                    layer.renderTimestamp = 123.45
+                let layer = PCodeMorphSpinnerLayer()
+                layer.isGeometryFlipped = true
+                layer.bounds = CGRect(x: 0, y: 0, width: 28, height: 22)
+                layer.rawTarget = state
+                layer.isLight = isLight
+                layer.renderTimestamp = 123.45
 
-                    var bytes = [UInt8](repeating: 0, count: 56 * 44 * 4)
-                    let ctx = CGContext(
-                        data: &bytes,
-                        width: 56,
-                        height: 44,
-                        bitsPerComponent: 8,
-                        bytesPerRow: 56 * 4,
-                        space: colorSpace,
-                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                    )!
-                    ctx.translateBy(x: 0, y: 44)
-                    ctx.scaleBy(x: 2, y: -2)
+                var bytes = [UInt8](repeating: 0, count: 56 * 44 * 4)
+                let ctx = CGContext(
+                    data: &bytes,
+                    width: 56,
+                    height: 44,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 56 * 4,
+                    space: colorSpace,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )!
+                ctx.translateBy(x: 0, y: 44)
+                ctx.scaleBy(x: 2, y: -2)
 
-                    layer.draw(in: ctx)
-                    #expect(layer.hasDrawnOnce)
-                    let nonZeroAlpha = bytes.enumerated().contains { $0.offset % 4 == 3 && $0.element > 0 }
-                    #expect(nonZeroAlpha, "Expected drawn pixels for state \(state) light=\(isLight) reduce=\(reduceMotion)")
-                }
+                layer.draw(in: ctx)
+                #expect(layer.hasDrawnOnce)
+                let nonZeroAlpha = bytes.enumerated().contains { $0.offset % 4 == 3 && $0.element > 0 }
+                #expect(nonZeroAlpha, "Expected drawn pixels for state \(state) light=\(isLight)")
             }
         }
     }

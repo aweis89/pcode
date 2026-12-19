@@ -183,14 +183,6 @@ struct PCodeActivitySpinnerTests {
         #expect(engine.attentionWeight < 0.02)
     }
 
-    @Test func reduceMotionCommitsImmediatelyWithoutDwell() {
-        var engine = PCodeActivityMorphEngine()
-        engine.step(rawTarget: .thinking, attention: false, at: 1.0, reduceMotion: true)
-        engine.step(rawTarget: .executing, attention: false, at: 1.033, reduceMotion: true)
-        #expect(engine.settledTarget == .executing)
-        #expect(engine.weight(for: .executing) > 0.1)
-    }
-
     @Test func spinnerStyleCyclesThroughAdaptiveAndStandaloneStyles() {
         var seen: [PCodeActivitySpinnerStyle] = []
         var current = PCodeActivitySpinnerStyle.adaptive
@@ -254,7 +246,7 @@ struct PCodeActivitySpinnerTests {
                     let view = Canvas { gc, size in
                         let frame = PCodeSpinFrame(
                             size: size, t: t, dt: 1.0 / 30.0, w: w, c1: c1, c2: c2,
-                            isLight: isLight, isStill: i % 2 == 0
+                            isLight: isLight
                         )
                         draw(&gc, frame, PCodeSpinScratch())
                         drawn.count += 1
@@ -267,9 +259,8 @@ struct PCodeActivitySpinnerTests {
         }
     }
 
-    /// Covers both moving and Reduce Motion (`isStill`) poses for every settled
-    /// state, realistic epoch timestamps, and degenerate zero-size frames.
-    @MainActor @Test func canvasSpinnersHandleStillPosesEpochTimestampsAndZeroSize() {
+    /// Covers every settled state, realistic epoch timestamps, and degenerate zero-size frames.
+    @MainActor @Test func canvasSpinnersHandleEpochTimestampsAndZeroSize() {
         let c1 = PCodeGyroSpinner.RGB(r: 0.36, g: 0.80, b: 0.98)
         let c2 = PCodeGyroSpinner.RGB(r: 0.76, g: 0.56, b: 0.98)
         let epochTime = 800_000_003.7
@@ -279,20 +270,18 @@ struct PCodeActivitySpinnerTests {
             for stateIdx in 0..<4 {
                 var w = [0.0, 0.0, 0.0, 0.0]
                 w[stateIdx] = 1.0
-                for isStill in [false, true] {
-                    let drawn = DrawCount()
-                    let view = Canvas { gc, size in
-                        let frame = PCodeSpinFrame(
-                            size: size, t: epochTime, dt: isStill ? 0.0 : 1.0 / 30.0,
-                            w: w, c1: c1, c2: c2, isLight: false, isStill: isStill
-                        )
-                        draw(&gc, frame, PCodeSpinScratch())
-                        drawn.count += 1
-                    }
-                    .frame(width: 28, height: 22)
-                    #expect(ImageRenderer(content: view).cgImage != nil)
-                    #expect(drawn.count > 0)
+                let drawn = DrawCount()
+                let view = Canvas { gc, size in
+                    let frame = PCodeSpinFrame(
+                        size: size, t: epochTime, dt: 1.0 / 30.0,
+                        w: w, c1: c1, c2: c2, isLight: false
+                    )
+                    draw(&gc, frame, PCodeSpinScratch())
+                    drawn.count += 1
                 }
+                .frame(width: 28, height: 22)
+                #expect(ImageRenderer(content: view).cgImage != nil)
+                #expect(drawn.count > 0)
             }
 
             // Degenerate zero/negative slot size (e.g. transient layout pass before bleed).
@@ -300,7 +289,7 @@ struct PCodeActivitySpinnerTests {
             let zeroView = Canvas { gc, _ in
                 let frame = PCodeSpinFrame(
                     size: .zero, t: epochTime, dt: 1.0 / 30.0,
-                    w: [0.0, 1.0, 0.0, 0.0], c1: c1, c2: c2, isLight: false, isStill: false
+                    w: [0.0, 1.0, 0.0, 0.0], c1: c1, c2: c2, isLight: false
                 )
                 draw(&gc, frame, PCodeSpinScratch())
                 drawnZero.count += 1

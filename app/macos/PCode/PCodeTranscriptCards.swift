@@ -562,7 +562,6 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
                 key: Self.pulseKey,
                 activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 20, preferred: 15),
                 inactiveFrameRate: nil,
-                respectsReduceMotion: true,
                 makeAnimation: { _ in
                     let pulse = CABasicAnimation(keyPath: "opacity")
                     pulse.fromValue = 1.0
