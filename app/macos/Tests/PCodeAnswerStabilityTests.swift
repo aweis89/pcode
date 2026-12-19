@@ -1064,7 +1064,7 @@ extension PCodeTranscriptTests {
         #expect(doc.items.first { $0.id == "call-r1" }?.depth == 1)
         let belowYBefore = try #require(Self.screenY("below", doc, scroll))
 
-        // Insert a second note+tool before "below", materializing `tool-group-call-r1`.
+        // Insert a second note+tool before "below", making this a multi-run work group.
         let insertAt = try #require(doc.rawItems.firstIndex { $0.id == "below" })
         _ = doc.upsertItem(
             PCodeTranscriptItem(id: "n2", payload: .prose(markdown: "Step 2.", referenceDefinitions: "", copyMarkdown: nil), spacingAfter: 6),
@@ -1074,8 +1074,9 @@ extension PCodeTranscriptTests {
             insertAt: insertAt + 1, reveal: false)
         doc.layoutSubtreeIfNeeded()
 
-        #expect(doc.isItemExpanded(id: "tool-group-call-r1"))
-        #expect(doc.indexOfItem(id: "call-r1") != nil)
+        // The new inner group flattens into the expanded work group, keeping `call-r1` in place.
+        #expect(doc.indexOfItem(id: "tool-group-call-r1") == nil)
+        #expect(doc.items.first { $0.id == "call-r1" }?.depth == 1)
         #expect(try #require(Self.screenY("below", doc, scroll)) >= belowYBefore - 0.5)
     }
 

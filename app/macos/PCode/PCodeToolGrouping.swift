@@ -883,6 +883,8 @@ enum PCodeToolGrouper {
         var out: [PCodeTranscriptItem] = []
         out.reserveCapacity(rawItems.count)
         var groupMap: [String: String] = [:]
+        // What an expanded work group needs to show a tool group's rows without its header.
+        var toolGroupBodies: [String: ToolGroupBody] = [:]
 
         /// One past the last nested child of the item at `index` (`index + 1` when it has none).
         func blockEnd(_ index: Int) -> Int {
@@ -1192,7 +1194,7 @@ enum PCodeToolGrouper {
                 revision: 0,
                 depth: runDepth))
 
-            if isExpanded {
+            func appendSettledBody() {
                 for (idx, member) in settled.enumerated() {
                     let isLastInRun = (idx == settled.count - 1) && active.isEmpty
                     appendMember(member, depthShift: 1)
@@ -1200,6 +1202,28 @@ enum PCodeToolGrouper {
                         setLastSpacing(isLastInRun ? trailingSpacing : 4)
                     }
                 }
+            }
+
+            if isExpanded {
+                appendSettledBody()
+            }
+            if demoteNotes {
+                var body = ToolGroupBody(memberIDs: settled.flatMap { $0.map { rawItems[$0].id } })
+                if !isExpanded {
+                    // Render the body as if expanded, then take it back out: a collapsed
+                    // group only shows it when an expanded work group flattens it.
+                    // Only nested windows touch `groupMap`, and only for member rows,
+                    // which the loop above pointed at this group.
+                    let start = out.count
+                    appendSettledBody()
+                    body.collapsedRows = Array(out[start...])
+                    out.removeSubrange(start...)
+                    for id in body.memberIDs where groupMap[id] != groupID {
+                        body.collapsedGroupMap[id] = groupMap[id]
+                        groupMap[id] = groupID
+                    }
+                }
+                toolGroupBodies[groupID] = body
             }
 
             let activeShift = isExpanded ? 1 : 0
@@ -1215,13 +1239,13 @@ enum PCodeToolGrouper {
         if demoteNotes {
             let folded = foldWorkBlocks(
                 items: out,
-                rawItems: rawItems,
                 expansion: expansion, listedEdits: listedEdits,
                 expandedGroupIDs: expandedGroupIDs,
                 absorbPulses: absorbPulses,
                 heldOpenIDs: heldOpenIDs,
                 narrationMap: narrationMap,
-                groupMap: groupMap)
+                groupMap: groupMap,
+                toolGroupBodies: toolGroupBodies)
             out = folded.items
             groupMap = folded.groupMap
         }
@@ -1238,6 +1262,16 @@ enum PCodeToolGrouper {
             items: sectioned.items,
             groupIDByRawItemID: sectioned.groupMap,
             narrationIDByRawItemID: narrationMap)
+    }
+
+    /// A tool group's rows as an expanded work group shows them, flattened in place of its header.
+    private struct ToolGroupBody {
+        /// Every raw row the group folds, nested children included.
+        let memberIDs: [String]
+        /// The rows at depth 1 when the group itself is collapsed (an expanded group's are
+        /// already in the projection), with the nested-window owners they would claim.
+        var collapsedRows: [PCodeTranscriptItem] = []
+        var collapsedGroupMap: [String: String] = [:]
     }
 
     private struct WorkUnit {
@@ -1418,19 +1452,17 @@ enum PCodeToolGrouper {
     /// stretch propagate across `.thinking` separators while still honoring per-group collapses.
     private static func foldWorkBlocks(
         items: [PCodeTranscriptItem],
-        rawItems: [PCodeTranscriptItem],
         expansion: PCodeGroupExpansion, listedEdits: Set<String>,
         expandedGroupIDs: Set<String>,
         absorbPulses: [String: UInt64],
         heldOpenIDs: Set<String>,
         narrationMap: [String: String],
-        groupMap: [String: String]
+        groupMap: [String: String],
+        toolGroupBodies: [String: ToolGroupBody]
     ) -> (items: [PCodeTranscriptItem], groupMap: [String: String]) {
         guard !narrationMap.isEmpty, items.count > 1 else {
             return (items, groupMap)
         }
-        let rawItemByID = Dictionary(rawItems.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-
         struct WorkSubStretch {
             let start: Int
             let end: Int
@@ -1606,47 +1638,42 @@ enum PCodeToolGrouper {
                             out.append(child.withDepth(max(0, child.depth - 1)))
                         }
                     } else {
+                        // The work group header already summarizes its tool groups, so show
+                        // their rows directly under it rather than a second header.
+                        func flattenedBody(_ unit: WorkUnit) -> (rows: [PCodeTranscriptItem], body: ToolGroupBody)? {
+                            guard case .toolGroup = unit.step, let body = toolGroupBodies[unit.step.id] else { return nil }
+                            // An expanded group's children already sit one level under its header.
+                            let rows = unit.isExpandedToolGroup ? Array(unit.items.dropFirst()) : body.collapsedRows
+                            return rows.isEmpty ? nil : (rows, body)
+                        }
+                        var lastUnitFlattened = false
                         for (unitIdx, unit) in units.enumerated() {
                             let isLastUnit = (unitIdx == units.count - 1) && trailingActive.isEmpty
-                            if inlineSingleToolGroup, case .toolGroup = unit.step {
-                                for entry in unit.entries {
-                                    newGroupMap[entry.id] = workGroupID
+                            let flattened = flattenedBody(unit)
+                            let rows = flattened?.rows ?? unit.items.map { $0.withDepth($0.depth + 1) }
+                            if let body = flattened?.body {
+                                for id in body.memberIDs { newGroupMap[id] = workGroupID }
+                                if !unit.isExpandedToolGroup {
+                                    newGroupMap.merge(body.collapsedGroupMap) { $1 }
                                 }
-                                let inlinedChildren: [PCodeTranscriptItem]
-                                if unit.isExpandedToolGroup {
-                                    inlinedChildren = Array(unit.items.dropFirst())
-                                } else {
-                                    inlinedChildren = unit.entries.compactMap { entry in
-                                        rawItemByID[entry.id]?.withDepth(1).withSpacingAfter(4)
-                                    }
-                                }
-                                for (childIdx, child) in inlinedChildren.enumerated() {
-                                    let isLastChild = (childIdx == inlinedChildren.count - 1)
-                                    if isLastUnit && isLastChild {
-                                        out.append(child.withSpacingAfter(trailingSpacing))
-                                    } else if isLastChild && unit.trailingActive.isEmpty {
-                                        out.append(child.withSpacingAfter(max(child.spacingAfter, 6)))
-                                    } else {
-                                        out.append(child)
-                                    }
-                                }
-                                continue
                             }
-                            for (itemIdx, unitItem) in unit.items.enumerated() {
-                                let shifted = unitItem.withDepth(unitItem.depth + 1)
-                                let isLastItemInUnit = (itemIdx == unit.items.count - 1)
+                            lastUnitFlattened = flattened != nil && unit.isExpandedToolGroup
+                            let isGroupBody = flattened != nil || unit.isExpandedToolGroup
+                            for (itemIdx, row) in rows.enumerated() {
+                                let isLastItemInUnit = (itemIdx == rows.count - 1)
                                 if isLastUnit && isLastItemInUnit {
-                                    out.append(shifted.withSpacingAfter(trailingSpacing))
-                                } else if unit.isExpandedToolGroup && isLastItemInUnit && unit.trailingActive.isEmpty {
-                                    out.append(shifted.withSpacingAfter(max(shifted.spacingAfter, 6)))
+                                    out.append(row.withSpacingAfter(trailingSpacing))
+                                } else if isGroupBody && isLastItemInUnit && unit.trailingActive.isEmpty {
+                                    out.append(row.withSpacingAfter(max(row.spacingAfter, 6)))
                                 } else {
-                                    out.append(shifted)
+                                    out.append(row)
                                 }
                             }
                         }
-                        let trailingShift = (inlineSingleToolGroup && units.last?.isExpandedToolGroup == true) ? 0 : 1
+                        // Active rows trailing a flattened group sit beside its children.
+                        let activeShift = lastUnitFlattened ? 0 : 1
                         for child in trailingActive {
-                            out.append(child.withDepth(child.depth + trailingShift))
+                            out.append(child.withDepth(child.depth + activeShift))
                         }
                     }
 
