@@ -2952,13 +2952,15 @@ final class PCodeWorkspace: ObservableObject {
 
     /// "Show more…": reveal the next page of a folder's recent sessions.
     func showMoreRecent(_ path: String) {
-        var limit = recentLimits[path] ?? Self.initialRecentLimit
+        let limit = recentLimits[path] ?? Self.initialRecentLimit
         if sidebarGroupMode == .project && sidebarSortMode == .stable {
-            // The creation page overlaps live rows. Advance beyond everything visible,
-            // even when all of the next page is already on screen.
-            limit = max(limit, PCodeProjectSessionOrder.visibleCount(in: path, history: history, pinned: starredSessionIDs))
+            let next = stableSessionOrder.nextLimit(
+                in: path, history: historyByID, visible: Set(history.map(\.id)),
+                pinned: starredSessionIDs, pageSize: Self.recentPageSize)
+            recentLimits[path] = max(next, limit + Self.recentPageSize)
+        } else {
+            recentLimits[path] = limit + Self.recentPageSize
         }
-        recentLimits[path] = limit + Self.recentPageSize
     }
 
     /// Folders explicitly added to the sidebar (may have no sessions yet).

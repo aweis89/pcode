@@ -536,9 +536,9 @@ struct PCodeSidebarTests {
         let extra: Set<String> = ["s1", "s5", "s6", "s7", "s8"]
         let visible = order.page(history: history, keep: extra, pinned: [], limits: [:], defaultLimit: 2)
         #expect(visible == extra)
-        let count = PCodeProjectSessionOrder.visibleCount(in: path, history: rows.filter { visible.contains($0.id) }, pinned: [])
-        let more = order.page(history: history, keep: extra, pinned: [], limits: [path: count + 2], defaultLimit: 2)
-        #expect(more.isStrictSuperset(of: visible))
+        let limit = order.nextLimit(in: path, history: history, visible: visible, pinned: [], pageSize: 2)
+        let more = order.page(history: history, keep: extra, pinned: [], limits: [path: limit], defaultLimit: 2)
+        #expect(more.subtracting(visible) == ["s4", "s3"])
     }
 
     @Test func stableForkOrderInheritsPinsButNotNewerChildDates() {

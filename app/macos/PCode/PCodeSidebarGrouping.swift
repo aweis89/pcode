@@ -174,8 +174,18 @@ struct PCodeProjectSessionOrder {
         }
     }
 
-    static func visibleCount(in path: String, history: [PCodeSessionInfo], pinned: Set<String>) -> Int {
-        history.lazy.filter { $0.normalizedProjectPath == path && !pinned.contains($0.id) }.count
+    /// Skip exceptions only where they overlap the requested page. Older visible
+    /// reviews must not increase the number of newly revealed rows.
+    func nextLimit(in path: String, history: [String: PCodeSessionInfo], visible: Set<String>,
+                   pinned: Set<String>, pageSize: Int) -> Int {
+        var limit = 0
+        var added = 0
+        for id in orderedIDs ?? [] where !pinned.contains(id) && history[id]?.normalizedProjectPath == path {
+            limit += 1
+            if !visible.contains(id) { added += 1 }
+            if added == pageSize { break }
+        }
+        return limit
     }
 
     mutating func invalidateHistory() { orderedIDs = nil }
