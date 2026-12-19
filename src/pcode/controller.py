@@ -15,7 +15,7 @@ from contextlib import aclosing, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from uuid import uuid4
 
 from pcode import agent_policy, claude_notices
@@ -373,6 +373,14 @@ class MessageOwner(Protocol):
     def dropped(self) -> None: ...
 
 
+@runtime_checkable
+class GuardedMessageOwner(MessageOwner, Protocol):
+    """A host-local request: never replay it without its guard on a successor."""
+
+    def can_start(self) -> bool: ...
+    def finished(self, outcome: str) -> None: ...
+
+
 # One queued message: the queue generation it was sent in, its text, how it is
 # sent ("steering", "queue", "interrupt", "shell", "continue", "wake"), and its
 # owner, if anyone waits on it, and when it was sent (ISO 8601, UTC).
@@ -599,11 +607,15 @@ class PromptQueue:
         items = [*fetched, *self._drain()]
         self._fetched = None
         self.generation += 1
-        return [
-            (text, mode, sent_at)
-            for generation, text, mode, _owner, sent_at, _source in items
-            if generation == self.generation - 1
-        ]
+        messages = []
+        for generation, text, mode, owner, sent_at, _source in items:
+            if generation != self.generation - 1:
+                continue
+            if isinstance(owner, GuardedMessageOwner):
+                owner.dropped()
+            else:
+                messages.append((text, mode, sent_at))
+        return messages
 
     def _drain(self) -> list[Item]:
         items = []
@@ -2482,8 +2494,11 @@ class SessionController:
         if live is not None and self._never_recorded(live):
             # Cancelled before its turn was journaled: nothing to `/continue`,
             # so the prompt itself goes back to the front of the queue.
-            text, mode, _owner, _active, source = live
-            if mode in RESENT_MODES:
+            text, mode, owner, _active, source = live
+            if isinstance(owner, GuardedMessageOwner):
+                # No journaled turn to continue; replay would lose its guard.
+                interrupted = False
+            elif mode in RESENT_MODES:
                 # Without its owner: a headless sender was told this turn
                 # started and then (`after_turn`) that it was cancelled, which
                 # is its result. Telling it again would break "exactly once",
@@ -2866,6 +2881,12 @@ class SessionController:
             # A move began while the reload or coordination check ran: carry the message.
             self.prompts.put(text, mode, first=True, owner=owner, source=source)
             return True
+        if isinstance(owner, GuardedMessageOwner) and not owner.can_start():
+            # Reload or a queued command may have changed the session since submission.
+            owner.dropped()
+            self.refresh_busy()
+            self.view.session_changed()
+            return True
         self.live_message = (text, mode, owner, self._active_node(), source)
         if owner is not None:
             # Everything shown from here to `after_turn` is this message's.
@@ -2947,6 +2968,8 @@ class SessionController:
         await self.apply_pending_reload()
         self.view.session_changed()
         await self.view.after_turn()
+        if isinstance(owner, GuardedMessageOwner):
+            owner.finished(self.activity.turn_outcome or ("done" if success else "failed"))
         return True
 
     async def stream_on(self, target: SideTarget, prompt: str, *, source: str = ""):

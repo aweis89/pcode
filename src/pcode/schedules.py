@@ -684,9 +684,9 @@ class ScheduleStore:
             with _suppress_oserror():
                 self.path(schedule.id).unlink()
         if schedule.is_work_wake:
-            from pcode.work_wake import release
+            from pcode.work_wake import finish
 
-            release(self, schedule)
+            finish(self, schedule, "cancelled")
         return schedule
 
     # A claim is held for a whole run, so an overlapping run sees it and skips.
@@ -836,9 +836,9 @@ def run_due(stores: Sequence[ScheduleStore], now: datetime | None = None) -> lis
                             if updated is not None:
                                 current = updated
                                 if current.is_work_wake:
-                                    from pcode.work_wake import release
+                                    from pcode.work_wake import finish
 
-                                    release(store, current)
+                                    finish(store, current, "failed")
                     finally:
                         store.release_claim(schedule.id)
                     if current is None:

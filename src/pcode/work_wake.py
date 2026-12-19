@@ -108,12 +108,25 @@ def signal(workspace: Path, event: str) -> int:
             except schedules.ScheduleNotFoundError:
                 continue  # Already replaced or cancelled.
             now = schedules.utc_now()
-            if not timer.enabled or schedules.is_due(timer, now) or not _matches(timer, item):
+            if (
+                not timer.enabled
+                or dict(timer.extra).get("signaled")
+                or not _matches(timer, item)
+                or timers.claim_holder(token)
+            ):
                 continue
-            timers._save_locked(replace(timer, next_run=format_stamp(now)))
-        # Even if spawning fails, the app sees the new due time. The follower owns
-        # the same schedule claim and wait token as an ordinary tick.
-        schedules.spawn_run(timers, token, due=True)
+            # A fresh event is timely even if the original deadline was missed while
+            # the app was closed. Publish before spawning so a duplicate sees it.
+            timers._save_locked(
+                replace(
+                    timer, next_run=format_stamp(now), extra=(*timer.extra, ("signaled", "true"))
+                )
+            )
+            try:
+                schedules.spawn_run(timers, token, due=True)
+            except OSError:
+                timers._save_locked(timer)  # The caller can retry this signal.
+                raise
         started += 1
     return started
 
@@ -138,14 +151,14 @@ def pending(store: ScheduleStore, timer: Schedule) -> bool:
     return _matches(timer, item)
 
 
-def release(store: ScheduleStore, timer: Schedule) -> WorkItem | None:
-    """Consume this exact wait, either just before sending or on terminal failure."""
+def finish(store: ScheduleStore, timer: Schedule, status: str) -> None:
+    """Release this exact wait with the outcome, even if no host ever started."""
     if timer.is_work_wake and timer.session_id and (id := dict(timer.extra).get("work_id")):
-        return WorkStore(store.project).claim_wake(timer.session_id, id, timer.id)
-    return None
-
-
-def claim_prompt(store: ScheduleStore, timer: Schedule) -> str:
-    if item := release(store, timer):
-        return _prompt(item.id)
-    return ""
+        state = {
+            "completed": "Checked in",
+            "cancelled": "Check-in cancelled",
+            "skipped": "Check-in skipped",
+            "timeout": "Check-in timed out",
+            "missed": "Check-in missed",
+        }.get(status, "Check-in failed")
+        WorkStore(store.project).finish_wake(timer.session_id, id, timer.id, state)

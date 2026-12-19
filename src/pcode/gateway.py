@@ -290,6 +290,15 @@ async def wait_for_session_id(entry: HostEntry, *, wait_seconds: float) -> str:
         await asyncio.sleep(0.1)
 
 
+async def work_check(
+    entry: HostEntry, session_id: str, id: str, token: str, sandbox: bool, *, timeout: float
+) -> str:
+    """Wait only for this check-in. Never downgrade to unguarded `send` on older hosts."""
+    return await remote.request_host(
+        entry, "work_check", session_id, id, token, sandbox, timeout=timeout
+    )
+
+
 async def send_nowait(
     entry: HostEntry,
     text: str,

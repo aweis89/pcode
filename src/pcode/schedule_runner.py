@@ -67,6 +67,7 @@ async def run(
                 store.skip_due(schedule.id, now)
             return "skipped"
         raise schedules.ScheduleError(f"Schedule {schedule.id} is already running.")
+    status = "failed"
     try:
         schedule = store.get(schedule.id)  # As it is now that the claim is ours.
         if due and not schedules.is_due(schedule, now):
@@ -97,7 +98,8 @@ async def run(
         if not go:
             if started.last_status == "missed":
                 _notify_problem(store, started, "missed", started.last_error)
-            return started.last_status
+            status = started.last_status
+            return status
         recorded = ""
         try:
             status, error, recorded = await _dispatch(store, started)
@@ -118,11 +120,9 @@ async def run(
     finally:
         store.release_claim(schedule.id)
         if schedule.is_work_wake and schedules.is_due(schedule, now):
-            # Startup failure, timeout while busy, or missed run: no further tick is
-            # coming. After dispatch (or replacement) this token is already invalid.
-            from pcode.work_wake import release
+            from pcode.work_wake import finish
 
-            release(store, schedule)
+            finish(store, schedule, status)
 
 
 def _notify_problem(
@@ -161,16 +161,9 @@ async def _dispatch(store: ScheduleStore, schedule: Schedule) -> tuple[str, str,
     limit = schedule.max_minutes * MINUTE or None
     deadline = time.monotonic() + limit if limit else None
     if schedule.is_work_wake:
-        from pcode import work_wake
-
-        if not work_wake.pending(store, schedule):
-            return "skipped", "", ""
+        return await _dispatch_work(store, schedule, deadline)
     if schedule.session_id:
-        entry = (
-            await _existing_session(schedule, project=store.project)
-            if schedule.is_work_wake
-            else await _existing_session(schedule)
-        )
+        entry = await _existing_session(schedule)
         await _wait_idle(entry, deadline)
     else:
         entry = await _new_session(store, schedule)
@@ -181,23 +174,9 @@ async def _dispatch(store: ScheduleStore, schedule: Schedule) -> tuple[str, str,
             f"Stopped after {schedule.max_minutes} minutes before the prompt could be sent.",
             status="timeout",
         )
-    current = _find(entry.id)
-    prompt = schedule.prompt
-    if schedule.is_work_wake:
-        # A host can switch sessions while we wait; a resume can also fork a busy one.
-        workspace = Path(current.workspace)
-        if (
-            current.session_id != schedule.session_id
-            or schedules.resolve_project(workspace) != store.project
-        ):
-            raise RunFailed("The host is no longer serving the original work session.")
-        _prepare_workspace(workspace)
-        prompt = work_wake.claim_prompt(store, schedule)
-        if not prompt:
-            return "skipped", "", ""
-    turns = current.turns
+    turns = _find(entry.id).turns
     try:
-        await send_nowait(entry, prompt, mode="queue", source="schedule", timeout=15.0)
+        await send_nowait(entry, schedule.prompt, mode="queue", source="schedule", timeout=15.0)
     except (HostError, RemoteError, OSError) as error:
         raise RunFailed(f"Could not send the prompt to host {entry.id}: {error}") from None
 
@@ -243,6 +222,56 @@ async def _dispatch(store: ScheduleStore, schedule: Schedule) -> tuple[str, str,
                 await asyncio.sleep(min(0.1, POLL_SECONDS))
             return "timeout", f"Stopped after {schedule.max_minutes} minutes.", recorded
         await asyncio.sleep(POLL_SECONDS)
+
+
+async def _dispatch_work(
+    store: ScheduleStore, schedule: Schedule, deadline: float | None
+) -> tuple[str, str, str]:
+    from filelock import AsyncFileLock
+
+    from pcode import gateway, work_wake
+    from pcode.remote import HostError
+    from pcode.rpc import RemoteError
+    from pcode.work_items import WorkStore
+
+    sid = schedule.session_id
+    if not schedules.TASK_ID_RE.fullmatch(sid) or not work_wake.pending(store, schedule):
+        return "skipped", "", ""
+    # Only serialize startup. While one follower restores a stopped session, the
+    # others must not race it into is_open() or accidentally start a fork.
+    lock = store.claims_dir / f"resume-{sid}.lock"
+    async with AsyncFileLock(lock, timeout=BOOT_SECONDS, mode=0o600):
+        if not work_wake.pending(store, schedule):
+            return "skipped", "", ""
+        entry = await _existing_session(schedule, project=store.project)
+    await _wait_idle(entry, deadline)
+    current = _find(entry.id)
+    workspace = Path(current.workspace)
+    if current.session_id != sid or schedules.resolve_project(workspace) != store.project:
+        raise RunFailed("The host is no longer serving the original work session.")
+    _prepare_workspace(workspace)
+    remaining = deadline - time.monotonic() if deadline else schedules.DEFAULT_MAX_MINUTES * MINUTE
+    if remaining <= 0:
+        raise RunFailed("The session stayed busy, so this check-in was skipped.", status="skipped")
+    id = dict(schedule.extra)["work_id"]
+    if not WorkStore(store.project).claim_wake(sid, id, schedule.id):
+        return "skipped", "", ""
+    store.record(schedule.id, ran_session=sid)
+    try:
+        # Never stop a shared host: a timeout ends observation, not another user's turn.
+        async with asyncio.timeout(remaining):
+            outcome = await gateway.work_check(
+                current, sid, id, schedule.id, schedule.sandbox, timeout=remaining + 1
+            )
+    except TimeoutError:
+        return "timeout", "Stopped waiting for the check-in; see the session.", sid
+    except (HostError, RemoteError, OSError) as error:
+        return "failed", f"Could not confirm the guarded check-in; see the session: {error}", sid
+    if outcome == "done":
+        return "completed", "", sid
+    if outcome == "cancelled":
+        return "cancelled", "", sid
+    return "failed", "The check-in failed; see the session.", sid
 
 
 def _find(host_id: str):

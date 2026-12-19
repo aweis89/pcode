@@ -48,9 +48,11 @@ class WorkItem(BaseModel):
     revision: int = 1
     wake_token: str = ""
     wake_event: str = ""
+    # Receipt for an in-flight check. A later state change revokes it immediately.
+    wake_claim: str = Field(default="", exclude_if=lambda value: not value)
 
     def to_dict(self) -> dict:
-        return self.model_dump(mode="json")
+        return self.model_dump(mode="json", exclude={"wake_claim"})
 
 
 _ITEMS = TypeAdapter(list[WorkItem])
@@ -109,7 +111,13 @@ class WorkStore:
         return item
 
     def _change(
-        self, session_id: str, id: str, edit: Callable[[WorkItem], dict], *, claim: str = ""
+        self,
+        session_id: str,
+        id: str,
+        edit: Callable[[WorkItem], dict],
+        *,
+        claim: str = "",
+        cleanup: bool = True,
     ) -> WorkItem:
         with self._lock:
             items = self.list()
@@ -124,7 +132,10 @@ class WorkStore:
             if "status" in changes:
                 # A timer and a human decision are mutually exclusive. Attaching an
                 # artifact alone, on the other hand, must leave both undisturbed.
-                changes = dict(question="", actions=(), wake_token="", wake_event="") | changes
+                changes = (
+                    dict(question="", actions=(), wake_token="", wake_event="", wake_claim="")
+                    | changes
+                )
             if all(getattr(old, k) == v for k, v in changes.items()):
                 return old
             item = WorkItem.model_validate(
@@ -132,7 +143,7 @@ class WorkStore:
             )
             items[index] = item
             self._save(items)
-        if old.wake_token and not claim and old.wake_token != item.wake_token:
+        if cleanup and old.wake_token and not claim and old.wake_token != item.wake_token:
             # Invalidate first, then clean up. The schedule runner may have its own lock.
             from pcode.work_wake import cancel
 
@@ -207,7 +218,23 @@ class WorkStore:
             return None
         try:
             return self._change(
-                session_id, id, lambda _: dict(status="active", state="Checking in"), claim=token
+                session_id,
+                id,
+                lambda _: dict(status="active", state="Checking in", wake_claim=token),
+                claim=token,
             )
         except ValueError:
             return None
+
+    def finish_wake(self, session_id: str, id: str, token: str, state: str) -> None:
+        """Settle only this pending or running check, never newer work or an agent's update."""
+
+        def settle(item: WorkItem) -> dict:
+            if token and token in (item.wake_token, item.wake_claim):
+                return dict(status="active", state=state)
+            return {}
+
+        try:
+            self._change(session_id, id, settle, cleanup=False)
+        except ValueError:
+            pass  # No longer present.
