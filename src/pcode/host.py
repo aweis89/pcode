@@ -39,6 +39,8 @@ from datetime import datetime
 from pathlib import Path
 
 from pcode import remote_profile
+from pcode.activity import NOTICE_SECONDS
+from pcode.activity import ActivityState as Activity
 from pcode.controller import COMMAND_MODE, INTENTS, SESSION_FIELDS, SessionController
 from pcode.error_report import error_message
 from pcode.host_mirror import FLUSH_SECONDS as MIRROR_FLUSH_SECONDS
@@ -73,7 +75,6 @@ from pcode.runtime import (
     ThinkingDelta,
 )
 from pcode.session_naming import prompt_title
-from pcode.ui import NOTICE_SECONDS, Activity
 
 # Consecutive events of these kinds merge in the catch-up buffer: deltas join,
 # and a newer snapshot of the same call replaces the older one.
@@ -259,46 +260,64 @@ def _read_observer_history(
     """
     from pcode.sessions import side_record
 
-    with (journal.directory / "transcript.jsonl").open("rb") as fh:
-        raw = fh.read() if limit is None else fh.read(max(0, limit))
-        st = os.fstat(fh.fileno())
     tree = journal.tree
     selected = set(tree.path(tree.active)) if tree.nodes else None
     recording = None
     records: list[dict] = []
-    for line in raw.splitlines():
-        if not line:
-            continue
-        # Skip the bulk without parsing it; anything unexpected is parsed and checked.
-        sniffed = _JOURNAL_KIND.search(line, 0, 200)
-        if sniffed is not None and sniffed[1].decode(errors="replace") in OBSERVER_SKIPPED_KINDS:
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(obj, dict) or obj.get("kind") in OBSERVER_SKIPPED_KINDS:
-            continue
-        if obj.get("kind") == "turn_started" and not side_record(obj):
-            recording = obj.get("run_id")
-        if selected is not None and (obj.get("run_id") or recording) not in selected:
-            continue
-        kind = obj.get("kind")
-        arg_mode = _observer_argument_mode(obj) if kind == "ToolStarted" else "drop"
-        for name in OBSERVER_DROPPED_FIELDS.get(kind, ()):
-            if name == "arguments" and arg_mode == "full":
+    with (journal.directory / "transcript.jsonl").open("rb") as fh:
+        # Bound each read, not just the returned records: a live turn may be
+        # appending past the settled byte offset while an observer attaches.
+        def lines():
+            remaining = limit
+            while remaining is None or remaining > 0:
+                line = fh.readline(-1 if remaining is None else remaining)
+                if not line:
+                    break
+                if remaining is not None:
+                    remaining -= len(line)
+                # Preserve bytes.splitlines()'s support for bare CR as well as LF.
+                if b"\r" in line:
+                    yield from line.splitlines()
+                else:
+                    yield line
+
+        for line in lines():
+            if not line:
                 continue
-            if name == "arguments" and arg_mode == "capped":
-                value = obj.get("arguments")
-                if isinstance(value, str) and len(value) > OBSERVER_ACTIVITY_ARGUMENT_LIMIT:
-                    obj["arguments"] = (
-                        value[:OBSERVER_ACTIVITY_ARGUMENT_LIMIT]
-                        + _OBSERVER_ARGUMENT_TRUNCATION_NOTE
-                    )
+            # Skip the bulk without parsing it; anything unexpected is parsed and checked.
+            sniffed = _JOURNAL_KIND.search(line, 0, 200)
+            if (
+                sniffed is not None
+                and sniffed[1].decode(errors="replace") in OBSERVER_SKIPPED_KINDS
+            ):
                 continue
-            obj.pop(name, None)
-        records.append(obj)
-    return records, st, len(raw)
+            try:
+                obj = json.loads(line.removesuffix(b"\n"))
+            except ValueError:
+                continue
+            if not isinstance(obj, dict) or obj.get("kind") in OBSERVER_SKIPPED_KINDS:
+                continue
+            if obj.get("kind") == "turn_started" and not side_record(obj):
+                recording = obj.get("run_id")
+            if selected is not None and (obj.get("run_id") or recording) not in selected:
+                continue
+            kind = obj.get("kind")
+            arg_mode = _observer_argument_mode(obj) if kind == "ToolStarted" else "drop"
+            for name in OBSERVER_DROPPED_FIELDS.get(kind, ()):
+                if name == "arguments" and arg_mode == "full":
+                    continue
+                if name == "arguments" and arg_mode == "capped":
+                    value = obj.get("arguments")
+                    if isinstance(value, str) and len(value) > OBSERVER_ACTIVITY_ARGUMENT_LIMIT:
+                        obj["arguments"] = (
+                            value[:OBSERVER_ACTIVITY_ARGUMENT_LIMIT]
+                            + _OBSERVER_ARGUMENT_TRUNCATION_NOTE
+                        )
+                    continue
+                obj.pop(name, None)
+            records.append(obj)
+        st = os.fstat(fh.fileno())
+        return records, st, fh.tell()
 
 
 def observer_history(journal, limit: int | None = None) -> list[dict]:

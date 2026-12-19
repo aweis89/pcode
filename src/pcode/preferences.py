@@ -1182,7 +1182,9 @@ def valid_preferences(data: dict) -> dict[str, str]:
     """Keep valid overrides before merging layers, so invalid values inherit."""
     result = {}
     for key, setting in SETTINGS.items():
-        value = canonical(key, data.get(key))
+        if key not in data:
+            continue
+        value = canonical(key, data[key])
         if not isinstance(value, str):
             continue
         try:

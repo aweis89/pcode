@@ -176,12 +176,13 @@ def _raw_toolset(toolset: Any) -> Any:
     return current
 
 
-def has_proxied_servers() -> bool:
+def has_proxied_servers(servers: dict[str, Any] | None = None) -> bool:
     """Whether `mcp.json` configures any server that is not `direct: true`."""
-    try:
-        servers = configured_servers()
-    except ValueError:
-        return False
+    if servers is None:
+        try:
+            servers = configured_servers()
+        except ValueError:
+            return False
     return any(isinstance(raw, dict) and raw.get("direct") is not True for raw in servers.values())
 
 

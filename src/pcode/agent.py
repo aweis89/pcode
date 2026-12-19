@@ -198,16 +198,20 @@ class ReportExhaustedRetries(AbstractCapability):
         ) from error
 
 
-def has_mcp_servers() -> bool:
-    """Whether mcp.json configures any server, deciding once per agent.
+def _mcp_servers() -> dict:
+    """Read mcp.json once per agent for both instruction and proxy decisions.
 
     A broken file counts as none: nothing can be enabled from it, and `/mcp`
     reports the error when it is used.
     """
     try:
-        return bool(configured_servers())
+        return configured_servers()
     except ValueError:
-        return False
+        return {}
+
+
+def has_mcp_servers() -> bool:
+    return bool(_mcp_servers())
 
 
 def _init_fields(capability) -> dict:
@@ -472,6 +476,7 @@ def _delegation(
                 yield _create_worker(
                     child_coder.capabilities,
                     child_extensions,
+                    retries=tool_retries(),
                     isolated=True,
                     can_delegate=can_delegate,
                 )
@@ -562,7 +567,8 @@ def create_coder(
         capabilities.append(strict_tools)
     # Ahead of the worker copy below, so a delegate that inherits MCP tools also
     # learns which servers they come from.
-    capabilities.append(MCPServers(instruct=has_mcp_servers(), proxy=has_proxied_servers()))
+    servers = _mcp_servers()
+    capabilities.append(MCPServers(instruct=bool(servers), proxy=has_proxied_servers(servers)))
     if cache_notices := _cache_notices():
         capabilities.append(cache_notices)
 
@@ -577,7 +583,8 @@ def create_coder(
     # Build the worker chain bottom-up: leaf workers at the depth limit have no
     # delegation, while shallower workers can delegate (e.g. a work sub-agent
     # spinning up a review sub-agent) up to `MAX_DELEGATION_DEPTH - 1` levels deep.
-    worker = _create_worker(worker_capabilities, extensions, can_delegate=False)
+    retries = tool_retries()
+    worker = _create_worker(worker_capabilities, extensions, retries=retries, can_delegate=False)
     for level in range(MAX_DELEGATION_DEPTH - 2, delegation_depth, -1):
         level_capabilities = [
             *worker_capabilities,
@@ -597,7 +604,7 @@ def create_coder(
             ),
             BackgroundDelegation(),
         ]
-        worker = _create_worker(level_capabilities, extensions, can_delegate=True)
+        worker = _create_worker(level_capabilities, extensions, retries=retries, can_delegate=True)
 
     # An isolated worker (`delegation_depth > 0`) runs its own coder as a worker
     # already, so its capabilities exclude `shared_types` and its delegation is nested.
@@ -628,12 +635,13 @@ def _create_worker(
     capabilities: Sequence,
     extensions: Sequence,
     *,
+    retries: dict[str, int],
     isolated: bool = False,
     can_delegate: bool = False,
 ) -> Agent:
     return Agent(
         name="worker",
-        retries=tool_retries(),
+        retries=retries.copy(),
         description=(
             "Complete a self-contained task using the main agent's tools and permissions, "
             "including file edits, shell commands, tests, web research, and enabled MCP tools"

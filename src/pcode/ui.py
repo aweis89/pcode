@@ -8,7 +8,7 @@ from asyncio import Future
 from collections import Counter
 from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager, nullcontext
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from functools import cache, cached_property, lru_cache, partial, wraps
 from io import StringIO
 from time import monotonic
@@ -52,6 +52,11 @@ from rich.text import Text
 from rich.theme import Theme
 
 from pcode import dock, glyphs, kitty_spinner
+from pcode.activity import NOTICE_SECONDS as NOTICE_SECONDS
+from pcode.activity import SYSTEM_COMMAND_LABELS, ActivityState
+from pcode.activity import TOOL_LINGER_SECONDS as TOOL_LINGER_SECONDS
+from pcode.activity import TOOL_ROWS as TOOL_ROWS
+from pcode.activity import Wait as Wait
 from pcode.aside import typed_word
 from pcode.block import INDENT, RULE, RUNNING, block_heading
 from pcode.command_transcript import CommandTranscript
@@ -123,7 +128,6 @@ from pcode.tool_panel import (
     DELEGATE,
     TASK_ROWS,
     ToolCall,
-    ToolHistory,
     panel_fragments,
     task_panel_rows,
 )
@@ -570,8 +574,6 @@ TERMINAL_THEME = Theme(
 # than the "❯" prompt chevron, and the arrows suggest folding history inward.
 SYSTEM_BADGE = "◈"
 SYSTEM_SEPARATOR = "▸"
-# Slash commands pcode runs itself, labelled the same whether queued or running.
-SYSTEM_COMMAND_LABELS = {"/compact": "Compacting context"}
 
 
 def system_command(text: str) -> tuple[str, str] | None:
@@ -581,8 +583,6 @@ def system_command(text: str) -> tuple[str, str] | None:
     return (label, detail.strip()) if label else None
 
 
-# A notice answers a keystroke, so it only has to outlast reading it once.
-NOTICE_SECONDS = 5.0
 # Scrollback columns a sub-agent's calls sit in from their delegate's row.
 CHILD_INDENT = 4
 NOTICE_ROWS = 6
@@ -629,12 +629,6 @@ THINKING_KEEP = 2000
 # Default for `thinking_max_lines`: rows the newest thought may wrap to above
 # the status row. A thought is a sentence or two, which one row rarely holds.
 THOUGHT_ROWS = 10
-# Default for `tool_max_lines`: the turn's latest calls listed above the
-# status row, so parallel calls each show and a finished one lingers.
-TOOL_ROWS = 3
-# Default for `tool_linger_seconds`: a finished call's row clears after this,
-# so a long wait on the model does not keep showing stale calls.
-TOOL_LINGER_SECONDS = 10
 # Opens every thought row, in the spinner's column: a quote, as the thought
 # is the model's own words, and nothing like a frame of the braille spinner
 # right above it (`∴` was, on screenshots).
@@ -959,14 +953,6 @@ def fit_fragments(fragments: list[tuple[str, str]], width: int) -> list[tuple[st
     return fitted
 
 
-@dataclass(eq=False)
-class Wait:
-    """Something this terminal is waiting on, and since when."""
-
-    label: str
-    started: float = field(default_factory=monotonic)
-
-
 def _invalidate() -> None:
     """Repaint the running editor, if there is one; state can change outside it."""
     if (app := get_app_or_none()) is not None:
@@ -989,134 +975,9 @@ def chrome_rows(text: str, width: int, style: str) -> list[tuple[str, str]]:
 
 
 @dataclass
-class Activity:
-    # The activity panel: the newest thought, the turn's latest tool calls,
-    # the task list and a running command's output, shown and hidden together
-    # (Ctrl+O). The status row is not part of it: it says the turn is running
-    # whatever the panel shows. Each part has its own switch as well
-    # (`show_tasks`, `/show-thinking`, `/show-commands`).
-    show_activity: bool = True
-    # The task list's own switch, inside the panel.
-    show_tasks: bool = True
-    # Hide the task list again as soon as a turn ends, without forgetting that the
-    # user wants it shown while the model works.
-    autohide_tasks: bool = False
-    # Draw the task list as a section of the editor box instead of its own box.
-    attach_tasks: bool = True
-    # Draw the thought in the editor box, under its status row, instead of
-    # above the box with the tool rows (see `PromptLayout.band_rows`).
-    attach_activity: bool = True
-    # The `task_style` setting: `status` shades task text by status, `icons`
-    # gives it one weight, colours only the icon, and pads rows off the frame.
-    task_style: str = "status"
-    # The `frame_style` setting: `borders` draws box lines, `shaded` paints the
-    # boxes in shades of the terminal's background instead (see `frame_shade`).
-    frame_style: str = "borders"
-    # The `tool_glyphs` setting: `auto`, `on` or `off` (see `tool_glyphs_on`).
-    tool_glyphs: str = "auto"
-    # The `tool_max_lines` setting: the most tool rows in the activity panel.
-    tool_max_rows: int = TOOL_ROWS
-    # The `tool_linger_seconds` setting: how long a finished call keeps its
-    # tool row; 0 keeps it until newer calls push it out.
-    tool_linger_seconds: int = TOOL_LINGER_SECONDS
-    # `/expand-command`: the call the status row is on shows its whole command
-    # over several tool rows instead of a one-line preview.
-    expand_command: bool = False
-    # Cap on the editor box, the panel in it included, plus any detached task
-    # box: whole rows, or a share of the screen below 1 (0.5 is half). None
-    # keeps the default layout.
-    tasks_max_height: float | None = None
-    tasks_autohidden: bool = False
-    # Hide the panel in a pane shorter or narrower than these (0 never hides),
-    # so one preference suits a full screen and a split alike. Each terminal
-    # measures its own pane: see `fit_screen`.
-    tasks_min_rows: int = 0
-    tasks_min_columns: int = 0
-    screen_small: bool = False
-    # Ctrl+O showed the panel in a small pane; dropped when the pane crosses
-    # the threshold, so the next split or unsplit decides afresh.
-    tasks_unhidden: bool = False
-    # Inline shortcut hints, such as the key that hides the task list.
-    show_hints: bool = True
-    # Where the model's thinking shows: `off`, `activity-panel` (its own rows
-    # in the activity panel), or `scrollback`. See THINKING_MODES.
-    thinking_mode: str = "activity-panel"
-    busy: bool = False
-    status: str = ""
-    queued: int = 0
-    queued_prompts: list[str] = field(default_factory=list)
-    queued_modes: list[str] = field(default_factory=list)
-    prompt: str = ""
-    prompt_state: str = ""
-    # How the conversation's last model turn ended (`done`, `cancelled`,
-    # `failed`), for the editor box's title. Unlike `prompt_state`, a `!command`,
-    # `/compact` or slow slash command never touches it, and a switch of
-    # conversation clears it.
-    turn_outcome: str = ""
-    # When `turn_outcome == "failed"` because provider credentials need
-    # reauthentication, the `/login` target (e.g. `"google-cloud"`).
-    failed_auth_provider: str = ""
-    # True while a `!command` typed at the prompt is running.
-    user_command: bool = False
-    # "user" echoes what was typed; "system" marks work pcode runs on its own
-    # behalf (compaction, for example) so it never reads as part of the prompt.
-    prompt_kind: str = "user"
-    prompt_detail: str = ""
-    plan: list[dict] = field(default_factory=list)
-    plan_preview: list[dict] | None = None
-    tools: ToolHistory = field(default_factory=ToolHistory)
-    workers: Workers = field(default_factory=Workers)
-    command_outputs: dict[str, CommandOutput] = field(default_factory=dict)
-    edit_previews: dict = field(default_factory=dict)
-    notice: str = ""
-    notice_expires: float = 0.0
-    # The footer's note of this turn's latest prompt-cache drop, e.g.
-    # `cache miss 0/166k`; the full notice is only in the session journal.
-    cache_note: str = ""
-    # All running shell jobs, including those a tool is waiting on. The footer
-    # shows the count; `/jobs` holds the details. Updated by the job watcher.
-    job_count: int = 0
-    # A job whose output tail is pinned into the command preview by `/jobs watch`.
-    watched_job: str = ""
-    # The session's side-question records (`Asides.items`, shared, not copied):
-    # the running ones get a spinner row below the prompt's.
-    asides: list = field(default_factory=list)
-    # The /btw thread open in the drawer (`pcode.btw_view`), which the editor
-    # then sends to; None while none is.
-    # This terminal's own, never synced from the host.
-    btw_thread: str | None = None
-    # The thread last shown, which Ctrl+Q brings back from the conversation.
-    btw_last: str | None = None
-    # What this terminal is waiting on (the session host starting, a command
-    # it has not finished): its own state, never synced from the host.
-    waits: list[Wait] = field(default_factory=list)
-    # The tail of the newest thinking block, for the thinking row. Derived
-    # from the events this terminal renders, never synced from the host.
-    thought: str = ""
-    # No thinking block is open: the next delta (or whole block) starts one.
-    thought_done: bool = True
-    # The status row's phase clock: (phase, since, last drawn). Drawing state,
-    # so it is never compared, copied into a repr, or synced from the host.
-    _phase: tuple[str, float, float] = field(
-        default=("", 0.0, 0.0), init=False, repr=False, compare=False
-    )
-    # The status line on screen while a hold keeps it. Drawing state like `_phase`.
-    _held: _HeldStatus | None = field(default=None, init=False, repr=False, compare=False)
-    # The thought on the thinking rows while a hold keeps it. Drawing state too.
-    _held_thought: _HeldThought | None = field(default=None, init=False, repr=False, compare=False)
-    # The turn's latest call on the tool row, kept there once it finishes.
-    _last_call: ToolCall | None = field(default=None, init=False, repr=False, compare=False)
-    # Startup animation state in the editor's top border: non-empty while
-    # connecting or initializing, then a brief settle sweep once ready.
-    startup_label: str = field(default="", init=False, repr=False, compare=False)
-    startup_started: float = field(default=0.0, init=False, repr=False, compare=False)
-    startup_done_at: float = field(default=0.0, init=False, repr=False, compare=False)
-    startup_ok: bool = field(default=True, init=False, repr=False, compare=False)
-
-    @property
-    def show_thinking(self) -> bool:
-        """Whether scrollback carries the model's thinking."""
-        return self.thinking_mode == "scrollback"
+class Activity(ActivityState):
+    def _wait_changed(self) -> None:
+        _invalidate()  # Starts the animation timer that draws the row later.
 
     def think(self, text: str) -> None:
         """Add streamed thinking; a new block replaces the last one."""
@@ -1198,26 +1059,6 @@ class Activity:
             [("class:activity.thinking.icon", lead), ("class:activity.thinking", row.lstrip())]
             for row in head_rows(thought, width - cell_len(lead), rows)
         ]
-
-    def begin_wait(self, label: str) -> Wait:
-        """Start a wait that shows a spinner row once it outlasts the grace period."""
-        wait = Wait(label)
-        self.waits.append(wait)
-        _invalidate()  # Starts the animation timer that draws the row later.
-        return wait
-
-    def end_wait(self, wait: Wait) -> None:
-        if wait in self.waits:
-            self.waits.remove(wait)
-            _invalidate()
-
-    @contextmanager
-    def waiting(self, label: str):
-        wait = self.begin_wait(label)
-        try:
-            yield wait
-        finally:
-            self.end_wait(wait)
 
     def begin_startup(self, label: str) -> None:
         """Show a startup animation in the editor's top border without adding rows."""
@@ -1308,15 +1149,6 @@ class Activity:
             rows.append(("class:activity.aside", f"\u2026 {len(running) - len(shown)} more (/btw)"))
         return rows
 
-    def flash(self, text: str, seconds: float = NOTICE_SECONDS) -> None:
-        """Replace the transient notice shown above the spinner.
-
-        One slot, not a queue: the newest answer is the one being waited for,
-        and stacking acknowledgements would push the editor down the screen.
-        """
-        self.notice = text
-        self.notice_expires = monotonic() + seconds
-
     @property
     def notice_shown(self) -> bool:
         return bool(self.notice) and monotonic() < self.notice_expires
@@ -1349,18 +1181,6 @@ class Activity:
         self.forget_calls()
         self.thought, self.thought_done = "", True
         self.tasks_autohidden = False
-
-    def forget_calls(self) -> None:
-        """Empty the tool rows: a new turn never opens on the last one's calls.
-
-        Its own step, since a terminal attached to a host learns of a new
-        turn from `turn_started` alone; `start_prompt` runs only on the host.
-        """
-        self._last_call = None
-        self.tools.turn_calls.clear()
-        # Nor on its thought, held or not: the same prompt queued again keeps
-        # the turn key the hold compares.
-        self._held_thought = None
 
     def height_cap(self, rows: int) -> int | None:
         """The editor box's row limit, panel included, on a screen this tall."""
@@ -1417,24 +1237,6 @@ class Activity:
         self.show_activity = not shown
         self.tasks_unhidden = self.show_activity and self.screen_small
         return self.show_activity
-
-    def finish_prompt(self, state: str) -> None:
-        """End the turn, auto-hiding the widget when that option is enabled."""
-        self.prompt_state = state
-        if self.autohide_tasks:
-            self.tasks_autohidden = True
-
-    def start_prompt(self, text: str, *, kind: str = "user", detail: str = "") -> None:
-        """Show a running row, tagged so system work never looks like typed input."""
-        self.tasks_autohidden = False
-        self.thought, self.thought_done = "", True
-        self._held = None  # A new turn never opens on the last one's line.
-        self.forget_calls()
-        self.prompt = text
-        self.prompt_kind = kind
-        self.prompt_detail = detail
-        self.prompt_state = "running"
-        self.failed_auth_provider = ""
 
     @property
     def displayed_plan(self) -> list[dict]:

@@ -316,6 +316,34 @@ def test_worker_learns_the_servers_of_the_turn_that_delegated(config, tmp_path):
     assert INSTRUCTIONS in child[0][1]
 
 
+def test_coder_reads_one_mcp_and_worker_retry_snapshot_per_creation(config, tmp_path, monkeypatch):
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    from pcode import agent
+
+    retries = Mock(wraps=agent.tool_retries)
+    monkeypatch.setattr(agent, "tool_retries", retries)
+
+    reads = 0
+    read_text = Path.read_text
+
+    def count_reads(path, *args, **kwargs):
+        nonlocal reads
+        if path == tmp_path / "mcp.json":
+            reads += 1
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", count_reads)
+    for index, direct in enumerate((True, False), 1):
+        config({"docs": {"command": "docs-mcp", "direct": direct}})
+        coder = agent.create_coder(tmp_path)
+        assert retries.call_count == index
+        servers = next(c for c in coder.capabilities if isinstance(c, MCPServers))
+        assert servers.instruct and servers.proxy is not direct
+        assert reads == index
+
+
 def test_instruction_only_when_servers_are_configured(config):
     assert not has_mcp_servers()  # No file.
     config({})
