@@ -123,7 +123,7 @@ Choose **Agent edits** in Work Types or run `pcode work policy suggest` from the
 
 - `suggest` (default) keeps proposals out of the checkout until you accept them.
 - `never` refuses agent proposals. You can still edit the files yourself.
-- `auto` applies the proposal directly in a trusted folder, otherwise it stays a proposal. Choose this only if you're comfortable with edits to both instructions and helpers.
+- `auto` can apply a proposal directly in a trusted folder. For an existing type, the agent must first read the current definition and any helpers it will change with `work_type_read`. If the source has changed or the agent didn't supply the matching version, you get a proposal to review instead. Choose this only if you're comfortable with edits to both instructions and helpers.
 
 This policy controls the work type proposal tool, not general filesystem permissions. Ask the agent to use `work_type_propose` for maintenance. For example:
 
@@ -153,4 +153,4 @@ For example, save the first Markdown example as `brief.md` outside the type dire
 
 ### Agent tools
 
-You don't need to call tools yourself. In a saved main conversation the agent can use `work_start` and `work_list` to start and inspect items, `work_update` to report progress, `work_attach` to add references, `work_wait` for one check-in, `work_request_input` for a decision and `work_complete` for a result. `work_type_propose` changes the reusable brief under your edit policy, not the item's status.
+You don't need to call tools yourself. In a saved main conversation the agent can use `work_start` and `work_list` to start and inspect items, `work_update` to report progress, `work_attach` to add references, `work_wait` for one check-in, `work_request_input` for a decision and `work_complete` for a result. `work_type_read` and `work_type_propose` let the agent read and revise the reusable brief under your edit policy, without changing an item's status.

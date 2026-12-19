@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
@@ -41,14 +42,28 @@ def version(brief: WorkType | None) -> str:
     return hashlib.sha256(f"{brief.scope}\0{brief.markdown}".encode()).hexdigest()
 
 
+def _lines(text: str | None) -> list[str]:
+    if text is None:
+        return []
+    # Don't normalize shell source: CR and LF are not interchangeable. Even an
+    # empty file and a change to the final newline must appear in the review.
+    return [
+        "".join(
+            char if char.isprintable() and char != "\\" else char.encode("unicode_escape").decode()
+            for char in line
+        )
+        for line in text.split("\n")
+    ]
+
+
 def _diff(before: Files, after: Files) -> str:
     lines = []
     for name, text in after.items():
         path = name if name == _BRIEF else f"scripts/{name}"
         lines.extend(
             difflib.unified_diff(
-                (before[name] or "").splitlines(),
-                (text or "").splitlines(),
+                _lines(before[name]),
+                _lines(text),
                 fromfile="/dev/null" if before[name] is None else f"a/{path}",
                 tofile="/dev/null" if text is None else f"b/{path}",
                 lineterm="",
@@ -83,6 +98,8 @@ def _parent(workspace: Path, slug: str, name: str, *, create: bool = False) -> I
 def _read(workspace: Path, slug: str, name: str) -> str | None:
     try:
         with _parent(workspace, slug, name) as parent:
+            if any(n != name and n.lower() == name.lower() for n in os.listdir(parent)):
+                raise ValueError(f"Match the existing filename's case: {name}")
             return read_source(parent, name)
     except FileNotFoundError:
         return None
@@ -93,11 +110,18 @@ def _replace(workspace: Path, slug: str, name: str, text: str | None) -> None:
         if text is None:
             os.unlink(name, dir_fd=parent)
             return
+        mode = 0o600
+        with suppress(FileNotFoundError):
+            info = os.stat(name, follow_symlinks=False, dir_fd=parent)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError(f"Expected a regular file: {name}")
+            mode = info.st_mode & 0o777
         tmp = f".work-{uuid4().hex}"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 stream.write(text)
+                os.fchmod(fd, mode)
             os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
         finally:
             with suppress(FileNotFoundError):
@@ -180,6 +204,8 @@ class WorkEditor:
             raise ValueError("Select a project, not your home directory, for work type edits")
         if _BRIEF not in after:
             raise ValueError("Missing WORK.md")
+        if len({name.lower() for name in after}) != len(after):
+            raise ValueError("Helper names cannot differ only in case")
         if after[_BRIEF] is not None:
             parse_type(
                 slug, after[_BRIEF], type_root(self.workspace, "project") / slug / _BRIEF, "project"
@@ -246,6 +272,26 @@ class WorkEditor:
             path.unlink()
 
 
+def _base_version(expected: str, scripts: Files) -> str:
+    if not scripts or not expected and all(value is None for value in scripts.values()):
+        return expected
+    return hashlib.sha256(json.dumps([expected, scripts], sort_keys=True).encode()).hexdigest()
+
+
+def read_draft(workspace: Path, slug: str, helpers: list[str]) -> dict:
+    """Read the exact sources a proposed edit is based on; no arbitrary paths."""
+    validate_slug(slug)
+    if _BRIEF in helpers or len(helpers) > 8:
+        raise ValueError("Read up to eight helpers separately from WORK.md")
+    brief = discover(workspace).get(slug)
+    scripts = {name: _read(workspace.resolve(), slug, name) for name in helpers}
+    return dict(
+        markdown=brief.markdown if brief else None,
+        scripts=scripts,
+        base_version=_base_version(version(brief), scripts),
+    )
+
+
 def propose(
     workspace: Path,
     slug: str,
@@ -253,6 +299,7 @@ def propose(
     *,
     scripts: dict[str, str] | None = None,
     session_id: str,
+    base_version: str = "",
 ) -> dict:
     """Agent entry point. Policy and destinations come from the user, not the model."""
     from pcode.trust import is_folder_trusted
@@ -270,7 +317,10 @@ def propose(
             raise ValueError("The project's work type maintenance policy is never")
         expected = version(discover(editor.workspace).get(slug))
         before = editor._current(slug, after, expected)
-        if policy == "auto" and is_folder_trusted(editor.workspace):
+        # An agent may have drafted against a stale copy. Don't turn a fresh
+        # read at proposal time into implicit permission to overwrite newer work.
+        base = _base_version(expected, {k: before[k] for k in scripts})
+        if policy == "auto" and base == base_version and is_folder_trusted(editor.workspace):
             editor._apply(slug, before, after)
             return dict(status="applied", slug=slug)
         id = uuid4().hex

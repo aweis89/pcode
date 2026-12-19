@@ -171,6 +171,64 @@ def test_undo_partial_helper_write(tmp_path, monkeypatch):
     assert editor.catalog()["proposals"]
 
 
+def test_auto_maintenance_requires_the_observed_revision_and_helper(tmp_path, monkeypatch):
+    monkeypatch.setattr(trust, "is_folder_trusted", lambda _: True)
+    editor = WorkEditor(tmp_path)
+    editor.set_policy("auto")
+    first = propose(tmp_path, "demo", "One", scripts={"check.py": "original"}, session_id="s")
+    assert first["status"] == "applied"
+    file = load(tmp_path, "demo").path
+    helper = file.parent / "scripts/check.py"
+    helper.chmod(0o755)
+    base = work_edits.read_draft(tmp_path, "demo", ["check.py"])
+    assert base["markdown"] == "One" and base["scripts"] == {"check.py": "original"}
+
+    def edit(version):
+        return propose(
+            tmp_path,
+            "demo",
+            "Two",
+            scripts={"check.py": "next"},
+            session_id="s",
+            base_version=version,
+        )
+
+    assert edit("")["status"] == "proposed"
+    file.write_text("human edits")
+    assert edit(base["base_version"])["status"] == "proposed"
+    assert file.read_text() == "human edits"
+    file.write_text("One")
+    helper.write_text("other edits")
+    assert edit(base["base_version"])["status"] == "proposed"
+    assert helper.read_text() == "other edits"
+    fresh = work_edits.read_draft(tmp_path, "demo", ["check.py"])
+    assert edit(fresh["base_version"])["status"] == "applied"
+    assert helper.read_text() == "next" and helper.stat().st_mode & 0o777 == 0o755
+    editor.restore("demo", editor.history("demo")[0]["id"], version(load(tmp_path, "demo")))
+    assert helper.read_text() == "other edits" and helper.stat().st_mode & 0o777 == 0o755
+
+
+def test_nonstandard_line_endings_and_empty_sources_have_visible_diffs(tmp_path):
+    editor = WorkEditor(tmp_path)
+    first = propose(
+        tmp_path, "demo", "Source", scripts={"check.sh": "# note\necho hello\n"}, session_id="s"
+    )
+    editor.decide(first["id"], accept=True)
+    propose(
+        tmp_path,
+        "demo",
+        "Source",
+        scripts={"check.sh": "# note\recho hello\n", "empty.py": ""},
+        session_id="s",
+    )
+    diff = editor.catalog()["proposals"][0]["diff"]
+    assert r"+# note\recho hello" in diff and "+++ b/scripts/empty.py" in diff
+    with pytest.raises(ValueError, match="case"):
+        propose(
+            tmp_path, "demo", "Source", scripts={"Check.py": "a", "check.py": "b"}, session_id="s"
+        )
+
+
 def test_real_cli_entry_point(tmp_path):
     result = subprocess.run(
         [

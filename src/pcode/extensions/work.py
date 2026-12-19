@@ -23,7 +23,8 @@ DRAFT = (
     "Draft a reusable project WORK.md in plain Markdown. Describe the outcome, how to report "
     "progress, when to wait or ask for input, and what to deliver. Use a short lowercase "
     "hyphenated slug. Optional flat frontmatter: name, description, icon, board, inbox. "
-    "Load ext.work if needed and use work_type_propose, not direct writes. Respect "
+    "Load ext.work if needed. Read the current definition with work_type_read, then pass its "
+    "base_version to work_type_propose instead of writing directly. Respect "
     "the edit policy and show the proposed definition for review. Do not start the work."
 )
 STATE = "<session-work>"
@@ -228,19 +229,41 @@ def setup(pcode) -> None:
         """Record the delivered result. Does not clear human review holds or verify Git delivery."""
         return run(ctx, store.complete, id, summary).to_dict()
 
+    def work_type_read(ctx: RunContext, slug: str, helpers: list[str] | None = None) -> dict:
+        """Read the effective WORK.md and optional project helper basenames before editing.
+
+        Include exactly the helper names you plan to write. Use the returned base_version
+        for work_type_propose. A missing source is returned as null.
+        """
+        from pcode.work_edits import read_draft
+
+        return run(ctx, lambda _: read_draft(workspace, slug, helpers or []))
+
     def work_type_propose(
-        ctx: RunContext, slug: str, markdown: str, scripts: dict[str, str] | None = None
+        ctx: RunContext,
+        slug: str,
+        markdown: str,
+        scripts: dict[str, str] | None = None,
+        base_version: str = "",
     ) -> dict:
         """Propose a project WORK.md under the user's edit policy, never bypassing a denial.
 
         Optional scripts: up to eight .py, .sh or .js basenames mapped to source text.
+        Include base_version from work_type_read; a stale edit always needs review.
         Report whether applied or proposed; review proposals in Work Types or `pcode work catalog`.
         """
         from pcode.work_edits import propose
 
         return run(
             ctx,
-            lambda session: propose(workspace, slug, markdown, scripts=scripts, session_id=session),
+            lambda session: propose(
+                workspace,
+                slug,
+                markdown,
+                scripts=scripts,
+                session_id=session,
+                base_version=base_version,
+            ),
         )
 
     def prepare(ctx, tool):
@@ -256,6 +279,7 @@ def setup(pcode) -> None:
         work_wait,
         work_request_input,
         work_complete,
+        work_type_read,
         work_type_propose,
     )
     pcode.add_capability(
