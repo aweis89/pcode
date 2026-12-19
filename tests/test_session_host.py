@@ -3749,6 +3749,61 @@ def test_plan_changes_reach_terminals_and_transcript_observers(tmp_path, host_di
     asyncio.run(run())
 
 
+def test_headless_host_does_not_load_the_editor():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from pcode.host import MirroredActivity
+from pcode.controller import SessionController
+
+activity = MirroredActivity(lambda changes: None)
+activity.start_prompt('hello')
+activity.flash('ready')
+activity.finish_prompt('done')
+with activity.waiting('checking'):
+    assert activity.waits
+assert not activity.waits
+controller = SessionController(None, activity)
+controller.start_mcp_defaults()
+assert 'pcode.mcp' not in sys.modules
+assert 'pcode.ui' not in sys.modules
+assert 'prompt_toolkit' not in sys.modules
+""",
+        ],
+        check=True,
+    )
+
+
+def test_observer_history_byte_limits_and_incomplete_records(tmp_path):
+    from types import SimpleNamespace
+
+    from pcode.host import _read_observer_history
+
+    journal = SimpleNamespace(directory=tmp_path, tree=SimpleNamespace(nodes={}))
+    path = tmp_path / "transcript.jsonl"
+    first = {"kind": "Message", "markdown": "one"}
+    last = {"kind": "Message", "markdown": "two"}
+    prefix = json.dumps(first).encode() + b'\r\xff\r\n\n[]\n{"bad":\n'
+    raw = prefix + json.dumps(last).encode()
+    path.write_bytes(raw)
+    for limit, expected in [
+        (-1, []),
+        (0, []),
+        (len(prefix), [first]),
+        (len(raw) - 1, [first]),
+        (len(raw), [first, last]),
+        (len(raw) + 1, [first, last]),
+        (None, [first, last]),
+    ]:
+        records, st, count = _read_observer_history(journal, limit)
+        assert records == expected
+        assert st.st_size == len(raw)
+        assert count == (len(raw) if limit is None else max(0, min(limit, len(raw))))
+
+
 def test_observer_history_drops_what_the_app_never_draws(tmp_path):
     from pcode.host import observer_history
 

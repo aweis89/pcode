@@ -3458,11 +3458,11 @@ class SessionController:
         )
 
     def start_mcp_defaults(self) -> None:
-        from pcode.mcp import default_servers
-
         self.mcp_defaults_requested = False
         if self.conductor_mode or getattr(self.runtime, "mcp", None) is None:
             return
+        from pcode.mcp import default_servers
+
         try:
             names = default_servers()
         except ValueError as error:
@@ -3490,7 +3490,7 @@ class SessionController:
         )
 
     def start_compact(self, focus: str) -> None:
-        from pcode.ui import SYSTEM_COMMAND_LABELS
+        from pcode.activity import SYSTEM_COMMAND_LABELS
 
         self.start_history_task(
             self.runtime.compact(focus),

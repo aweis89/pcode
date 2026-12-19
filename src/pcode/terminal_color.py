@@ -14,8 +14,10 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
-from prompt_toolkit.output.color_depth import ColorDepth
+if TYPE_CHECKING:
+    from prompt_toolkit.output.color_depth import ColorDepth
 
 COLOR_DEPTHS = ("auto", "truecolor", "256")
 
@@ -51,6 +53,8 @@ def true_color(env: Mapping[str, str] | None = None) -> bool:
         return False
     explicit = env.get("PROMPT_TOOLKIT_COLOR_DEPTH")
     if explicit:
+        from prompt_toolkit.output.color_depth import ColorDepth
+
         return explicit == ColorDepth.TRUE_COLOR.value
     if _setting != "auto":
         return _setting == "truecolor"
@@ -101,6 +105,8 @@ def color_depth() -> ColorDepth | None:
     otherwise settles on 256 colors, rounding every palette hex to the nearest
     of them: a shade a few percent off the background becomes a visible blotch.
     """
+    from prompt_toolkit.output.color_depth import ColorDepth
+
     if _user_choice(os.environ):
         return None
     if _setting == "256":
