@@ -116,18 +116,26 @@ class _Checks:
         )
         dirty = set()
         if status:
-            if not (merged and shared and unscoped and paths):
+            if not (shared and unscoped and paths):
                 raise _Blocked("Uncommitted changes remain in the workspace")
-            # Once merged, other sessions can already be working in this checkout.
             # Match both sides of renames as separate repo-relative paths (XY path\0).
             dirty = {entry[3:] for entry in status.split("\0") if entry}
+            if not dirty.isdisjoint(relative):
+                raise _Blocked("Uncommitted changes remain in the workspace")
         head = None if shared else self.git("rev-parse", "HEAD", cwd=workspace)
         try:
-            return self.verify_commits(commits, relative, dirty), head
+            # Check shell-only paths too. Missing receipts should stay unverified
+            # even when another session has unrelated edits in the shared checkout.
+            verified = self.verify_commits(commits, relative, dirty)
         except _Unverified as exc:
             if head and delivery_base and not self.contains(delivery_base, [head]):
                 raise _Blocked(f"{exc}. Worktree has unmerged commits; review manually") from exc
             raise
+        # Only the merged-delivery check may proceed with unrelated edits. Never
+        # offer a review or merge from an unscoped dirty checkout.
+        if dirty and not merged:
+            raise _Blocked("Uncommitted changes remain in the workspace")
+        return verified, head
 
     def session_merges(self, session_id: str, candidates: tuple[str, ...]) -> list[str]:
         """Confirm actual merges of this session's branch, not unrelated log output."""

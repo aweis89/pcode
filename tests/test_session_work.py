@@ -63,6 +63,28 @@ def test_missing_receipt_is_not_a_blocker_unless_dirty_or_review_required(repo, 
     assert review.perform(repo, AUTO, "probe", "edit")["status"] == "blocked"
 
 
+@pytest.mark.parametrize("requirement", ["merged", "committed", "pushed"])
+def test_incomplete_receipts_do_not_claim_unrelated_edits(repo, sessions, requirement):
+    policy = AUTO | {"requirement": requirement}
+    git(repo, "merge", "--ff-only", "topic")
+    # A shell-only file is covered by the first commit. The later edit landed
+    # too, but the session didn't capture that commit's ID.
+    commit(repo, "later")
+    sessions["session"] = replace(
+        sessions["session"], workspace=repo, paths=["later"], unscoped=True
+    )
+    (repo / "unrelated").touch()
+    row = review.perform(repo, policy, "probe", "session")
+    assert row["status"] == "unverified" and "later" in row["reason"]
+    assert not row["canMerge"] and not row["canAccept"]
+    assert review.perform(repo, LOCAL, "probe", "session")["status"] == "blocked"
+
+    for path in ("later", "change"):
+        (repo / path).write_text("pending")
+        assert review.perform(repo, policy, "probe", "session")["status"] == "blocked"
+        git(repo, "restore", path)
+
+
 def test_unattributed_but_outstanding_tip_still_requires_attention(repo, sessions):
     sessions["session"] = replace(sessions["session"], commits=[])
     card = review.perform(repo, AUTO, "probe", "session")
