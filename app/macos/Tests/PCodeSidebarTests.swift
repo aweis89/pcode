@@ -165,8 +165,8 @@ struct PCodeSidebarTests {
         #expect(!PCodeSidebarScrollTarget.shouldReveal(unreadFilterOn: false, hasSelection: false))
     }
 
-    @Test func sortByStatusMenuNamesItsScopeAndSaysWhyItIsDisabled() {
-        #expect(PCodeSidebarSortMenu.title == "Sort Within Projects by Status")
+    @Test func projectSortMenuNamesItsScopeAndSaysWhyItIsDisabled() {
+        #expect(PCodeSidebarSortMenu.title == "Sort Within Projects")
         #expect(PCodeSidebarSortMenu.toolTip(for: .project) == nil)
         for mode in [PCodeSidebarGroupMode.status, .none] {
             let tip = PCodeSidebarSortMenu.toolTip(for: mode)
@@ -520,6 +520,73 @@ struct PCodeSidebarTests {
         return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
     }
 
+    @MainActor @Test func stableProjectOrderUsesCreationAcrossHostChangesAndDraftBinding() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let old = try makeInfo("old", workspace: "/tmp", created: "2026-01-01T00:00:00Z")
+        let new = try makeInfo("new", workspace: "/tmp", created: "2026-02-01T00:00:00Z")
+        let draft = try makeInfo("draft", workspace: "/tmp", created: "2026-03-01T00:00:00Z")
+        let legacy = try makeInfo("legacy", workspace: "/tmp", updated: "2026-04-01T00:00:00Z")
+        let host = PCodeHostStatus(hostID: "h", pid: 1, sessionID: old.id, state: "working",
+            title: "", outcome: "", turns: 2, unseen: true, updated: 2_000_000_000)
+        var order = PCodeProjectSessionOrder(defaults: defaults)
+        order.bindDraft(try #require(old.createdDate).addingTimeInterval(1), to: draft.id)
+        order = PCodeProjectSessionOrder(defaults: defaults)
+        let rows: [PCodeSidebarRow] = [.hosted(.init(info: old, host: host)), .dormant(draft), .recent(legacy), .recent(new)]
+        let stable = order.indices(rows, history: [:], stable: true) { _ in
+            Issue.record("Stable order consulted activity")
+            return nil
+        }
+        #expect(stable == [3, 1, 0, 2])
+        let recent = order.indices(rows, history: [:], stable: false) { row in
+            switch row {
+            case .hosted(let session): return session.updatedDate
+            case .dormant(let info), .recent(let info): return info.updatedDate
+            case .pane: return nil
+            }
+        }
+        #expect(recent == [0, 2, 1, 3])
+        let history = Dictionary(uniqueKeysWithValues: [old, new, draft, legacy].map { ($0.id, $0) })
+        let page = order.page(history: history, keep: [old.id], pinned: [], limits: [:], defaultLimit: 1)
+        #expect(page == [new.id, old.id])
+        let read = order.page(history: history, keep: [], pinned: [], limits: [:], defaultLimit: 1)
+        #expect(read == page)
+    }
+
+    @Test func stablePageSurfacesOldReviewAndExpandsPastAlreadyVisibleWork() throws {
+        let rows = try (1...8).map { day in
+            try makeInfo("s\(day)", workspace: "/tmp", created: "2026-01-0\(day)T00:00:00Z")
+        }
+        var order = PCodeProjectSessionOrder()
+        let history = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        let path = rows[0].normalizedProjectPath
+        let first = order.page(history: history, keep: [], pinned: [], limits: [:], defaultLimit: 2)
+        #expect(first == ["s7", "s8"])
+        let extra: Set<String> = ["s1", "s5", "s6", "s7", "s8"]
+        let visible = order.page(history: history, keep: extra, pinned: [], limits: [:], defaultLimit: 2)
+        #expect(visible == extra)
+        let limit = order.nextLimit(in: path, history: history, visible: visible, pinned: [], pageSize: 2)
+        let more = order.page(history: history, keep: extra, pinned: [], limits: [path: limit], defaultLimit: 2)
+        #expect(more.subtracting(visible) == ["s4", "s3"])
+    }
+
+    @Test func stableForkOrderInheritsPinsButNotNewerChildDates() {
+        func layout(stable: Bool, pinned: Bool) -> [String] {
+            let items = ["child", "other", "parent"].map { id in
+                PCodeSidebarForkTree.Item(id: id, sessionID: id, forkedFrom: id == "child" ? "parent" : nil,
+                    tier: pinned && id == "child" ? 0 : 1, title: id)
+            }
+            return PCodeSidebarForkTree.layoutNodes(items: items, anchorAtParent: stable).compactMap { node in
+                guard case .item(let entry) = node else { return nil }
+                return entry.id
+            }
+        }
+        #expect(layout(stable: true, pinned: false) == ["other", "parent", "child"])
+        #expect(layout(stable: true, pinned: true) == ["parent", "child", "other"])
+        #expect(layout(stable: false, pinned: false) == ["parent", "child", "other"])
+    }
+
     @Test func dormantSessionsAreOpenRowsNotRecents() throws {
         let proj = PCodeWorkspace.normalizePath("/tmp/dormant-proj")
         let old = try makeInfo("old", workspace: proj, created: "2026-01-01T00:00:00+00:00")
@@ -662,7 +729,7 @@ struct PCodeSidebarTests {
         let groups = PCodeWorkspace.buildProjectGroups(
             panes: [], projectPathForPane: { $0.projectPath }, history: slice.sessions,
             detachedHostStatuses: ["b0": host], pinnedFolders: [], hiddenFolders: [starredOnly, withHost],
-            starredSessionIDs: ["a3"], remainingRecentCounts: slice.remaining)
+            starredSessionIDs: ["a3"], remainingRecentCounts: slice.remaining, folderOrder: [withHost, starredOnly])
         #expect(groups.map(\.path) == [withHost, starredOnly])
         // A live host shows the hidden folder's recents, and counts the rest.
         #expect(groups[0].recentSessions.count == 5)
@@ -790,7 +857,7 @@ struct PCodeSidebarTests {
             history: [newerRecent, visibleRecent, hostedOld, olderRecent],
             detachedHostStatuses: ["hosted-old": host],
             pinnedFolders: [],
-            hiddenFolders: [hiddenPath])
+            hiddenFolders: [hiddenPath], folderOrder: [hiddenPath, visiblePath])
 
         #expect(groups.map(\.path) == [hiddenPath, visiblePath])
         #expect(groups[0].hostedSessions.map(\.id) == ["hosted-old"])
@@ -1101,11 +1168,16 @@ struct PCodeSidebarTests {
         // A recent-only folder (even with a failed session) is inactive, not live.
         #expect(ackGroups[0].isActive == false)
         #expect(group.isActive == true)
+        let quiet = ackGroups[0]
+        #expect(!quiet.hasWorkspaceContent(unseen: [], needsReview: { _ in false }))
+        #expect(quiet.hasWorkspaceContent(unseen: [failedRecent.id], needsReview: { _ in false }))
+        #expect(quiet.hasWorkspaceContent(unseen: [], needsReview: { $0 == failedRecent.id }))
+        #expect(group.hasWorkspaceContent(unseen: [], needsReview: { _ in false }))
     }
 
     // MARK: Folder ordering & drag-to-reorder
 
-    @Test func buildProjectGroupsKeepsActiveAboveInactiveWithoutReshufflingOnActivityUpdates() throws {
+    @Test func buildProjectGroupsKeepsDraggedOrderAcrossHostTransitions() throws {
         let projA = PCodeWorkspace.normalizePath("/tmp/order-a")
         let projB = PCodeWorkspace.normalizePath("/tmp/order-b")
         let projC = PCodeWorkspace.normalizePath("/tmp/order-c")
@@ -1121,9 +1193,20 @@ struct PCodeSidebarTests {
             hostID: "hb", pid: 10, sessionID: "b1", state: "working",
             title: "Busy", outcome: "", turns: 3, unseen: true, updated: 999)
 
-        // Saved orders place B before A in active, and C before D before pinned E in inactive.
-        // Even though history lists D newest and B has a working host, saved section orders win,
-        // and all active folders stay above all inactive folders.
+        // Initial discovery does not prioritize a working host or a dormant pane.
+        let discovered = PCodeWorkspace.folderCandidates(
+            panes: [], projectPathForPane: { $0.projectPath },
+            history: [dRecent, bHosted, cRecent, aDormant], detachedHostStatuses: ["b1": bHost],
+            pinnedFolders: [projE], hiddenFolders: [], dormant: [aDormant])
+        #expect(discovered == [projE, projD, projB, projC, projA])
+        #expect(PCodeFolderOrdering.orderedPaths(candidates: discovered, savedOrder: [projC, projA])
+            == [projC, projA, projE, projD, projB])
+
+        // Drag a recent-only project before a hosted one.
+        let original = [projB, projA, projD, projE, projC]
+        let saved = PCodeFolderOrdering.move(
+            projC, relativeTo: projB, edge: .before, in: original, visiblePaths: original)
+        #expect(saved == [projC, projB, projA, projD, projE])
         let groups = PCodeWorkspace.buildProjectGroups(
             panes: [],
             projectPathForPane: { $0.projectPath },
@@ -1132,14 +1215,12 @@ struct PCodeSidebarTests {
             pinnedFolders: [projE],
             hiddenFolders: [],
             dormant: [aDormant],
-            activeFolderOrder: [projB, projA],
-            inactiveFolderOrder: [projC, projD, projE])
+            folderOrder: saved)
 
-        #expect(groups.map(\.path) == [projB, projA, projC, projD, projE])
-        #expect(groups.map(\.isActive) == [true, true, false, false, false])
+        #expect(groups.map(\.path) == saved)
+        #expect(groups.map(\.isActive) == [false, true, true, false, false])
 
-        // Now D gets a detached host (becomes active) while B's host stops (becomes inactive):
-        // active projects auto-move above inactive, keeping remembered slots for B and A.
+        // D gets a host while B's host stops. Neither folder moves.
         let dHost = PCodeHostStatus(
             hostID: "hd", pid: 11, sessionID: "d1", state: "idle",
             title: "D", outcome: "", turns: 1, unseen: false, updated: 1000)
@@ -1151,119 +1232,33 @@ struct PCodeSidebarTests {
             pinnedFolders: [projE],
             hiddenFolders: [],
             dormant: [aDormant],
-            activeFolderOrder: [projB, projA],
-            inactiveFolderOrder: [projC, projD, projE])
+            folderOrder: saved)
 
-        // A stays first among active (remembered), D appends as newly active; B appears after known inactive
-        // until reconcile places it at top of inactive.
-        #expect(afterTransition.map(\.path) == [projA, projD, projC, projE, projB])
-        #expect(afterTransition.map(\.isActive) == [true, true, false, false, false])
+        #expect(afterTransition.map(\.path) == saved)
+        #expect(afterTransition.map(\.isActive) == [false, false, true, true, false])
     }
 
-    @Test func folderOrderingReconcileStabilizesOrderAndHandlesSectionTransitions() {
-        let a = PCodeWorkspace.normalizePath("/tmp/rec-a")
-        let b = PCodeWorkspace.normalizePath("/tmp/rec-b")
-        let c = PCodeWorkspace.normalizePath("/tmp/rec-c")
-        let d = PCodeWorkspace.normalizePath("/tmp/rec-d")
-        let e = PCodeWorkspace.normalizePath("/tmp/rec-e")
+    @Test func folderOrderingMigratesLegacySlotsOnlyOnce() throws {
+        let suite = "pcode-folder-order-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = PCodeWorkspace.normalizePath("/tmp/a")
+        let b = PCodeWorkspace.normalizePath("/tmp/b")
+        let c = PCodeWorkspace.normalizePath("/tmp/c")
+        defaults.set([b, a], forKey: "PCodeWorkspaceActiveFolderOrder")
+        defaults.set([a, c, b], forKey: "PCodeWorkspaceInactiveFolderOrder")
+        // Only A is live. B belongs in its remembered inactive slot after C.
+        #expect(PCodeFolderOrdering.load(in: defaults, activePaths: [a]) == [a, c, b])
+        #expect(PCodeFolderOrdering.load(in: defaults, activePaths: [b]) == [a, c, b])
+        #expect(defaults.stringArray(forKey: PCodeFolderOrdering.orderKey) == [a, c, b])
 
-        // 1. Initial seed preserves discovery order for both sections.
-        let seed = PCodeFolderOrdering.reconcile(
-            activeCandidates: [a, b],
-            inactiveCandidates: [c, d, e],
-            activeOrder: [],
-            inactiveOrder: [],
-            previouslyActive: []
-        )
-        #expect(seed.activeOrder == [a, b])
-        #expect(seed.inactiveOrder == [c, d, e])
-        #expect(seed.trackedActive == [a, b])
-
-        // 2. Switching / hibernating / waking / message updates reverse candidate discovery order,
-        //    but persisted orders do not budge.
-        let afterChurn = PCodeFolderOrdering.reconcile(
-            activeCandidates: [b, a],
-            inactiveCandidates: [e, d, c],
-            activeOrder: seed.activeOrder,
-            inactiveOrder: seed.inactiveOrder,
-            previouslyActive: seed.trackedActive
-        )
-        #expect(afterChurn.activeOrder == [a, b])
-        #expect(afterChurn.inactiveOrder == [c, d, e])
-
-        // 3. Inactive folder `d` becomes active: appends at end of active without shifting `a, b`.
-        let dActivated = PCodeFolderOrdering.reconcile(
-            activeCandidates: [d, b, a],
-            inactiveCandidates: [e, c],
-            activeOrder: afterChurn.activeOrder,
-            inactiveOrder: afterChurn.inactiveOrder,
-            previouslyActive: afterChurn.trackedActive
-        )
-        #expect(dActivated.activeOrder == [a, b, d])
-        #expect(dActivated.inactiveOrder == [c, d, e])
-
-        // 4. Active folder `a` closes (never previously in inactiveOrder): inserts at top of inactive,
-        //    while `a` still remembers its slot in activeOrder.
-        let aDeactivated = PCodeFolderOrdering.reconcile(
-            activeCandidates: [b, d],
-            inactiveCandidates: [e, c, a],
-            activeOrder: dActivated.activeOrder,
-            inactiveOrder: dActivated.inactiveOrder,
-            previouslyActive: dActivated.trackedActive
-        )
-        #expect(aDeactivated.activeOrder == [a, b, d])
-        #expect(aDeactivated.inactiveOrder == [a, c, d, e])
-
-        // 5. `d` closes again: already has a remembered slot in inactiveOrder between `c` and `e`.
-        let dDeactivated = PCodeFolderOrdering.reconcile(
-            activeCandidates: [b],
-            inactiveCandidates: [d, a, c, e],
-            activeOrder: aDeactivated.activeOrder,
-            inactiveOrder: aDeactivated.inactiveOrder,
-            previouslyActive: aDeactivated.trackedActive
-        )
-        #expect(dDeactivated.inactiveOrder == [a, c, d, e])
-
-        // 6. `a` reopens: returns to its remembered first slot in activeOrder.
-        let aReopened = PCodeFolderOrdering.reconcile(
-            activeCandidates: [b, a],
-            inactiveCandidates: [c, d, e],
-            activeOrder: dDeactivated.activeOrder,
-            inactiveOrder: dDeactivated.inactiveOrder,
-            previouslyActive: dDeactivated.trackedActive
-        )
-        #expect(PCodeFolderOrdering.orderedPaths(candidates: [b, a], savedOrder: aReopened.activeOrder) == [a, b])
-
-        // 7. Brand-new folder closes before `reloadHistory()` adds its saved session to `history`:
-        //    intermediate reconcile sees it in neither list, then history reload still places it at top of inactive.
-        let brandNew = PCodeWorkspace.normalizePath("/tmp/rec-new")
-        let withNew = PCodeFolderOrdering.reconcile(
-            activeCandidates: [a, b, brandNew],
-            inactiveCandidates: [c, d, e],
-            activeOrder: aReopened.activeOrder,
-            inactiveOrder: aReopened.inactiveOrder,
-            previouslyActive: aReopened.trackedActive
-        )
-        let closedBeforeHistory = PCodeFolderOrdering.reconcile(
-            activeCandidates: [a, b],
-            inactiveCandidates: [c, d, e],
-            activeOrder: withNew.activeOrder,
-            inactiveOrder: withNew.inactiveOrder,
-            previouslyActive: withNew.trackedActive
-        )
-        #expect(closedBeforeHistory.trackedActive.contains(brandNew))
-        let afterHistoryReload = PCodeFolderOrdering.reconcile(
-            activeCandidates: [a, b],
-            inactiveCandidates: [brandNew, c, d, e],
-            activeOrder: closedBeforeHistory.activeOrder,
-            inactiveOrder: closedBeforeHistory.inactiveOrder,
-            previouslyActive: closedBeforeHistory.trackedActive
-        )
-        #expect(afterHistoryReload.inactiveOrder.first == brandNew)
-        #expect(!afterHistoryReload.trackedActive.contains(brandNew))
+        defaults.set([c, a, b], forKey: PCodeFolderOrdering.orderKey)
+        #expect(PCodeFolderOrdering.load(in: defaults) == [c, a, b])
+        defaults.set([String](), forKey: PCodeFolderOrdering.orderKey)
+        #expect(PCodeFolderOrdering.load(in: defaults).isEmpty)
     }
 
-    @Test func folderOrderingMoveReordersWithinSectionAndPreservesRememberedHiddenEntries() {
+    @Test func folderOrderingMovePreservesRememberedHiddenEntries() {
         let a = PCodeWorkspace.normalizePath("/tmp/mv-a")
         let b = PCodeWorkspace.normalizePath("/tmp/mv-b")
         let c = PCodeWorkspace.normalizePath("/tmp/mv-c")
@@ -1322,13 +1317,13 @@ struct PCodeSidebarTests {
         isDraft: Bool = false,
         isStarred: Bool = false,
         activity: PCodeSessionPane.Activity = .idle,
+        workStatus: PCodeWorkSnapshot.Status? = nil,
         isUnread: Bool = false,
         waitingSince: Date? = nil,
         finishedAt: Date? = nil,
         runningSince: Date? = nil,
         recencyDate: Date? = nil,
-        createdDate: Date? = nil,
-        unreadOpenedAt: Date? = nil
+        createdDate: Date? = nil
     ) -> PCodeSidebarGrouping.Candidate<String> {
         PCodeSidebarGrouping.Candidate(
             id: id,
@@ -1338,13 +1333,13 @@ struct PCodeSidebarTests {
             isDraft: isDraft,
             isStarred: isStarred,
             activity: activity,
+            workStatus: workStatus,
             isUnread: isUnread,
             waitingSince: waitingSince,
             finishedAt: finishedAt,
             runningSince: runningSince,
             recencyDate: recencyDate,
-            createdDate: createdDate,
-            unreadOpenedAt: unreadOpenedAt
+            createdDate: createdDate
         )
     }
 
@@ -1376,13 +1371,13 @@ struct PCodeSidebarTests {
             .init(kind: .drafts, ids: ["draft"]),
             // Pinned rows sit above Inbox whatever their status, oldest created first.
             .init(kind: .pinned, ids: ["star-run", "star-old", "star-new"]),
-            .init(kind: .needsYou, ids: ["wait-early", "wait-late", "failed-mid", "unread-new", "unread-old", "unread-nodate"]),
+            .init(kind: .needsYou, ids: ["wait-early", "wait-late", "failed-mid", "unread-old", "unread-new", "unread-nodate"]),
             .init(kind: .running, ids: ["run-early", "run-late"]),
             .init(kind: .inactive, ids: ["new-idle", "old-idle"]),
         ])
     }
 
-    @Test func statusGroupingReleasesReadRowWithoutDeselecting() {
+    @Test func selectedUnreadKeepsQueueOrderUntilDeselectionInBothStatusViews() {
         let t1 = Date(timeIntervalSince1970: 100)
         let t2 = Date(timeIntervalSince1970: 200)
         let t3 = Date(timeIntervalSince1970: 300)
@@ -1392,29 +1387,24 @@ struct PCodeSidebarTests {
             isDraft: false,
             activity: .idle,
             waitingSince: nil,
-            finishedAt: t2
+            finishedAt: t2, isUnread: true
         )
-        #expect(sticky == nil)
-        let afterRead = PCodeSidebarGrouping.sections([
+        let rows = [
             makeGroupCandidate("early", isUnread: true, finishedAt: t1),
             makeGroupCandidate("mid", isUnread: false, finishedAt: t2, recencyDate: t2),
             makeGroupCandidate("late", isUnread: true, finishedAt: t3),
             makeGroupCandidate("idle", recencyDate: t1),
-        ], sticky: sticky)
-        #expect(afterRead == [
-            .init(kind: .needsYou, ids: ["late", "early"]),
-            .init(kind: .inactive, ids: ["mid", "idle"]),
+        ]
+        let flat = PCodeSidebarGrouping.flatSections(rows, sticky: sticky)
+        #expect(flat.map(\.kind) == [.unread, .idle])
+        #expect(flat.map(\.liveCount) == [2, 2])
+        #expect(flat.first?.ids == ["early", "mid", "late"])
+        #expect(PCodeSidebarGrouping.sections(rows, sticky: sticky) == [
+            .init(kind: .needsYou, ids: ["early", "mid", "late"]),
+            .init(kind: .inactive, ids: ["idle"]),
         ])
-
-        let afterPrompt = PCodeSidebarGrouping.sections([
-            makeGroupCandidate("early", isUnread: true, finishedAt: t1),
-            makeGroupCandidate("mid", activity: .running, isUnread: false, runningSince: t3),
-            makeGroupCandidate("late", isUnread: true, finishedAt: t3),
-        ], sticky: sticky)
-        #expect(afterPrompt == [
-            .init(kind: .needsYou, ids: ["late", "early"]),
-            .init(kind: .running, ids: ["mid"]),
-        ])
+        #expect(PCodeSidebarGrouping.flatSections(rows).last?.ids == ["mid", "idle"])
+        #expect(PCodeSidebarGrouping.sections(rows).last?.ids == ["mid", "idle"])
     }
 
     @Test func statusGroupingStickyWaitingRowKeepsPriorityIfCancelled() {
@@ -1427,7 +1417,7 @@ struct PCodeSidebarTests {
             waitingSince: t2,
             finishedAt: t1
         )
-        #expect(sticky == PCodeSidebarStickyRow(key: "s:wait", wasWaiting: true, arrivedAt: t2))
+        #expect(sticky == PCodeSidebarStickyRow(key: "s:wait", reason: .waiting, arrivedAt: t2))
 
         // If waiting cancels to idle while still selected, it stays ahead of unread rows until deselected.
         let sections = PCodeSidebarGrouping.sections([
@@ -1438,10 +1428,7 @@ struct PCodeSidebarTests {
             .init(kind: .needsYou, ids: ["wait", "unread"]),
         ])
 
-        // Running, draft, and idle-read rows never produce a sticky pin.
-        #expect(PCodeSidebarGrouping.sticky(
-            forSelectedKey: "s:r", isDraft: false, activity: .running, waitingSince: nil, finishedAt: t1
-        ) == nil)
+        // Draft and idle-read rows don't occupy an active queue.
         #expect(PCodeSidebarGrouping.sticky(
             forSelectedKey: "s:d", isDraft: true, activity: .waiting, waitingSince: t1, finishedAt: t1
         ) == nil)
@@ -1716,7 +1703,7 @@ struct PCodeSidebarTests {
             waitingSince: nil,
             finishedAt: t1
         )
-        #expect(failedSticky == PCodeSidebarStickyRow(key: "s:err", wasWaiting: false, arrivedAt: t1))
+        #expect(failedSticky == PCodeSidebarStickyRow(key: "s:err", reason: .failed, arrivedAt: t1))
 
         let afterClear = PCodeSidebarGrouping.sections([
             makeGroupCandidate("err", activity: .idle, isUnread: false, finishedAt: t1, recencyDate: t1),
@@ -1835,7 +1822,7 @@ struct PCodeSidebarTests {
         #expect(idleRows[1].depth == 1)
     }
 
-    @Test func familyMovesTogetherAsSoonAsChildIsRead() {
+    @Test func familyMovesTogetherWhenReadChildIsDeselected() {
         let t1 = Date(timeIntervalSince1970: 100)
         let t2 = Date(timeIntervalSince1970: 200)
         let sticky = PCodeSidebarGrouping.sticky(
@@ -1843,7 +1830,7 @@ struct PCodeSidebarTests {
             isDraft: false,
             activity: .idle,
             waitingSince: nil,
-            finishedAt: t2
+            finishedAt: t2, isUnread: true, inProject: true
         )
         let candidates = [
             makeGroupCandidate("parent", recencyDate: t1),
@@ -1851,7 +1838,11 @@ struct PCodeSidebarTests {
             makeGroupCandidate("other-unread", isUnread: true, finishedAt: t1),
         ]
 
-        let released = PCodeSidebarGrouping.familySections(candidates, sticky: sticky)
+        let held = PCodeSidebarGrouping.familySections(candidates, sticky: sticky)
+        #expect(held.map(\.kind) == [.needsYou])
+        #expect(held.first?.ids == ["other-unread", "child", "parent"])
+        #expect(held.first?.activeIDs == ["other-unread"])
+        let released = PCodeSidebarGrouping.familySections(candidates)
         #expect(released.map(\.kind) == [.needsYou, .inactive])
         #expect(released[0].ids == ["other-unread"])
         #expect(Set(released[1].ids) == ["parent", "child"])
@@ -2215,63 +2206,7 @@ struct PCodeSidebarTests {
     }
 }
 
-// Inactive folder list (`PCodeInactiveFolders`).
 extension PCodeSidebarTests {
-    private static let inactiveTags = [
-        "/p/api": "work",
-        "/p/infra": "work",
-        "/p/site": "Acme",
-        "/p/blank": "",
-    ]
-
-    @Test func groupsUntaggedFirstThenTagsByName() {
-        let groups = PCodeInactiveFolders.grouped(
-            ["/p/api", "/p/dotfiles", "/p/site", "/p/infra", "/p/blank"]
-        ) { Self.inactiveTags[$0] }
-        #expect(groups == [
-            .init(tag: nil, paths: ["/p/dotfiles", "/p/blank"]),
-            .init(tag: "Acme", paths: ["/p/site"]),
-            .init(tag: "work", paths: ["/p/api", "/p/infra"]),
-        ])
-    }
-
-    @Test func groupingKeepsSidebarOrderWithinATag() {
-        let groups = PCodeInactiveFolders.grouped(["/p/infra", "/p/api"]) { Self.inactiveTags[$0] }
-        #expect(groups == [.init(tag: "work", paths: ["/p/infra", "/p/api"])])
-        #expect(PCodeInactiveFolders.grouped([]) { Self.inactiveTags[$0] }.isEmpty)
-    }
-
-    @Test func collapsesOnlyUnderActiveFolders() {
-        #expect(PCodeInactiveFolders.isCollapsible(activeCount: 2, inactiveCount: 5))
-        #expect(!PCodeInactiveFolders.isCollapsible(activeCount: 0, inactiveCount: 5))
-        #expect(!PCodeInactiveFolders.isCollapsible(activeCount: 2, inactiveCount: 0))
-    }
-
-    @Test func foldedSectionHidesFoldersOnlyUnderActiveOnes() {
-        let paths = ["/p/a", "/p/b", "/p/c"]
-        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: true, expanded: false).isEmpty)
-        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: true, expanded: true) == paths)
-        // No active folders: no fold, everything shows.
-        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: false, expanded: false) == paths)
-    }
-
-    @Test func headerButtonLabelsDropTheShortcut() {
-        #expect(PCodeWorkspaceView.accessibilityLabel(fromHelp: "Global Browser (⌥⌘G)") == "Global Browser")
-        #expect(PCodeWorkspaceView.accessibilityLabel(fromHelp: "Open or add project… (⌘⇧N)") == "Open or add project…")
-        #expect(PCodeWorkspaceView.accessibilityLabel(fromHelp: "Search") == "Search")
-    }
-
-    @Test func expandedStatePersistsAndDefaultsToFolded() throws {
-        let suite = "pcode-inactive-folders-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        #expect(!PCodeInactiveFolders.isExpanded(in: defaults))
-        PCodeInactiveFolders.setExpanded(true, in: defaults)
-        #expect(PCodeInactiveFolders.isExpanded(in: defaults))
-        PCodeInactiveFolders.setExpanded(false, in: defaults)
-        #expect(!PCodeInactiveFolders.isExpanded(in: defaults))
-    }
-
     // MARK: - Flat sidebar mode
 
     @Test func flatSectionsPrioritizeAttentionAndSortEachQueue() {
@@ -2297,31 +2232,89 @@ extension PCodeSidebarTests {
             .init(kind: .needsYou, ids: ["waiting-earlier", "waiting-later", "failed-earlier", "failed-later"]),
             .init(kind: .running, ids: ["running-earlier", "running-later"]),
             .init(kind: .pinned, ids: ["pinned-new", "idle-pinned"]),
-            .init(kind: .unread, ids: ["unread-newer", "unread-older"]),
+            .init(kind: .unread, ids: ["unread-older", "unread-newer"]),
             .init(kind: .idle, ids: ["draft", "idle-new", "idle-old"]),
         ])
     }
 
-    @Test func flatSectionsKeepResolvedAttentionStickyUntilRunningOrDeselected() {
+    @Test func resolvedAttentionKeepsItsPositionUntilDeselected() {
         let date = Date(timeIntervalSince1970: 100)
-        for activity in [PCodeSessionPane.Activity.waiting, .failed] {
+        for activity in [PCodeSessionPane.Activity.waiting, .failed, .idle] {
             let sticky = PCodeSidebarGrouping.sticky(
                 forSelectedKey: "s:selected", isDraft: false, activity: activity,
-                waitingSince: date, finishedAt: date
+                waitingSince: date, finishedAt: date, workStatus: activity == .idle ? .review : nil
             )
-            let resolved = [makeGroupCandidate("selected")]
-            #expect(PCodeSidebarGrouping.flatSections(resolved, sticky: sticky) == [
-                .init(kind: .needsYou, ids: ["selected"]),
-            ])
-            #expect(PCodeSidebarGrouping.flatSections(resolved).first?.kind == .idle)
-            let resumed = [makeGroupCandidate("selected", activity: .running)]
-            #expect(PCodeSidebarGrouping.flatSections(resumed, sticky: sticky).first?.kind == .running)
+            for resolved in [PCodeSessionPane.Activity.idle, .running] {
+                let rows = [makeGroupCandidate("selected", activity: resolved)]
+                let flat = PCodeSidebarGrouping.flatSections(rows, sticky: sticky)
+                #expect(flat.first?.kind == .needsYou)
+                #expect(flat.first?.liveCount == 0)
+                #expect(PCodeSidebarGrouping.sections(rows, sticky: sticky).first?.kind == .needsYou)
+                #expect(PCodeSidebarGrouping.flatSections(rows).first?.kind == (resolved == .idle ? .idle : .running))
+                #expect(PCodeSidebarGrouping.sections(rows).first?.kind == (resolved == .idle ? .inactive : .running))
+            }
         }
     }
 
-    @Test func readingOrPinningMovesSelectedUnreadImmediately() {
+    @Test func pendingVerificationKeepsUnreadWithoutPromotingProjectAttention() {
+        for status in [PCodeWorkSnapshot.Status.waiting, .unverified, .done] {
+            let row = makeGroupCandidate("reply", workStatus: status, isUnread: true)
+            #expect(PCodeSidebarGrouping.sections([row]).first?.kind == .inactive)
+            #expect(PCodeSidebarGrouping.flatSections([row]).first?.kind == .unread)
+        }
+    }
+
+    @Test func selectedRunningRowStillSurfacesNewRequestsFailuresAndBlockers() throws {
+        let sticky = try #require(PCodeSidebarGrouping.sticky(
+            forSelectedKey: "s:mid", isDraft: false, activity: .running, waitingSince: nil, finishedAt: nil
+        ))
+        for row in [
+            makeGroupCandidate("mid", activity: .waiting),
+            makeGroupCandidate("mid", activity: .failed),
+            makeGroupCandidate("mid", workStatus: .blocked),
+            makeGroupCandidate("mid", workStatus: .review),
+        ] {
+            let flat = PCodeSidebarGrouping.flatSections([row], sticky: sticky)
+            #expect(flat.first?.kind == .needsYou)
+            #expect(flat.first?.liveCount == 1)
+            #expect(PCodeSidebarGrouping.sections([row], sticky: sticky).first?.kind == .needsYou)
+            let live = PCodeSidebarGrouping.sticky(
+                forSelectedKey: row.key, isDraft: false, activity: row.activity,
+                waitingSince: nil, finishedAt: nil, workStatus: row.workStatus
+            )
+            let promoted = sticky.promoting(to: live)
+            #expect(promoted == live)
+            #expect(promoted.promoting(to: sticky) == promoted)
+        }
+    }
+
+    @Test func selectedRunningRowKeepsOriginalStartOrderAfterFinishing() {
+        let start = Date(timeIntervalSince1970: 100)
         let sticky = PCodeSidebarGrouping.sticky(
-            forSelectedKey: "s:reply", isDraft: false, activity: .idle, waitingSince: nil, finishedAt: nil
+            forSelectedKey: "s:mid", isDraft: false, activity: .running,
+            waitingSince: nil, finishedAt: nil, runningSince: start
+        )
+        for unread in [true, false] {
+            let rows = [
+                makeGroupCandidate("late", activity: .running, runningSince: start.addingTimeInterval(10)),
+                makeGroupCandidate("mid", isUnread: unread, finishedAt: start.addingTimeInterval(20)),
+                makeGroupCandidate("early", activity: .running, runningSince: start.addingTimeInterval(-10)),
+            ]
+            let flat = PCodeSidebarGrouping.flatSections(rows, sticky: sticky)
+            #expect(flat.map(\.kind) == [.running])
+            #expect(flat.first?.ids == ["early", "mid", "late"])
+            #expect(flat.first?.liveCount == 2)
+            #expect(PCodeSidebarGrouping.sections(rows, sticky: sticky) == [
+                .init(kind: .running, ids: ["early", "mid", "late"]),
+            ])
+            #expect(PCodeSidebarGrouping.flatSections(rows).last?.kind == (unread ? .unread : .idle))
+            #expect(PCodeSidebarGrouping.sections(rows).first { $0.ids.contains("mid") }?.kind == (unread ? .needsYou : .inactive))
+        }
+    }
+
+    @Test func pinningCanMoveSelectedUnreadImmediately() {
+        let sticky = PCodeSidebarGrouping.sticky(
+            forSelectedKey: "s:reply", isDraft: false, activity: .idle, waitingSince: nil, finishedAt: nil, isUnread: true
         )
         func section(pinned: Bool, unread: Bool) -> PCodeSidebarFlatSectionKind? {
             let row = makeGroupCandidate("reply", isStarred: pinned, isUnread: unread)
@@ -2330,22 +2323,21 @@ extension PCodeSidebarTests {
         #expect(section(pinned: false, unread: true) == .unread)
         #expect(section(pinned: true, unread: true) == .pinned)
         #expect(section(pinned: true, unread: false) == .pinned)
-        #expect(section(pinned: false, unread: false) == .idle)
+        #expect(section(pinned: false, unread: false) == .unread)
     }
 
-    @Test func openingOldUnreadBumpsIdleButNotPinnedOrder() {
+    @Test func readingOldReplyReturnsItToItsConversationDate() {
         let old = Date(timeIntervalSince1970: 100)
         let recent = old.addingTimeInterval(100)
-        let opened = recent.addingTimeInterval(100)
         let rows = [
             makeGroupCandidate("recent", recencyDate: recent),
-            makeGroupCandidate("read", recencyDate: old, unreadOpenedAt: opened),
+            makeGroupCandidate("read", recencyDate: old),
             makeGroupCandidate("pin", isStarred: true, recencyDate: recent),
-            makeGroupCandidate("read-pin", isStarred: true, recencyDate: old, unreadOpenedAt: opened),
+            makeGroupCandidate("read-pin", isStarred: true, recencyDate: old),
         ]
         #expect(PCodeSidebarGrouping.flatSections(rows) == [
             .init(kind: .pinned, ids: ["pin", "read-pin"]),
-            .init(kind: .idle, ids: ["read", "recent"]),
+            .init(kind: .idle, ids: ["recent", "read"]),
         ])
     }
 
@@ -2378,7 +2370,10 @@ extension PCodeSidebarTests {
         #expect(PCodeSidebarGroupMode(rawValue: "folders") == .project)
         #expect(PCodeSidebarGroupMode(rawValue: "none") == PCodeSidebarGroupMode.none)
         #expect(PCodeSidebarGroupMode.allCases.map(\.title) == ["Status", "Projects", "Recent"])
-        #expect(PCodeSidebarSortMode.allCases.map(\.title) == ["Status", "Recent"])
+        #expect(PCodeSidebarSortMode.allCases.map(\.title) == ["Stable", "Status", "Recent"])
+        #expect(PCodeSidebarSortMode.preference(nil) == .stable)
+        #expect(PCodeSidebarSortMode.preference("status") == .byStatus)
+        #expect(PCodeSidebarSortMode.preference("classic") == .classic)
         #expect(PCodeSidebarFlatSectionKind.allCases.map(\.title) == ["Needs You", "Running", "Pinned", "Unread", "Idle"])
     }
 

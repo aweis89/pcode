@@ -25,7 +25,8 @@ struct PCodeSpacePresentation: Codable {
     var fraction: CGFloat = 0.5
     var boardProject: String?
     var collapsed: Set<String> = []
-    var expandedInactive = false
+    // Like the sidebar filter itself, this survives switching Spaces, not a restart.
+    var hideInactiveProjects = false
     var unreadOnly = false
     var groupMode: String?
     var sortMode: String?
@@ -43,7 +44,7 @@ struct PCodeSpacePresentation: Codable {
     var boardSearch = ""
 
     private enum CodingKeys: CodingKey {
-        case selection, alongside, terminal, layout, fraction, boardProject, collapsed, expandedInactive, unreadOnly
+        case selection, alongside, terminal, layout, fraction, boardProject, collapsed, unreadOnly
         case groupMode, sortMode, sidebarWidth, expandedBacklogs, collapsedSchedules, collapsedForks, expandedForks
     }
 }
@@ -242,7 +243,7 @@ extension PCodeWorkspace {
         state.boardProject = boardProjectPath
         state.boardSearch = boardSearch
         state.collapsed = collapsedFolders
-        state.expandedInactive = inactiveFoldersExpanded
+        state.hideInactiveProjects = hideInactiveProjects
         state.expandedBacklogs = expandedBacklogFolders
         state.collapsedSchedules = collapsedScheduleFolders
         state.collapsedForks = collapsedForkParents
@@ -310,8 +311,8 @@ extension PCodeWorkspace {
             navigation = state.navigation
             if saved != nil || previousSpaceID != nil {
                 collapsedFolders = state.collapsed
-                inactiveFoldersExpanded = state.expandedInactive
             }
+            hideInactiveProjects = state.hideInactiveProjects
             collapsedForkParents = state.collapsedForks
             expandedActiveForkParents = state.expandedForks
             expandedBacklogFolders = state.expandedBacklogs

@@ -64,10 +64,16 @@ Use the options button above the session list to switch views. Pcode remembers y
 1. **Needs You** puts questions, approval requests and blockers first, longest wait first, followed by failed or interrupted turns. A new request reopens the section. You can clear or restore a failure from its row menu.
 2. **Running** shows active turns, longest-running first.
 3. **Pinned** shows pinned sessions, newest first. Pinning an unread session moves it here immediately without marking it read. Pinned sessions that need attention or are running appear in their respective sections.
-4. **Unread** shows unpinned finished replies, newest first. As soon as a reply is marked read, the session moves to Idle, even if it's still selected. Idle uses the time you opened the reply. Revisiting a read session doesn't change its order.
+4. **Unread** queues unpinned replies oldest first. New replies join the end. When you open a reply, its unread dot clears as you read, but the selected row stays put until you switch sessions. Reading doesn't bump a conversation to the top of Idle.
 5. **Idle** shows drafts, then the 12 most recent sessions. Choose **Show more** to see older work. The selected session stays visible even if it is older.
 
-**Projects** gives each project a folder. Collapse a folder to see activity counts, or drag it to reorder it within its section. Under **Sort Within Projects**, choose **Status** to keep pinned sessions near the top and bring work needing attention above running and idle sessions. Forks stay with their parent. Choose **Recent** for open sessions followed by recent history. **View > Sort Within Projects by Status** also switches between these orders.
+**Projects** keeps folders in the order you arrange them. Opening a conversation doesn't move its project. Drag a header to reorder it, or collapse it to see activity counts. **Hide Inactive Projects** temporarily hides quiet history without live sessions, pins, unread replies or requests for attention.
+
+Choose **Sort Within Projects** in the sidebar options or the View menu. Forks stay with their parent.
+
+- **Stable** (default unless you've already chosen a sort) puts pinned conversations first, then newer conversations above older ones by creation date. Starting a turn, finishing it or reading the reply doesn't reorder them.
+- **Status** keeps pins near the top and brings work needing attention above running and idle sessions.
+- **Recent** orders conversations by activity rather than when you opened them, with drafts and pins first.
 
 **Recent** shows one chronological list across projects, newest first, with drafts at the top. Use it to find a conversation without remembering which project it belonged to.
 
@@ -163,7 +169,7 @@ Worktrees follow the same lifecycle: an untouched worktree is cleaned up when a 
 
 Press `⇧⌘N` to open the project launcher, filter existing repos, or type a path (with `Tab` completion). Press `Return` to start a session there, `⌘Return` to pin/add the project to the sidebar without starting a session, or `⌘O` to open it in your external editor. You can also drop a folder from Finder onto the sidebar.
 
-Projects with open or running sessions stay at the top; inactive projects fold behind an **Inactive** group (grouped by profile when configured). Drag project headers to reorder them, collapse a header while still seeing its unread count and running/waiting indicators, or right-click a header for **Project Settings…** (to assign a [profile](settings.md)), [Conductor](conductor.md), [Task Board](board.md), or schedules. The first time you open a repo that ships launch-time code, Pcode asks you to trust it before anything runs ([trusting a repository's own code](../configuration.md#trusting-a-repositorys-own-code)).
+New projects appear at the end of the list. Drag project headers to reorder them, collapse a header while still seeing its unread count and running/waiting indicators, or right-click a header for **Project Settings…** (to assign a [profile](settings.md)), [Conductor](conductor.md), [Task Board](board.md), or schedules. The first time you open a repo that ships launch-time code, Pcode asks you to trust it before anything runs ([trusting a repository's own code](../configuration.md#trusting-a-repositorys-own-code)).
 
 Press `⌘N` to open a draft in the current project. Click the project name above the draft or press `⇧⌘N` to choose another project. Before your first send, the prompt moves with you. If the destination already has a draft, it stays separate. After you send, the session title and activity replace the project picker. `⇧⌘N` still opens a draft in another project without moving the conversation or any unsent follow-up.
 

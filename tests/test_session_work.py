@@ -59,6 +59,15 @@ def test_missing_receipt_is_not_a_blocker_unless_dirty_or_review_required(repo, 
     assert review.perform(repo, AUTO, "probe", "edit")["status"] == "blocked"
 
 
+def test_unattributed_but_outstanding_tip_still_requires_attention(repo, sessions):
+    sessions["session"] = replace(sessions["session"], commits=[])
+    card = review.perform(repo, AUTO, "probe", "session")
+    assert card["status"] == "blocked" and "unmerged" in card["reason"]
+    assert not card["canMerge"] and not card["canAccept"]
+    git(repo, "merge", "--ff-only", "topic")
+    assert review.perform(repo, AUTO, "probe", "session")["status"] == "unverified"
+
+
 def test_exact_rewrite_counts_for_delivery_but_not_merge_authority(repo, sessions, monkeypatch):
     session = sessions["session"]
     commit(repo, "concurrent")

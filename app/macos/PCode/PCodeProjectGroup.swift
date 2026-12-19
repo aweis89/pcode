@@ -236,6 +236,14 @@ struct PCodeProjectGroup: Identifiable {
         !openRows.isEmpty || !hostedSessions.isEmpty
     }
 
+    /// Hide only quiet history. A saved reply or blocker can need attention without a live host.
+    func hasWorkspaceContent(unseen: Set<String>, needsReview: (String) -> Bool) -> Bool {
+        isActive || recentSessions.contains { info in
+            starredSessionIDs.contains(info.id) || unseen.contains(info.id)
+                || resolvedActivity(for: .recent(info)) != .idle || needsReview(info.id)
+        }
+    }
+
     /// Aggregate activity across all rows in the folder.
     var activity: PCodeSessionPane.Activity? {
         let counts = activityCounts

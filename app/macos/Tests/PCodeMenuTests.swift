@@ -336,14 +336,16 @@ struct PCodeMenuTests {
         }
         #expect(titles.contains("Services"))
 
-        // Unread navigation + Mark as Unread (⌥⌘U) in Window, and Sort Within Projects by Status in View.
+        // Unread navigation + Mark as Unread (⌥⌘U) in Window, and Sort Within Projects in View.
         let toggleUnread = try #require(Self.item(withAction: "toggleUnread:", in: menu))
         #expect(toggleUnread.title == PCodeUnreadMenu.markUnreadTitle)
         #expect(toggleUnread.keyEquivalent == "u")
         #expect(toggleUnread.keyEquivalentModifierMask == [.command, .option])
 
-        let groupByStatus = try #require(Self.item(withAction: "toggleGroupByStatus:", in: menu))
-        #expect(groupByStatus.title == PCodeSidebarSortMenu.title)
+        let sortMenu = try #require(Self.item(withAction: "selectSort:", in: menu)?.menu)
+        #expect(sortMenu.title == PCodeSidebarSortMenu.title)
+        #expect(sortMenu.items.map(\.title) == ["Stable", "Status", "Recent"])
+        #expect(sortMenu.items.compactMap { $0.representedObject as? String } == ["stable", "status", "classic"])
         let globalBrowser = try #require(Self.item(withAction: "toggleGlobalBrowser:", in: menu))
         #expect(globalBrowser.title == PCodeGlobalBrowserMenu.title)
         #expect(globalBrowser.keyEquivalent == "g")
@@ -366,8 +368,6 @@ struct PCodeMenuTests {
         #expect(palette.keyEquivalentModifierMask == [.command])
         #expect(PCodeUnreadMenu.toggleTitle(isUnread: false) == PCodeUnreadMenu.markUnreadTitle)
         #expect(PCodeUnreadMenu.toggleTitle(isUnread: true) == PCodeUnreadMenu.markReadTitle)
-        #expect(PCodeSidebarSortMenu.menuState(for: .byStatus) == .on)
-        #expect(PCodeSidebarSortMenu.menuState(for: .classic) == .off)
 
         // No leading, trailing, or consecutive separators anywhere.
         Self.assertCleanSeparators(in: menu)
@@ -421,7 +421,7 @@ struct PCodeMenuTests {
         #expect(titles.contains("Select Split"))
         #expect(titles.contains("Resize Split"))
         #expect(Self.item(withAction: "toggleUnread:", in: menu) == nil)
-        #expect(Self.item(withAction: "toggleGroupByStatus:", in: menu) == nil)
+        #expect(Self.item(withAction: "selectSort:", in: menu) == nil)
         #expect(Self.item(withAction: "toggleGlobalBrowser:", in: menu) == nil)
         #expect(Self.item(withAction: "showTerminal:", in: menu) == nil)
         #expect(Self.item(withAction: "splitTerminal:", in: menu) == nil)

@@ -18,6 +18,8 @@ struct PCodeSpacePresentationTests {
         state.collapsed = ["/project"]
         state.expandedBacklogs = ["/second"]
         state.unreadOnly = true
+        state.hideInactiveProjects = true
+        state.sortMode = PCodeSidebarSortMode.stable.rawValue
         state.browserTab = UUID()
         state.selection = try JSONDecoder().decode(PCodeSpacePane.self, from: Data(#"{"sessionID":"saved"}"#.utf8))
         state.selection?.paneID = UUID()
@@ -25,6 +27,8 @@ struct PCodeSpacePresentationTests {
         store[personal] = PCodeSpacePresentation()
         #expect(store[work]?.boardSearch == state.boardSearch)
         #expect(store[work]?.browserTab == state.browserTab)
+        #expect(store[work]?.hideInactiveProjects == true)
+        #expect(store[personal]?.hideInactiveProjects == false)
         #expect(store[work]?.selection == state.selection)
         #expect(store[personal]?.layout.focused == .sessions)
         #expect(store[personal]?.layout.right == nil)
@@ -39,6 +43,8 @@ struct PCodeSpacePresentationTests {
         #expect(restored.unreadOnly && restored.collapsed == ["/project"])
         #expect(restored.expandedBacklogs == ["/second"])
         #expect(restored.boardSearch.isEmpty)
+        #expect(!restored.hideInactiveProjects)
+        #expect(restored.sortMode == state.sortMode)
         #expect(restored.browserTab == nil)
         reopened[work] = nil
         let afterDeletion = PCodeSpacePresentations(defaults: defaults)
@@ -114,6 +120,55 @@ struct PCodeSpacePresentationTests {
         #expect(!first.includesProject(root))
         #expect(first.projectGroups.allSatisfy { $0.path != root })
         #expect(first.allProjectGroups.contains { $0.path == root })
+    }
+
+    @Test @MainActor func refreshingEitherWindowPreservesStableAndRecentPages() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let recent = PCodeWorkspace(ghostty: ghostty)
+        let stable = PCodeWorkspace(ghostty: ghostty, sharing: recent)
+        let resources = recent.resources
+        resources.activePresentations = { [weak recent, weak stable] in [recent, stable].compactMap { $0 } }
+        let defaults = UserDefaults.standard
+        let groupKey = "PCodeWorkspaceSidebarLayoutMode", sortKey = "PCodeWorkspaceSidebarSortMode"
+        let group = defaults.string(forKey: groupKey), sort = defaults.string(forKey: sortKey)
+        defer {
+            defaults.set(group, forKey: groupKey)
+            defaults.set(sort, forKey: sortKey)
+            recent.browserRegistry.stop()
+        }
+        recent.sidebarGroupMode = .project
+        recent.sidebarSortMode = .classic
+        stable.sidebarGroupMode = .project
+        stable.sidebarSortMode = .stable
+        let path = PCodeWorkspace.normalizePath("/tmp/page-\(UUID())")
+        let outside = path + "-other"
+        let registry = recent.browserRegistry
+        recent.presentedSpaceID = registry.activeSpaceID
+        registry.updateSpace(recent.activeSpaceID) { $0.projectScope = .explicit([path]) }
+        stable.presentedSpaceID = registry.addSpace(name: "Stable").id
+        // Undated rows sort by ID in Stable. The on-disk index is newest update first.
+        let rows = try (0...PCodeWorkspace.initialRecentLimit).reversed().map { index in
+            try PCodeSessionSearchTests.info("page-\(index)", name: "Test", workspace: path)
+        }
+        resources.allHistory = rows + [try PCodeSessionSearchTests.info("other", name: "Other", workspace: outside)]
+        resources.stableSessionOrder.invalidateHistory()
+        resources.historyByID = Dictionary(uniqueKeysWithValues: resources.allHistory.map { ($0.id, $0) })
+        resources.activeDiskGeneration &+= 1
+        func page(_ workspace: PCodeWorkspace) -> Set<String> {
+            Set(workspace.sidebarProjectGroups.first { $0.path == path }?.recentSessions.map(\.id) ?? [])
+        }
+        for window in [recent, stable] {
+            window.resetSidebarHistory()
+            #expect(page(recent) == Set(rows.dropLast().map(\.id)))
+            #expect(page(stable) == Set(rows.dropFirst().map(\.id)))
+            #expect(!recent.projectGroups.contains { $0.path == outside })
+            #expect(recent.allProjectGroups.contains { $0.path == outside })
+            #expect(stable.projectGroups.contains { $0.path == outside })
+        }
+        stable.hideInactiveProjects = true
+        #expect(page(stable).isEmpty)
+        #expect(!page(recent).isEmpty)
+        #expect(stable.allProjectGroups.contains { $0.path == path })
     }
 
     @Test @MainActor func projectPickerScopesHistoryAndHomeEvenWhenTheSidebarIsEmpty() throws {
