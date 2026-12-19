@@ -280,6 +280,13 @@ final class PCodeWorkspace: ObservableObject {
     private var hostWatcherSubscription: AnyCancellable?
     let taskWatcher = PCodeTaskWatcher()
     private var taskWatcherSubscription: AnyCancellable?
+    private let trackedWorkWatcher = PCodeTrackedWorkWatcher()
+    private var trackedWorkSubscription: AnyCancellable?
+    @Published private(set) var trackedWorkIndex = PCodeTrackedWorkIndex()
+
+    func trackedWork(for sessionID: String) -> [PCodeTrackedWorkItem] {
+        trackedWorkIndex.bySession[sessionID] ?? []
+    }
     let notificationWatcher = PCodeNotificationWatcher()
     @Published private(set) var trafficCues: [String: PCodeSessionTraffic.Cue] = [:]
     /// Active `notify_user` attention flags persisted per session (`attention.json`).
@@ -753,6 +760,9 @@ final class PCodeWorkspace: ObservableObject {
                 guard let self, self.tasksByProject != map else { return }
                 self.tasksByProject = map
             }
+        trackedWorkSubscription = trackedWorkWatcher.$itemsByProject
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] map in self?.trackedWorkIndex = PCodeTrackedWorkIndex(map) }
         scheduleWatcherSubscription = scheduleWatcher.$itemsByProject
             .receive(on: DispatchQueue.main)
             .sink { [weak self] map in
@@ -4340,6 +4350,7 @@ final class PCodeWorkspace: ObservableObject {
         if let explicit = boardProjectPath, !explicit.isEmpty {
             paths.append(explicit)
         }
+        trackedWorkWatcher.setProjects(paths)
         taskWatcher.setProjects(paths)
         scheduleWatcher.setProjects(projectGroups.map(\.path))
     }
@@ -4363,6 +4374,7 @@ final class PCodeWorkspace: ObservableObject {
             return cached
         }
         // Never perform synchronous disk I/O inside SwiftUI body: trigger an async watch/load.
+        trackedWorkWatcher.ensureWatched(normalized)
         taskWatcher.ensureWatched(normalized)
         return []
     }
@@ -5004,7 +5016,9 @@ final class PCodeWorkspace: ObservableObject {
         }
 
         let decisions = PCodeBoardDecision.load(normalized)
-        let referencedIDs = Set(projectTasks.map(\.sessionID).filter { !$0.isEmpty }).union(decisions.values.map(\.sessionID))
+        let tracked = trackedWorkIndex.board[normalized] ?? [:]
+        let referencedIDs = Set(projectTasks.map(\.sessionID).filter { !$0.isEmpty })
+            .union(decisions.values.map(\.sessionID)).union(tracked.keys)
         for sid in referencedIDs where seenSessionIDs.insert(sid).inserted {
             if let saved = historyByID[sid] ?? allHistory.first(where: { $0.id == sid }) {
                 let resolution = statusResolution(for: .recent(saved))
@@ -5031,7 +5045,9 @@ final class PCodeWorkspace: ObservableObject {
             tasks: projectTasks,
             sessions: snapshots,
             launchingSessions: launchingSessions,
-            decisions: decisions
+            decisions: decisions,
+            trackedWork: tracked,
+            policy: tracked.isEmpty ? .init() : .load(project: normalized)
         )
     }
 

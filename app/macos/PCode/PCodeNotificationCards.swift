@@ -261,7 +261,8 @@ private struct NotificationCard: View {
 struct PCodeInboxProjection {
     let requests: [PCodeSessionAttention]
     let work: [PCodeReviewItem]
-    var count: Int { requests.count + work.count }
+    let trackedRequests: [PCodeTrackedWorkItem]
+    var count: Int { requests.count + work.count + trackedRequests.count }
 
     // Use the pane's actual input signal, not sidebar .waiting (which also
     // includes persisted questions and paused browser tabs). No watcher delivery.
@@ -305,11 +306,14 @@ struct PCodeInboxProjection {
             }
         }
         self.init(history: watcher.history, resolved: watcher.resolvedIDs,
-                  persisted: workspace.sessionAttention, queue: workspace.reviewQueue, live: live)
+                  persisted: workspace.sessionAttention, queue: workspace.reviewQueue, live: live,
+                  trackedRequests: workspace.trackedWorkIndex.requests)
     }
 
     init(history: [PCodeSessionAttention], resolved: Set<String>,
-         persisted: [String: PCodeSessionAttention], queue: [PCodeReviewItem], live: Live = Live()) {
+         persisted: [String: PCodeSessionAttention], queue: [PCodeReviewItem], live: Live = Live(),
+         trackedRequests: [PCodeTrackedWorkItem] = []) {
+        self.trackedRequests = trackedRequests
         var seen = Set<String>()
         let remaining = persisted.values.sorted { $0.createdAt > $1.createdAt }
         // A suppressed failure belongs to a new turn, not any earlier alert for this session.
@@ -427,6 +431,17 @@ private struct NotificationHistory: View {
         }
     }
 
+    private var tracked: [PCodeTrackedWorkItem] {
+        switch filter {
+        case .needs: return inbox.trackedRequests
+        case .activity: return []
+        case .work:
+            return workspace.trackedWorkIndex.inbox.filter { item in
+                item.matches(query) || workspace.savedSessionInfo(item.sessionID)?.projectPath.localizedCaseInsensitiveContains(query) == true
+            }
+        }
+    }
+
     private var work: [PCodeReviewItem] {
         switch filter {
         case .needs: return inbox.work
@@ -464,7 +479,8 @@ private struct NotificationHistory: View {
             }
             let messages = events
             let items = work
-            if filter != .work && messages.isEmpty && items.isEmpty {
+            let outcomes = tracked
+            if filter != .work && messages.isEmpty && items.isEmpty && outcomes.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: filter == .needs ? "checkmark.circle" : "tray").font(.title2)
                     Text(filter == .needs ? "Nothing needs you right now" : "No matching items").font(.headline)
@@ -482,6 +498,12 @@ private struct NotificationHistory: View {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(messages) { event in
                             NotificationCard(watcher: watcher, event: event, toast: false)
+                        }
+                        PCodeTrackedWorkList(items: outcomes) { id in
+                            watcher.showHistory = false
+                            DispatchQueue.main.async {
+                                workspace.openSessionFromNotification(sessionID: id, allowWorkspaceFallback: false)
+                            }
                         }
                         if filter == .work, !items.isEmpty {
                             Text("Current work").font(.headline)

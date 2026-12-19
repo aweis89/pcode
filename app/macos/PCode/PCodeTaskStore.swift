@@ -1129,18 +1129,56 @@ struct PCodeBoardCard: Identifiable, Equatable, Sendable {
     let id: String
     let task: PCodeTask?
     let session: PCodeBoardSessionSnapshot?
-    let column: PCodeTaskColumn
+    var column: PCodeTaskColumn
     let title: String
     let bodyPreview: String?
     let blockerIDs: [String]
     let blockerTitles: [String]
-    let needsYouReason: PCodeNeedsYouReason?
+    var needsYouReason: PCodeNeedsYouReason?
     let worktreeName: String?
     let planLabel: String?
     let planHeadline: String?
     let updatedDate: Date?
 
     var completionReason: String? = nil
+    var trackedWork: [PCodeTrackedWorkItem] = []
+    var agentReportedDone = false
+    var hasOutstandingWork: Bool { trackedWork.contains { $0.status != .done } }
+
+    /// A report changes presentation, not the task file or the review receipt. Keep probing
+    /// report-only Done cards so real checks, blockers and review requests still surface.
+    var allowsProbe: Bool { column != .done || agentReportedDone }
+
+    mutating func applyTrackedWork(_ items: [PCodeTrackedWorkItem], decision: PCodeBoardDecision?,
+                                   policy: PCodeCompletionPolicy) {
+        guard !items.isEmpty, let sid = sessionID else { return }
+        trackedWork = items
+        let work = decision?.currentWork(for: session)
+        let reopened = decision?.work == nil && decision?.reason.isEmpty == true
+            && session.map { decision?.applies(to: $0) == true } == true
+        let hold = policy.mode(for: sid) != .automatic || policy.requirement == .manual
+        if session?.activity == .failed || session?.activity == .waiting || session?.attention?.isActionable == true {
+            column = .needsYou
+            needsYouReason = PCodeTaskBoard.needsYouReason(for: session)
+        } else if let request = items.first(where: \.needsInput) {
+            column = .needsYou
+            needsYouReason = .attention(kind: "question", message: request.question)
+        } else if work?.status.needsAction == true || reopened || isBlocked {
+            column = .needsYou
+            needsYouReason = .review
+        } else if hasOutstandingWork || session?.activity == .running || work?.status.pendingVerification == true {
+            column = .running
+            needsYouReason = nil
+        } else if column != .done, session?.canAutoComplete == true, !hold || work?.status == .done {
+            // A real delivery can precede the last tracked outcome. Don't hide that
+            // receipt simply because we deferred marking the task file done.
+            column = .done
+            needsYouReason = nil
+            agentReportedDone = work?.status != .done
+            completionReason = agentReportedDone ? "Agent reported done" : work?.reason
+        }
+        if column != .done { completionReason = nil }
+    }
 
     var isBlocked: Bool { !blockerIDs.isEmpty }
     var sessionID: String? {
@@ -1275,11 +1313,20 @@ enum PCodeTaskBoard {
         sessions: [PCodeBoardSessionSnapshot],
         startingTaskIDs: Set<String> = [],
         launchingSessions: [String: PCodeBoardSessionSnapshot] = [:],
-        decisions: [String: PCodeBoardDecision] = [:]
+        decisions: [String: PCodeBoardDecision] = [:],
+        trackedWork: [String: [PCodeTrackedWorkItem]] = [:],
+        policy: PCodeCompletionPolicy = .init()
     ) -> [PCodeTaskColumn: [PCodeBoardCard]] {
         var columns: [PCodeTaskColumn: [PCodeBoardCard]] = Dictionary(
             uniqueKeysWithValues: PCodeTaskColumn.allCases.map { ($0, []) }
         )
+        func append(_ source: PCodeBoardCard) {
+            var card = source
+            if let sid = card.sessionID, let items = trackedWork[sid] {
+                card.applyTrackedWork(items, decision: decisions[card.id], policy: policy)
+            }
+            columns[card.column, default: []].append(card)
+        }
         let sessionsByID = Dictionary(sessions.map { ($0.sessionID, $0) }, uniquingKeysWith: { first, _ in first })
         func stale(_ task: PCodeTask) -> Bool {
             guard task.done, let decision = decisions["task:\(task.id)"], !decision.reason.isEmpty,
@@ -1288,7 +1335,9 @@ enum PCodeTaskBoard {
         }
         let tasksByID = Dictionary(tasks.map { task in
             var effective = task
-            if stale(task) { effective.done = false }
+            if stale(task) || trackedWork[task.sessionID]?.contains(where: { $0.status != .done }) == true {
+                effective.done = false
+            }
             return (task.id, effective)
         }, uniquingKeysWith: { first, _ in first })
         var claimedSessions = Set<String>()
@@ -1374,7 +1423,7 @@ enum PCodeTaskBoard {
                 updatedDate: updated,
                 completionReason: column == .done && automatic ? decision?.reason : nil
             )
-            columns[column, default: []].append(card)
+            append(card)
         }
 
         // Active sessions not started from a task card still appear in Running / Inbox,
@@ -1396,12 +1445,12 @@ enum PCodeTaskBoard {
                     planHeadline: session.planHeadline,
                     updatedDate: session.updatedDate
                 )
-                columns[.running, default: []].append(card)
+                append(card)
             } else {
                 let decision = decisions["session:\(session.sessionID)"]
                 let done = session.canAutoComplete && decision?.applies(to: session) == true && decision?.reason.isEmpty == false
                 let checking = decision?.currentWork(for: session)?.status.pendingVerification == true
-                guard decision?.applies(to: session) == true || session.isOpenPane || session.isHosted || session.isUnread || session.activity == .waiting || session.activity == .failed || session.attention?.isActionable == true else { continue }
+                guard trackedWork[session.sessionID]?.isEmpty == false || decision?.applies(to: session) == true || session.isOpenPane || session.isHosted || session.isUnread || session.activity == .waiting || session.activity == .failed || session.attention?.isActionable == true else { continue }
                 let card = PCodeBoardCard(
                     id: "session:\(session.sessionID)",
                     task: nil,
@@ -1418,7 +1467,7 @@ enum PCodeTaskBoard {
                     updatedDate: session.updatedDate,
                     completionReason: done ? decision?.reason : nil
                 )
-                columns[card.column, default: []].append(card)
+                append(card)
             }
         }
 

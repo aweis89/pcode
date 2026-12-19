@@ -75,6 +75,7 @@ final class PCodeWorkMonitor {
             .sink { [weak workspace] _ in workspace?.refreshSessionWork() }
             .store(in: &subscriptions)
         workspace.$tasksByProject.map { Set($0.keys) }.removeDuplicates()
+            .combineLatest(workspace.$trackedWorkIndex.map(\.projects).removeDuplicates())
             .receive(on: DispatchQueue.main)
             .sink { [weak workspace] _ in workspace?.refreshSessionWork() }
             .store(in: &subscriptions)
@@ -163,7 +164,8 @@ extension PCodeWorkspace {
     /// card is intentionally pinned and never closed by a background probe.
     func refreshBoardCompletion(project: String) {
         let monitor = workMonitor
-        guard !project.isEmpty, tasksByProject[project] != nil, !monitor.projects.contains(project),
+        guard !project.isEmpty, tasksByProject[project] != nil, trackedWorkIndex.projects.contains(project),
+              !monitor.projects.contains(project),
               monitor.projects.count < 2 else { return }
         let now = Date()
         monitor.lastProjectCheck[project] = now
@@ -194,13 +196,13 @@ extension PCodeWorkspace {
             }
             let decision = decisions[card.id]
             if let work = decision?.currentWork(for: session), !card.isBlocked,
-               (card.column == .done) == (work.status == .done) {
+               card.hasOutstandingWork || (card.column == .done) == (work.status == .done) {
                 visible.insert(sid)
                 if reviewItems[sid]?.snapshot != work || reviewItems[sid]?.title != card.title {
                     reviewItems[sid] = PCodeReviewItem(project: project, title: card.title, snapshot: work, checkedAt: decision?.date ?? now)
                 }
             }
-            guard card.column != .done else { continue }
+            guard card.allowsProbe else { continue }
             if let decision {
                 if decision.applies(to: session) && session.canAutoComplete {
                     if decision.work == nil || !decision.reason.isEmpty { continue }
@@ -230,7 +232,7 @@ extension PCodeWorkspace {
             guard let rows = try? await client.probe(batch.compactMap(\.sessionID)), let self,
                   PCodeCompletionPolicy.load(project: project) == policy, self.tasksByProject[project] != nil else { return }
             let current = self.boardColumns(for: project)
-            let eligible = (current[.running] ?? []) + (current[.needsYou] ?? [])
+            let eligible = current.values.flatMap { $0.filter(\.allowsProbe) }
             var latest = PCodeBoardDecision.load(project)
             let original = latest
             for card in batch {
@@ -255,7 +257,7 @@ extension PCodeWorkspace {
             // Don't forget an existing request because one probe was inconclusive.
             return false
         }
-        if row.status == .done, let task = card.task, !task.done,
+        if row.status == .done, !card.hasOutstandingWork, let task = card.task, !task.done,
            !updateBoardTask(task, done: true, project: project) { return false }
         let sid = row.sessionID
         if previous?.work != row || previous?.reviewedDelivery != decision.reviewedDelivery {
@@ -346,7 +348,7 @@ extension PCodeWorkspace {
               card.canApplyProbe(to: try liveCard(item)) else { throw PCodeReviewError.changed }
         // A past decision is a receipt, not permission to reopen a completed
         // task just because a fresh probe would ask for review on a new card.
-        if card.column == .done { return }
+        if !card.allowsProbe { return }
         var decisions = PCodeBoardDecision.load(item.project)
         guard record(result, card: card, project: item.project, date: now, finished: finish, decisions: &decisions) else {
             throw PCodeReviewError(error: "Could not confirm completion. Check the session and refresh.")
@@ -396,6 +398,7 @@ extension PCodeBoardCard {
     /// question, failure, dependency or changed plan invalidates the result.
     func canApplyProbe(to current: Self) -> Bool {
         id == current.id && sessionID == current.sessionID && task == current.task && !current.isBlocked
+            && trackedWork == current.trackedWork
             && current.session?.canAutoComplete == true && session?.updatedDate == current.session?.updatedDate
     }
 }
