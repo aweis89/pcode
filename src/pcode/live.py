@@ -581,7 +581,7 @@ class AgentRuntime:
 
     async def restore(self) -> None:
         if self.session:
-            self.history = await self.session.recover()
+            self.history = await self.session.recover(repair=True)
             await self.plan_store.set_items(
                 [SizedPlanItem.model_validate(item) for item in self.session.latest_plan()]
             )

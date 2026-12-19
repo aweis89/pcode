@@ -1321,25 +1321,28 @@ class SavedSession(SessionJournal):
             snapshot = await self.store.latest_snapshot(run_id=run_id)
             if snapshot is not None:
                 return snapshot.messages
-            if self.tree.nodes[run_id].status == "completed":
+            # A repair can drop every checkpoint of a turn (`store_repair`):
+            # resume from the newest earlier one rather than not at all.
+            if self.tree.nodes[run_id].status == "completed" and self.repair_notice is None:
                 raise SessionError("The selected turn's checkpoint is missing; branch unchanged.")
         return []
 
-    async def recover(self):
+    async def recover(self, *, repair: bool = False):
         """Restore settled history without replaying tools or resolving their effects.
 
         Interrupted tools may have changed the workspace. Keep their ledger entries
         intact for diagnostics, but do not require review to continue the session.
 
-        Damage the open-time probe missed surfaces here, on the first full read;
-        it is repaired once and the read retried (see `pcode.store_repair`).
+        With `repair` (only at startup, while nothing else writes the store),
+        damage the open-time probe missed and that surfaces here, on the first
+        full read, is repaired once and the read retried (see `pcode.store_repair`).
         """
         from pcode.store_repair import is_corruption
 
         try:
             return await self._recover()
-        except sqlite3.DatabaseError as error:
-            if not is_corruption(error):
+        except (sqlite3.DatabaseError, ValueError) as error:
+            if not (repair and is_corruption(error)):
                 raise
             await asyncio.to_thread(self._repair_store)
         return await self._recover()
@@ -1359,6 +1362,12 @@ class SavedSession(SessionJournal):
             damaged = repair(self.directory / "steps.sqlite3")
         except StoreRepairError as error:
             raise SessionError(str(error)) from error
+        store = getattr(self, "store", None)
+        if store is not None:
+            # Tables `.recover` could not place come back missing: recreate them.
+            store._schema_ready = False
+            if store._media_store is not None:
+                store._media_store._schema_ready = False
         self.repair_notice = (
             "This session's history store was damaged (likely by a crash) and has been rebuilt; "
             f"it resumes from its last complete step. The original is kept at {damaged}."

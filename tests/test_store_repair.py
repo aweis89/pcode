@@ -103,6 +103,48 @@ def test_opening_a_session_rebuilds_an_unreadable_store(tmp_path):
         reopened.close()
 
 
+@needs_cli
+def test_a_lost_shared_message_falls_back_to_the_previous_turn(tmp_path):
+    """A message row many snapshots share is lost: its whole turn has no checkpoint left."""
+    saved = SavedSession.create("", tmp_path, tmp_path / "sessions")
+    first = [ModelRequest(parts=[UserPromptPart(content="one")])]
+    first_reply = [*first, ModelResponse(parts=[TextPart("reply one")])]
+    second = [*first_reply, ModelRequest(parts=[UserPromptPart(content="two")])]
+    try:
+        for run_id, parent in (("r1", None), ("r2", "r1")):
+            saved.append("turn_started", run_id=run_id, parent_id=parent, prompt=run_id)
+            saved.append("turn_completed", run_id=run_id)
+            saved.tree.consume(
+                {"kind": "turn_started", "run_id": run_id, "parent_id": parent, "prompt": run_id}
+            )
+            saved.tree.consume({"kind": "turn_completed", "run_id": run_id})
+
+        async def build() -> None:
+            await saved.store.save_snapshot(
+                ContinuableSnapshot(run_id="r1", step_index=0, messages=first_reply)
+            )
+            for step in range(2):
+                messages = [*second, ModelResponse(parts=[TextPart(f"step {step}")])]
+                await saved.store.save_snapshot(
+                    ContinuableSnapshot(run_id="r2", step_index=step, messages=messages)
+                )
+
+        asyncio.run(build())
+        assert saved.tree.nodes["r2"].status == "completed"
+        conn = sqlite3.connect(saved.directory / "steps.sqlite3")
+        # Every r2 snapshot holds the "two" prompt; none of r1's do.
+        conn.execute("DELETE FROM snapshot_messages WHERE message LIKE '%\"two\"%'")
+        conn.commit()
+        conn.close()
+
+        history = asyncio.run(saved.recover(repair=True))
+
+        assert history == first_reply
+        assert saved.repair_notice
+    finally:
+        saved.close()
+
+
 def test_recover_repairs_once_when_the_first_full_read_hits_damage(tmp_path, monkeypatch):
     saved = SavedSession.create("", tmp_path, tmp_path / "sessions")
     calls = []
@@ -121,7 +163,7 @@ def test_recover_repairs_once_when_the_first_full_read_hits_damage(tmp_path, mon
     monkeypatch.setattr(saved, "_recover", fake_recover)
     monkeypatch.setattr(store_repair, "repair", fake_repair)
     try:
-        assert asyncio.run(saved.recover()) == ["history"]
+        assert asyncio.run(saved.recover(repair=True)) == ["history"]
         assert calls == [saved.directory / "steps.sqlite3"]
         assert saved.repair_notice
     finally:
@@ -132,3 +174,42 @@ def test_a_busy_database_is_not_mistaken_for_damage():
     assert not store_repair.is_corruption(sqlite3.OperationalError("database is locked"))
     assert store_repair.is_corruption(sqlite3.DatabaseError("database disk image is malformed"))
     assert store_repair.is_corruption(sqlite3.DatabaseError("file is not a database"))
+
+
+def test_recover_never_repairs_unless_asked(tmp_path, monkeypatch):
+    """Mid-session recovery runs beside live writers, so it must not swap the file."""
+    saved = SavedSession.create("", tmp_path, tmp_path / "sessions")
+
+    async def damaged():
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(saved, "_recover", damaged)
+    monkeypatch.setattr(store_repair, "repair", lambda database: pytest.fail("repaired"))
+    try:
+        with pytest.raises(sqlite3.DatabaseError):
+            asyncio.run(saved.recover())
+    finally:
+        saved.close()
+
+
+@needs_cli
+def test_the_kept_original_is_untouched_including_its_wal(tmp_path):
+    database = tmp_path / "steps.sqlite3"
+    store = PrivateStepStore(database=database)
+    save_steps(store, "run", 2)
+    holder = sqlite3.connect(database)  # Holds the WAL open, as a crash leaves it.
+    holder.execute("PRAGMA wal_autocheckpoint=0")
+    holder.execute("INSERT INTO runs VALUES ('wal-only', NULL, NULL, NULL, '{}', 'now', NULL)")
+    holder.commit()
+    before = {
+        p.name.removeprefix("steps.sqlite3"): p.read_bytes()
+        for p in tmp_path.glob("steps.sqlite3*")
+    }
+
+    damaged = store_repair.repair(database)
+    holder.close()
+
+    assert damaged.read_bytes() == before[""]
+    assert damaged.with_name(damaged.name + "-wal").read_bytes() == before["-wal"]
+    rows = sqlite3.connect(database).execute("SELECT run_id FROM runs").fetchall()
+    assert ("wal-only",) in rows

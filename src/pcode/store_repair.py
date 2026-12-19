@@ -3,23 +3,29 @@
 A hard reboot mid-write can corrupt `steps.sqlite3` so badly that SQLite
 refuses to open it ("database disk image is malformed"), and with it every
 attempt to resume the session. SQLite's own `.recover` salvages what is still
-readable; the snapshot a crash was writing usually lost some messages, so
-snapshots with holes are dropped and each run resumes from its last whole one.
+readable. A crash also loses rows that several snapshots share, so every
+snapshot with a missing or unreadable message is dropped; `SavedSession`
+then resumes from the newest turn that still has one.
 
 Uses the `sqlite3` command-line shell, which ships with macOS and most Linux
 distributions; Python's module has no recover API.
 """
 
+import fcntl
 import logging
+import os
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
 SIDECARS = ("-wal", "-shm")
+# SQLITE_CORRUPT and SQLITE_NOTADB: the file is damaged, not busy or locked.
+_CORRUPT_CODES = (11, 26)
 
 
 class StoreRepairError(RuntimeError):
@@ -27,28 +33,35 @@ class StoreRepairError(RuntimeError):
 
 
 def is_corruption(error: BaseException) -> bool:
-    """Whether `error` says the file itself is damaged, not merely busy or locked."""
-    if not isinstance(error, sqlite3.DatabaseError) or isinstance(error, sqlite3.OperationalError):
-        return False
-    text = str(error).lower()
-    return "malformed" in text or "not a database" in text
+    """Whether `error` says the store's contents are damaged.
+
+    Includes the `ValueError` Harness raises for a snapshot whose messages a
+    crash left incomplete: the file is valid SQLite but the history isn't.
+    """
+    if isinstance(error, sqlite3.DatabaseError):
+        code = getattr(error, "sqlite_errorcode", None)
+        if code is not None:
+            return code & 0xFF in _CORRUPT_CODES
+        text = str(error).lower()
+        return "malformed" in text or "not a database" in text
+    return isinstance(error, ValueError) and "snapshot is missing" in str(error)
 
 
 def readable(database: Path) -> bool:
-    """A cheap probe of the pages every store operation touches first.
+    """A cheap, read-only probe of the pages every store operation touches first.
 
     Not a full integrity check (that reads the whole file, ~0.3 s for a large
-    session); damage deeper in surfaces on the read that hits it, where
-    `SavedSession.recover` repairs and retries.
+    session); damage deeper in surfaces on the first full read, where
+    `SavedSession.recover` repairs and retries. Read-only, so closing it
+    never checkpoints a damaged WAL into the file.
     """
     try:
-        conn = sqlite3.connect(database)
+        conn = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
     except sqlite3.DatabaseError as error:
         if is_corruption(error):
             return False
         raise
     try:
-        conn.execute("PRAGMA journal_mode=WAL").close()
         conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
         if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'snapshots'").fetchone():
             conn.execute("SELECT max(seq) FROM snapshots").fetchone()
@@ -64,45 +77,56 @@ def readable(database: Path) -> bool:
 def repair(database: Path) -> Path:
     """Replace `database` with what can be salvaged; return where the damaged file went.
 
-    The caller must hold the session lock: nothing else may have the file open.
-    The damaged file and its WAL are kept beside the new one for diagnosis.
+    The caller must hold the session lock and nothing may be writing the store.
+    The damaged file and its WAL are copied aside untouched first; recovery
+    reads a scratch copy, since the sqlite3 shell checkpoints on close.
     """
     cli = shutil.which("sqlite3")
     if cli is None:
-        raise StoreRepairError(
-            f"{database} is damaged; recovering it needs the sqlite3 command-line tool."
-        )
-    rebuilt = database.with_name(database.name + ".recovering")
-    _remove(rebuilt)
-    with subprocess.Popen(
-        [cli, str(database), ".recover"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-    ) as dump:
-        load = subprocess.run(
-            [cli, str(rebuilt)], stdin=dump.stdout, capture_output=True, check=False
-        )
-        assert dump.stdout is not None
-        dump.stdout.close()
-    if dump.returncode != 0 or load.returncode != 0:
-        _remove(rebuilt)
-        raise StoreRepairError(
-            f"Could not recover {database}: {load.stderr.decode(errors='replace').strip()}"
-        )
-    try:
-        dropped = _drop_partial_snapshots(rebuilt)
-    except sqlite3.Error as error:
-        _remove(rebuilt)
-        raise StoreRepairError(f"Could not recover {database}: {error}") from error
+        raise StoreRepairError(f"{database} is damaged; recovering it needs the sqlite3 shell.")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     damaged = database.with_name(f"{database.name}.corrupt-{stamp}")
-    database.rename(damaged)
-    for suffix in SIDECARS:
-        sidecar = database.with_name(database.name + suffix)
-        if sidecar.exists():
-            sidecar.rename(damaged.with_name(damaged.name + suffix))
+    scratch = database.with_name(database.name + ".recover-source")
+    rebuilt = database.with_name(database.name + ".recovering")
+    for target in (damaged, scratch):
+        _copy_with_sidecars(database, target)
+    try:
+        _remove(rebuilt)
+        with tempfile.TemporaryFile() as errors:
+            with subprocess.Popen(
+                [cli, str(scratch), ".recover"], stdout=subprocess.PIPE, stderr=errors
+            ) as dump:
+                # One failing statement (say, a damaged schema row) makes the
+                # shell exit 1 though the rest loaded: judge the result instead.
+                subprocess.run(
+                    [cli, str(rebuilt)],
+                    stdin=dump.stdout,
+                    stdout=subprocess.DEVNULL,
+                    stderr=errors,
+                    check=False,
+                )
+                assert dump.stdout is not None
+                dump.stdout.close()
+            errors.seek(0)
+            detail = errors.read().decode(errors="replace").strip()
+        try:
+            dropped = _clean(rebuilt)
+        except sqlite3.Error as error:
+            raise StoreRepairError(f"Could not recover {database}: {error}. {detail}") from error
+        _full_sync(rebuilt)
+    except BaseException:
+        _remove(rebuilt)
+        raise
+    finally:
+        _remove(scratch)
     rebuilt.chmod(0o600)
-    rebuilt.rename(database)
+    # The old WAL (copied aside above) must never pair with the rebuilt file.
+    for suffix in SIDECARS:
+        database.with_name(database.name + suffix).unlink(missing_ok=True)
+    os.replace(rebuilt, database)
+    _full_sync(database.parent)
     log.warning(
-        "Recovered damaged %s (dropped %d partial snapshot(s)); original kept at %s",
+        "Recovered damaged %s (dropped %d snapshot(s)); original kept at %s",
         database,
         dropped,
         damaged,
@@ -110,55 +134,79 @@ def repair(database: Path) -> Path:
     return damaged
 
 
-def _drop_partial_snapshots(database: Path) -> int:
-    """Delete snapshots whose message list lost entries, plus `.recover`'s orphan table.
-
-    A snapshot with a hole would fail to load, and it is the newest one of its
-    run that a crash damages, so dropping it falls back to the previous step.
-    """
+def _clean(database: Path) -> int:
+    """Drop what can't load: `.recover`'s orphan table and incomplete snapshots."""
     conn = sqlite3.connect(database)
     try:
         conn.execute("DROP TABLE IF EXISTS lost_and_found")
-        tables = {
-            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-        }
-        if not {"snapshots", "snapshot_message_refs", "snapshot_messages"} <= tables:
-            conn.commit()
-            _check(conn)
-            return 0
-        partial = [
-            seq
-            for (seq,) in conn.execute(
-                """
-                SELECT s.seq FROM snapshots s
-                WHERE NOT json_valid(s.messages)
-                OR (
-                    json_type(s.messages, '$.stored_messages') = 'integer'
-                    AND json_extract(s.messages, '$.stored_messages') != (
-                        SELECT count(*) FROM snapshot_message_refs r
-                        JOIN snapshot_messages m ON m.sha256 = r.sha256
-                        WHERE r.snapshot_seq = s.seq
-                    )
-                )
-                """
-            )
-        ]
-        for seq in partial:
-            conn.execute("DELETE FROM snapshot_message_refs WHERE snapshot_seq = ?", (seq,))
-            conn.execute("DELETE FROM snapshots WHERE seq = ?", (seq,))
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        # A table whose schema row was lost comes back empty: the store
+        # recreates it, and the original stays beside it for diagnosis.
+        dropped = 0
+        if {"snapshots", "snapshot_message_refs", "snapshot_messages"} <= tables:
+            dropped = _drop_incomplete_snapshots(conn)
         conn.commit()
-        _check(conn)
-        return len(partial)
+        result = conn.execute("PRAGMA integrity_check").fetchone()
+        if result is None or result[0] != "ok":
+            raise sqlite3.DatabaseError(f"rebuilt store fails its integrity check: {result}")
+        return dropped
     finally:
         conn.close()
 
 
-def _check(conn: sqlite3.Connection) -> None:
-    result = conn.execute("PRAGMA integrity_check").fetchone()
-    if result is None or result[0] != "ok":
-        raise sqlite3.DatabaseError(f"recovered database fails its integrity check: {result}")
+def _drop_incomplete_snapshots(conn: sqlite3.Connection) -> int:
+    """Delete every snapshot a crash left with a missing or unreadable message.
+
+    A message row is shared by every snapshot that includes it, so one lost
+    row can empty a whole run of its snapshots, not just its newest.
+    """
+    incomplete = [
+        seq
+        for (seq,) in conn.execute(
+            """
+            SELECT s.seq FROM snapshots s
+            WHERE NOT json_valid(s.messages)
+            OR (
+                json_type(s.messages, '$.stored_messages') = 'integer'
+                AND json_extract(s.messages, '$.stored_messages') != (
+                    SELECT count(*) FROM snapshot_message_refs r
+                    JOIN snapshot_messages m ON m.sha256 = r.sha256
+                    WHERE r.snapshot_seq = s.seq AND json_valid(m.message)
+                )
+            )
+            """
+        )
+    ]
+    for seq in incomplete:
+        conn.execute("DELETE FROM snapshot_message_refs WHERE snapshot_seq = ?", (seq,))
+        conn.execute("DELETE FROM snapshots WHERE seq = ?", (seq,))
+    return len(incomplete)
+
+
+def _copy_with_sidecars(source: Path, target: Path) -> None:
+    shutil.copy2(source, target)
+    for suffix in SIDECARS:
+        sidecar = source.with_name(source.name + suffix)
+        if sidecar.exists():
+            shutil.copy2(sidecar, target.with_name(target.name + suffix))
+    target.chmod(0o600)
+
+
+def _full_sync(path: Path) -> None:
+    """Flush `path` past the drive cache (F_FULLFSYNC on macOS), as the store does."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        if hasattr(fcntl, "F_FULLFSYNC"):
+            try:
+                fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+                return
+            except OSError:
+                pass
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _remove(path: Path) -> None:
-    for candidate in (path, *(path.with_name(path.name + s) for s in SIDECARS)):
-        candidate.unlink(missing_ok=True)
+    for suffix in ("", *SIDECARS, "-journal"):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
