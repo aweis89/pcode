@@ -3896,13 +3896,14 @@ class PreviewApp:
 
         async def watch_hosts() -> None:
             """Track other sessions for notifications, and say when one finishes."""
-            from pcode.host_protocol import list_hosts
+            from pcode.host_protocol import HostWatchCache, list_hosts
 
+            cache: HostWatchCache = {}
             # Finished-turn counts, not states: a turn shorter than the poll
             # interval goes working-idle-working unseen but still counts.
             turns: dict[str, int] = {}
             while self.running:
-                entries = await asyncio.to_thread(list_hosts)
+                entries = await asyncio.to_thread(list_hosts, watch_cache=cache)
                 current = self.runtime.id if self.hosted else None
                 for entry in entries:
                     seen = turns.get(entry.id)
