@@ -51,7 +51,13 @@ struct PCodeWorkTypesTests {
         let target = PCodeWorkTarget(.pane(pane), in: workspace)
         #expect(target.project == checkout)
         #expect(target.stillInCheckout(in: workspace))
+        #expect(!target.canSend(to: composer)) // Requested ID, not attached yet.
+        composer.attachForTesting()
+        #expect(target.canSend(to: composer))
+        composer.receive("session_state", [["session_id": "fork", "workspace": checkout]], [:])
+        #expect(!target.canSend(to: composer))
         composer.receive("session_state", [["session_id": id, "workspace": root]], [:])
+        #expect(!target.canSend(to: composer))
         #expect(!target.stillInCheckout(in: workspace))
         composer.receive("session_state", [["session_id": id, "workspace": checkout]], [:])
         pane.sessionID = "another"

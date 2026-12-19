@@ -48,7 +48,7 @@ The focus is optional. The agent is asked to omit private details, identifiers a
 
 Both commands ask for a project definition, not a run of the new type. By default, review the diff under **Work Types… → Proposed changes** and choose **Apply to Project** or **Reject**. Refresh if the draft was sent while the sheet was open. Then try `/work rfc-signoff Get feedback on the draft in docs/proposal.md. Ask before contacting anyone.`
 
-**In the app:** use **From this session** or **From a description** → **Ask for Draft** for the same commands. To write it yourself, choose **New Work Type**, enter a name and objective, then fill in the workflow, when to involve you and the result. Check the slug and destination. Choose **Continue in Markdown** to adjust the generated text, or **Save to Project**. Select an existing type and choose **Edit Markdown** to change it. The editor needs a trusted project. Sending a request also needs the original session's native composer.
+**In the app:** use **From this session** or **From a description** → **Ask for Draft** for the same commands. To write it yourself, choose **New Work Type**, enter a name and objective, then fill in the workflow, when to involve you and the result. Check the slug and destination. Choose **Continue in Markdown** to adjust the generated text, or **Save to Project**. Select an existing type and choose **Edit Markdown** to change it. The editor needs a trusted project. Sending a request also needs the original session's native composer. Pcode waits for the host to confirm the session and checkout. If resuming would open a fork, it won't send the request to the copy.
 
 ### Write a file directly
 

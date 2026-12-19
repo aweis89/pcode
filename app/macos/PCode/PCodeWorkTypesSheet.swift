@@ -57,7 +57,17 @@ struct PCodeWorkTarget: Identifiable {
         return workspace.savedSession(sessionID).map { PCodeWorkspace.normalizePath($0.workspace) } == project
     }
 
-    @MainActor func submit(_ command: String, in workspace: PCodeWorkspace) -> Bool {
+    /// A resume can open a fork. Don't put work commands in the outbox: the requested
+    /// ID and saved path are only hints until the host confirms both in its welcome.
+    @MainActor func canSend(to composer: PCodeComposerSession) -> Bool {
+        let state = composer.currentState
+        return composer.connection == .attached && !composer.isConductor && state.saving &&
+            !state.startupPending && state.startupError.isEmpty && composer.pendingPromptAfterReset == nil &&
+            state.sessionID == (sessionID ?? "") && !state.workspace.isEmpty &&
+            PCodeWorkspace.normalizePath(state.workspace) == project
+    }
+
+    @MainActor func submit(_ command: String, in workspace: PCodeWorkspace) async -> Bool {
         guard !project.isEmpty, PCodeFolderTrust.shared.isTrusted(project) else { return false }
         let pane: PCodeSessionPane?
         if let paneID {
@@ -65,10 +75,15 @@ struct PCodeWorkTarget: Identifiable {
         } else if let sessionID {
             pane = workspace.openSessionFromNotification(sessionID: sessionID, allowWorkspaceFallback: false)
         } else { return false }
-        guard let pane, matches(pane, in: workspace), let composer = pane.composer,
-              !composer.isConductor, composer.currentState.saving, composer.currentState.startupError.isEmpty,
-              composer.pendingPromptAfterReset == nil else { return false }
-        if case .failed = composer.connection { return false }
+        guard let pane, let composer = pane.composer else { return false }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while composer.connection == .starting || (composer.connection == .attached && composer.currentState.startupPending) {
+            guard ContinuousClock.now < deadline else { return false }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
+        }
+        guard !Task.isCancelled, workspace.panes.contains(where: { $0 === pane }),
+              pane.composer === composer, pane.sessionID == sessionID, canSend(to: composer),
+              PCodeFolderTrust.shared.isTrusted(project) else { return false }
         composer.sendSessionCommand(command)
         workspace.select(pane)
         composer.focus()
@@ -86,6 +101,7 @@ struct PCodeWorkTypesSheet: View {
     @State private var busy = false
     @State private var error: String?
     @State private var prompt = ""
+    @State private var sending: String?
     @State private var editing = false
     @State private var draft = PCodeWorkDraft()
     @State private var slug = ""
@@ -115,7 +131,7 @@ struct PCodeWorkTypesSheet: View {
                         .lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
-                if busy { ProgressView().controlSize(.small) }
+                if busy || sending != nil { ProgressView().controlSize(.small) }
                 Button { reload() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     .labelStyle(.iconOnly).disabled(editing)
                 Button(editing ? "Discard Edits" : "Done") {
@@ -168,9 +184,15 @@ struct PCodeWorkTypesSheet: View {
             }
         }
         .frame(width: 760, height: 540)
-        .disabled(busy)
-        .interactiveDismissDisabled(editing || busy)
+        .disabled(busy || sending != nil)
+        .interactiveDismissDisabled(editing || busy || sending != nil)
         .onAppear { if catalog == nil { reload() } }
+        .task(id: sending) {
+            guard let sending else { return }
+            if await target.submit(sending, in: workspace) { dismiss() }
+            else { error = "Could not send. Reopen the original trusted session in the native composer and try again." }
+            self.sending = nil
+        }
         .alert("Undo this edit and all later ones?", isPresented: Binding(
             get: { restoring != nil }, set: { if !$0 { restoring = nil } }), presenting: restoring
         ) { revision in
@@ -247,11 +269,8 @@ struct PCodeWorkTypesSheet: View {
                     Text(command).font(.caption.monospaced()).lineLimit(1).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(label) {
-                    guard let command else { return }
-                    if target.submit(command, in: workspace) { dismiss() }
-                    else { error = "Could not send. Reopen the original trusted session in the native composer and try again." }
-                }.buttonStyle(.borderedProminent).disabled(command == nil)
+                Button(label) { sending = command }
+                    .buttonStyle(.borderedProminent).disabled(command == nil)
             }
         }
     }
