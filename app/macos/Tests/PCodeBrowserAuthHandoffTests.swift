@@ -281,4 +281,106 @@ struct PCodeBrowserAuthHandoffTests {
         #expect(await queued.value == false)
         #expect(!tab.hasWebView)
     }
+
+    @Test func globalLoginPauseDoesNotMarkUnrelatedSessionsPaused() {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let history = PCodeBrowserProfileTrustTests.makeHistory()
+        let signInStore = PCodeInspectorBrowserStore(settings: settings, history: history)
+        let unrelatedSession = PCodeInspectorBrowserStore(settings: settings, history: history)
+        defer { signInStore.teardown(); unrelatedSession.teardown() }
+
+        let signInTab = signInStore.activeTab
+        let blankTab = unrelatedSession.activeTab
+        #expect(blankTab.isPristineBlank)
+        #expect(!unrelatedSession.hasAnyTabPaused)
+
+        // Manual Bitwarden sign-in on one tab blocks agent access everywhere,
+        // but must not mark unrelated sessions paused or non-pristine.
+        settings.setManualSignIn(true, source: signInTab.id)
+        #expect(settings.loginPaused)
+        #expect(blankTab.isAgentBlocked)
+        #expect(signInTab.isLocallyPausedOrWaiting)
+        #expect(signInStore.hasAnyTabPaused)
+        #expect(!blankTab.isLocallyPausedOrWaiting)
+        #expect(!unrelatedSession.hasAnyTabPaused)
+        #expect(blankTab.isPristineBlank)
+        #expect(unrelatedSession.isPristineBlank)
+
+        settings.setManualSignIn(false, source: signInTab.id)
+        #expect(!settings.loginPaused)
+        #expect(!signInStore.hasAnyTabPaused)
+
+        // A login boundary marks only its owning tab/store paused while still blocking
+        // agent access on unrelated stores.
+        let boundary = PCodeBrowserAuthHandoff(
+            store: signInStore, source: signInTab,
+            origin: URL(string: "https://fixture.invalid/")!, request: UUID()
+        )
+        boundary.start()
+        #expect(settings.loginPaused)
+        #expect(blankTab.isAgentBlocked)
+        #expect(signInTab.isLocallyPausedOrWaiting)
+        #expect(signInStore.hasAnyTabPaused)
+        #expect(!blankTab.isLocallyPausedOrWaiting)
+        #expect(!unrelatedSession.hasAnyTabPaused)
+        #expect(blankTab.isPristineBlank)
+
+        // Cancelling handoff through the store stops the login boundary cleanly.
+        signInStore.cancelHumanHandoff(tabID: signInTab.id)
+        #expect(settings.loginBoundary == nil)
+        #expect(!settings.loginPaused)
+        #expect(!signInStore.hasAnyTabPaused)
+        #expect(!blankTab.isAgentBlocked)
+    }
+
+    @Test func loginBoundaryAndManualSignInClearWhenTabDeallocates() {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let history = PCodeBrowserProfileTrustTests.makeHistory()
+
+        weak var weakTab: PCodeBrowserTab?
+        var leakedBoundary: PCodeBrowserAuthHandoff?
+        autoreleasepool {
+            let store = PCodeInspectorBrowserStore(settings: settings, history: history)
+            let tab = store.activeTab
+            weakTab = tab
+            let boundary = PCodeBrowserAuthHandoff(
+                store: store, source: tab,
+                origin: URL(string: "https://fixture.invalid/")!, request: UUID()
+            )
+            boundary.start()
+            leakedBoundary = boundary
+            #expect(settings.loginBoundary === boundary)
+        }
+        // Tab deinit stops the boundary it owned even if teardown() was skipped.
+        #expect(weakTab == nil)
+        #expect(settings.loginBoundary == nil)
+        #expect(!settings.loginPaused)
+        _ = leakedBoundary
+
+        weak var weakManualTab: PCodeBrowserTab?
+        autoreleasepool {
+            let tab = PCodeBrowserTab(history: history, settings: settings)
+            weakManualTab = tab
+            settings.setManualSignIn(true, source: tab.id)
+            #expect(settings.manualSignIn)
+        }
+        #expect(weakManualTab == nil)
+        #expect(!settings.manualSignIn)
+        #expect(!settings.loginPaused)
+
+        // clearPauseState() and teardown() also release manualSignIn even without a live Bitwarden slot.
+        let clearedTab = PCodeBrowserTab(history: history, settings: settings)
+        settings.setManualSignIn(true, source: clearedTab.id)
+        #expect(settings.manualSignIn)
+        clearedTab.clearPauseState()
+        #expect(!settings.manualSignIn)
+        #expect(!clearedTab.isLocallyPausedOrWaiting)
+
+        let tornDownTab = PCodeBrowserTab(history: history, settings: settings)
+        settings.setManualSignIn(true, source: tornDownTab.id)
+        #expect(settings.manualSignIn)
+        tornDownTab.teardown()
+        #expect(!settings.manualSignIn)
+        #expect(!tornDownTab.isLocallyPausedOrWaiting)
+    }
 }

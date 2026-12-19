@@ -533,6 +533,18 @@ def changes(workspace: str | Path, base: str | None = None) -> ChangeSummary:
     )
 
 
+def _recovers_startup(text: str) -> bool:
+    """Whether `text` is a command that can recover a host whose agent failed to start.
+
+    The host itself still runs these (`RECOVERY_COMMANDS`); refusing them here
+    left a host stuck on its startup error unreachable from Conductor.
+    """
+    from pcode.controller import RECOVERY_COMMANDS
+
+    words = text.split(maxsplit=1)
+    return bool(words) and words[0] in RECOVERY_COMMANDS
+
+
 async def send(
     entry: HostEntry,
     text: str,
@@ -547,7 +559,19 @@ async def send(
     view = CollectView()
     async with attached(entry, view) as controller:
         if controller.startup_error is not None:
-            return TurnResult("", FAILED, [str(controller.startup_error)])
+            if not _recovers_startup(text):
+                return TurnResult("", FAILED, [str(controller.startup_error)])
+            # As a command, not a message: the host drops every message until
+            # its agent starts, and `/model` is how it starts again.
+            view.command = True
+            if on_queued is not None:
+                on_queued()
+            ran = await host_call(controller, "run", text, view)
+            failed = not ran or view.failed or controller.startup_error is not None
+            notes = view.notes or (
+                [str(controller.startup_error)] if controller.startup_error else []
+            )
+            return TurnResult("", FAILED if failed else COMPLETED, notes)
         await submit(controller, text, view, on_queued, mode, source=source)
         if view.dropped and controller.startup_error is not None:
             view.notes.append(str(controller.startup_error))

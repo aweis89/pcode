@@ -41,6 +41,11 @@ struct PCodeTrackedWorkItem: Decodable, Equatable, Identifiable, Sendable {
         case wakeToken = "wake_token", actions, artifacts, board, inbox, revision
     }
 
+    var statusLine: String {
+        let phase = state == status.label ? "" : state
+        return [workType, phase, status.label].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
     var needsInput: Bool { status == .needsInput && !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     func matches(_ query: String) -> Bool {
@@ -126,7 +131,7 @@ struct PCodeTrackedWorkList: View {
         ForEach(items) { item in
             VStack(alignment: .leading, spacing: 6) {
                 Text(item.title).font(.headline)
-                Text([item.workType, item.state, item.status.label].filter { !$0.isEmpty }.joined(separator: " · "))
+                Text(item.statusLine)
                     .font(.callout).foregroundStyle(.secondary)
                 if !item.summary.isEmpty { Text(item.summary) }
                 if !item.nextStep.isEmpty { Text("Next: \(item.nextStep)") }

@@ -22,13 +22,21 @@ struct PCodeNativeActivityStrip: View {
     @ObservedObject var session: PCodeComposerSession
     @ObservedObject var btwDrawer: PCodeDrawer
     @ObservedObject var commandsStore: PCodeInspectorCommandsStore
+    var agentsStore: PCodeInspectorAgentsStore? = nil
     /// Whether the transcript shows thinking, for the trailing toggle.
     let showsThinking: Bool
+    /// Whether to show the trailing Thinking toggle; defaults to `interactive`, hidden in
+    /// Results where thinking is always omitted.
+    var showsThinkingToggle: Bool? = nil
+    /// Whether Activity's top Active Agents strip is mounted for this pane.
+    var activeAgentsStripEnabled = false
     let colorScheme: ColorScheme
     /// Shows a compact Stop button when the main composer card is tucked away during a busy turn.
     var showsCompactStop = false
     /// Shows or hides the plan's checklist; nil where the strip is only a picture.
     var onTogglePlan: (() -> Void)? = nil
+    /// Jumps to a waiting worker's stream in Activity when clicked from the strip.
+    var onOpenWaitingWorker: ((String) -> Void)? = nil
     /// Opens a background job in the Session Inspector's Activity tab.
     var onOpenJobsPill: (() -> Void)? = nil
 
@@ -97,7 +105,19 @@ struct PCodeNativeActivityStrip: View {
                 PCodeStripIdleLabel(idle: session.state.stripIdle, frozen: session.hasDraft)
             }
 
-            if status.busy, let first = session.workerActivity.first {
+            if status.busy, let agentsStore {
+                PCodeActivityStripDetailView(
+                    busy: status.busy,
+                    phase: status.phase,
+                    hostPhase: session.state.phase,
+                    target: session.state.phaseTarget,
+                    workerActivity: session.workerActivity,
+                    leadModel: session.state.model,
+                    activeAgentsStripEnabled: activeAgentsStripEnabled,
+                    agentsStore: agentsStore,
+                    isDark: stripColorScheme == .dark,
+                    onOpenWaitingWorker: onOpenWaitingWorker)
+            } else if status.busy, let first = session.workerActivity.first {
                 let workers = session.workerActivity
                 let summary = PCodeWorkerActivity.label(workers, lead: session.state.model)
                 let palette = PCodeAgentModelPresentation.parse(first.identity.model)?.palette
@@ -181,7 +201,7 @@ struct PCodeNativeActivityStrip: View {
                 .layoutPriority(0.85)
             }
 
-            if interactive {
+            if showsThinkingToggle ?? interactive {
                 PCodeThinkingToggle(shown: showsThinking) { session.toggleThinking() }
                     .layoutPriority(0.9)
             }
@@ -209,6 +229,90 @@ struct PCodeNativeActivityStrip: View {
         }
         .frame(height: PCodeDock.statusStripHeight)
         .environment(\.colorScheme, stripColorScheme)
+    }
+}
+
+/// Observes the worker store locally so its changes do not re-render the rest of the
+/// composer tray.
+private struct PCodeActivityStripDetailView: View {
+    let busy: Bool
+    let phase: String
+    let hostPhase: String
+    let target: String
+    let workerActivity: [PCodeWorkerActivity]
+    let leadModel: String
+    let activeAgentsStripEnabled: Bool
+    @ObservedObject var agentsStore: PCodeInspectorAgentsStore
+    let isDark: Bool
+    let onOpenWaitingWorker: ((String) -> Void)?
+
+    var body: some View {
+        let waitingWorkers = agentsStore.agents.filter {
+            $0.isActive && !($0.pendingQuestion?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+        let stripVisible = activeAgentsStripEnabled
+            && PCodeActiveAgents.hasEntries(
+                agents: agentsStore.agents,
+                currentTurnIndex: agentsStore.currentTurnIndex)
+
+        if let detail = PCodeActivityStripDetail.detail(
+            busy: busy,
+            phase: phase,
+            hostPhase: hostPhase,
+            target: target,
+            workerQuestions: waitingWorkers.count
+        ) {
+            switch detail {
+            case .target(let target):
+                Text(target)
+                    .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                    .foregroundStyle(.secondary.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(target)
+            case .workerQuestions:
+                let label = HStack(spacing: 4) {
+                    Image(systemName: "questionmark.bubble.fill")
+                        .font(.system(size: 9.5))
+                    Text(detail.text)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(Capsule(style: .continuous).fill(Color.orange.opacity(isDark ? 0.18 : 0.12)))
+                .contentShape(Capsule())
+
+                if let targetID = waitingWorkers.first?.id, let onOpenWaitingWorker {
+                    Button {
+                        onOpenWaitingWorker(targetID)
+                    } label: {
+                        label
+                    }
+                    .buttonStyle(.plain)
+                    .help("Jump to the worker waiting for your answer")
+                } else {
+                    label
+                }
+            }
+        }
+
+        if PCodeActivityStripDetail.showsWorkerSummary(
+            busy: busy,
+            hasWorkerActivity: !workerActivity.isEmpty,
+            activeAgentsStripVisible: stripVisible
+        ), let first = workerActivity.first {
+            let summary = PCodeWorkerActivity.label(workerActivity, lead: leadModel)
+            let palette = PCodeAgentModelPresentation.parse(first.identity.model)?.palette
+            Text(summary)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette?.tint(isDark: isDark) ?? Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(workerActivity.map { $0.identity.help }.joined(separator: "\n\n"))
+                .accessibilityLabel("Delegating: \(summary)")
+        }
     }
 }
 

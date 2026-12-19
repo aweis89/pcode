@@ -6798,6 +6798,7 @@ class SessionController:
             await self._finish_startup(runtime)
         elif self.resuming:
             await self.runtime.restore()
+            self._show_repair_notice(self.runtime)
             self.restore_side_threads()
 
     def _live_model_refresh_target(
@@ -6905,6 +6906,7 @@ class SessionController:
         self.register_extension_commands()
         if self.resuming:
             await runtime.restore()
+            self._show_repair_notice(runtime)
             saved = getattr(runtime, "session", None)
             if (
                 saved is not None
@@ -6917,6 +6919,11 @@ class SessionController:
             self._seen_stopped_host()
         if self.reload_pending and self.model and hasattr(runtime, "replace_agent"):
             await self.apply_pending_reload()
+
+    def _show_repair_notice(self, runtime) -> None:
+        """Say so when resuming rebuilt a crash-damaged history store."""
+        if notice := getattr(getattr(runtime, "session", None), "repair_notice", None):
+            self.view.warning(notice)
 
     def _seen_stopped_host(self) -> None:
         """A resumed session is open here, so /attach stops listing its stopped host."""
@@ -7030,6 +7037,7 @@ class SessionController:
         self.activity.failed_auth_provider = ""
         self._cancel_auth_watch()
         self.view.replay_conversation()
+        self._show_repair_notice(runtime)
         if retired is not None:
             try:
                 saved.save_info()

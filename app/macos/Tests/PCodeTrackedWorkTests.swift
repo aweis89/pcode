@@ -15,10 +15,21 @@ struct PCodeTrackedWorkTests {
         try JSONDecoder().decode([PCodeTrackedWorkItem].self, from: data())
     }
 
+    @Test func trackedOnlyResultsShowEvenBoardHiddenOutcomes() throws {
+        let index = PCodeTrackedWorkIndex(["repo": try fixture()])
+        let tracked = try #require(index.bySession["session2"])
+        let results = PCodeSessionResults.build(tree: PCodeConversationTree(), trackedWork: tracked)
+        #expect(results.trackedWork.map(\.id) == ["done3"])
+        #expect(results.hasWorkCards)
+        #expect(!results.isEmpty)
+        #expect(!results.hasCompletedEvidence)
+    }
+
     @Test func sharedSnapshotAndInboxDecisions() throws {
         let items = try fixture()
         let index = PCodeTrackedWorkIndex(["repo": items, "worktree": items])
         #expect(index.inbox.map(\.id) == ["done3", "wait2", "decision1"])
+        #expect(index.inbox[1].statusLine == "pull-request · Waiting")
         #expect(index.requests.map(\.id) == ["decision1"])
         #expect(index.bySession["session1"]?.map(\.state) == ["Needs you", "Waiting"])
         #expect(index.board["repo"]?["session2"] == nil)

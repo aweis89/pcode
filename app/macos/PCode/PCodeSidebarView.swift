@@ -99,6 +99,11 @@ struct PCodeSidebarView: View {
             }
             PCodeNothingUnreadNotice(trigger: workspace.nothingUnreadSignal)
             Spacer(minLength: 4)
+            if !workspace.unreadFilterOn, workspace.spaceLayout.focused == .sessions, let pane = workspace.selectedPane {
+                sidebarIconButton("list.bullet.rectangle", help: "Work Types for this session") {
+                    showWorkTypes(.pane(pane))
+                }
+            }
             sidebarIconButton("magnifyingglass", help: PCodeShortcutAction.findSession.help("Search sessions and open tabs")) {
                 workspace.beginSessionSearch()
             }
@@ -439,11 +444,13 @@ struct PCodeSidebarView: View {
         }
     }
 
+    private func showWorkTypes(_ row: PCodeSidebarRow) {
+        workspace.peek.dismiss(restoreFocus: false)
+        workTarget = PCodeWorkTarget(row, in: workspace)
+    }
+
     private func workItem(_ row: PCodeSidebarRow) -> some View {
-        Button {
-            workspace.peek.dismiss(restoreFocus: false)
-            workTarget = PCodeWorkTarget(row, title: workspace.displayTitle(for: row))
-        } label: {
+        Button { showWorkTypes(row) } label: {
             Label("Work Types…", systemImage: "list.bullet.rectangle")
         }
     }

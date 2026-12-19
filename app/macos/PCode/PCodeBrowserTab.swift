@@ -366,6 +366,17 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     var isPausedOrWaiting: Bool { isAgentBlocked }
 
+    /// True when this tab itself is paused, waiting for human input, or holding a
+    /// local block (handoff, auth control, extension popover, permission prompt, or
+    /// a login boundary / Bitwarden sign-in owned by this tab). Unlike `isAgentBlocked`,
+    /// another tab's global `settings.loginPaused` does not mark unrelated tabs paused
+    /// in the sidebar or browser UI.
+    var isLocallyPausedOrWaiting: Bool {
+        !agentBlocks.isEmpty || isWaitingForHuman || isPausedByUser
+            || settings.loginBoundary?.source === self
+            || settings.isManualSignInSource(id)
+    }
+
     /// Whether Reload/Stop has anything to act on: false on a blank New Tab that has never
     /// loaded (typing an address alone doesn't give Reload a page).
     var canReloadOrStop: Bool {
@@ -385,7 +396,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             && !canGoBack
             && !canGoForward
             && consoleEntries.isEmpty
-            && !isPausedOrWaiting
+            && !isLocallyPausedOrWaiting
             && !isAgentDriving
     }
 
@@ -776,6 +787,30 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
+    deinit {
+        let tabID = id
+        let settings = settings
+        let cleanup: @MainActor () -> Void = {
+            let ownsManual = settings.isManualSignInSource(tabID)
+            let ownsBoundary = settings.loginBoundary?.sourceID == tabID
+            guard ownsManual || ownsBoundary else { return }
+            if #available(macOS 15.4, *), !settings.isBitwardenIsolated {
+                PCodeBitwardenBrowser.shared.end(sourceID: tabID)
+            }
+            if settings.isManualSignInSource(tabID) {
+                settings.setManualSignIn(false, source: tabID)
+            }
+            if let boundary = settings.loginBoundary, boundary.sourceID == tabID {
+                boundary.stop()
+            }
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(cleanup)
+        } else {
+            DispatchQueue.main.async { MainActor.assumeIsolated(cleanup) }
+        }
+    }
+
     /// The profile history is kept under (`nil` is the built-in default).
     var historyProfileID: UUID { profileID ?? PCodeBrowserProfile.defaultID }
 
@@ -923,7 +958,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         return !isLoading && !view.isLoading && !isPlayingAudio && !isPictureInPictureActive
             && navigationError == nil
             && !agentActionLockHeld && !isAgentDriving && activeAgentActions == 0
-            && !isPausedOrWaiting && !isWaitingForHuman && !isPausedByUser && handoff == nil
+            && !isLocallyPausedOrWaiting && !isWaitingForHuman && !isPausedByUser && handoff == nil
             && popups.isEmpty && !downloads.isActive && pendingUpload == nil
             && pendingMediaPrompts.isEmpty && humanContinuation == nil
             && pdfDocument == nil && !isExtensionPageWebView
@@ -1280,6 +1315,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     func teardown() {
         if #available(macOS 15.4, *), !settings.isBitwardenIsolated {
             PCodeBitwardenBrowser.shared.end(sourceID: id)
+        }
+        if settings.isManualSignInSource(id) {
+            settings.setManualSignIn(false, source: id)
         }
         if settings.loginBoundary?.source === self { settings.loginBoundary?.stop() }
         settings.browserTabs.remove(self)

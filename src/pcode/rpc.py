@@ -222,6 +222,14 @@ class Peer:
         if not self.closed.is_set():
             self._outgoing.put_nowait(dumps(message))
 
+    def congested(self) -> bool:
+        """Whether earlier messages are still waiting to go out (a slow link)."""
+        try:
+            buffered = self._writer.transport.get_write_buffer_size()
+        except AttributeError, RuntimeError:
+            buffered = 0
+        return self._outgoing.qsize() > 8 or buffered > 1024 * 1024
+
     def _send_encoded(self, data: bytes) -> None:
         if not self.closed.is_set():
             self._outgoing.put_nowait(data)

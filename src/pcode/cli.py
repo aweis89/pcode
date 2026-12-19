@@ -119,6 +119,16 @@ def main() -> None:
         from pcode.work import main as work_main
 
         sys.exit(work_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["env"]:
+        # Remote environments: configure, manage, attach (`pcode.envs`).
+        from pcode.envs.cli import main as env_main
+
+        sys.exit(env_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["env-agent"]:
+        # What pcode runs inside an environment: the host bridge and helpers.
+        from pcode.envs.agent import main as env_agent
+
+        sys.exit(env_agent(sys.argv[2:]))
     if sys.argv[1:2] == ["task"]:
         # Local task store CLI: fast short-lived command, no frontend needed.
         from pcode.tasks import main as task_main

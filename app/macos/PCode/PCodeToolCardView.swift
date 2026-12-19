@@ -41,7 +41,6 @@ final class PCodeRunningSpinnerView: NSView {
             key: Self.animationKey,
             activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30),
             inactiveFrameRate: CAFrameRateRange(minimum: 5, maximum: 10, preferred: 10),
-            respectsReduceMotion: true,
             makeAnimation: { _ in
                 let spin = CABasicAnimation(keyPath: "transform.rotation.z")
                 spin.fromValue = 0
@@ -92,7 +91,7 @@ final class PCodeRunningSpinnerView: NSView {
     }
 
     private func updateBackingScale() {
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let scale = PCodeDisplayScale.of(self)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         spinnerContainer.contentsScale = scale
@@ -520,17 +519,48 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     /// output, or before the call has run long enough to be worth a second line
     /// (`PCodePeekToolCall.showsLiveOutput`).
     static func latestOutputLine(for call: PCodePeekToolCall, now: Date = Date()) -> String? {
+        latestOutputLines(for: call, now: now).last
+    }
+
+    /// How many of a running command's newest lines its row shows. Enough to follow a build
+    /// or a test run without opening the row; a background job keeps its single line.
+    static let liveOutputLineLimit = 5
+    /// How many closing lines a failed call keeps on its row once settled.
+    static let failureOutputLineLimit = 3
+
+    /// The newest lines a running shell-like call has printed (`latestOutputLine` is the
+    /// last of them): up to `liveOutputLineLimit`, or one for a background job, whose row
+    /// stays a fixed two lines at most.
+    static func latestOutputLines(for call: PCodePeekToolCall, now: Date = Date()) -> [String] {
         guard call.isRunning, call.isShellLike, !call.isDelegate,
               !call.isBackgroundJob || call.streamsOutput,
               call.showsLiveOutput(now: now)
-        else { return nil }
-        // The shell's own preamble (direnv loading an `.envrc`) is not the command's output.
-        guard let line = call.output.split(separator: "\n").last(where: {
-            let trimmed = $0.trimmingCharacters(in: .whitespaces)
-            return !trimmed.isEmpty && !trimmed.hasPrefix("direnv: ")
-        }) else { return nil }
-        let text = String(line).trimmingCharacters(in: .whitespaces)
-        return text.count > 200 ? String(text.prefix(200)) + "…" : text
+        else { return [] }
+        return outputTail(call.output, limit: call.isBackgroundJob ? 1 : liveOutputLineLimit)
+    }
+
+    /// What a failed call says for itself, shown under its header so the reason is on screen
+    /// without opening the row: the closing lines of its output, or its error. Empty for a
+    /// call that is not a `PCodePeekToolCall.isConspicuousFailure`.
+    static func failureOutputLines(for call: PCodePeekToolCall) -> [String] {
+        guard call.isConspicuousFailure else { return [] }
+        return outputTail(call.output, limit: failureOutputLineLimit)
+    }
+
+    /// The last `limit` lines of `output` worth a glance, each bounded for one row. Blank
+    /// lines, the shell's own preamble (direnv loading an `.envrc`) and the host's closing
+    /// status line (`[j3 · exit 1 · 2.1s]`) are not the command's output.
+    static func outputTail(_ output: String, limit: Int) -> [String] {
+        guard limit > 0 else { return [] }
+        var lines: [String] = []
+        for line in output.split(separator: "\n").reversed() {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if text.isEmpty || text.hasPrefix("direnv: ") { continue }
+            if text.hasPrefix("["), text.hasSuffix("]"), text.contains(" · ") { continue }
+            lines.append(text.count > 200 ? String(text.prefix(200)) + "…" : text)
+            if lines.count == limit { break }
+        }
+        return lines.reversed()
     }
 
     private static func isStoppedDelegate(_ call: PCodePeekToolCall) -> Bool {
@@ -671,31 +701,40 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         }
 
         // The line count and job id ride in the trailing label (`trailingMetaText`).
-        if !isExpanded, call.isRunning, let latest = latestOutputLine(for: call, now: now) {
-            // A running command's newest line, on a line of its own so a long command on
-            // the header can't push it out of view. A dim connector sits under the `$` and
-            // the text starts on the header text's column; the spinner already says live.
+        let liveLines = isExpanded ? [] : latestOutputLines(for: call, now: now)
+        let failureLines = isExpanded ? [] : failureOutputLines(for: call)
+        if !liveLines.isEmpty || !failureLines.isEmpty {
+            // A running command's newest lines (or a failed call's last ones), on lines of
+            // their own so a long command on the header can't push them out of view. A dim
+            // connector sits under the `$` and the text starts on the header text's column;
+            // the spinner already says live.
             let column = ceil((displayName + leadSeparator as NSString).size(withAttributes: [.font: nameFont]).width)
             let liveStyle = (style.mutableCopy() as? NSMutableParagraphStyle) ?? style
             liveStyle.paragraphSpacingBefore = 2
             liveStyle.tabStops = [NSTextTab(textAlignment: .left, location: column)]
             liveStyle.defaultTabInterval = column
-            out.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
-            out.append(NSAttributedString(
-                string: "╰\t",
-                attributes: [
-                    .font: font,
-                    .foregroundColor: PCodeToolRowHeader.separatorColor(theme),
-                    .paragraphStyle: liveStyle,
-                ]))
-            // Quieter than the header it hangs under: it is a glimpse, not the subject.
-            out.append(NSAttributedString(
-                string: latest,
-                attributes: [
-                    .font: font,
-                    .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.78),
-                    .paragraphStyle: liveStyle,
-                ]))
+            let laterStyle = (liveStyle.mutableCopy() as? NSMutableParagraphStyle) ?? liveStyle
+            laterStyle.paragraphSpacingBefore = 0
+            // Quieter than the header they hang under: a glimpse, not the subject. A failure's
+            // lines take the failure colour, so the reason reads as part of the verdict.
+            let lines = liveLines.isEmpty ? failureLines : liveLines
+            let lineColor = liveLines.isEmpty
+                ? theme.toolFailureForeground
+                : theme.secondaryForeground.withAlphaComponent(0.78)
+            for (index, line) in lines.enumerated() {
+                let lineStyle = index == 0 ? liveStyle : laterStyle
+                out.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
+                out.append(NSAttributedString(
+                    string: (index == lines.count - 1 ? "╰" : "│") + "\t",
+                    attributes: [
+                        .font: font,
+                        .foregroundColor: PCodeToolRowHeader.separatorColor(theme),
+                        .paragraphStyle: lineStyle,
+                    ]))
+                out.append(NSAttributedString(
+                    string: line,
+                    attributes: [.font: font, .foregroundColor: lineColor, .paragraphStyle: lineStyle]))
+            }
         }
 
         // Lazy tool output rendering: only format/append output when expanded.
@@ -855,7 +894,10 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         let pinsTrailing = !isExpanded && (durationWidth != nil || metaWidth != nil)
         let usedWidth = pinsTrailing ? textWidth : header.usedWidth(of: textView)
-        let visibleLines = isExpanded ? 1 : textView.lineFrames(limit: 2).frames.count
+        // The header and the output lines under it (`latestOutputLines`, `failureOutputLines`).
+        let visibleLines = isExpanded
+            ? 1
+            : textView.lineFrames(limit: 1 + Self.liveOutputLineLimit).frames.count
         let layout = header.layout(
             usedTextWidth: usedWidth,
             metaWidth: metaWidth,
@@ -1283,7 +1325,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     func setHovered(_ hovered: Bool) {
         guard lastHovered != hovered else { return }
         lastHovered = hovered
-        if !lastIsExpanded { relayout?() }
+        relayout?()
         inspectButton.isHidden = (onInspect == nil) || !hovered
         if let theme = lastTheme, let payload = lastPayload {
             glyphView.configure(
@@ -1298,8 +1340,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     }
 
     func hoverRegionContains(_ point: CGPoint) -> Bool {
-        guard !lastIsExpanded else { return bounds.contains(point) }
-        return hugRect.contains(point) || controlsRect.contains(point)
+        hugRect.contains(point) || controlsRect.contains(point)
     }
 
     var peekAnchorRect: CGRect? {
@@ -1681,17 +1722,9 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
     private func applyLayerColors(animated: Bool) {
         guard let theme = lastTheme else { return }
-        let bgColor: NSColor?
-        let borderColor: NSColor?
-        if lastIsExpanded {
-            bgColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.055 : 0.042)
-            borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.09)
-        } else {
-            // A collapsed group is a line of quiet text, running or settled; only the hugged
-            // summary lights up on hover.
-            bgColor = nil
-            borderColor = nil
-        }
+        // A group header stays a quiet borderless line whether collapsed or expanded;
+        // the chevron and nesting guide mark an open group, and hover lights up the
+        // hugged summary.
         tapButton.setHoverTint(
             lastHovered ? PCodeToolRowHeader.hoverColor(theme) : nil,
             cornerRadius: PCodeToolRowHeader.hugCornerRadius,
@@ -1699,10 +1732,10 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             animated: animated)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             PCodeMotion.runLayerTransaction(animated: animated) {
-                layer?.backgroundColor = bgColor?.cgColor
-                layer?.cornerRadius = 6
-                layer?.borderWidth = borderColor == nil ? 0 : 1
-                layer?.borderColor = borderColor?.cgColor
+                layer?.backgroundColor = nil
+                layer?.cornerRadius = 0
+                layer?.borderWidth = 0
+                layer?.borderColor = nil
             }
         }
     }

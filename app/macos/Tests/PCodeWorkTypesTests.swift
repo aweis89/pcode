@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Ghostty
@@ -17,6 +18,50 @@ struct PCodeWorkTypesTests {
         for slug in ["", "../a", "Name", "a--b", "-x", "x\n", String(repeating: "a", count: 65)] {
             #expect(!PCodeWorkDraft.validSlug(slug))
         }
+    }
+
+    @Test func targetUsesTheLiveCheckoutNotTheTaskLaunchFolder() {
+        var host = PCodeHostClientState()
+        host.sessionID = "s1"
+        host.workspace = "/project/.worktrees/s1"
+        let checkout = PCodeWorkTarget.checkout(sessionID:host:saved:)
+        #expect(checkout("s1", host, "/project") == host.workspace)
+        #expect(checkout("s1", nil, host.workspace) == host.workspace)
+        #expect(checkout("s2", host, "/project/.worktrees/s2") == nil)
+        #expect(checkout(nil, host, nil) == nil)
+        #expect(checkout("s1", nil, nil) == nil)
+    }
+
+    @MainActor @Test func targetRejectsAChangedCheckoutOrConversation() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        let root = PCodeWorkspace.normalizePath("/tmp/work-\(UUID())")
+        let id = UUID().uuidString.lowercased()
+        let composer = PCodeComposerSession(directory: root, resumeSessionID: nil, launchHostID: "cafe1234")
+        let pane = PCodeSessionPane(composer: composer, directory: root, sessionID: id)
+        defer {
+            workspace.browserRegistry.stop()
+            pane.browserStore.teardown()
+            composer.stop()
+        }
+        workspace.resources.panes = [pane]
+        #expect(PCodeWorkTarget(.pane(pane), in: workspace).project.isEmpty)
+        let checkout = root + "/.worktrees/one"
+        composer.receive("session_state", [["session_id": id, "workspace": checkout]], [:])
+        let target = PCodeWorkTarget(.pane(pane), in: workspace)
+        #expect(target.project == checkout)
+        #expect(target.stillInCheckout(in: workspace))
+        #expect(!target.canSend(to: composer)) // Requested ID, not attached yet.
+        composer.attachForTesting()
+        #expect(target.canSend(to: composer))
+        composer.receive("session_state", [["session_id": "fork", "workspace": checkout]], [:])
+        #expect(!target.canSend(to: composer))
+        composer.receive("session_state", [["session_id": id, "workspace": root]], [:])
+        #expect(!target.canSend(to: composer))
+        #expect(!target.stillInCheckout(in: workspace))
+        composer.receive("session_state", [["session_id": id, "workspace": checkout]], [:])
+        pane.sessionID = "another"
+        #expect(!target.stillInCheckout(in: workspace))
     }
 
     @Test func submitsSessionSlashCommandsOnly() {

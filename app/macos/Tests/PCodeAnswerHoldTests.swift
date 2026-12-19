@@ -163,6 +163,54 @@ extension PCodeTranscriptTests {
         #expect(doc.stickyBottom.mode == .pinnedToBottom)
     }
 
+    @Test @MainActor func unreadReopenReturnsToSavedViewport() throws {
+        let (scroll, doc) = Self.holdDoc()
+        var rows = [Self.prompt("p1")]
+        rows += (0..<40).map { Self.prose("m1-b\($0)") }
+        rows.append(Self.prompt("p2"))
+        rows += (0..<40).map { Self.prose("m2-b\($0)") }
+        doc.setItems(rows, pinToBottom: true)
+        doc.reconcilePromptTurnIDs(["first", "second"])
+        #expect(doc.scrollToTurn("first", offset: 55))
+        let previous = try #require(doc.navigationPosition(snapshotBottom: true))
+        doc.showNewDivider(after: .init(prompts: 1, complete: false), scroll: true,
+                           preferAnswer: true, previous: previous)
+        let top = try Self.answerTopOnScreen(doc, scroll)
+        #expect(abs(top - PCodeTranscriptDocumentView.answerHoldTopMargin) < 1)
+        #expect(!scroll.returnToPreviousButton.isHidden)
+        scroll.returnToPreviousButton.performClick(nil)
+        doc.revealNewDivider(rescroll: true)
+        #expect(doc.navigationPosition() == previous)
+        #expect(scroll.returnToPreviousButton.isHidden)
+    }
+
+    @Test @MainActor func unreadReopenAfterHistoryLoadsReturnsToDivider() throws {
+        let (scroll, doc) = Self.holdDoc()
+        doc.showNewDivider(after: .init(prompts: 1, complete: true), scroll: true, preferAnswer: true)
+        var rows = [Self.prompt("p1"), Self.prose("m1-b0"), Self.prompt("p2")]
+        rows += (0..<30).map { Self.prose("m2-b\($0)") }
+        rows.append(Self.prompt("p3"))
+        rows.append(Self.prose("m3-b0"))
+        doc.setItems(rows, pinToBottom: true)
+        doc.revealNewDivider()
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(!scroll.returnToPreviousButton.isHidden)
+        let bottom = scroll.contentView.bounds.minY
+        doc.returnToPreviousPosition()
+        #expect(scroll.contentView.bounds.minY < bottom - 100)
+        #expect(scroll.returnToPreviousButton.isHidden)
+    }
+
+    @Test @MainActor func unreadReopenWithoutResolvableDividerStillShowsAnswer() throws {
+        let (scroll, doc) = Self.holdDoc()
+        let rows = [Self.prompt("p1")] + (0..<40).map { Self.prose("m1-b\($0)") }
+        doc.setItems(rows, pinToBottom: true)
+        doc.showNewDivider(after: .init(prompts: 1, complete: true), scroll: true, preferAnswer: true)
+        let top = try Self.answerTopOnScreen(doc, scroll)
+        #expect(abs(top - PCodeTranscriptDocumentView.answerHoldTopMargin) < 1)
+        #expect(scroll.returnToPreviousButton.isHidden)
+    }
+
     @Test @MainActor func revealLatestAnswerPutsALongAnswerAtTheTop() throws {
         let (scrollView, doc) = Self.holdDoc()
         var items = (0..<30).map { Self.row("old-\($0)", .prose(markdown: "Earlier line \($0)", referenceDefinitions: "", copyMarkdown: nil)) }

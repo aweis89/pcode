@@ -1144,5 +1144,35 @@ extension PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         #expect(!doc.items.contains { $0.depth > 0 })
         #expect(doc.shownNestingGuides.isEmpty)
+
+        // An expanded nested `.toolGroup` header is borderless (`isCard == false`), so its
+        // parent's spine hooks to the full `hookLength` rather than stopping early at a card edge.
+        let readEntry = PCodeToolGroupEntry(
+            id: "call-10",
+            content: .tool(PCodePeekToolCall(
+                id: 10, name: "read_file", detail: "x.swift", failed: false, elapsedSeconds: 0.1, command: "")),
+            depth: 0)
+        let readEntry2 = PCodeToolGroupEntry(
+            id: "call-11",
+            content: .tool(PCodePeekToolCall(
+                id: 11, name: "read_file", detail: "y.swift", failed: false, elapsedSeconds: 0.1, command: "")),
+            depth: 0)
+        doc.groupTools = false
+        doc.setItems([
+            PCodeTranscriptItem(
+                id: "work-group-1",
+                payload: .toolGroup(PCodeToolGroupPayload(entries: [readEntry, readEntry2], isExpanded: true, noteCount: 1)),
+                spacingAfter: 4, depth: 0),
+            PCodeTranscriptItem(
+                id: "tool-group-1",
+                payload: .toolGroup(PCodeToolGroupPayload(entries: [readEntry, readEntry2], isExpanded: true)),
+                spacingAfter: 4, depth: 1),
+            PCodeTranscriptItem(id: "call-10", payload: .tool(PCodePeekToolCall(id: 10, name: "read_file", detail: "x.swift", failed: false, elapsedSeconds: 0.1, command: ""), isExpanded: false), spacingAfter: 4, depth: 2),
+        ], pinToBottom: false)
+        scrollView.layoutSubtreeIfNeeded()
+        let nestedGuides = doc.shownNestingGuides
+        #expect(nestedGuides.count == 2)
+        let outerGuide = try #require(nestedGuides.min(by: { $0.x < $1.x }))
+        #expect(abs((outerGuide.hookMaxX - outerGuide.x) - PCodeNestingGuides.hookLength) < 0.01)
     }
 }

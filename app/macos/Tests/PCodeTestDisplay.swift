@@ -19,7 +19,10 @@ import XCTest
 /// fit the display and cascades them in test order, so assert relative geometry, not
 /// absolute frames.
 ///
-/// One display serves the whole test process; it goes away when the process exits.
+/// Tests never create and destroy the display per run: every create or destroy is a
+/// monitor hot-plug for the whole machine (see `PCodeVirtualDisplay`). The test process
+/// adopts the Pcode display already online, else asks the running Pcode.app to make it
+/// (it then lingers for the next run), and only makes its own when no Pcode.app answers.
 /// `PCODE_TESTS_VISIBLE=1` puts windows on the main screen instead, to watch a test. When
 /// macOS can't make the display (CI, an old system) windows stay where they were
 /// created, as before.
@@ -32,25 +35,28 @@ enum PCodeTestDisplay {
         ProcessInfo.processInfo.environment["PCODE_TESTS_VISIBLE"] == "1"
     }
 
-    private static var cachedScreen: NSScreen??
+    /// The display could not be had at all (CI, an old system): stop asking.
+    private static var unavailable = false
 
-    /// The virtual display's screen, created on first use and kept for the whole process
-    /// (exit removes it); nil when visible tests were asked for, the display can't be
-    /// made, or macOS took it away mid-run.
+    /// The virtual display's screen, got on first use and held for the whole process;
+    /// nil when visible tests were asked for or the display can't be had.
+    ///
+    /// Looked up by display ID each time rather than cached, so it reflects the frame
+    /// after the owner moves it. If the display goes away mid-run (its owner quit), the
+    /// next call gets one again rather than letting windows fall onto real screens.
     ///
     /// Never released early: on release macOS moves any window a test leaked onto a real
     /// screen, which is exactly the pop-up this avoids.
     static var screen: NSScreen? {
-        if let cached = cachedScreen {
-            return PCodeVirtualDisplay.shared.isActive ? cached : nil
+        guard !isVisibleRequested, !unavailable else { return nil }
+        let display = PCodeVirtualDisplay.shared
+        if display.isActive, let screen = display.screen { return screen }
+        if case .success = display.acquire(holder, providerWait: 5), let screen = display.waitForScreen() {
+            return screen
         }
-        var made: NSScreen?
-        if !isVisibleRequested, case .success = PCodeVirtualDisplay.shared.acquire(holder) {
-            made = PCodeVirtualDisplay.shared.waitForScreen()
-            if made == nil { PCodeVirtualDisplay.shared.release(holder) }
-        }
-        cachedScreen = .some(made)
-        return made
+        display.release(holder)
+        unavailable = true
+        return nil
     }
 
     /// Whether `frame` already sits on `screen` (its centre does; a sliver of overlap

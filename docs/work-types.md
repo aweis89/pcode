@@ -10,7 +10,7 @@ A **work type** is the reusable brief behind that item. It's a `WORK.md` file th
 
 ## Choose a type
 
-Type `/work` to list available types or `/work investigation` to read the effective file and see its path. Add a request after the slug to start work, including partway through a conversation. In Pcode.app, right-click the session in the sidebar, choose **Work Types…**, select a type, enter the request and click **Start Work**.
+Type `/work` to list available types or `/work investigation` to read the effective file and see its path. Add a request after the slug to start work, including partway through a conversation. In Pcode.app, click the list icon beside **Sessions** for the selected session, or right-click any session and choose **Work Types…**. Select a type, enter the request and click **Start Work**.
 
 | Built-in | Example request |
 | --- | --- |
@@ -26,7 +26,7 @@ These are instructions for the agent, not integrations. The agent still needs ac
 
 One session can track several outcomes. Ask the agent to keep a change and its eventual PR on the same item, but track an independent investigation separately. Attachments such as file paths and PR links are references, not copies of files or additional tasks.
 
-- Right-click the session and choose **Work Types… → Tracked work** to read all its items, including finished ones. This option appears once the session has an item, even if it’s hidden from both the Board and the bell. Each item has a title, a phase in the agent's own words, a summary and, where relevant, a next step, a question or attachments.
+- Open **Results** to see tracked work below the latest answer, including finished items. You can also right-click the session and choose **Work Types… → Tracked work**. This option appears once the session has an item, even if it’s hidden from both the Board and the bell. Each item has a title, a phase in the agent's own words, a summary and, where relevant, a next step, a question or attachments.
 - The [Board](app/board.md) groups items on the existing task or session card. Unfinished work can keep a card in Running even when the agent is idle. A decision can move it to Inbox. **Agent reported done** is not proof of a merge, deployment or passing tests. It doesn't mark a task file done or clear a required review.
 - In the [bell](app/sessions.md#session-work-in-the-inbox), search **Session work** for an item or open **Needs you** for outstanding decisions. Choose **Answer in session** and reply there. Suggested answers are labels, not commands or approvals. Reading the question doesn't clear it. The agent updates or completes the item after you answer.
 
@@ -48,7 +48,7 @@ The focus is optional. The agent is asked to omit private details, identifiers a
 
 Both commands ask for a project definition, not a run of the new type. By default, review the diff under **Work Types… → Proposed changes** and choose **Apply to Project** or **Reject**. Refresh if the draft was sent while the sheet was open. Then try `/work rfc-signoff Get feedback on the draft in docs/proposal.md. Ask before contacting anyone.`
 
-**In the app:** use **From this session** or **From a description** → **Ask for Draft** for the same commands. To write it yourself, choose **New Work Type**, enter a name and objective, then fill in the workflow, when to involve you and the result. Check the slug and destination. Choose **Continue in Markdown** to adjust the generated text, or **Save to Project**. Select an existing type and choose **Edit Markdown** to change it. The editor needs a trusted project. Sending a request also needs the original session's native composer.
+**In the app:** use **From this session** or **From a description** → **Ask for Draft** for the same commands. To write it yourself, choose **New Work Type**, enter a name and objective, then fill in the workflow, when to involve you and the result. Check the slug and destination. Choose **Continue in Markdown** to adjust the generated text, or **Save to Project**. Select an existing type and choose **Edit Markdown** to change it. The editor needs a trusted project. Sending a request also needs the original session's native composer. Pcode waits for the host to confirm the session and checkout. If resuming would open a fork, it won't send the request to the copy.
 
 ### Write a file directly
 
@@ -113,7 +113,7 @@ This tries to start **all** matching pending check-ins in the project immediatel
 
 ### Replace, cancel or recover a wait
 
-Ask the agent to replace the wait on the same item. Reporting active progress, requesting input or completing it cancels the pending wait; attaching a reference doesn't. To cancel by hand, find the `wake-…` schedule with `pcode schedules list` and use `pcode schedules delete ID`. Don't edit, pause or use **Run now** on a work timer. Cancelling a pending wait can't recall a prompt already sent.
+Ask the agent to replace the wait on the same item. Reporting active progress, requesting input or completing it cancels the pending wait; attaching a reference doesn't. In the app's **Scheduled** list, click the check-in to open its session or use its menu to **Delete** the timer. From the terminal, find the `wake-…` schedule with `pcode schedules list` and use `pcode schedules delete ID`. Work timers can't be edited, paused or run manually. Cancelling a pending wait can't recall a prompt already sent.
 
 The timer and signal share one opportunity to send. Pcode waits for the original session to become idle, with a 60-minute budget for the run including that wait. A busy session, a missed timer or a startup failure can use up the opportunity **without** a successful check. If the agent hasn't already updated the item, it stays active and shows the outcome, such as **Check-in missed** or **Check-in failed**. **Check-in timed out** means the runner stopped waiting for confirmation; it doesn't stop a turn already in progress. Inspect `pcode schedules show ID` and the session transcript before trying again. Fix the problem, then ask in the original session to check now or set a fresh wait. Repeating the signal won't retry a consumed wait.
 

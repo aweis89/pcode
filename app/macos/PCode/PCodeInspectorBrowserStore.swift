@@ -73,7 +73,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     var humanHandoffReason: String? { activeTab.humanHandoffReason }
 
     var hasAnyTabWaitingForHuman: Bool { tabs.contains(where: \.isWaitingForHuman) }
-    var hasAnyTabPaused: Bool { tabs.contains(where: \.isPausedOrWaiting) }
+    var hasAnyTabPaused: Bool { tabs.contains(where: \.isLocallyPausedOrWaiting) }
     var hasAnyTabAgentDriving: Bool { isAgentDriving || tabs.contains(where: \.isAgentDriving) }
 
     // Password-manager fill state. Only item titles and usernames are published; secrets stay in
@@ -126,6 +126,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// Tabs closed in this pane, so an agent still pinned to one is told it closed rather than
     /// that it never existed.
     var closedTabIDs: Set<UUID> = []
+    /// Opaque download transfer IDs from tabs closed in this pane (no paths/names/URLs),
+    /// so session Results still lists downloads even after their originating tab closes.
+    private(set) var closedTabTransferIDs: Set<String> = []
 
     /// The pane's project; picks the default profile for new tabs.
     let projectPath: String?
@@ -379,6 +382,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         trustSettingsVersion &+= 1
         lastCommittedTrustKey.removeAll()
         tabHostRevision.removeAll()
+        closedTabTransferIDs.removeAll()
         withdrawTrustPrompts(for: nil)
         // Keep the "never empty" invariant with a blank tab (its WebView is created lazily).
         let blank = makeTab(profileID: nil)
@@ -440,7 +444,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     /// Automatic navigation must not redirect untargeted actions or dismiss a credential picker.
     var canAutomaticallySwitchTabs: Bool {
-        !hasAnyTabAgentDriving && !activeTab.isPausedOrWaiting && !isFetchingCredentials && pendingFill == nil
+        !hasAnyTabAgentDriving && !activeTab.isLocallyPausedOrWaiting && !isFetchingCredentials && pendingFill == nil
     }
 
     /// Opens a link the user clicked elsewhere in the session as a user load (no agent
@@ -461,7 +465,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     /// Whether a link the user clicked may become the active tab.
     var canActivateUserLink: Bool {
-        !(isAgentDriving || activeTab.isPausedOrWaiting || pendingFill != nil)
+        !(isAgentDriving || activeTab.isLocallyPausedOrWaiting || pendingFill != nil)
     }
 
     /// True when the store has only its initial untouched blank placeholder tab and no
@@ -651,6 +655,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         agentPageApproved[id] = nil
         lastCommittedTrustKey[id] = nil
         tabHostRevision[id] = nil
+        closedTabTransferIDs.formUnion(closing.downloads.recordedTransferIDs)
         closedTabIDs.insert(id)
         withdrawTrustPrompts(for: id)
         closing.teardown()
@@ -941,7 +946,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     func cancelHumanHandoff(tabID: UUID? = nil) {
         let target = tabID.flatMap(tab(withID:)) ?? activeTab
-        target.cancelHumanHandoff()
+        if let boundary = settings.loginBoundary, boundary.source === target {
+            boundary.stop()
+        } else {
+            target.cancelHumanHandoff()
+        }
         if target.id == activeTabID || pendingFill?.tabID == target.id {
             invalidateFill()
         }

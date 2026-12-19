@@ -36,6 +36,7 @@
 
 ## References
 
+- **Session UI in Pcode.app:** [dev/session-display.md](dev/session-display.md) is the core design (Activity for watching a live session, Results for what came out of it). Read it before changing the transcript, inspector, or any per-session status or work surface.
 - **Terminal or agent integrations:** Read [dev/dependencies.md](dev/dependencies.md) before touching them.
 - **Tmux, socket, and terminal tests:** Read [dev/testing.md](dev/testing.md) for timing traps, `make test-socket`, `test_terminal.py` worktree quirks, throwaway worktree comparisons, `--no-worktree`, and CPU load burners.
 - **Docs vs. `dev/`:** `docs/` is the published user site (`zensical.toml`): what a feature does and why you'd want it, not how it's built. Design notes, plans, runbooks, and implementation detail go in `dev/` (unpublished) or code comments. A published page linking into `dev/` must use a full GitHub URL. `make docs` checks links/anchors under `docs/` only (not `dev/` or `README`).

@@ -185,7 +185,7 @@ extension PCodeTranscriptTests {
         #expect(PCodeToolGrouper.project(rawItems: raw, groupTools: false, expandedGroupIDs: [], absorbPulses: [:]).items.map(\.id) == raw.map(\.id))
     }
 
-    @Test func transcriptPreferencesDefaultsToDemotedNotesAndPersists() {
+    @Test func transcriptPreferencesDefaultsToFullSizeNotesAndPersistsOptIn() {
         let suite = "PCodeQuietTranscriptTests-\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else {
             Issue.record("Could not create a UserDefaults suite")
@@ -193,7 +193,9 @@ extension PCodeTranscriptTests {
         }
         defer { defaults.removePersistentDomain(forName: suite) }
         let prefs = PCodeTranscriptPreferences(defaults: defaults)
-        #expect(prefs.demoteNotes)
+        #expect(prefs.demoteNotes == false)
+        prefs.demoteNotes = true
+        #expect(PCodeTranscriptPreferences(defaults: defaults).demoteNotes == true)
         prefs.demoteNotes = false
         #expect(PCodeTranscriptPreferences(defaults: defaults).demoteNotes == false)
     }
@@ -1048,6 +1050,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.demoteNotes = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Fix it", isSide: false, runID: "r1"), reveal: false)
@@ -1062,7 +1065,7 @@ extension PCodeTranscriptTests {
         #expect(doc.items.contains { $0.plainText == "It leaves three reasons." && $0.kind == .prose })
     }
 
-    @Test @MainActor func workStretchCollapsesInterleavedNotesAndToolsWithTwoLevelExpand() throws {
+    @Test @MainActor func workStretchCollapsesInterleavedNotesAndToolsAndExpandsFlat() throws {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 520)
@@ -1073,7 +1076,7 @@ extension PCodeTranscriptTests {
         doc.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
-        doc.autoExpand = [] // Exercise both disclosure levels manually.
+        doc.autoExpand = [] // Exercise disclosure manually.
         reducer.apply(.turnStarted(prompt: "Clean up sidebar", isSide: false, runID: "r1"), reveal: false)
         // Step 1: 4 reads + 2 searches
         for i in 1...4 {
@@ -1117,43 +1120,153 @@ extension PCodeTranscriptTests {
         #expect(!divider.isHidden)
         #expect(divider.frame.midY <= doc.layoutEngine.entries[1].yOffset + 0.5)
 
-        // Level-1 expand: mounts notes, inner collapsed groups, and lone edits at depth 1.
+        // Expanding mounts notes and every call at depth 1: the inner tool groups flatten
+        // into the work group instead of repeating their own summary headers.
         doc.toggleExpansionForAccessibility(id: "work-group-call-r1")
         doc.layoutSubtreeIfNeeded()
         #expect(doc.items.map(\.id) == [
             "stream-turn-1-prompt",
             "work-group-call-r1",
-            "tool-group-call-r1",
+            "call-r1", "call-r2", "call-r3", "call-r4", "call-s1", "call-s2",
             "narration-host-msg-1",
             "call-e1",
             "narration-host-msg-2",
-            "tool-group-call-sh1",
+            "call-sh1", "call-sh2", "call-sh3",
             "call-bg1",
             "call-d1",
         ])
-        for idx in 2...6 {
+        for idx in 2...13 {
             #expect(doc.items[idx].depth == 1)
         }
-        #expect(doc.items[7].depth == 0)
-        #expect(doc.items[8].depth == 0)
+        #expect(doc.items[14].depth == 0)
+        #expect(doc.items[15].depth == 0)
 
-        // Level-2 expand: expanding an inner tool group mounts its calls at depth 2.
-        doc.toggleExpansionForAccessibility(id: "tool-group-call-sh1")
-        #expect(doc.items.first { $0.id == "call-sh2" }?.depth == 2)
-
-        // Collapsing outer work group tucks both levels back cleanly; `revealItem` re-expands both levels
-        // and also reaches a lone tool (`call-e1`).
+        // Collapsing the work group tucks everything back; `revealItem` re-expands it to reach
+        // a call from a flattened group (`call-r3`) and a lone tool (`call-e1`).
         doc.toggleExpansionForAccessibility(id: "work-group-call-r1")
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .tool, .tool])
         #expect(doc.revealItem(callID: "r3"))
         #expect(doc.indexOfItem(id: "call-r3") != nil)
-        #expect(doc.items.first { $0.id == "call-r3" }?.depth == 2)
+        #expect(doc.items.first { $0.id == "call-r3" }?.depth == 1)
 
         doc.toggleExpansionForAccessibility(id: "work-group-call-r1")
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .tool, .tool])
         #expect(doc.revealItem(callID: "e1"))
         #expect(doc.indexOfItem(id: "call-e1") != nil)
         #expect(doc.items.first { $0.id == "call-e1" }?.depth == 1)
+    }
+
+    @Test @MainActor func singleRunWorkGroupFlattensRedundantInnerGroupAndKeepsExpandedHeaderBorderless() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.autoExpand = [.edits]
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Update tests", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "Update the two lifecycle tests whose expectations changed:"), reveal: false)
+        reducer.apply(.toolSummary(callID: "sh1", parentCallID: "", name: "shell", detail: "rg -n 'func test'", command: "rg -n 'func test'", failed: false, elapsedSeconds: 0.1, error: "", result: "ok", isBackgroundJob: false), reveal: false)
+        reducer.apply(.editCompleted(callID: "e1", parentCallID: "", path: "Tests.swift", operation: "edit", patch: "+1", added: 14, removed: 3, truncated: false), reveal: false)
+        reducer.apply(.editCompleted(callID: "e2", parentCallID: "", path: "host.py", operation: "edit", patch: "+1", added: 1, removed: 0, truncated: false), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+
+        // Single work group header; no duplicate inner `tool-group-call-sh1` header row.
+        let groupItems = doc.items.filter { $0.kind == .toolGroup }
+        #expect(groupItems.count == 1)
+        let workItem = try #require(groupItems.first)
+        #expect(workItem.id == "work-group-narration-host-msg-1")
+        #expect(doc.items.map(\.id) == [
+            "stream-turn-1-prompt",
+            "work-group-narration-host-msg-1",
+            "narration-host-msg-1",
+            "call-sh1",
+            "call-e1",
+            "call-e2",
+        ])
+        #expect(doc.items[2...5].allSatisfy { $0.depth == 1 })
+
+        guard case .toolGroup(let payload) = workItem.payload else {
+            Issue.record("Expected work group payload")
+            return
+        }
+        #expect(payload.isExpanded)
+        #expect(payload.plainSummaryText == "3 tools · 2 edits · 1 shell · 1 note")
+        // Hover peek steps list the individual entries rather than repeating the same summary.
+        let peekText = PCodeRowPeekContent.group(payload, typography: snap, theme: theme).string
+        #expect(peekText.contains("Tests.swift"))
+        #expect(peekText.contains("host.py"))
+
+        // Expanded group header stays borderless and hugs its summary text on hover.
+        let card = PCodeToolGroupCardView()
+        let width: CGFloat = 600
+        _ = card.configure(
+            payload: payload,
+            attributedText: PCodeToolGroupCardView.attributedText(for: payload, typography: snap, theme: theme),
+            width: width,
+            lineHeight: PCodeToolGroupCardView.lineHeight(snap),
+            theme: theme,
+            selectedRange: nil,
+            onToggle: {})
+        #expect(card.layer?.borderWidth == 0)
+        #expect(card.layer?.backgroundColor == nil)
+        #expect(card.hoverRegionContains(CGPoint(x: card.hugRect.midX, y: card.hugRect.midY)))
+        #expect(!card.hoverRegionContains(CGPoint(x: width - 10, y: card.hugRect.midY)))
+
+        // With `autoExpand = []`, one click opens the note and all three tools at depth 1,
+        // and collapsing + `revealItem` reaches a flattened call directly at depth 1.
+        doc.autoExpand = []
+        #expect(doc.items.map(\.id) == ["stream-turn-1-prompt", "work-group-narration-host-msg-1"])
+        #expect(doc.revealItem(callID: "e1"))
+        #expect(doc.items.first { $0.id == "call-e1" }?.depth == 1)
+        doc.toggleExpansionForAccessibility(id: "work-group-narration-host-msg-1")
+        #expect(doc.items.map(\.id) == ["stream-turn-1-prompt", "work-group-narration-host-msg-1"])
+        doc.toggleExpansionForAccessibility(id: "work-group-narration-host-msg-1")
+        #expect(doc.items.map(\.id) == [
+            "stream-turn-1-prompt",
+            "work-group-narration-host-msg-1",
+            "narration-host-msg-1",
+            "call-sh1",
+            "call-e1",
+            "call-e2",
+        ])
+        #expect(doc.items[2...5].allSatisfy { $0.depth == 1 })
+
+        // Growing a second tool run while manually expanded keeps the earlier run visible instead
+        // of collapsing it behind the newly materialized inner tool group.
+        reducer.apply(.message(markdown: "Verify results."), reveal: false)
+        reducer.apply(.toolSummary(callID: "sh2", parentCallID: "", name: "shell", detail: "pytest", command: "pytest", failed: false, elapsedSeconds: 0.2, error: "", result: "ok", isBackgroundJob: false), reveal: false)
+        #expect(doc.indexOfItem(id: "call-e1") != nil)
+        #expect(doc.indexOfItem(id: "tool-group-call-sh1") == nil)
+        #expect(doc.items.first { $0.id == "call-sh1" }?.depth == 1)
+
+        // Toggling Thinking on/off across a thinking separator preserves visibility of split
+        // flattened single-run work groups cleanly.
+        doc.setItems([], pinToBottom: false)
+        doc.setShowThinking(false, animate: false)
+        reducer.apply(.turnStarted(prompt: "Split check", isSide: false, runID: "r2"), reveal: false)
+        reducer.apply(.message(markdown: "Step A."), reveal: false)
+        reducer.apply(.toolSummary(callID: "a1", parentCallID: "", name: "read_file", detail: "a1.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "ok", isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolSummary(callID: "a2", parentCallID: "", name: "read_file", detail: "a2.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "ok", isBackgroundJob: false), reveal: false)
+        reducer.apply(.thinking(text: "Switching to step B.", elapsedSeconds: 0.2), reveal: false)
+        reducer.apply(.message(markdown: "Step B."), reveal: false)
+        reducer.apply(.toolSummary(callID: "b1", parentCallID: "", name: "read_file", detail: "b1.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "ok", isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolSummary(callID: "b2", parentCallID: "", name: "read_file", detail: "b2.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "ok", isBackgroundJob: false), reveal: false)
+        let mergedWorkID = try #require(doc.items.first { $0.id.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) }?.id)
+        doc.toggleExpansionForAccessibility(id: mergedWorkID)
+        doc.setShowThinking(true, animate: false)
+        #expect(doc.items.filter { $0.id.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) }.count == 2)
+        #expect(!doc.items.contains { $0.id.hasPrefix("tool-group-") })
+        #expect(doc.items.first { $0.id == "call-a1" }?.depth == 1)
+        #expect(doc.items.first { $0.id == "call-b1" }?.depth == 1)
+        doc.setShowThinking(false, animate: false)
+        #expect(doc.items.filter { $0.id.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) }.count == 1)
+        #expect(doc.isItemExpanded(id: mergedWorkID))
     }
 
     @Test @MainActor func workGroupAutoOpensWhenChildWasExpandedAndHonorsLaterCollapse() {
@@ -1212,7 +1325,9 @@ extension PCodeTranscriptTests {
         reducer.apply(.message(markdown: "Checking one more file."), reveal: false)
         reducer.apply(.toolSummary(callID: "a3", parentCallID: "", name: "read_file", detail: "3.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
         #expect(doc.indexOfItem(id: "call-a1") != nil)
-        #expect(doc.items.first { $0.id == "call-a1" }?.depth == 2)
+        // The expanded work group shows the inner group's rows directly, without its header.
+        #expect(doc.items.first { $0.id == "call-a1" }?.depth == 1)
+        #expect(doc.indexOfItem(id: "tool-group-call-a1") == nil)
     }
 
     @Test func collapsedWorkGroupKeepsTrailingRunningToolOfExpandedInnerGroupAtTopLevel() {
@@ -1232,14 +1347,61 @@ extension PCodeTranscriptTests {
         ])
         #expect(collapsedOuter.items[2].depth == 0)
 
+        // Single-run work group flattens the redundant inner tool group directly to depth 1.
         let expandedOuter = Self.project(
             raw,
             expandedGroupIDs: ["work-group-narration-turn-1-md-a", "tool-group-call-t1"])
         #expect(expandedOuter.items.map(\.id) == [
             "turn-1-prompt", "work-group-narration-turn-1-md-a", "narration-turn-1-md-a",
-            "tool-group-call-t1", "call-t1", "call-t2", "call-t3", "turn-1-md-b-0",
+            "call-t1", "call-t2", "call-t3", "turn-1-md-b-0",
         ])
-        #expect(expandedOuter.items[4...6].allSatisfy { $0.depth == 2 })
+        #expect(expandedOuter.items[2...5].allSatisfy { $0.depth == 1 })
+
+        // A multi-run work group flattens its inner tool group too, with the trailing running
+        // tool beside the flattened calls.
+        let multiRunRaw: [PCodeTranscriptItem] = [
+            Self.prompt("2"),
+            Self.tool("t0"),
+            Self.prose("turn-2-md-a-0", "Checking."),
+            Self.tool("t1"),
+            Self.tool("t2"),
+            Self.tool("t3", running: true),
+            Self.prose("turn-2-md-b-0", "Answer."),
+        ]
+        let expandedMulti = Self.project(
+            multiRunRaw,
+            expandedGroupIDs: ["work-group-call-t0", "tool-group-call-t1"])
+        #expect(expandedMulti.items.map(\.id) == [
+            "turn-2-prompt", "work-group-call-t0", "call-t0", "narration-turn-2-md-a",
+            "call-t1", "call-t2", "call-t3", "turn-2-md-b-0",
+        ])
+        #expect(expandedMulti.items[2...6].allSatisfy { $0.depth == 1 })
+    }
+
+    @Test func expandedWorkGroupFlattensInnerToolGroupsWhetherOrNotTheyWereExpanded() {
+        let raw: [PCodeTranscriptItem] = [
+            Self.prompt("1"),
+            Self.prose("turn-1-md-a-0", "Checking."),
+            Self.tool("t1"),
+            Self.tool("t2"),
+            Self.prose("turn-1-md-b-0", "Then this."),
+            Self.tool("t3"),
+            Self.prose("turn-1-md-c-0", "Answer."),
+        ]
+        let workID = "work-group-narration-turn-1-md-a"
+        let collapsedOuter = Self.project(raw)
+        #expect(collapsedOuter.items.map(\.id) == ["turn-1-prompt", workID, "turn-1-md-c-0"])
+
+        for inner in [Set<String>(), ["tool-group-call-t1"]] {
+            let expanded = Self.project(raw, expandedGroupIDs: inner.union([workID]))
+            #expect(expanded.items.map(\.id) == [
+                "turn-1-prompt", workID, "narration-turn-1-md-a", "call-t1", "call-t2",
+                "narration-turn-1-md-b", "call-t3", "turn-1-md-c-0",
+            ])
+            #expect(expanded.items[2...6].allSatisfy { $0.depth == 1 })
+            #expect(expanded.groupIDByRawItemID["call-t1"] == workID)
+            #expect(expanded.groupIDByRawItemID["call-t2"] == workID)
+        }
     }
 
     @Test func steeringBoundaryAndPureToolRunsRespectWorkGroupBoundaries() {
@@ -1348,16 +1510,37 @@ extension PCodeTranscriptTests {
         #expect(collapsedOuter.items[2].depth == 0)
         #expect(collapsedOuter.items[3].depth == 0)
 
-        // Expanded outer work group + expanded inner tool group: all children remain mounted at depth 2.
+        // Expanded outer work group + expanded inner tool group: all children stay mounted,
+        // flattened to depth 1 under the work group.
         let expandedOuter = Self.project(
             raw,
             expandedGroupIDs: ["work-group-narration-turn-1-md-a", "tool-group-call-t1"],
             heldOpenIDs: ["call-t2"])
         #expect(expandedOuter.items.map(\.id) == [
             "turn-1-prompt", "work-group-narration-turn-1-md-a", "narration-turn-1-md-a",
-            "tool-group-call-t1", "call-t1", "call-t2", "call-t3", "turn-1-md-b-0",
+            "call-t1", "call-t2", "call-t3", "turn-1-md-b-0",
         ])
-        #expect(expandedOuter.items[4...6].allSatisfy { $0.depth == 2 })
+        #expect(expandedOuter.items[3...5].allSatisfy { $0.depth == 1 })
+
+        // A multi-run work group flattens its expanded inner tool group the same way.
+        let multiRunRaw: [PCodeTranscriptItem] = [
+            Self.prompt("2"),
+            Self.tool("t0"),
+            Self.prose("turn-2-md-a-0", "Step 1."),
+            Self.tool("t1"),
+            Self.tool("t2"),
+            Self.tool("t3"),
+            Self.prose("turn-2-md-b-0", "Done."),
+        ]
+        let expandedMulti = Self.project(
+            multiRunRaw,
+            expandedGroupIDs: ["work-group-call-t0", "tool-group-call-t1"],
+            heldOpenIDs: ["call-t2"])
+        #expect(expandedMulti.items.map(\.id) == [
+            "turn-2-prompt", "work-group-call-t0", "call-t0", "narration-turn-2-md-a",
+            "call-t1", "call-t2", "call-t3", "turn-2-md-b-0",
+        ])
+        #expect(expandedMulti.items[2...6].allSatisfy { $0.depth == 1 })
     }
 
     @Test @MainActor func collapsedWorkGroupHoldsTrailingToolEvenWhenInnerToolGroupWasExpanded() {
@@ -1376,15 +1559,17 @@ extension PCodeTranscriptTests {
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolSummary(callID: "t0", parentCallID: "", name: "read_file", detail: "0.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
         reducer.apply(.message(markdown: "Checking files."), reveal: false)
         reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
         reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
 
-        // Expand outer work group, expand inner `tool-group-call-t1`, then collapse outer work group
-        // (leaving `tool-group-call-t1` in `expandedGroupIDs` while hidden).
-        doc.toggleExpansionForAccessibility(id: "work-group-narration-host-msg-1")
-        doc.toggleExpansionForAccessibility(id: "tool-group-call-t1")
-        doc.toggleExpansionForAccessibility(id: "work-group-narration-host-msg-1")
+        // Expand the multi-run work group (its inner group flattens, so no `tool-group-call-t1`
+        // header to open), then collapse it again.
+        doc.toggleExpansionForAccessibility(id: "work-group-call-t0")
+        #expect(doc.indexOfItem(id: "tool-group-call-t1") == nil)
+        #expect(doc.items.first { $0.id == "call-t1" }?.depth == 1)
+        doc.toggleExpansionForAccessibility(id: "work-group-call-t0")
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup])
 
         // A trailing tool settling live while the outer work group is collapsed stays held open at depth 0.
@@ -1394,11 +1579,11 @@ extension PCodeTranscriptTests {
         #expect(doc.items.last?.depth == 0)
 
         // When `t3` eventually flushes into the collapsed work group, absorbPulse and revision bump.
-        let prevRev = doc.item(withID: "work-group-narration-host-msg-1")?.revision ?? 0
+        let prevRev = doc.item(withID: "work-group-call-t0")?.revision ?? 0
         doc.flushHeldOpenToolFolds()
         #expect(doc.indexOfItem(id: "call-t3") == nil)
-        if let wg = doc.item(withID: "work-group-narration-host-msg-1"), case .toolGroup(let payload) = wg.payload {
-            #expect(payload.totalCount == 3)
+        if let wg = doc.item(withID: "work-group-call-t0"), case .toolGroup(let payload) = wg.payload {
+            #expect(payload.totalCount == 4)
             #expect(payload.absorbPulse > 0)
             #expect(wg.revision > prevRev)
         } else {
@@ -1422,6 +1607,7 @@ extension PCodeTranscriptTests {
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolSummary(callID: "t0", parentCallID: "", name: "read_file", detail: "0.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
         reducer.apply(.message(markdown: "Checking."), reveal: false)
         reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
         reducer.apply(.toolStarted(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", purpose: ""), reveal: true)
@@ -1429,9 +1615,14 @@ extension PCodeTranscriptTests {
         doc.toggleExpansionForAccessibility(id: "call-t2")
         #expect(doc.indexOfItem(id: "call-t2") != nil)
 
-        // Expanding the work group above `call-t2` must NOT swallow the held/in-use `call-t2` into a collapsed inner `tool-group-call-t1`.
-        doc.toggleExpansionForAccessibility(id: "work-group-narration-host-msg-1")
+        // Expanding the multi-run work group above `call-t2` keeps the held/in-use card visible and
+        // moves it straight into the flattened work group at depth 1, not left outside at depth 0.
+        doc.toggleExpansionForAccessibility(id: "work-group-call-t0")
         #expect(doc.indexOfItem(id: "call-t2") != nil)
+        #expect(doc.isItemExpanded(id: "call-t2"))
+        #expect(doc.items.first { $0.id == "call-t2" }?.depth == 1)
+        #expect(doc.indexOfItem(id: "tool-group-call-t1") == nil)
+        #expect(doc.items.filter { $0.id.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) }.count == 1)
     }
 
     @Test @MainActor func hiddenExpandedRawToolInsideCollapsedInnerGroupDoesNotAutoOpenNewWorkGroup() {

@@ -1026,6 +1026,7 @@ class SavedSession(SessionJournal):
     def __init__(self, directory: Path, info: SessionInfo) -> None:
         super().__init__(directory, info)
         directory.chmod(0o700)
+        self.repair_notice: str | None = None
         # Not thread-local: `is_locked` must say this process holds it from any
         # thread (`worktree._reopened_elsewhere`).
         self.lock = FileLock(directory / ".lock", mode=0o600, thread_local=False)
@@ -1036,6 +1037,7 @@ class SavedSession(SessionJournal):
         try:
             for name in ("steps.sqlite3", "transcript.jsonl", "session.json"):
                 private_file(directory / name)
+            self._repair_store_if_damaged()
             adopt_legacy_messages(directory / "steps.sqlite3")
             from pcode.step_store import PrivateStepStore
 
@@ -1319,16 +1321,59 @@ class SavedSession(SessionJournal):
             snapshot = await self.store.latest_snapshot(run_id=run_id)
             if snapshot is not None:
                 return snapshot.messages
-            if self.tree.nodes[run_id].status == "completed":
+            # A repair can drop every checkpoint of a turn (`store_repair`):
+            # resume from the newest earlier one rather than not at all.
+            if self.tree.nodes[run_id].status == "completed" and self.repair_notice is None:
                 raise SessionError("The selected turn's checkpoint is missing; branch unchanged.")
         return []
 
-    async def recover(self):
+    async def recover(self, *, repair: bool = False):
         """Restore settled history without replaying tools or resolving their effects.
 
         Interrupted tools may have changed the workspace. Keep their ledger entries
         intact for diagnostics, but do not require review to continue the session.
+
+        With `repair` (only at startup, while nothing else writes the store),
+        damage the open-time probe missed and that surfaces here, on the first
+        full read, is repaired once and the read retried (see `pcode.store_repair`).
         """
+        from pcode.store_repair import is_corruption
+
+        try:
+            return await self._recover()
+        except (sqlite3.DatabaseError, ValueError) as error:
+            if not (repair and is_corruption(error)):
+                raise
+            await asyncio.to_thread(self._repair_store)
+        return await self._recover()
+
+    def _repair_store_if_damaged(self) -> None:
+        from pcode.store_repair import readable
+
+        database = self.directory / "steps.sqlite3"
+        if database.is_file() and not readable(database):
+            self._repair_store()
+
+    def _repair_store(self) -> None:
+        """Rebuild the damaged store under this owner's lock, or explain why it can't be."""
+        from pcode.store_repair import StoreRepairError, repair
+
+        try:
+            damaged = repair(self.directory / "steps.sqlite3")
+        except StoreRepairError as error:
+            raise SessionError(str(error)) from error
+        store = getattr(self, "store", None)
+        if store is not None:
+            # Tables `.recover` could not place come back missing: recreate them.
+            store._schema_ready = False
+            if store._media_store is not None:
+                store._media_store._schema_ready = False
+        self.repair_notice = (
+            "This session's history store was damaged (likely by a crash) and has been rebuilt; "
+            f"it resumes from its last complete step. The original is kept at {damaged}."
+        )
+
+    async def _recover(self):
         if self.tree.nodes:
             return await self.history_at(self.tree.active)
         # Compatibility with sessions whose journal predates run IDs. Delegated

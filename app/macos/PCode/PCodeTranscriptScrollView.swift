@@ -4,8 +4,8 @@ import QuartzCore
 import QuickLookUI
 import SwiftUI
 
-/// Floating capsule button shown at bottom-center when scrolled up during live streaming.
-final class PCodeJumpToBottomButton: NSButton {
+/// Shared chrome for the floating transcript navigation controls.
+final class PCodeTranscriptNavigationButton: NSButton {
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
@@ -21,7 +21,7 @@ final class PCodeJumpToBottomButton: NSButton {
         dropShadow.shadowBlurRadius = 6
         dropShadow.shadowOffset = NSSize(width: 0, height: -2)
         shadow = dropShadow
-        applyTitle(foreground: .labelColor)
+        title = ""
     }
 
     @available(*, unavailable)
@@ -33,21 +33,24 @@ final class PCodeJumpToBottomButton: NSButton {
         let bg = theme.isDark
             ? theme.background.blended(withFraction: 0.18, of: .white) ?? .windowBackgroundColor
             : theme.background.blended(withFraction: 0.04, of: .black) ?? .windowBackgroundColor
-        let fg = theme.foreground
         let border = theme.foreground.withAlphaComponent(theme.isDark ? 0.18 : 0.14)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = bg.cgColor
             layer?.borderColor = border.cgColor
             layer?.shadowColor = NSColor.black.cgColor
         }
-        applyTitle(foreground: fg)
+        if imagePosition == .imageOnly {
+            contentTintColor = theme.foreground
+        } else {
+            applyTitle(foreground: theme.foreground)
+        }
     }
 
     private func applyTitle(foreground: NSColor) {
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         attributedTitle = NSAttributedString(
-            string: "↓  Jump to bottom",
+            string: title,
             attributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: .medium),
                 .foregroundColor: foreground,
@@ -242,7 +245,8 @@ final class PCodeWorkspacePreview: NSView {
 final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     let transcriptDocumentView: PCodeTranscriptDocumentView
     let textFinder = NSTextFinder()
-    let jumpToBottomButton = PCodeJumpToBottomButton()
+    let jumpToBottomButton = PCodeTranscriptNavigationButton()
+    let returnToPreviousButton = PCodeTranscriptNavigationButton()
     private let bottomDissolveView = PCodeBottomDissolveView()
     /// Fades the lines under the Jump-to-bottom pill into the background while it shows, so
     /// the pill never sits on top of legible answer text.
@@ -298,6 +302,13 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     private var bottomContentInsetValue: CGFloat = 0
     private var extraBottomScrollPaddingValue: CGFloat = 0
     private var lastClipHeight: CGFloat = 0
+    /// How far this view's top edge sat below the window's at the last layout.
+    private var lastTopEdgeInWindow: CGFloat?
+
+    private func topEdgeInWindow() -> CGFloat? {
+        guard let window else { return nil }
+        return window.frame.height - convert(bounds, to: nil).maxY
+    }
     /// Optional predicate gating `⌘F`/`⌘G`/`⌘⇧G` so the scroll view never steals shortcuts
     /// from overlays, `/btw` drawer, or the `⌘J` bottom shell.
     var canHandleFindShortcut: (() -> Bool)?
@@ -473,12 +484,27 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         streamingThumb.isHidden = true
         addSubview(streamingThumb)
 
+        jumpToBottomButton.title = "↓  Jump to bottom"
         jumpToBottomButton.isHidden = true
         jumpToBottomButton.target = self
         jumpToBottomButton.action = #selector(jumpToBottomPressed)
         jumpToBottomButton.applyTheme(theme)
         addSubview(jumpToBottomButton)
 
+        let returnLabel = "Return to previous position"
+        returnToPreviousButton.isHidden = true
+        returnToPreviousButton.imagePosition = .imageOnly
+        returnToPreviousButton.image = NSImage(systemSymbolName: "chevron.up", accessibilityDescription: returnLabel)
+        returnToPreviousButton.toolTip = returnLabel
+        returnToPreviousButton.setAccessibilityLabel(returnLabel)
+        returnToPreviousButton.target = self
+        returnToPreviousButton.action = #selector(returnToPreviousPressed)
+        returnToPreviousButton.applyTheme(theme)
+        addSubview(returnToPreviousButton)
+
+        transcriptDocumentView.onReturnToPreviousVisibilityChanged = { [weak self] visible in
+            self?.returnToPreviousButton.isHidden = !visible
+        }
         transcriptDocumentView.onJumpToBottomVisibilityChanged = { [weak self] visible in
             guard let self else { return }
             self.jumpToBottomWanted = visible
@@ -707,8 +733,13 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
 
     func applyTheme(_ theme: PCodeTranscriptTheme) {
         jumpToBottomButton.applyTheme(theme)
+        returnToPreviousButton.applyTheme(theme)
         bottomDissolveView.applyTheme(theme)
         jumpToBottomScrim.applyTheme(theme)
+    }
+
+    @objc private func returnToPreviousPressed() {
+        transcriptDocumentView.returnToPreviousPosition()
     }
 
     @objc private func jumpToBottomPressed() {
@@ -814,21 +845,39 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         if clipWidth > 0, abs(transcriptDocumentView.frame.width - clipWidth) > 0.5 {
             transcriptDocumentView.frame.size.width = clipWidth
         }
+        let topEdge = topEdgeInWindow()
         if clipHeight > 0, abs(clipHeight - lastClipHeight) > 0.5 {
+            let heightDelta = lastClipHeight > 0 ? clipHeight - lastClipHeight : nil
             lastClipHeight = clipHeight
             if transcriptDocumentView.stickyBottom.shouldProgrammaticallyPin {
                 transcriptDocumentView.repinToBottomForInsetChange()
             } else {
+                // Chrome above the transcript came or went (the active agents strip, the
+                // attention banner): the top edge moved and the bottom did not. A reader
+                // scrolled up keeps the text where it is on screen instead of riding the edge.
+                if let heightDelta, let topEdge, let lastTopEdge = lastTopEdgeInWindow {
+                    let topDelta = topEdge - lastTopEdge
+                    if abs(topDelta) > 0.5, abs(heightDelta + topDelta) <= 0.5 {
+                        transcriptDocumentView.shiftScrollOrigin(by: topDelta)
+                    }
+                }
                 transcriptDocumentView.wakeRevealIfVisible()
             }
             transcriptDocumentView.refreshJumpToBottomVisibility()
         }
+        lastTopEdgeInWindow = topEdge
         transcriptDocumentView.resolvePendingAnswerReveal()
         let dissolveH: CGFloat = 28
         let bottomOffset = bottomContentInsetValue
         let dissolveY: CGFloat = isFlipped ? (bounds.height - bottomOffset - dissolveH) : bottomOffset
         bottomDissolveView.frame = CGRect(x: 0, y: dissolveY, width: bounds.width, height: dissolveH)
         layoutJumpToBottomButton()
+
+        let viewport = contentView.frame
+        let side: CGFloat = 28
+        let x = userInterfaceLayoutDirection == .rightToLeft ? viewport.minX + 20 : viewport.maxX - side - 20
+        let y = isFlipped ? viewport.minY + 12 : viewport.maxY - side - 12
+        returnToPreviousButton.frame = CGRect(x: x, y: y, width: side, height: side)
     }
 
     private func layoutJumpToBottomButton() {

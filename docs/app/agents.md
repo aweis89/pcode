@@ -42,7 +42,7 @@ Pair each lead model with the model its workers use straight from the **Workers*
 
 ### Sub-agent Overview
 
-When the agent delegates work, the **Sub-agent Overview** opens below the conversation. Each worker gets a card so you can follow several workers side by side. Type an answer or a message on a card and press `Return` to [steer that worker](../tools.md#talking-to-workers) without interrupting the main turn. For nested workers (`w1.1`, `w1.1.1`), this fills in the main composer instead. Send the message there for the parent to relay.
+When the agent delegates work, a collapsed **Sub-agents** bar appears below the conversation. Click it to open the **Sub-agent Overview**. Each worker gets a card so you can follow several workers side by side. Type an answer or a message on a card and press `Return` to [steer that worker](../tools.md#talking-to-workers) without interrupting the main turn. For nested workers (`w1.1`, `w1.1.1`), this fills in the main composer instead. Send the message there for the parent to relay.
 
 ![Sub-agent Overview with live worker cards below the conversation](../assets/screenshots/app/subagent-overview-light.png#only-light)
 ![Sub-agent Overview with live worker cards below the conversation](../assets/screenshots/app/subagent-overview-dark.png#only-dark)

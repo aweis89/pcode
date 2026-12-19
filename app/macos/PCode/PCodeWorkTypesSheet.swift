@@ -8,14 +8,29 @@ struct PCodeWorkTarget: Identifiable {
     let paneID: UUID?
     let sessionID: String?
 
-    init(_ row: PCodeSidebarRow, title: String) {
-        self.title = title
+    /// The pane is launched in the project, but its host may have entered a linked checkout.
+    /// Never use a previous conversation's directory during a session switch.
+    static func checkout(sessionID: String?, host: PCodeHostClientState?, saved: String?) -> String? {
+        if let host {
+            guard host.sessionID.isEmpty || host.sessionID == sessionID else { return nil }
+            if host.sessionID == (sessionID ?? ""), !host.workspace.isEmpty { return host.workspace }
+        }
+        return saved
+    }
+
+    private static func checkout(_ pane: PCodeSessionPane, in workspace: PCodeWorkspace) -> String? {
+        checkout(sessionID: pane.sessionID, host: pane.composer?.currentState,
+                 saved: workspace.info(for: pane)?.workspace)
+    }
+
+    init(_ row: PCodeSidebarRow, in workspace: PCodeWorkspace) {
+        title = workspace.displayTitle(for: row)
         sessionID = row.sessionID
-        let directory: String
+        let directory: String?
         switch row {
         case .pane(let pane):
             paneID = pane.id
-            directory = pane.directory
+            directory = Self.checkout(pane, in: workspace)
         case .dormant(let info), .recent(let info):
             paneID = nil
             directory = info.workspace
@@ -23,20 +38,60 @@ struct PCodeWorkTarget: Identifiable {
             paneID = nil
             directory = hosted.info.workspace
         }
-        project = directory.isEmpty ? "" : PCodeWorkspace.normalizePath(directory)
+        project = directory.flatMap { $0.hasPrefix("/") ? PCodeWorkspace.normalizePath($0) : nil } ?? ""
     }
 
-    @MainActor func submit(_ command: String, in workspace: PCodeWorkspace) -> Bool {
-        guard PCodeFolderTrust.shared.isTrusted(project) else { return false }
+    private func matches(_ pane: PCodeSessionPane, in workspace: PCodeWorkspace) -> Bool {
+        pane.sessionID == sessionID && Self.checkout(pane, in: workspace).map(PCodeWorkspace.normalizePath) == project
+    }
+
+    func stillInCheckout(in workspace: PCodeWorkspace) -> Bool {
+        if let paneID {
+            guard let pane = workspace.panes.first(where: { $0.id == paneID }) else { return false }
+            return matches(pane, in: workspace)
+        }
+        guard let sessionID else { return false }
+        if let pane = workspace.panes.first(where: { $0.sessionID == sessionID }) {
+            return matches(pane, in: workspace)
+        }
+        return workspace.savedSession(sessionID).map { PCodeWorkspace.normalizePath($0.workspace) } == project
+    }
+
+    /// A resume can open a fork. Don't put work commands in the outbox: the requested
+    /// ID and saved path are only hints until the host confirms both in its welcome.
+    @MainActor func canSend(to composer: PCodeComposerSession) -> Bool {
+        let state = composer.currentState
+        return composer.connection == .attached && !composer.isConductor && state.saving &&
+            !state.startupPending && state.startupError.isEmpty && composer.pendingPromptAfterReset == nil &&
+            state.sessionID == (sessionID ?? "") && !state.workspace.isEmpty &&
+            PCodeWorkspace.normalizePath(state.workspace) == project
+    }
+
+    @MainActor func submit(_ command: String, in workspace: PCodeWorkspace) async -> Bool {
+        guard !project.isEmpty, PCodeFolderTrust.shared.isTrusted(project) else { return false }
         let pane: PCodeSessionPane?
         if let paneID {
             pane = workspace.panes.first { $0.id == paneID }
         } else if let sessionID {
-            pane = workspace.openSessionByID(sessionID)
+            pane = workspace.openSessionFromNotification(sessionID: sessionID, allowWorkspaceFallback: false)
         } else { return false }
-        guard let pane, pane.sessionID == sessionID,
-              PCodeWorkspace.normalizePath(pane.directory) == project,
-              let composer = pane.composer, composer.submit(command) else { return false }
+        guard let pane, let composer = pane.composer else { return false }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        func awaitingHost() -> Bool {
+            switch composer.connection {
+            case .starting, .reconnecting: return true
+            case .attached: return composer.currentState.startupPending
+            default: return false
+            }
+        }
+        while awaitingHost() {
+            guard ContinuousClock.now < deadline else { return false }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
+        }
+        guard !Task.isCancelled, workspace.panes.contains(where: { $0 === pane }),
+              pane.composer === composer, pane.sessionID == sessionID, canSend(to: composer),
+              PCodeFolderTrust.shared.isTrusted(project) else { return false }
+        composer.sendSessionCommand(command)
         workspace.select(pane)
         composer.focus()
         return true
@@ -53,6 +108,7 @@ struct PCodeWorkTypesSheet: View {
     @State private var busy = false
     @State private var error: String?
     @State private var prompt = ""
+    @State private var sending: String?
     @State private var editing = false
     @State private var draft = PCodeWorkDraft()
     @State private var slug = ""
@@ -82,7 +138,7 @@ struct PCodeWorkTypesSheet: View {
                         .lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
-                if busy { ProgressView().controlSize(.small) }
+                if busy || sending != nil { ProgressView().controlSize(.small) }
                 Button { reload() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     .labelStyle(.iconOnly).disabled(editing)
                 Button(editing ? "Discard Edits" : "Done") {
@@ -122,6 +178,12 @@ struct PCodeWorkTypesSheet: View {
                         }
                     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(18)
                 }
+            } else if !outcomes.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        PCodeTrackedWorkList(items: outcomes)
+                    }.padding()
+                }
             } else { Spacer() }
             if let error {
                 Divider()
@@ -129,9 +191,15 @@ struct PCodeWorkTypesSheet: View {
             }
         }
         .frame(width: 760, height: 540)
-        .disabled(busy)
-        .interactiveDismissDisabled(editing || busy)
+        .disabled(busy || sending != nil)
+        .interactiveDismissDisabled(editing || busy || sending != nil)
         .onAppear { if catalog == nil { reload() } }
+        .task(id: sending) {
+            guard let sending else { return }
+            if await target.submit(sending, in: workspace) { dismiss() }
+            else { error = "Could not send. Reopen the original trusted session in the native composer and try again." }
+            self.sending = nil
+        }
         .alert("Undo this edit and all later ones?", isPresented: Binding(
             get: { restoring != nil }, set: { if !$0 { restoring = nil } }), presenting: restoring
         ) { revision in
@@ -208,11 +276,8 @@ struct PCodeWorkTypesSheet: View {
                     Text(command).font(.caption.monospaced()).lineLimit(1).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(label) {
-                    guard let command else { return }
-                    if target.submit(command, in: workspace) { dismiss() }
-                    else { error = "Could not send. Reopen the original trusted session in the native composer and try again." }
-                }.buttonStyle(.borderedProminent).disabled(command == nil)
+                Button(label) { sending = command }
+                    .buttonStyle(.borderedProminent).disabled(command == nil)
             }
         }
     }
@@ -323,6 +388,10 @@ struct PCodeWorkTypesSheet: View {
 
     private func reload(_ mutation: PCodeWorkCLI.Mutation? = nil, select slug: String? = nil) {
         guard !busy else { return }
+        guard !target.project.isEmpty else {
+            error = "Waiting for the session’s checkout. Reopen Work Types once it’s ready."
+            return
+        }
         busy = true
         error = nil
         let cli = PCodeWorkCLI(project: target.project)
@@ -330,6 +399,10 @@ struct PCodeWorkTypesSheet: View {
             defer { busy = false }
             do {
                 if let mutation {
+                    guard target.stillInCheckout(in: workspace) else {
+                        error = "This session changed checkout. Reopen Work Types before making changes."
+                        return
+                    }
                     try await Task.detached { try cli.apply(mutation) }.value
                     // A successful mutation invalidates the old versions, even if refresh fails.
                     endEdit()

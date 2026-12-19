@@ -124,10 +124,14 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         composerSurface?.pcodeTranscriptScrollView = scrollView
         nativePane?.transcriptScrollView = scrollView
         // Opened with a response unread: mark where the new part starts once history lands.
-        let dividerPosition = paneResolver()()?.newDividerPosition
-        if dividerPosition != nil || parked != nil {
+        let openingPane = paneResolver()()
+        let dividerPosition = openingPane?.newDividerPosition
+        let completedUnread = openingPane?.unseen == true && openingPane?.activity == .idle
+        if dividerPosition != nil || completedUnread || parked != nil {
             // A parked view may still show a divider from before the pane was read: nil clears it.
-            scrollView.transcriptDocumentView.showNewDivider(after: dividerPosition, scroll: dividerPosition != nil)
+            scrollView.transcriptDocumentView.showNewDivider(
+                after: dividerPosition, scroll: dividerPosition != nil || completedUnread,
+                preferAnswer: completedUnread, previous: openingPane?.previousReadingPosition)
         }
         scrollView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
         wireFocusHandlers(on: scrollView)

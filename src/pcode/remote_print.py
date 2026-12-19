@@ -14,7 +14,7 @@ for it. Notes other terminals cause while it runs are written all the same.
 import asyncio
 import sys
 
-from pcode.controller import runs_in_terminal
+from pcode.controller import RECOVERY_COMMANDS, runs_in_terminal
 from pcode.gateway import HeadlessView, attached, host_call, submit
 from pcode.host_protocol import HostEntry
 from pcode.remote import stop_entry
@@ -81,7 +81,7 @@ async def _send(entry: HostEntry, prompt: str, name: str, view: PrintView) -> bo
     """Attach, send the message or command, and write what it produces."""
     transcript, reply = view.transcript, view.reply
     async with attached(entry, view) as controller:
-        if controller.startup_error is not None:
+        if controller.startup_error is not None and name not in RECOVERY_COMMANDS:
             transcript.error(str(controller.startup_error), title="Agent startup failed")
             return False
         if name:

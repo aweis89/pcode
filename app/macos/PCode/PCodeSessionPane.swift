@@ -184,6 +184,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// user had seen of the session when they selected it with a response unread. Nil
     /// otherwise, and cleared when the pane is left.
     var newDividerPosition: PCodeNewDivider.Position?
+    /// The viewport before background output moved the tail, including when pinned.
+    var previousReadingPosition: PCodeTranscriptPosition?
     /// When this pane was opened; used by `reconcilePanes` for its startup grace period.
     let createdAt: Date = Date()
     /// Fallback sort key before a saved session's creation time is loaded; refreshed on `/new`.
@@ -200,6 +202,16 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let agentsStore: PCodeInspectorAgentsStore
     let commandsStore: PCodeInspectorCommandsStore
     let treeStore: PCodeConversationTreeStore
+    /// Which of the session's two views is showing (`dev/session-display.md`). Its own
+    /// object so the pane's many other publishes do not re-render the views that read it.
+    let viewMode = PCodeSessionViewModeState()
+    let resultsUI = PCodeSessionResultsUIState()
+    /// Whose stream Activity shows (Main or one worker) and whether finished workers are listed.
+    let activeAgentsUI = PCodeActiveAgentsUIState()
+    private var viewModeSubscriptions: Set<AnyCancellable> = []
+    /// A main turn began, so the next unpaired turn end is its end (`noteTurnEventForViewMode`).
+    private var viewModeTurnOpen = false
+    private var viewModeSideTurnOpen = false
     @Published var browserPreviewID: UUID?
     let browserStore: PCodeInspectorBrowserStore
     /// `PCODE_DEBUG_ACTIVITY_FILE`'s poller (`startDebugActivityFeed`).
@@ -211,6 +223,12 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// arrival time so live elapsed timers stay accurate if flushed mid-run. Flushed on Inspector
     /// open, item inspection, or live background-job activity.
     private var pendingDeferredInspectorEvents: [(event: PCodeHostEvent, receivedAt: Date)]?
+    /// Fires when `.history` is buffered while the Inspector is closed, so a mounted Results
+    /// view flushes late history/reconnect replays without triggering `pane.objectWillChange`
+    /// on every deferred tool or command event.
+    let deferredInspectorEventsBuffered = PassthroughSubject<Void, Never>()
+    /// Set when `openForWorkerQuestion()` fires before a woken session's agents arrive.
+    private var pendingWorkerQuestionSelection = false
     /// Whether `filesStore`, `agentsStore`, and `commandsStore` have a deferred history waiting.
     var hasDeferredInspectorEvents: Bool { pendingDeferredInspectorEvents != nil }
     private static let maxDeferredInspectorLiveEvents = 2_000
@@ -248,6 +266,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     /// Scroll to `turnID` now, or once the history holding it loads (soon).
     func revealTurn(_ turnID: String) {
+        showActivityForReveal()
         restoreNavigationPosition(.turn(turnID, offset: -12))
     }
 
@@ -297,7 +316,35 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         } else {
             applyOrDeferClosedInspectorEvent(event)
         }
+        resolvePendingWorkerQuestionSelectionIfNeeded()
         treeStore.apply(event)
+        noteTurnEventForViewMode(event)
+    }
+
+    /// Answer, message or stop a top-level worker on this pane's host, and keep what the
+    /// reader said in the worker's conversation.
+    @MainActor
+    func manageWorker(
+        action: String,
+        workerID: String,
+        text: String,
+        completion: @escaping @MainActor (Result<String, Error>) -> Void
+    ) {
+        let agentsStore = agentsStore
+        let target = agentsStore.agents.first { $0.isActive && $0.workerID == workerID }?.id
+        PCodeHostControlRPC.manageWorker(
+            action: action,
+            workerID: workerID,
+            text: text,
+            sessionID: sessionID,
+            hostID: controlHostID,
+            completion: { [weak agentsStore] result in
+                if case .success = result, let target, action == "message" || action == "answer" {
+                    agentsStore?.recordUserMessage(agentID: target, text: text)
+                }
+                completion(result)
+            }
+        )
     }
 
     @MainActor
@@ -328,11 +375,16 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         }
         guard let queued = pendingDeferredInspectorEvents else { return }
         pendingDeferredInspectorEvents = nil
-        for item in queued {
-            filesStore.apply(item.event)
-            agentsStore.apply(item.event, now: item.receivedAt)
-            commandsStore.apply(item.event, now: item.receivedAt)
+        agentsStore.coalescingRebuilds {
+            commandsStore.coalescingRebuilds {
+                for item in queued {
+                    filesStore.apply(item.event)
+                    agentsStore.apply(item.event, now: item.receivedAt)
+                    commandsStore.apply(item.event, now: item.receivedAt)
+                }
+            }
         }
+        resolvePendingWorkerQuestionSelectionIfNeeded()
     }
 
     @MainActor
@@ -345,11 +397,22 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     private func applyOrDeferClosedInspectorEvent(_ event: PCodeHostEvent) {
         let now = Date()
         switch event {
-        case .history:
+        case .history(let events):
             // Applying `.history` resets `commandsStore`, including any post-turn failed job pill.
             commandsStore.clearPostTurnFailedJobs()
+            // Activity's agents strip shows an in-progress turn's sub-agents with the
+            // Inspector shut, so a history ending inside an open turn with workers is
+            // applied now. Settled histories stay deferred until the Inspector opens.
+            if Self.latestOpenTurnHasSubAgents(events) {
+                pendingDeferredInspectorEvents = nil
+                filesStore.apply(event)
+                agentsStore.apply(event, now: now)
+                commandsStore.apply(event, now: now)
+                return
+            }
             // Replace any older buffered history + live tail; the Inspector only needs the latest.
             pendingDeferredInspectorEvents = [(event, now)]
+            deferredInspectorEventsBuffered.send()
         case .conversationReset:
             pendingDeferredInspectorEvents = nil
             filesStore.apply(event)
@@ -382,6 +445,54 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 pendingDeferredInspectorEvents?.append((event, now))
             }
         }
+    }
+
+    /// Whether `events` ends inside an open main turn that delegated to a sub-agent, or has
+    /// active/waiting worker status events after the last turn ended (a background worker
+    /// still running past turn end). Settled histories stay deferred while the Inspector is
+    /// shut; active turns/workers need `agentsStore` hydrated now so Activity's agents strip
+    /// and waiting-worker badge appear right after a relaunch.
+    static func latestOpenTurnHasSubAgents(_ events: [PCodeHostEvent]) -> Bool {
+        var mainOpen = false
+        var sideOpen = false
+        var mainHasSubAgents = false
+        var activeWorkerAfterTurnEnd: Set<String> = []
+        for event in events {
+            switch event {
+            case .turnStarted(_, let isSide, _, _, _):
+                if isSide {
+                    sideOpen = true
+                } else {
+                    mainOpen = true
+                    mainHasSubAgents = false
+                }
+            case .turnEnded:
+                if sideOpen {
+                    sideOpen = false
+                } else {
+                    mainOpen = false
+                    mainHasSubAgents = false
+                    activeWorkerAfterTurnEnd.removeAll()
+                }
+            case .toolStarted(_, _, let name, _, _, _, _, _, _, _, _, _, _, _),
+                 .toolSummary(_, _, let name, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
+                if mainOpen && !sideOpen && PCodeToolGrouper.isDelegateTool(name) {
+                    mainHasSubAgents = true
+                }
+            case .workerStatus(let callID, _, let question, let answered, let status, _, _, _, _, _, _, _):
+                guard !callID.isEmpty else { continue }
+                let lower = status?.lowercased()
+                let isWaitingQuestion = !(question?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) && answered != true
+                if lower == "running" || lower == "waiting" || isWaitingQuestion {
+                    activeWorkerAfterTurnEnd.insert(callID)
+                } else if lower == "done" || lower == "completed" || lower == "failed" || lower == "cancelled" || answered == true {
+                    activeWorkerAfterTurnEnd.remove(callID)
+                }
+            default:
+                break
+            }
+        }
+        return (mainOpen && mainHasSubAgents) || !activeWorkerAfterTurnEnd.isEmpty
     }
 
     /// The overview and the composer's job pills need live data even with the inspector shut.
@@ -566,6 +677,27 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                         self?.flushDeferredInspectorEvents()
                     }
                 }
+        }
+        lastBrowserPaused = MainActor.assumeIsolated { self.browserStore.hasAnyTabPaused }
+        if let composer {
+            // A follow-up sent mid-turn starts no new turn, so the turn cycle alone misses it.
+            composer.userSubmits
+                .filter { $0 }
+                .sink { [weak self] _ in
+                    guard let self else { return }
+                    self.viewMode.promptSubmitted(sessionID: self.sessionID)
+                }
+                .store(in: &viewModeSubscriptions)
+            // A session selected before its journal loaded gets its default once it has.
+            MainActor.assumeIsolated { self.treeStore.$tree }
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] tree in
+                    guard let self, self.viewMode.awaitsHistory else { return }
+                    self.viewMode.historyChanged(
+                        sessionID: self.sessionID, running: self.isTurnInFlight,
+                        hasAnswer: PCodeSessionResults.hasAnswer(in: tree))
+                }
+                .store(in: &viewModeSubscriptions)
         }
         browserPauseSubscription = browserStore.objectWillChange
             .receive(on: DispatchQueue.main)
@@ -937,6 +1069,146 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             onTurnFinished?()
         }
         onActivityChange?()
+    }
+
+    /// A turn is running or waiting on the user, as the Results view and its defaults see it.
+    /// The host's own startup is not one.
+    var isTurnInFlight: Bool { activity == .waiting || (activity == .running && !isStartingUp) }
+
+    private var isStartingUp: Bool { composer?.state.startupPending == true }
+
+    /// The session was selected: apply the view mode's default, or the reader's saved choice.
+    func noteOpenedForViewMode(onlyIfNew: Bool = false) {
+        guard composer != nil else { return }
+        let hasAnswer = MainActor.assumeIsolated { PCodeSessionResults.hasAnswer(in: treeStore.tree) }
+        // A turn the history showed still open counts before `activity` catches up.
+        let running = isTurnInFlight || viewModeTurnOpen
+        if onlyIfNew {
+            viewMode.openIfNeeded(sessionID: sessionID, running: running, hasAnswer: hasAnswer)
+        } else {
+            viewMode.opened(sessionID: sessionID, running: running, hasAnswer: hasAnswer)
+        }
+    }
+
+    /// Feed `viewMode` the session's own model turns, from the host's turn events rather
+    /// than `activity`: that also reads as running for a `!command`, a slash command or a
+    /// host starting up, none of which is a turn with an answer to switch views for.
+    /// Call after the tree store has applied `event`.
+    @MainActor
+    private func noteTurnEventForViewMode(_ event: PCodeHostEvent) {
+        guard composer != nil else { return }
+        switch event {
+        case .history(let events):
+            // Attached mid-turn: the turn's start is in the history, its end will come live.
+            var mainOpen = false
+            var sideOpen = false
+            for item in events {
+                switch item {
+                case .turnStarted(_, let isSide, _, _, _):
+                    if isSide { sideOpen = true } else { mainOpen = true }
+                case .turnEnded:
+                    if sideOpen { sideOpen = false } else { mainOpen = false }
+                default:
+                    break
+                }
+            }
+            viewModeTurnOpen = mainOpen
+            viewModeSideTurnOpen = sideOpen
+            if mainOpen { viewMode.attachedMidTurn(sessionID: sessionID) }
+        case .turnStarted(_, let isSide, _, _, _):
+            if isSide {
+                viewModeSideTurnOpen = true
+            } else {
+                viewModeTurnOpen = true
+                viewMode.turnStarted(sessionID: sessionID)
+            }
+        case .turnEnded(let status, _):
+            // As the transcript pairs them: an open side turn ends first.
+            if viewModeSideTurnOpen {
+                viewModeSideTurnOpen = false
+                return
+            }
+            guard viewModeTurnOpen else { return }
+            viewModeTurnOpen = false
+            // Scrolled up means reading earlier activity; anything else (pinned, or the
+            // window was away) leaves the reader at the live end.
+            let scrolledUp = transcriptScrollView?.transcriptDocumentView.stickyBottom.mode == .userScrolledUp
+            let before = viewMode.mode
+            viewMode.turnEnded(
+                sessionID: sessionID, followingLive: !scrolledUp,
+                hasAnswer: PCodeSessionResults.latestTurnHasAnswer(in: treeStore.tree),
+                failed: status != .complete)
+            // A new answer is read from its start, not from where the last one was left.
+            if before != .results || status == .complete { resultsUI.scrollY = 0 }
+        case .conversationReset:
+            viewModeTurnOpen = false
+            viewModeSideTurnOpen = false
+            pendingWorkerQuestionSelection = false
+            resultsUI.scrollY = 0
+        default:
+            break
+        }
+    }
+
+    /// Something asked to show a place in the transcript (a search hit, the conversation
+    /// tree, an inspector row): bring Activity forward, or the scroll happens out of sight.
+    func showActivityForReveal() {
+        guard composer != nil else { return }
+        pendingWorkerQuestionSelection = false
+        activeAgentsUI.select(PCodeActiveAgents.mainID)
+        viewMode.reveal(.activity)
+    }
+
+    /// Bring Activity forward with `agentID`'s stream selected (e.g. clicking a worker-question
+    /// cue in the status strip).
+    func showActiveAgent(_ agentID: String) {
+        guard composer != nil else { return }
+        pendingWorkerQuestionSelection = false
+        activeAgentsUI.select(agentID)
+        viewMode.reveal(.activity)
+    }
+
+    /// Opened from a review notification, review sheet, or past PR row: land on Results.
+    func openForReview() {
+        guard composer != nil else { return }
+        pendingWorkerQuestionSelection = false
+        viewMode.openForReview()
+    }
+
+    /// Opened from a worker question (Results "Needs you" or a notification): switch to Activity
+    /// with the waiting worker selected so the reader can answer inline without opening Inspector.
+    @MainActor
+    func openForWorkerQuestion(agentID: String? = nil) {
+        guard composer != nil else { return }
+        flushDeferredInspectorEvents()
+        let targetID = agentID ?? firstWaitingWorkerID()
+        if let targetID {
+            pendingWorkerQuestionSelection = false
+            activeAgentsUI.select(targetID)
+        } else {
+            pendingWorkerQuestionSelection = true
+        }
+        viewMode.openForWorkerQuestion()
+    }
+
+    @MainActor
+    private func firstWaitingWorkerID() -> String? {
+        agentsStore.agents.first(where: {
+            $0.isActive && !($0.pendingQuestion?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        })?.id
+    }
+
+    @MainActor
+    private func resolvePendingWorkerQuestionSelectionIfNeeded() {
+        guard pendingWorkerQuestionSelection else { return }
+        if activeAgentsUI.selectedAgentID != nil {
+            pendingWorkerQuestionSelection = false
+            return
+        }
+        if let targetID = firstWaitingWorkerID() {
+            pendingWorkerQuestionSelection = false
+            activeAgentsUI.select(targetID)
+        }
     }
 
     /// Dismiss the startup overlay once pcode is live.

@@ -1,6 +1,6 @@
 # Activity and sub-agents
 
-For live work, the [Sub-agent Overview](agents.md#sub-agent-overview) opens automatically below the conversation. Use `/agents` to bring back the most recent team.
+For live work, a compact **Active agents** strip appears at the top of the Activity view whenever the current turn has sub-agents (letting you switch between **Main** and any worker's live stream or answer pending questions right in the pane), and clicking the **Sub-agents** bar below the conversation opens the [Sub-agent Overview](agents.md#sub-agent-overview). Use `/agents` to bring back the most recent team.
 
 For the session's full history, open **Activity** from the toolbar or press `⌥⌘2`. The inspector shows the plan, workers, and commands beside the conversation. Use `/tools` to open the **Tools** filter directly, then **Reference** to bring command output into [the composer](composer.md).
 
@@ -92,7 +92,7 @@ You do not need to keep Activity open to track a session or inspect past work.
 *The status strip above the composer surfaces phase, elapsed time, running jobs, and Plan progress without shifting the transcript.*
 
 - The **Activity** tab header shows an orange `?` while any worker is waiting on an answer, a pulsing dot with the running count while work is active, or an orange dot if the latest turn had a failed worker or non-zero exit.
-- The status strip above the composer tracks the current phase and elapsed timer, pending steering/queued messages, clickable background job pills, the `Plan n/m` meter, MCP status, `/btw` side threads, and the **Thinking** toggle (see [the composer](composer.md)). Pcode.app replaces the terminal's inline [activity panel](../commands.md#activity-panel) with this strip and the Activity tab, so `/show-activity`, `/show-tasks`, `/autohide-tasks`, and `/show-commands` are terminal-only.
+- The status strip above the composer tracks the current phase and elapsed timer, what the running tool is working on (such as the command or file), a clickable badge when a worker needs your answer, pending steering/queued messages, clickable background job pills, the `Plan n/m` meter, MCP status, `/btw` side threads, and the **Thinking** toggle (see [the composer](composer.md)). Pcode.app replaces the terminal's inline [activity panel](../commands.md#activity-panel) with this strip and the Activity tab, so `/show-activity`, `/show-tasks`, `/autohide-tasks`, and `/show-commands` are terminal-only.
 - Each session runs in its own background host process, so switching sessions leaves running turns, sub-agents, and background jobs untouched while sidebar rows and the title bar surface live running, waiting, unread, and failure states (see [projects and sessions](sessions.md)).
 - When you reopen a closed or saved session, Activity replays its past sub-agents, reports, and commands from the session journal.
 

@@ -44,16 +44,20 @@ struct PCodeCommandPalette: Equatable {
     enum Command: Hashable {
         case shortcut(PCodeShortcutAction)
         case newSession
+        case showActivity
+        case showResults
         case archivedSessions
 
         /// Every command, in the order an empty list shows them.
         static let all: [Command] = [.newSession]
             + PCodeShortcutAction.allCases.filter { $0 != .commandPalette }.map(Command.shortcut)
-            + [.archivedSessions]
+            + [.showActivity, .showResults, .archivedSessions]
 
         var title: String {
             switch self {
             case .newSession: return "New Session"
+            case .showActivity: return "Show Session Activity"
+            case .showResults: return "Show Session Results"
             case .archivedSessions: return "Show Archived Sessions"
             case .shortcut(let action):
                 switch action {
@@ -73,6 +77,8 @@ struct PCodeCommandPalette: Equatable {
         var icon: String {
             switch self {
             case .newSession: return "square.and.pencil"
+            case .showActivity: return "list.bullet"
+            case .showResults: return "doc.richtext"
             case .archivedSessions: return "archivebox"
             case .shortcut(let action):
                 switch action {
@@ -115,6 +121,8 @@ struct PCodeCommandPalette: Equatable {
         var keywords: [String] {
             switch self {
             case .newSession: return ["create", "start", "chat", "conversation"]
+            case .showActivity: return ["activity", "transcript", "live", "stream", "view"]
+            case .showResults: return ["results", "summary", "answer", "outcome", "artifacts", "view"]
             case .archivedSessions: return ["archive", "restore", "hidden"]
             case .shortcut(let action):
                 var words = [action.title]
@@ -526,9 +534,23 @@ extension PCodeWorkspace {
             }
         }
         browserRegistry.sync(workspace: self)
+        let selectedSwitchesViews = !showingDirectoryPicker && !isGlobalBrowserFullWidth
+            && !showingBoard && !isConductorSplitOverlay
+            && (selectedPane.flatMap { pane in
+                pane.composer.map { composer in
+                    PCodeSessionViewSwitcherPlacement.applies(
+                        interactive: true,
+                        isConductor: composer.isConductor,
+                        inPeek: false,
+                        isBlank: pane.isBlank)
+                }
+            } ?? false)
         let commands = PCodeCommandPalette.Command.all.filter {
-            if case .shortcut(let action) = $0 { return canPerform(action) }
-            return true
+            switch $0 {
+            case .shortcut(let action): return canPerform(action)
+            case .showActivity, .showResults: return selectedSwitchesViews
+            case .newSession, .archivedSessions: return true
+            }
         }
         return PCodeCommandPalette.Sources(
             sessions: sessions, projects: projects, tasks: tasks,
@@ -575,6 +597,14 @@ extension PCodeWorkspace {
             performShortcut(shortcut)
         case .run(.newSession):
             newSession()
+        case .run(.showActivity):
+            if let pane = selectedPane {
+                pane.viewMode.select(.activity, sessionID: pane.sessionID)
+            }
+        case .run(.showResults):
+            if let pane = selectedPane {
+                pane.viewMode.select(.results, sessionID: pane.sessionID)
+            }
         case .run(.archivedSessions):
             showingArchivedSessions = true
         case .openSettings(let entry):

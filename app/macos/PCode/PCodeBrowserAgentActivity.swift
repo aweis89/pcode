@@ -208,7 +208,7 @@ struct PCodeBrowserAgentActivityView: View {
     private func open(_ entry: PCodeBrowserActivityFeed.Entry) {
         if entry.state == .needsHuman {
             if let waiting = entry.tabs.first(where: { tab in
-                registry.entries.first(where: { $0.id == tab.id })?.tab.isPausedOrWaiting == true
+                registry.entries.first(where: { $0.id == tab.id })?.tab.isLocallyPausedOrWaiting == true
             }) ?? entry.tabs.first {
                 workspace.showBrowserTab(waiting.id)
             }
