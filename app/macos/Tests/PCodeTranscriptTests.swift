@@ -1641,6 +1641,24 @@ struct PCodeTranscriptTests {
         #expect(settled == settler.lastParsedBlocks)
     }
 
+    @Test func markdownSettlerProbesClosingFenceAfterInternalBlanks() {
+        for fence in ["```", "~~~~"] {
+            let settler = PCodeMarkdownSettler()
+            let code = fence + "text\n" + String(repeating: "x", count: 32768) + "\n"
+            #expect(settler.append(code).isEmpty)
+            #expect(settler.append("\n").isEmpty)
+            #expect(settler.append("  " + fence.dropLast()).isEmpty)
+            #expect(settler.append(String(fence.suffix(1)) + "\t\r").isEmpty)
+            var settled = settler.append("\n")
+            settled += settler.append("\n")
+            #expect(settled.count == 1)
+            settled += settler.append("First paragraph.\n\nSecond.\n\n")
+            #expect(settled.count == 3)
+            #expect(settler.finish().isEmpty)
+            #expect(settled == settler.lastParsedBlocks)
+        }
+    }
+
     @Test func markdownSettlerRetainsContainerAndReferenceContextAcrossChunks() {
         let inputs = [
             "# 👩‍💻\r\nCafe\u{301}\u{2028}more\r\n\r\n9. Run\r\n   ```sh\r\n   ls\r\n   ```\r\n\r\n10. Next\r\n\r\nDone.\r\n",

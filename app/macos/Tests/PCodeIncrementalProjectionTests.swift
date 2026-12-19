@@ -73,7 +73,7 @@ struct PCodeIncrementalProjectionTests {
 
     /// A conversation streaming row by row, with settles, edits to old rows and setting
     /// changes, projected incrementally and in full after every step.
-    private func replay(seed: UInt64, steps: Int) -> (incremental: Int, total: Int) {
+    private func replay(seed: UInt64, steps: Int) async -> (incremental: Int, total: Int) {
         var rng = Rng(state: seed)
         var projector = PCodeIncrementalProjector()
         var rows: [PCodeTranscriptItem] = []
@@ -198,15 +198,18 @@ struct PCodeIncrementalProjectionTests {
             if projector.lastPath == .incremental { incremental += 1 }
             lastFull = full
             unchanged = rows.count
+            // This suite shares the main actor with real UI timers and continuations.
+            // Don't monopolize it for the entire 16,000-step equivalence check.
+            await Task.yield()
         }
         return (incremental, steps)
     }
 
-    @Test func incrementalMatchesFullProjectionAcrossRandomStreams() {
+    @Test func incrementalMatchesFullProjectionAcrossRandomStreams() async {
         var incremental = 0
         var total = 0
         for seed in UInt64(1)...40 {
-            let run = replay(seed: seed, steps: 400)
+            let run = await replay(seed: seed, steps: 400)
             incremental += run.incremental
             total += run.total
         }

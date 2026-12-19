@@ -33,6 +33,8 @@ final class PCodeMarkdownSettler {
     private var emittedInWindow = 0
     private var nextProbe = 0
     private var probeOnBlank = false
+    private var openFence: String?
+    private var completeLineEnd = 0
     private(set) var streamingParseBytes = 0
 
     var hasUnsettledTail: Bool {
@@ -50,6 +52,8 @@ final class PCodeMarkdownSettler {
         emittedInWindow = 0
         nextProbe = 0
         probeOnBlank = false
+        openFence = nil
+        completeLineEnd = 0
         streamingParseBytes = 0
     }
 
@@ -62,6 +66,22 @@ final class PCodeMarkdownSettler {
         let end = oldCount + delta.utf8.distance(from: delta.startIndex, to: lf) + 1
         let bytes = fullMarkdown.utf8
         let stop = bytes.index(bytes.startIndex, offsetBy: end)
+        let previousEnd = completeLineEnd
+        completeLineEnd = end
+        if end < nextProbe, let fence = openFence, let marker = fence.utf8.first {
+            // A blank inside a long code sample mustn't exhaust the probe budget
+            // and hide its closing fence (and the prose after it) until finish().
+            // Check newly completed lines only, including split markers and CRLF.
+            let from = bytes.index(bytes.startIndex, offsetBy: previousEnd)
+            guard bytes[from..<stop].split(separator: UInt8(ascii: "\n")).contains(where: { line in
+                let content = line.drop { $0 == UInt8(ascii: " ") }
+                return line.count - content.count <= 3 && content.starts(with: fence.utf8)
+                    && content.drop { $0 == marker }.allSatisfy {
+                        $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") || $0 == UInt8(ascii: "\r")
+                    }
+            }) else { return [] }
+            nextProbe = 0
+        }
         if end < nextProbe {
             guard probeOnBlank else { return [] }
             let suffix = bytes[..<stop].suffix(3)
@@ -78,6 +98,7 @@ final class PCodeMarkdownSettler {
         let start = bytes.index(bytes.startIndex, offsetBy: windowStart)
         streamingParseBytes += end - windowStart
         let prefix = PCodeTranscriptMarkdown.settledPrefix(of: String(fullMarkdown[start..<stop]))
+        openFence = prefix.openFence
         let newlySettled = Array(prefix.blocks.dropFirst(emittedInWindow))
         settledBlockCount += newlySettled.count
         tailStart = max(tailStart, windowStart + prefix.bytes)

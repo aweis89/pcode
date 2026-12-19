@@ -174,24 +174,28 @@ enum PCodeTranscriptMarkdown {
     /// still change together. Return a byte boundary in the original, unnormalized source.
     static func settledPrefix(
         of source: String
-    ) -> (blocks: [PCodeMarkdownBlock], bytes: Int, retainContext: Bool) {
+    ) -> (blocks: [PCodeMarkdownBlock], bytes: Int, retainContext: Bool, openFence: String?) {
         let document = Document(parsing: source, options: [])
         let lines = splitMarkdownLines(source)
         let children = Array(document.children)
         guard let last = children.last else {
             // A definition alone may still acquire a title on the next line.
-            return ([], source.utf8.contains(UInt8(ascii: "[")) ? 0 : source.utf8.count, false)
+            return ([], source.utf8.contains(UInt8(ascii: "[")) ? 0 : source.utf8.count, false, nil)
         }
 
         // GFM can synthesize a range-less paragraph before a table whose source range
         // includes that paragraph. Its fallback formatting depends on the document prefix;
         // leave it for the authoritative parse instead of emitting it twice or differently.
-        guard children.allSatisfy({ $0.range != nil }) else { return ([], 0, false) }
+        guard children.allSatisfy({ $0.range != nil }) else { return ([], 0, false, nil) }
         let blank = lines.count >= 3 && lines[lines.count - 2].isEmpty
         let closed: Bool
+        var openFence: String?
         if let code = last as? CodeBlock {
-            closed = blank && NestedCodeSplitter.isFenced(code, lines: lines)
-                && !NestedCodeSplitter.isUnclosedFence(code, lines: lines)
+            if NestedCodeSplitter.isUnclosedFence(code, lines: lines), let line = code.range?.lowerBound.line {
+                let opening = lines[line - 1].drop { $0 == " " }
+                openFence = String(opening.prefix { $0 == opening.first })
+            }
+            closed = blank && openFence == nil && NestedCodeSplitter.isFenced(code, lines: lines)
         } else {
             // Other nodes (even thematic breaks) can extend their source range across blanks.
             closed = blank && (last is Paragraph || last is Table || last is Heading)
@@ -202,7 +206,7 @@ enum PCodeTranscriptMarkdown {
         if !closed {
             count -= 1
             guard count > 0, let start = last.range?.lowerBound.line, lines.indices.contains(start - 1)
-            else { return ([], 0, false) }
+            else { return ([], 0, false, openFence) }
             end = lines[start - 1].startIndex
         }
         let defs = extractLinkReferenceDefinitions(from: lines, document: document)
@@ -211,7 +215,7 @@ enum PCodeTranscriptMarkdown {
         // Keep this source window intact rather than dropping or reconstructing them.
         // cmark may include a definition in the source range of the following paragraph,
         // so the uncovered-line extraction above alone isn't sufficient to detect them.
-        return (settled, source.utf8.distance(from: source.startIndex, to: end), source.contains("]:"))
+        return (settled, source.utf8.distance(from: source.startIndex, to: end), source.contains("]:"), openFence)
     }
 
     private static func blocks(
