@@ -637,7 +637,7 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
                 if handle.status != "done" and handle.worker_model is not None:
                     # Its `agy` session ends here and ran tools pcode never saw,
                     # so a resume would start blind: refuse it (`resume_hint`).
-                    handle.messages = []
+                    handle.drop_history()
                 if (
                     handle.status != "done" or handle.workspace_mode == "isolated"
                 ) and handle.worker_model is not None:

@@ -473,6 +473,56 @@ def test_a_thread_read_back_from_the_tree_takes_follow_ups(tmp_path):
     asyncio.run(run())
 
 
+def test_a_journaled_answer_releases_its_history_and_follow_ups_read_it_back(tmp_path):
+    requests = []
+    app = settled_app(tmp_path, requests)
+
+    async def run():
+        await turn(app.runtime, "Main task")
+        await app.controller.start_aside("Why?")
+        await settle(app)
+        await app.controller.side_records_settled()
+        root = app.asides.items[0]
+        # Journaled, so the answer a follow-up continues from holds no copy.
+        assert root.recorded and root.reply is not None and root.reply.messages == []
+        assert root.continuable
+        app.controller.follow_up_aside(root.thread, "And then?")
+        await settle(app)
+        await app.controller.side_records_settled()
+        second = app.asides.items[-1]
+        assert second.answer == "Side answer to And then?"
+        assert root.reply is None and second.reply.messages == []
+        # The follow-up continued from the history read back from the tree.
+        asked = prompts(requests[-1])
+        assert framed("Why?") in asked and asked[-1] == framed_follow_up("And then?")
+        restored = await second.reply.restored()
+        assert prompts(restored.messages)[-1] == framed_follow_up("And then?")
+
+    asyncio.run(run())
+
+
+def test_a_saved_side_answer_reads_its_history_back_from_the_session(tmp_path):
+    requests = []
+    saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+    runtime = runtime_for(tmp_path, requests, saved)
+
+    async def run():
+        await turn(runtime, "Main task")
+        [aside], reply = await record_thread(runtime, "Why?")
+        assert aside.reply.messages == [] and aside.reply.model is reply.model
+        restored = await aside.reply.restored()
+        assert restored.messages == reply.messages
+        # A follow-up from it re-sends exactly the side run's history.
+        follow = await runtime.aside("And then?", after=restored)
+        assert sent(requests[-1][: len(reply.messages)]) == sent(reply.messages)
+        assert follow.answer == "Side answer to And then?"
+
+    try:
+        asyncio.run(run())
+    finally:
+        saved.close()
+
+
 def test_a_summary_sent_mid_turn_steers_it(tmp_path):
     app = settled_app(tmp_path, [])
     sent_on = []

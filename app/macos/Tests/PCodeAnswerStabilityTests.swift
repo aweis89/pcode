@@ -1399,4 +1399,76 @@ extension PCodeTranscriptTests {
         let answerYAfter = try #require(Self.screenY(firstAnswerID, doc, scrollView))
         #expect(answerYAfter >= answerYBefore - 0.5)
     }
+
+
+    /// A parked transcript (`releaseCachesForParking`) lets go of its row views and spares, and
+    /// mounts nothing while off screen. Back in a window the same rows mount where they were,
+    /// with the same text, and a row held taller above the answer is still held.
+    @Test @MainActor func parkedTranscriptRemountsTheSameRowsInPlace() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        var items = Self.longTranscript(30)
+        items.append(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: true), isExpanded: false), spacingAfter: 5))
+        items.append(Self.prose("answer", "The build passed and the tests are green."))
+        doc.setItems(items, pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        doc.upsertItem(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: false), spacingAfter: 5))
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.isHoldingShrink(id: "call-t"))
+
+        func text(_ id: String) -> String? {
+            doc.mountedRow(forItemID: id)?.primaryTextView?.textContentStorage.attributedString?.string
+        }
+        let mountedIDs = doc.items.map(\.id).filter { doc.mountedRow(forItemID: $0) != nil }
+        try #require(mountedIDs.contains("answer"))
+        let texts = mountedIDs.map(text)
+        let frames = mountedIDs.map { doc.mountedRow(forItemID: $0)?.frame }
+        let screen = try mountedIDs.map { try #require(Self.screenY($0, doc, scrollView)) }
+        let origin = scrollView.contentView.bounds.origin
+        let height = doc.layoutEngine.totalHeight
+
+        doc.releaseCachesForParking()
+        #expect(doc.isParkedUnmounted)
+        #expect(doc.mountedRowCount == 0)
+        #expect(doc.reusePoolCount == 0)
+        #expect(doc.subviews.allSatisfy { !($0 is any PCodeTranscriptRowHosting) })
+        // The rows that were on screen keep their parsed text; it is all a remount needs.
+        #expect(doc.cachedAttributedString(for: "answer") != nil)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.mountedRowCount == 0, "nothing mounts while parked off screen")
+
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 720, height: 480),
+            styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { scrollView.removeFromSuperview(); window.close() }
+        window.contentView?.addSubview(scrollView)
+        #expect(!doc.isParkedUnmounted)
+        #expect(doc.items.map(\.id).filter { doc.mountedRow(forItemID: $0) != nil } == mountedIDs)
+        #expect(mountedIDs.map(text) == texts)
+        for (id, frame) in zip(mountedIDs, frames) {
+            let now = try #require(doc.mountedRow(forItemID: id)?.frame)
+            let was = try #require(frame)
+            #expect(abs(now.minY - was.minY) < 0.5 && abs(now.height - was.height) < 0.5, "\(id) resized")
+        }
+        for (id, y) in zip(mountedIDs, screen) {
+            #expect(abs(try #require(Self.screenY(id, doc, scrollView)) - y) < 0.5, "\(id) moved")
+        }
+        #expect(scrollView.contentView.bounds.origin == origin)
+        #expect(abs(doc.layoutEngine.totalHeight - height) < 0.5)
+        #expect(doc.isHoldingShrink(id: "call-t"))
+    }
+
+    /// Spare row views are capped per kind, so a tall viewport emptied all at once doesn't keep
+    /// every row it had mounted.
+    @Test @MainActor func reusePoolKeepsOnlyAFewSparesPerKind() {
+        let (scrollView, doc) = Self.stabilityDoc()
+        scrollView.frame.size.height = 20_000
+        scrollView.layoutSubtreeIfNeeded()
+        doc.setItems((0..<120).map { Self.prose("p-\($0)", "Paragraph \($0).") }, pinToBottom: false)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.mountedRowCount > PCodeTranscriptDocumentView.reusePoolLimitPerKind)
+        doc.setItems([], pinToBottom: false)
+        #expect(doc.mountedRowCount == 0)
+        #expect(doc.reusePoolCount == PCodeTranscriptDocumentView.reusePoolLimitPerKind)
+    }
 }

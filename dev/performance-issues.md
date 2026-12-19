@@ -19,15 +19,7 @@ Measured on macOS arm64 (36 GB RAM, 11 logical CPUs) during active multi-session
 
 ### Priority 1 — High-ROI RAM Wins
 
-- [ ] **#3 Fix transcript parking and wire memory-pressure eviction in `Pcode.app`**
-  - **Impact:** Saves ~100–200 MB dirty RAM + Retina `CALayer` backing stores (`owned unmapped (graphics)`).
-  - **Where:** `app/macos/PCode/PCodeTranscriptView.swift` (`releaseCachesForParking`, `reusePools`), `app/macos/PCode/PCodeJournalCache.swift`, `app/macos/PCode/PCodePeek.swift` (`PCodeTranscriptLoader`), `app/macos/PCode/PCodeFileIndex.swift`, `app/macos/PCode/PCodeSyntaxHighlighter.swift`.
-  - **Root cause:** `releaseCachesForParking()` leaves `mountedViews` (TextKit 2 layouts + layer backing stores) and an uncapped `reusePools` alive across up to 8 parked transcripts. `PCodeJournalCache` budgets by raw JSONL bytes (48 MB -> ~150–250 MB heap because it keeps both `events` and `prepared`) with no `DispatchSourceMemoryPressure` eviction; same for `PCodeTranscriptLoader`, `PCodeFileIndex.sharedIndexes`, and `PCodePrismSyntaxHighlighter`.
-
-- [ ] **#4 Drop duplicate in-RAM conversation histories in `pcode.host`**
-  - **Impact:** Saves 50–200 MB dirty RAM per active host.
-  - **Where:** `src/pcode/worker_channel.py`, `src/pcode/isolated_delegation.py`, `src/pcode/aside.py`, `src/pcode/conversation_tree.py`, `src/pcode/host.py` (`turn_finished` / `buffer`), `src/pcode/workers.py`.
-  - **Root cause:** Finished workers retain full `ModelMessage` lists after saving to disk (isolated workers can't even resume); `Asides` retains up to 20 deep-copied histories; `SessionHost.buffer` isn't cleared at `turn_finished()`; `ConversationTree` keeps every past `compaction_checkpoint` history deserialized in RAM.
+- All fixed; see below.
 
 ### Priority 2 — CPU, Battery & Responsiveness Wins
 
@@ -75,3 +67,15 @@ Measured on macOS arm64 (36 GB RAM, 11 logical CPUs) during active multi-session
   - **Where:** `app/macos/PCode/PCodeBrowserRegistry.swift`, `app/macos/PCode/PCodeBrowserTab.swift`, `app/macos/PCode/PCodeBrowserSplit.swift`, `app/macos/PCode/PCodeBrowserSplitView.swift`, `app/macos/PCode/PCodeWorkspace.swift`.
   - **Fix:** Deferred `global.activeTab.hydrate()` and `PCodeBrowserContentBlocker.shared.prepareIfNeeded()` at launch when the global Browser is hidden, made `PCodeBrowserTab.contentBlocker` lazy, allowed idle and memory-pressure unloading of `global.activeTab` while Browser is hidden (stamping `lastActive` on leave/enter and preserving `autoUnload == .never`, session-owned tab protection, and `webView.window == nil` guards), prevented Browser split transitions from hydrating unrelated unloaded tabs, and warmed content blocking on cold-launch direct opens.
   - **Verification:** `make app-test` across `PCodeBrowserUnloadTests`, `PCodeBrowserRegistryTests`, `PCodeGlobalBrowserTests`, `PCodeBrowserContentBlockingTests`, `PCodeBrowserSpacesTests`, `PCodeBrowserSplitTests`: 99/99 passed.
+
+- [x] **#3 Release parked transcripts and trim app caches under memory pressure** (`a4edb940`, `7f96a417` — 2026-12-18)
+  - **Where:** `app/macos/PCode/PCodeTranscriptView.swift`, `PCodeLiveTranscriptPane.swift`, new `PCodeMemoryPressure.swift`, `PCodeJournalCache.swift`, `PCodeSyntaxHighlighter.swift`, `PCodeFileIndex.swift`, `PCodeBrowserRegistry.swift`, `PCodePeek.swift`, `PCodeWorkspaceController.swift`.
+  - **Fix:** Parking drops mounted row views, spare/measuring views and off-screen parsed text, and remounts the same rows in place on return (held shrinks stay held). Reuse pools are capped at 24 per kind. One shared `PCodeMemoryPressure` listener (started at window show; the browser registry registers with it) trims the journal cache, syntax highlighter, unused file indexes and parked transcripts. Removed the dead `PCodeTranscriptLoader` cache.
+  - **Not changed:** `PCodeJournalCache` still keeps both `events` and `prepared` per entry; several readers (resume check, inspector preload, Peek reload) need `events`. Heap cost unmeasured; covered by pressure trimming.
+  - **Verification:** `make app-test` across `PCodeTranscriptTests`, `PCodeParkedTranscriptTests`, `PCodeInspectorHistoryReplayTests`, `PCodeFileIndexTests`, `PCodeBrowserUnloadTests`, `PCodeSyntaxPaletteTests`: 470/470.
+
+- [x] **#4 Keep finished worker, aside and compaction-checkpoint histories on disk** (`6b46cbc4`, `7f96a417` — 2026-12-18)
+  - **Where:** `src/pcode/worker_channel.py`, `isolated_delegation.py`, `background_delegation.py`, `aside.py`, `live.py`, `controller.py`, `conversation_tree.py`, `sessions.py`.
+  - **Fix:** Saved workers drop `messages` and read them back on `continue_worker`; `/btw` replies release their history after journaling and restore it for follow-ups and summaries; journaled trees no longer deserialize compaction checkpoints, and `history_at` reads the one it needs off the event loop.
+  - **Not changed:** `SessionHost.buffer` (audit was wrong: it resets every `turn_began` and holds unjournaled notes needed for late attach).
+  - **Verification:** `make lint`; focused pytest across worker, aside, session, compaction and tree suites (350+ passed).

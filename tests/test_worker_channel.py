@@ -358,6 +358,55 @@ def test_an_attached_hub_numbers_after_saved_workers_and_forgets_on_switch(tmp_p
     assert hub.get("../a/workers/w1") is None
 
 
+def test_a_saved_worker_releases_its_history_and_reads_it_back_to_continue(tmp_path):
+    history = [ModelRequest(parts=[UserPromptPart("Survey it")])]
+    hub = WorkerHub()
+    hub.attach(tmp_path)
+    first = hub.claim("c1", {"agent_name": "worker", "task": "A"})
+    first.status, first.messages = "done", list(history)
+    hub.save(first)
+    # On disk, not in memory: a host holds many finished workers.
+    assert first.messages == [] and first.saved_history and first.has_history
+    assert hub.history(first) == history
+    # Re-saving it (e.g. for a review verdict) keeps the history on disk.
+    first.review = "accepted"
+    hub.save(first)
+    saved = json.loads((tmp_path / "workers" / "w1.json").read_text())
+    assert saved["review"] == "accepted" and saved["messages"]
+    # A fresh hub, as after a restart, loads the worker without its history.
+    fresh = WorkerHub()
+    fresh.attach(tmp_path)
+    loaded = fresh.get("w1")
+    assert loaded.messages == [] and loaded.has_history
+    resumed = fresh.claim("c2", {"agent_name": "worker", "task": "B", "continue_worker": "w1"})
+    assert resumed is loaded and resumed.resume_from == history
+
+
+def test_a_worker_whose_history_was_dropped_cannot_be_continued(tmp_path):
+    hub = WorkerHub()
+    hub.attach(tmp_path)
+    first = hub.claim("c1", {"agent_name": "worker", "task": "A"})
+    first.status, first.messages = "done", [ModelRequest(parts=[UserPromptPart("A")])]
+    hub.save(first)
+    # E.g. an Antigravity worker that failed: its saved copy goes too.
+    first.status = "failed"
+    first.drop_history()
+    hub.save(first)
+    assert not first.has_history
+    assert json.loads((tmp_path / "workers" / "w1.json").read_text())["messages"] == []
+    with pytest.raises(ModelRetry, match="no history"):
+        hub.claim("c2", {"agent_name": "worker", "continue_worker": "w1"})
+
+
+def test_an_isolated_worker_drops_its_history_even_unsaved():
+    hub = WorkerHub()
+    first = hub.claim("c1", {"agent_name": "worker", "task": "A"})
+    first.status, first.workspace_mode = "done", "isolated"
+    first.messages = [ModelRequest(parts=[UserPromptPart("A")])]
+    hub.save(first)
+    assert first.messages == [] and not first.has_history
+
+
 def test_questions_are_delivered_once():
     from pcode.worker_channel import Question
 

@@ -163,8 +163,12 @@ class WorkerHandle:
     # running, done, failed or stopped.
     status: str = "running"
     report: str = ""
-    # The child's whole history once it settled, for `continue_worker`.
+    # The child's whole history once it settled, for `continue_worker`. Emptied
+    # once `WorkerHub.save` has written it to disk (`saved_history`), and read
+    # back from there only when the worker is continued.
     messages: list = field(default_factory=list)
+    # Whether its history is on disk under `directory` rather than in `messages`.
+    saved_history: bool = False
     # A finished worker's history to resume from, taken by its next run.
     resume_from: list | None = None
     inbox: list[str] = field(default_factory=list)
@@ -202,6 +206,16 @@ class WorkerHandle:
     @property
     def running(self) -> bool:
         return self.status == "running"
+
+    @property
+    def has_history(self) -> bool:
+        """Whether it left a history to continue from, in memory or on disk."""
+        return bool(self.messages) or self.saved_history
+
+    def drop_history(self) -> None:
+        """Forget its history, saved copy included, so it cannot be continued."""
+        self.messages = []
+        self.saved_history = False
 
     def mark_started(self, activity: str = "Starting") -> None:
         self.started_at = self.progressed_at = monotonic()
@@ -324,7 +338,7 @@ class WorkerHub:
         for worker_id in self._saved_ids():
             if worker_id in in_memory:
                 continue
-            saved = self._read_saved(worker_id, include_messages=False)
+            saved = self._read_saved(worker_id)
             if saved is not None and saved.plan_step == plan_step:
                 linked.append(saved)
         return linked
@@ -355,16 +369,29 @@ class WorkerHub:
         return handle
 
     def save(self, handle: WorkerHandle) -> None:
-        """Write a settled worker to its session; a failure only logs."""
-        if (directory := handle.directory) is None or handle.running:
+        """Write a settled worker to its session; a failure only logs.
+
+        Once written, its history leaves memory (a host holds many finished
+        workers, each with a whole conversation); `history` reads it back.
+        """
+        if handle.running:
+            return
+        if handle.workspace_mode == "isolated":
+            # An isolated worker cannot be resumed, so only its report is worth keeping.
+            handle.drop_history()
+        if (directory := handle.directory) is None:
             return
         data: dict[str, Any] = {name: getattr(handle, name) for name in SAVED_FIELDS}
-        # An isolated worker cannot be resumed, so only its report is worth keeping.
-        messages = handle.messages if handle.workspace_mode != "isolated" else []
         path = directory / f"{handle.id}.json"
         temporary = path.with_name(f".{path.name}.tmp")
         try:
-            data["messages"] = ModelMessagesTypeAdapter.dump_python(messages, mode="json")
+            if handle.messages or not handle.saved_history:
+                data["messages"] = ModelMessagesTypeAdapter.dump_python(
+                    handle.messages, mode="json"
+                )
+            else:
+                # Saved before (e.g. re-saved for a review): keep the history on disk.
+                data["messages"] = self._saved_messages(path)
             # Not `parents`: a session directory that is gone stays gone.
             directory.mkdir(mode=0o700, exist_ok=True)
             fd = os.open(temporary, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
@@ -377,8 +404,37 @@ class WorkerHub:
             # Losing a resumable history must not fail the delegation that made it.
             logger.warning("Could not save worker %s to %s", handle.id, path, exc_info=True)
             temporary.unlink(missing_ok=True)
+            return
+        handle.saved_history = bool(data["messages"])
+        handle.messages = []
 
-    def _read_saved(self, worker_id: str, *, include_messages: bool = True) -> WorkerHandle | None:
+    @staticmethod
+    def _saved_messages(path: Path) -> list:
+        """The raw saved history in `path`, unvalidated; empty when there is none."""
+        if path.is_symlink():
+            return []
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        messages = data.get("messages") if isinstance(data, dict) else None
+        return messages if isinstance(messages, list) else []
+
+    def history(self, handle: WorkerHandle) -> list:
+        """A settled worker's history: in memory, else read back from its saved file."""
+        if handle.messages or not handle.saved_history or handle.directory is None:
+            return list(handle.messages)
+        path = handle.directory / f"{handle.id}.json"
+        try:
+            return ModelMessagesTypeAdapter.validate_python(self._saved_messages(path))
+        except Exception:
+            logger.warning(
+                "Could not load worker %s history from %s", handle.id, path, exc_info=True
+            )
+            return []
+
+    def _read_saved(self, worker_id: str) -> WorkerHandle | None:
+        """A saved worker without its history, which `history` reads when it is needed."""
         if self._directory is None or not WORKER_ID.fullmatch(worker_id):
             return None
         path = self._directory / f"{worker_id}.json"
@@ -386,11 +442,7 @@ class WorkerHub:
             return None
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            messages = (
-                ModelMessagesTypeAdapter.validate_python(data.get("messages") or [])
-                if include_messages
-                else []
-            )
+            saved_history = bool(data.get("messages"))
             fields = {name: data[name] for name in SAVED_FIELDS if name in data}
             if "supersedes" in fields:
                 fields["supersedes"] = _normalize_supersedes(fields["supersedes"])
@@ -402,13 +454,13 @@ class WorkerHub:
             return None
         if handle.id != worker_id or handle.running or not isinstance(handle.tokens, int):
             return None
-        handle.messages = list(messages)
+        handle.saved_history = saved_history
         handle.directory = self._directory
         return handle
 
     def _load(self, worker_id: str) -> WorkerHandle | None:
         """A worker this session saved, back in memory; None if there is none."""
-        handle = self._read_saved(worker_id, include_messages=True)
+        handle = self._read_saved(worker_id)
         if handle is None:
             return None
         # Its earlier tokens were spent before this process; only new ones count.
@@ -420,7 +472,7 @@ class WorkerHub:
 
     def saved_summary(self, worker_id: str) -> dict[str, Any] | None:
         """Summary of a saved-on-disk worker without loading its messages into memory."""
-        handle = self._read_saved(worker_id, include_messages=False)
+        handle = self._read_saved(worker_id)
         return handle.summary() if handle is not None else None
 
     def _saved_ids(self) -> list[str]:
@@ -465,7 +517,8 @@ class WorkerHub:
                     f"Worker {handle.id} ran in an isolated worktree, which cannot be resumed. "
                     "Integrate its branch and delegate a new task instead."
                 )
-            if not handle.messages:
+            history = self.history(handle)
+            if not history:
                 raise ModelRetry(
                     f"Worker {handle.id} ({handle.status}) left no history to continue from; "
                     "delegate a new task."
@@ -481,7 +534,7 @@ class WorkerHub:
                 handle.call_id,
                 list(handle.supersedes),
             )
-            handle.resume_from = handle.messages
+            handle.resume_from = history
             handle.status = "running"
             handle.review = handle.review_note = ""
             handle.stop_requested = False
@@ -772,7 +825,7 @@ def resume_hint(handle: WorkerHandle) -> str:
                 "task_worktree(action='list')."
             )
         return ""
-    if not handle.messages or handle.worker_model is not None:
+    if not handle.has_history or handle.worker_model is not None:
         return ""
     return (
         f" Worker {handle.id} kept its history up to where it stopped: resume it with "

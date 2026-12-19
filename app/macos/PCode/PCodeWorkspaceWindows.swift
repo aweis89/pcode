@@ -70,6 +70,7 @@ final class PCodeWorkspaceWindows: NSObject {
             primary = root
         } else {
             PCodeWorkspaceMode.warmLoginShellCache()
+            PCodeMemoryPressure.shared.start()
             let workspace = PCodeWorkspace(ghostty: ghostty)
             workspace.resources.activePresentations = { [weak self] in
                 MainActor.assumeIsolated { self?.open.map(\.workspace) ?? [] }

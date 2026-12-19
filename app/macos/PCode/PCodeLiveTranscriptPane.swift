@@ -391,7 +391,11 @@ final class PCodeLiveTranscriptController: ObservableObject {
     @discardableResult
     func park() -> Bool {
         // Still parked: its view was taken back but left again before `attach` resumed it.
-        if isParked { return true }
+        // Rejoining the window remounted its rows, so let them go again.
+        if isParked {
+            documentView?.releaseCachesForParking()
+            return true
+        }
         guard documentView != nil, reducer != nil, shownHistory != nil,
               let sessionID = attachedSessionID,
               let stamp = journalStamp(sessionID)
