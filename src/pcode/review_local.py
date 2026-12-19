@@ -10,7 +10,7 @@ from pathlib import Path
 from pcode import task_worktrees as tasks
 from pcode import worktree
 from pcode.board_evidence import Evidence
-from pcode.board_git import _Blocked, _Checks, _Pending
+from pcode.board_git import _Blocked, _Checks, _Pending, _Unverified
 from pcode.review_types import Change, Work
 
 
@@ -58,11 +58,13 @@ def resolve_change(
             paths.difference_update(evidence.withdrawn)
             if paths:
                 commits.extend(merges)
-    if not commits:
-        raise _Blocked("No session commit receipt; commit the change in the session first")
     verified, dedicated = checks.verify_workspace(workspace, commits, paths, evidence.unscoped)
     head = verified[-1]
     if dedicated and dedicated != head:
+        if checks.contains(base_oid, [dedicated]):
+            raise _Unverified(
+                f"Worktree tip reached {base}, but not all session commits could be verified"
+            )
         raise _Blocked("Worktree HEAD differs from the last session commit; review it manually")
     if not checks.contains(head, verified):
         raise _Blocked("Session commits are not all included in the latest session commit")

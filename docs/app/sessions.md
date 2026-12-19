@@ -87,8 +87,10 @@ Clicking into the Peek composer pins the card open so you can steer a running ag
 Click the bell to see what's waiting across projects. **Unread** means you haven't seen a result. **Needs you** means there's a decision to make, even after **Mark all read**.
 
 - **Needs you** shows unresolved requests, work ready for **Review** and **Blocked** work. If a session also has a question or approval request, you'll see that first.
-- **Session work** lets you search by project, session, branch or PR number. Check here for **Waiting** (for example, pending CI) and verified **Done** results without a decision to make.
+- **Session work** lets you search by project, session, branch or PR number. Check here for **Waiting** (for example, pending CI), **Unverified** and verified **Done** results without a decision to make.
 - **Activity** shows routine notifications since launch, including cards you've closed.
+
+**Unverified** means Pcode couldn't confirm that all of a session's changes landed. For example, a session may have worked on two branches and merged only one. Pcode keeps the work visible without marking it done or asking you to merge it. A required human review, uncommitted changes or a failed check can still require your attention.
 
 Click a work item or a sidebar work badge to inspect the reason and available actions. With manual completion or no verified commits, a card can stay in the Board’s Inbox without appearing in **Needs you**. Use the [Task Board](board.md#choose-when-work-moves-to-done) to set the project rule, or right-click a session and choose **Session Review** to override it.
 

@@ -358,7 +358,7 @@ extension PCodeWorkspace {
     func requestChanges(_ item: PCodeReviewItem, feedback: String) async throws {
         let text = feedback.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = item.id
-        guard item.snapshot.status != .done, !text.isEmpty,
+        guard item.snapshot.status != .done, item.snapshot.status != .unverified, !text.isEmpty,
               workMonitor.processing.insert(id).inserted else { throw PCodeReviewError.changed }
         defer { workMonitor.processing.remove(id) }
         workMonitor.generation[id, default: 0] &+= 1

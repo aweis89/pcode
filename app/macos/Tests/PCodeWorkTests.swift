@@ -58,8 +58,28 @@ struct PCodeWorkTests {
         }
     }
 
+    @Test func unverifiedSessionIsSearchableAndRecheckedWithoutAskingForReview() throws {
+        let raw = #"{"sessionID":"s","status":"unverified","reason":"Evidence unavailable","source":"session","branch":"","base":"","head":"","baseOID":"","revision":"","url":"","number":0,"title":"","checks":"","reviews":"","canMerge":false,"canAccept":false}"#
+        let row = try JSONDecoder().decode(PCodeWorkSnapshot.self, from: Data(raw.utf8))
+        let item = PCodeReviewItem(project: "/repo", title: "Run", snapshot: row, checkedAt: date)
+        #expect(item.matchesSessionWork(""))
+        #expect(item.matchesSessionWork("unverified"))
+        #expect(item.matchesSessionWork("evidence"))
+        #expect(!item.matchesSessionWork("blocked"))
+        #expect(PCodeInboxProjection(history: [], resolved: [], persisted: [:], queue: [item]).count == 0)
+
+        let cached = PCodeBoardDecision.verified(work(.blocked), at: date, previous: nil, finished: false)
+        let monitor = PCodeWorkMonitor()
+        #expect(monitor.due(session(), now: date, changed: false))
+        let refreshed = PCodeBoardDecision.verified(row, at: date, previous: cached, finished: false)
+        #expect(refreshed.currentWork(for: session()) == row && refreshed.reason.isEmpty)
+        monitor.checked["s"] = date
+        #expect(!monitor.due(session(), now: date, changed: false))
+        #expect(monitor.due(session(), now: date.addingTimeInterval(60), changed: false))
+    }
+
     @Test func runningEditsSupersedeReviewUntilTheSameSessionsNewDecision() {
-        for status in [PCodeWorkSnapshot.Status.waiting, .review, .blocked, .done] {
+        for status in [PCodeWorkSnapshot.Status.waiting, .unverified, .review, .blocked, .done] {
             let row = PCodeWorkSnapshot(sessionID: "s", status: status, reason: "PR status", source: .pullRequest, number: 42)
             let decision = PCodeBoardDecision(sessionID: "s", date: date, reason: row.reason, work: row)
             #expect(decision.currentWork(for: session(.running)) == nil)
@@ -86,16 +106,16 @@ struct PCodeWorkTests {
         #expect(after.work.map(\.id) == ["s", "b"])
     }
 
-    @Test func waitingAndDoneDoNotRequireAHumanEvenWhenUnread() throws {
+    @Test func pendingVerificationAndDoneDoNotRequireAHumanEvenWhenUnread() throws {
         for linked in [true, false] {
-            for status in [PCodeWorkSnapshot.Status.waiting, .done, .blocked, .review] {
+            for status in [PCodeWorkSnapshot.Status.waiting, .unverified, .done, .blocked, .review] {
                 let key = linked ? "task:linked01" : "session:s"
                 let decision = PCodeBoardDecision(sessionID: "s", date: date, reason: status == .done ? "Merged" : "", work: work(status))
                 let persisted = try JSONDecoder().decode(PCodeBoardDecision.self, from: JSONEncoder().encode(decision))
                 let tasks = linked ? [PCodeTask(id: "linked01", title: "Task", done: status == .done, sessionID: "s")] : []
                 for unread in [true, false] {
                     let board = PCodeTaskBoard.buildColumns(tasks: tasks, sessions: [session(unread: unread)], decisions: [key: persisted])
-                    let expected: PCodeTaskColumn = status == .done ? .done : (status == .waiting ? .running : .needsYou)
+                    let expected: PCodeTaskColumn = status == .done ? .done : (status == .waiting || status == .unverified ? .running : .needsYou)
                     #expect(board[expected]?.map(\.id) == [key])
                     #expect(board[.needsYou]?.count == (status.needsAction ? 1 : 0))
                 }
@@ -173,11 +193,12 @@ struct PCodeWorkTests {
         #expect(again.work == unmerged && again.reviewedDelivery == nil)
     }
 
-    @Test func githubOutagePreservesButCannotConsumeMergeReceipt() {
+    @Test(arguments: [PCodeWorkSnapshot.Status.blocked, .unverified])
+    func githubOutagePreservesButCannotConsumeMergeReceipt(_ status: PCodeWorkSnapshot.Status) {
         var pr = PCodeWorkSnapshot(sessionID: "s", status: .waiting, reason: "Pending CI", source: .pullRequest,
                                    head: "abc", number: 21, viewer: "owner", deliveryID: "original")
         let pending = PCodeBoardDecision.verified(pr, at: date, previous: nil, finished: true)
-        let outage = PCodeWorkSnapshot(sessionID: "s", status: .blocked, reason: "Offline", source: .pullRequest,
+        let outage = PCodeWorkSnapshot(sessionID: "s", status: status, reason: "Offline", source: .pullRequest,
                                       head: "abc", deliveryID: "no-pr-identity")
         let blocked = PCodeBoardDecision.verified(outage, at: date, previous: pending, finished: false)
         #expect(blocked.work == outage && blocked.reviewedDelivery == "original")
@@ -196,10 +217,13 @@ struct PCodeWorkTests {
                   workStatus: status, isUnread: unread, waitingSince: nil, finishedAt: date,
                   runningSince: nil, recencyDate: date)
         }
-        let candidates = [row("a", .done, unread: true), row("b", .review, unread: false), row("c", .waiting, unread: true)]
+        let candidates = [row("a", .done, unread: true), row("b", .review, unread: false), row("c", .waiting, unread: true),
+                          row("d", .unverified, unread: true)]
+        let folder = PCodeSidebarGrouping.sections(candidates)
+        #expect(folder.first(where: { $0.kind == .needsYou })?.ids == ["b"])
         let sections = PCodeSidebarGrouping.flatSections(candidates)
         #expect(sections.first(where: { $0.kind == .needsYou })?.ids == ["b"])
-        #expect(sections.first(where: { $0.kind == .unread })?.ids == ["a", "c"])
+        #expect(sections.first(where: { $0.kind == .unread })?.ids == ["a", "c", "d"])
     }
 
     @Test func preSessionSnapshotCannotAutoComplete() {
