@@ -139,8 +139,9 @@ final class PCodeWorkspace: ObservableObject {
         didSet { hideDrawerForTerminalSpace() }
     }
     var terminalPane: PCodeSessionPane? {
-        if let pinnedTerminalID, let pane = panes.first(where: { $0.id == pinnedTerminalID }) { return pane }
-        return selectedPane
+        guard let pane = panes.first(where: { $0.id == pinnedTerminalID }) ?? selectedPane,
+              includesProject(projectPath(for: pane)), otherOwner(of: pane) == nil else { return nil }
+        return pane
     }
 
     // A Ghostty NSView can have only one parent. Move it, never mirror it.
@@ -185,8 +186,36 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor var browserWindowControllers: [PCodeBrowserWindowController] = []
     var browserWindowTerminateObserver: NSObjectProtocol?
     /// Persistent global Conductor pane (kept outside `panes` so it never lists in the sidebar).
-    @Published private(set) var conductorPane: PCodeSessionPane? {
-        didSet { syncKeepAwake() }
+    /// Even a hidden docked card stays mounted. Only its presenter may expose
+    /// the pane to SwiftUI. The conversation itself survives a window close.
+    private(set) var conductorPane: PCodeSessionPane? {
+        get { resources.conductorPresenter === self ? resources.conductorPane : nil }
+        set {
+            resources.conductorPane = newValue
+            syncKeepAwake()
+        }
+    }
+    private var conductorHost: PCodeWorkspace { resources.conductorPresenter ?? serviceOwner }
+
+    @MainActor
+    private func claimConductor() {
+        guard resources.conductorPresenter !== self else { return }
+        resources.conductorPresenter?.releaseConductor()
+        resources.conductorPresenter = self
+        resources.objectWillChange.send()
+    }
+
+    @MainActor
+    func releaseConductor() {
+        guard resources.conductorPresenter === self else { return }
+        dismissConductor(recordHistory: false)
+        if let controller = conductorWindowController {
+            conductorWindowController = nil
+            controller.closeProgrammatically()
+        }
+        isConductorPoppedOut = false
+        resources.conductorPresenter = nil
+        objectWillChange.send()
     }
     /// When true (and not popped out), shows the Conductor side card in `detailPane`.
     @Published var showingConductor = false
@@ -205,13 +234,11 @@ final class PCodeWorkspace: ObservableObject {
     /// Project whose activity disclosure is open in the docked or popped-out Conductor.
     @Published var expandedCoordinationPath: String?
     /// Account profile ID used by Conductor (defaults to Default profile).
-    @Published var conductorProfileID: UUID = PCodeConductor.loadProfileID()
+    var conductorProfileID: UUID {
+        get { resources.conductorProfileID }
+        set { resources.conductorProfileID = newValue }
+    }
     private var conductorWindowController: PCodeConductorWindowController?
-    private var conductorCancellable: AnyCancellable?
-    private var conductorProfileSwitchGeneration: UInt64 = 0
-    private var conductorStoppingSessionIDs: Set<String> = []
-    private var conductorStopWaiters: [String: [() -> Void]] = [:]
-    private var conductorPendingStopSessionID: String?
     private weak var conductorPreviousResponder: NSResponder?
     /// What the sidebar shows of `allHistory`, newest first: every starred,
     /// unseen, open, and hosted session, plus each project's newest `recentLimit`
@@ -289,7 +316,7 @@ final class PCodeWorkspace: ObservableObject {
             let oldValue = resources.sessionAttention
             resources.sessionAttention = newValue
             // Covers dismiss/reply, a new turn, and removals discovered by history reload.
-            for (id, old) in oldValue where sessionAttention[id]?.id != old.id {
+            for (id, old) in oldValue where newValue[id]?.id != old.id {
                 MainActor.assumeIsolated { notificationWatcher.resolve(sessionID: id, id: old.id) }
             }
         }
@@ -513,6 +540,7 @@ final class PCodeWorkspace: ObservableObject {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in
                     self?.projectGroupsCache.invalidate()
+                    if let self, !self.activeSpace.projectScope.profileIDs.isEmpty { self.reconcileSpaceMembership() }
                     self?.objectWillChange.send()
                 }
         }
@@ -673,7 +701,7 @@ final class PCodeWorkspace: ObservableObject {
         ) { [weak self] note in
             guard let self, let view = note.object as? Ghostty.SurfaceView,
                   let pane = self.panes.first(where: { $0.surface === view }) else { return }
-            self.sessionReported(pane, sessionID: view.pcodeSession, hostID: view.pcodeHost)
+            self.presentation(for: pane).sessionReported(pane, sessionID: view.pcodeSession, hostID: view.pcodeHost)
         })
         observers.append(center.addObserver(
             forName: PCodeProfileStore.profileWillBeDeletedNotification,
@@ -718,25 +746,27 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
         notificationWatcher.isForeground = { [weak self] in
-            NSApp.isActive && !NSApp.isHidden && self?.window?.isMiniaturized == false
+            NSApp.isActive && !NSApp.isHidden && self?.presentations.contains(where: { $0.windowVisible() }) == true
         }
         notificationWatcher.isViewingSession = { [weak self] sessionID in
-            guard let self, !self.showingBoard, !self.isConductorSplitOverlay,
-                  !self.isGlobalBrowserFullWidth,
-                  let pane = self.selectedPane, pane.sessionID == sessionID else { return false }
-            return self.isViewed(pane)
+            self?.presentations.contains { workspace in
+                guard let pane = workspace.selectedPane, pane.sessionID == sessionID else { return false }
+                return workspace.isViewed(pane)
+            } == true
         }
         notificationWatcher.onOpenSession = { [weak self] event in
             MainActor.assumeIsolated {
-                self?.openSessionFromNotification(sessionID: event.sessionID, workspacePath: event.workspace)
+                guard let self else { return }
+                let target = PCodeWorkspaceController.existing?.workspace ?? self
+                target.openSessionFromNotification(sessionID: event.sessionID, workspacePath: event.workspace)
             }
         }
         notificationWatcher.onPeek = { [weak self] event in
-            guard let self else { return }
-            if let pane = self.panes.first(where: { $0.sessionID == event.sessionID }) {
-                self.peek.peekFromMenu(self.peekTarget(for: pane))
-            } else if let info = self.notificationInfo(sessionID: event.sessionID) {
-                self.peek.peekFromMenu(self.peekTarget(for: info))
+            guard let workspace = self?.presentations.first else { return }
+            if let pane = workspace.panes.first(where: { $0.sessionID == event.sessionID }) {
+                workspace.peek.peekFromMenu(workspace.peekTarget(for: pane))
+            } else if let info = workspace.notificationInfo(sessionID: event.sessionID) {
+                workspace.peek.peekFromMenu(workspace.peekTarget(for: info))
             }
         }
         notificationWatcher.sessionLabel = { [weak self] sessionID in
@@ -816,7 +846,7 @@ final class PCodeWorkspace: ObservableObject {
         // Nobody sees the sidebar while the window is hidden; `syncOcclusion`
         // reloads when it shows again. Keep polling while unhosted CLI locks are
         // held so Keep Awake releases promptly once they finish with the display off.
-        if (windowVisibility.onScreen || !lockedRunningIDs.isEmpty),
+        if (presentations.contains(where: { $0.windowVisibility.onScreen }) || !lockedRunningIDs.isEmpty),
            now.timeIntervalSince(resources.lastHistoryReload) >= Self.historyReconcileInterval {
             reloadHistory()
         }
@@ -861,9 +891,9 @@ final class PCodeWorkspace: ObservableObject {
     private func hibernateIdlePanes(now: Date) {
         guard !restarting, hasRestored else { return }
         let after = Self.hibernateMinutes * 60
-        let peeked = peek.target?.paneID
+        let mounted = Set(presentations.flatMap { [$0.selected, $0.peek.target?.paneID, $0.alongsideID, $0.pinnedTerminalID].compactMap { $0 } })
         for pane in panes {
-            if pane.id == selected || pane.id == peeked || pane.id == alongsideID {
+            if mounted.contains(pane.id) || otherOwner(of: pane) != nil {
                 pane.lastShownAt = now
                 noteShown(pane)
                 continue
@@ -903,6 +933,7 @@ final class PCodeWorkspace: ObservableObject {
             // Still out of sight, still quiet, and still this session: nothing
             // changed while the request was out.
             let stillIdle = !self.restarting && pane.id != self.selected && pane.id != self.peek.target?.paneID
+                && pane.id != self.alongsideID && self.otherOwner(of: pane) == nil
                 && Date().timeIntervalSince(pane.lastShownAt) >= after
                 && pane.shell == nil && pane.work?.isQuiet == true && pane.sessionID == sessionID
             guard stillIdle, let index = self.panes.firstIndex(where: { $0 === pane }) else {
@@ -1127,10 +1158,12 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor private func canRestore(_ location: PCodeNavigationLocation) -> Bool {
-        if let board = location.board { return !board.isEmpty && PCodeTaskBoardVisibility.shared.enabled }
+        if let board = location.board { return !board.isEmpty && includesProject(board) && PCodeTaskBoardVisibility.shared.enabled }
         if location.conductor != nil { return !isConductorPoppedOut }
         let pane = navigationPane(location)
-        guard pane != nil || location.sessionID.map({ id in dormant.contains { $0.id == id } }) == true else {
+        if let pane {
+            guard includesProject(projectPath(for: pane)), otherOwner(of: pane) == nil else { return false }
+        } else if !dormant.contains(where: { $0.id == location.sessionID && includesProject($0.normalizedProjectPath) }) {
             return false
         }
         if let inspector = location.inspector, inspector.open, inspector.tab == .files,
@@ -1174,6 +1207,7 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor private func restoreNavigation(_ location: PCodeNavigationLocation) -> Bool {
         let pane = navigationPane(location)
+        if let pane, !includesProject(projectPath(for: pane)) || otherOwner(of: pane) != nil { return false }
         guard pane != nil || location.board != nil || location.conductor != nil else { return false }
         endSessionSearch()
         peek.dismiss(restoreFocus: false)
@@ -1184,7 +1218,9 @@ final class PCodeWorkspace: ObservableObject {
                 select(pane)
             }
             pendingSplit = nil
-            alongsideID = panes.first { $0.id == location.alongsideID && $0 !== pane }?.id
+            alongsideID = panes.first {
+                $0.id == location.alongsideID && $0 !== pane && includesProject(projectPath(for: $0)) && otherOwner(of: $0) == nil
+            }?.id
             location.inspector?.restore(in: pane)
         }
         if let board = location.board {
@@ -1277,7 +1313,8 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     func revealBrowserSession(_ id: UUID) {
         guard displayedBrowserStore.canAutomaticallySwitchTabs else { return }
-        if let entry = browserRegistry.mostRecentTab(sessionID: id), entry.canAutomaticallySelect {
+        if let entry = browserRegistry.mostRecentTab(sessionID: id), entry.canAutomaticallySelect,
+           entry.belongs(to: activeSpace), otherBrowserOwner(of: entry.store) == nil {
             browserFocusStore = entry.store
             entry.store.selectTab(entry.id)
             browserRegistry.touch(entry.id)
@@ -1315,9 +1352,11 @@ final class PCodeWorkspace: ObservableObject {
         if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.inlineStore(for: displayedBrowserStore.activeTab) != nil {
             browserPalette = nil
         } else if displayedBrowserStore.activeTab.isPlaceholder, displayedBrowserStore.canAutomaticallySwitchTabs {
-            if let last = browserRegistry.entries.first(where: { $0.canAutomaticallySelect }) {
-                browserFocusStore = last.store
+            if let last = browserRegistry.entries.first(where: {
+                $0.canAutomaticallySelect && $0.belongs(to: activeSpace) && otherBrowserOwner(of: $0.store) == nil
+            }) {
                 last.store.selectTab(last.id)
+                browserFocusStore = last.store
             } else if globalBrowserStore.canAutomaticallySwitchTabs {
                 browserFocusStore = nil
                 let profile = globalBrowserStore.profileForNewTab(emptySpaceProfileID)
@@ -1541,7 +1580,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     var isConductorRunning: Bool {
-        conductorPane?.activity == .running || conductorPane?.composer?.isBusy == true
+        resources.conductorPane?.activity == .running || resources.conductorPane?.composer?.isBusy == true
     }
 
     func unreadCount(in group: PCodeProjectGroup) -> Int {
@@ -1602,6 +1641,7 @@ final class PCodeWorkspace: ObservableObject {
     func setConductorProfile(_ profileID: UUID, recordHistory: Bool = false) {
         let resolved = PCodeProfileStore.shared.profile(id: profileID)?.id ?? PCodeProfile.defaultID
         guard resolved != conductorProfileID else { return }
+        claimConductor()
         if recordHistory && showingConductor { leaveNavigationLocation() }
         conductorProfileID = resolved
         PCodeConductor.saveProfileID(resolved)
@@ -1615,33 +1655,36 @@ final class PCodeWorkspace: ObservableObject {
         if nextScope != conductorScope {
             setConductorScope(nextScope)
         }
-        conductorProfileSwitchGeneration &+= 1
-        let generation = conductorProfileSwitchGeneration
-        conductorPendingStopSessionID = nil
+        resources.conductorProfileSwitchGeneration &+= 1
+        let generation = resources.conductorProfileSwitchGeneration
+        resources.conductorPendingStopSessionID = nil
 
         let hadPaneOrVisible = conductorPane != nil || showingConductor || isConductorPoppedOut
         if let existing = conductorPane {
             let oldHostID = existing.hostID ?? existing.launchHostID
             let oldSessionID = existing.sessionID
             existing.composer?.stop()
-            conductorCancellable = nil
+            resources.conductorCancellable = nil
             conductorPane = nil
 
             if let oldSessionID, !oldSessionID.isEmpty {
-                conductorStoppingSessionIDs.insert(oldSessionID)
+                resources.conductorStoppingSessionIDs.insert(oldSessionID)
             }
             if oldHostID != nil || oldSessionID != nil {
-                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                DispatchQueue.global(qos: .userInitiated).async { [weak owner = serviceOwner] in
                     let pids = Self.stopHost(hostID: oldHostID, sessionID: oldSessionID)
                     let deadline = Date().addingTimeInterval(5)
                     while Date() < deadline, pids.contains(where: { kill($0, 0) == 0 }) {
                         usleep(50_000)
                     }
                     guard let oldSessionID, !oldSessionID.isEmpty else { return }
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self else { return }
-                        self.conductorStoppingSessionIDs.remove(oldSessionID)
-                        let waiters = self.conductorStopWaiters.removeValue(forKey: oldSessionID) ?? []
+                    DispatchQueue.main.async { [weak owner] in
+                        guard let self = owner?.conductorHost else { return }
+                        self.resources.conductorStoppingSessionIDs.remove(oldSessionID)
+                        if self.resources.conductorPendingStopSessionID == oldSessionID {
+                            self.resources.conductorPendingStopSessionID = nil
+                        }
+                        let waiters = self.resources.conductorStopWaiters.removeValue(forKey: oldSessionID) ?? []
                         for waiter in waiters { waiter() }
                     }
                 }
@@ -1649,9 +1692,10 @@ final class PCodeWorkspace: ObservableObject {
         }
         guard hadPaneOrVisible else { return }
 
-        let activateFreshPane: () -> Void = { [weak self] in
-            guard let self, self.conductorProfileSwitchGeneration == generation else { return }
-            self.conductorPendingStopSessionID = nil
+        let activateFreshPane: () -> Void = { [weak owner = serviceOwner] in
+            guard let self = owner?.resources.conductorPresenter,
+                  self.resources.conductorProfileSwitchGeneration == generation else { return }
+            self.resources.conductorPendingStopSessionID = nil
             let fresh = self.ensureConductorPane(attachExistingHost: false)
             if self.showingConductor || self.isConductorPoppedOut {
                 DispatchQueue.main.async { [weak fresh] in
@@ -1662,10 +1706,10 @@ final class PCodeWorkspace: ObservableObject {
 
         // Only wait for a background stop if we're switching right back to a session currently stopping.
         if let nextSaved = PCodeConductor.loadSessionID(forProfile: resolved),
-           conductorStoppingSessionIDs.contains(nextSaved)
+           resources.conductorStoppingSessionIDs.contains(nextSaved)
         {
-            conductorPendingStopSessionID = nextSaved
-            conductorStopWaiters[nextSaved, default: []].append(activateFreshPane)
+            resources.conductorPendingStopSessionID = nextSaved
+            resources.conductorStopWaiters[nextSaved, default: []].append(activateFreshPane)
         } else {
             activateFreshPane()
         }
@@ -1675,6 +1719,7 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     @discardableResult
     func ensureConductorPane(attachExistingHost: Bool = true) -> PCodeSessionPane {
+        claimConductor()
         if let existing = conductorPane { return existing }
         let profileID = effectiveConductorProfileID()
         let directory = PCodeConductor.ensureDirectoryExists(profileID: profileID)
@@ -1738,19 +1783,19 @@ final class PCodeWorkspace: ObservableObject {
                 pane?.sessionID = nil
             }
         }
-        session.onCloseRequested = { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.dismissConductor()
+        session.onCloseRequested = { [weak owner = serviceOwner] in
+            Task { @MainActor [weak owner] in
+                owner?.conductorHost.dismissConductor()
             }
         }
         // The docked card stays mounted off-screen while hidden; hold focus requests until
         // it is showing (or popped out) rather than focusing an invisible composer.
-        session.canTakeFocus = { [weak self] in
-            guard let self else { return false }
+        session.canTakeFocus = { [weak owner = serviceOwner] in
+            guard let self = owner?.conductorHost else { return false }
             return MainActor.assumeIsolated { self.showingConductor || self.isConductorPoppedOut }
         }
-        session.onEscape = { [weak self] in
-            guard let self else { return false }
+        session.onEscape = { [weak owner = serviceOwner] in
+            guard let self = owner?.conductorHost else { return false }
             return MainActor.assumeIsolated {
                 guard self.canDismissConductorOnEscape(
                     in: self.window,
@@ -1761,15 +1806,15 @@ final class PCodeWorkspace: ObservableObject {
                 return true
             }
         }
-        session.conductorContextProvider = { [weak self] in
-            guard let self else { return [:] }
+        session.conductorContextProvider = { [weak owner = serviceOwner] in
+            guard let self = owner?.conductorHost else { return [:] }
             return MainActor.assumeIsolated {
                 PCodeConductorWorkspaceRPC.contextPayload(for: self)
             }
         }
-        session.onWorkspaceAction = { [weak self, weak session] action, params, completion in
-            DispatchQueue.main.async { [weak self, weak session] in
-                guard let self else {
+        session.onWorkspaceAction = { [weak owner = serviceOwner, weak session] action, params, completion in
+            DispatchQueue.main.async { [weak owner, weak session] in
+                guard let self = owner?.conductorHost else {
                     completion(["ok": false, "error": "Pcode.app workspace is no longer available."])
                     return
                 }
@@ -1785,16 +1830,16 @@ final class PCodeWorkspace: ObservableObject {
                 completion(result)
             }
         }
-        pane.onActivityChange = { [weak self] in
-            self?.syncKeepAwake()
+        pane.onActivityChange = { [weak owner = serviceOwner] in
+            owner?.syncKeepAwake()
         }
-        conductorCancellable = Publishers.Merge(
+        resources.conductorCancellable = Publishers.Merge(
             pane.objectWillChange,
             session.objectWillChange
         )
         .receive(on: DispatchQueue.main)
-        .sink { [weak self] _ in
-            self?.objectWillChange.send()
+        .sink { [weak owner = serviceOwner] _ in
+            owner?.conductorHost.objectWillChange.send()
         }
         conductorPane = pane
         session.start()
@@ -1820,6 +1865,7 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     func showConductor(followActiveProject: Bool = false) {
+        claimConductor()
         if isConductorPoppedOut, let controller = conductorWindowController {
             controller.present()
             return
@@ -1854,17 +1900,18 @@ final class PCodeWorkspace: ObservableObject {
         showingConductor = true
         // Never attach to or race a Conductor host for this profile that is still stopping in the background
         // (e.g. when `setConductorProfile` returned early because `conductorPane` was nil while hidden).
-        if conductorPendingStopSessionID == nil,
+        if resources.conductorPendingStopSessionID == nil,
            conductorPane == nil,
            let nextSaved = PCodeConductor.loadSessionID(forProfile: effectiveConductorProfileID()),
-           conductorStoppingSessionIDs.contains(nextSaved)
+           resources.conductorStoppingSessionIDs.contains(nextSaved)
         {
-            conductorProfileSwitchGeneration &+= 1
-            let generation = conductorProfileSwitchGeneration
-            conductorPendingStopSessionID = nextSaved
-            conductorStopWaiters[nextSaved, default: []].append { [weak self] in
-                guard let self, self.conductorProfileSwitchGeneration == generation else { return }
-                self.conductorPendingStopSessionID = nil
+            resources.conductorProfileSwitchGeneration &+= 1
+            let generation = resources.conductorProfileSwitchGeneration
+            resources.conductorPendingStopSessionID = nextSaved
+            resources.conductorStopWaiters[nextSaved, default: []].append { [weak owner = serviceOwner] in
+                guard let self = owner?.resources.conductorPresenter,
+                      self.resources.conductorProfileSwitchGeneration == generation else { return }
+                self.resources.conductorPendingStopSessionID = nil
                 guard self.showingConductor || self.isConductorPoppedOut else { return }
                 let fresh = self.ensureConductorPane(attachExistingHost: false)
                 DispatchQueue.main.async { [weak fresh] in
@@ -1873,7 +1920,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             return
         }
-        guard conductorPendingStopSessionID == nil else { return }
+        guard resources.conductorPendingStopSessionID == nil else { return }
         let pane = ensureConductorPane()
         DispatchQueue.main.async { [weak pane] in
             pane?.composer?.focus()
@@ -2071,6 +2118,7 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     func newConductorConversation(prompt: String? = nil) {
+        claimConductor()
         let trimmed = prompt?.trimmingCharacters(in: .whitespacesAndNewlines)
         let nextPrompt = (trimmed?.isEmpty == false) ? trimmed : nil
         let profileID = effectiveConductorProfileID()
@@ -2080,7 +2128,7 @@ final class PCodeWorkspace: ObservableObject {
                 let oldHostID = existing.hostID ?? existing.launchHostID
                 let oldSessionID = existing.sessionID
                 composer.stop()
-                conductorCancellable = nil
+                resources.conductorCancellable = nil
                 conductorPane = nil
                 PCodeConductor.saveSessionID(nil, forProfile: profileID)
                 if oldHostID != nil || oldSessionID != nil {
@@ -2127,10 +2175,10 @@ final class PCodeWorkspace: ObservableObject {
         } else if !showingConductor && !isConductorPoppedOut {
             showConductor()
         }
-        if let pendingID = conductorPendingStopSessionID {
-            let generation = conductorProfileSwitchGeneration
-            conductorStopWaiters[pendingID, default: []].append { [weak self] in
-                guard let self, self.conductorProfileSwitchGeneration == generation,
+        if let pendingID = resources.conductorPendingStopSessionID {
+            let generation = resources.conductorProfileSwitchGeneration
+            resources.conductorStopWaiters[pendingID, default: []].append { [weak self] in
+                guard let self, self.resources.conductorProfileSwitchGeneration == generation,
                       let pane = self.conductorPane
                 else { return }
                 _ = pane.composer?.submitPrompt(prompt)
@@ -2342,7 +2390,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Apply a Conductor model or effort change made in Settings to a live Conductor session.
     @MainActor
     func applyConductorDefaults(model: String? = nil, effort: String? = nil) {
-        guard let composer = conductorPane?.composer else { return }
+        guard let composer = resources.conductorPane?.composer else { return }
         if let model, !model.isEmpty {
             composer.selectModel(model)
         }
@@ -2353,18 +2401,19 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     func teardownConductor() {
+        resources.conductorPresenter?.releaseConductor()
         if let controller = conductorWindowController {
             conductorWindowController = nil
             controller.closeProgrammatically()
         }
-        conductorCancellable = nil
-        conductorProfileSwitchGeneration &+= 1
-        conductorPendingStopSessionID = nil
-        conductorStopWaiters.removeAll()
-        conductorStoppingSessionIDs.removeAll()
+        resources.conductorCancellable = nil
+        resources.conductorProfileSwitchGeneration &+= 1
+        resources.conductorPendingStopSessionID = nil
+        resources.conductorStopWaiters.removeAll()
+        resources.conductorStoppingSessionIDs.removeAll()
         showingConductor = false
         isConductorPoppedOut = false
-        conductorPane?.composer?.stop()
+        resources.conductorPane?.composer?.stop()
         conductorPane = nil
     }
 
@@ -2722,6 +2771,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Reload history shortly, folding in every request until then: at launch
     /// each restored pane reports its session and host, one reload apiece.
     func scheduleHistoryReload() {
+        if let sharedOwner { return sharedOwner.scheduleHistoryReload() }
         guard resources.historyReloadWork == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -2847,7 +2897,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// True when any pane, Conductor, detached host, or CLI session currently has active work.
     var hasActiveRunningSession: Bool {
-        if let conductorPane, conductorPane.activity == .running { return true }
+        if resources.conductorPane?.activity == .running { return true }
         if panes.contains(where: { activity(for: .pane($0)) == .running }) { return true }
         if dormant.contains(where: { activity(for: .dormant($0)) == .running }) { return true }
         if detachedHostStatuses.values.contains(where: { $0.isWorking && !$0.waitingForUser }) { return true }
@@ -3674,6 +3724,7 @@ final class PCodeWorkspace: ObservableObject {
 
     func peekTarget(for pane: PCodeSessionPane) -> PCodePeekTarget {
         let saved = info(for: pane)
+        if let saved, otherOwner(of: pane) != nil { return peekTarget(for: saved) }
         let title = Self.displayTitle(paneTitle: pane.title, savedLabel: pane.savedLabel(saved: saved))
         let responseDate = pane.lastResponseDate(saved: saved)
         return PCodePeekTarget(
@@ -4036,7 +4087,11 @@ final class PCodeWorkspace: ObservableObject {
         pendingSplit = row.sessionID
         func show(_ pane: PCodeSessionPane) {
             pendingSplit = nil
-            guard pane.id != selected else { return }
+            guard pane.id != selected, includesProject(projectPath(for: pane)) else { return }
+            if let owner = otherOwner(of: pane) {
+                PCodeWorkspaceController.focus(owner)
+                return
+            }
             alongsideID = pane.id
         }
         switch row {
@@ -5412,15 +5467,26 @@ final class PCodeWorkspace: ObservableObject {
                 reloadHistory()
             }
         }
-        let peekedPaneID = peek.target?.paneID
-        let visibleShell = spaceLayout.visible.contains(.terminal) ? terminalPane?.shell : nil
+        // Occlusion is a property of the live surface, not the window which
+        // delivered this notification. Include the other visible windows too.
+        let visibleWindows = presentations.filter { $0.windowVisibility.onScreen }
+        let visibleIDs = Set(visibleWindows.flatMap { workspace -> [UUID] in
+            var ids = [workspace.peek.target?.paneID]
+            if workspace.spaceLayout.visible.contains(.sessions) {
+                ids += [workspace.selected, workspace.alongsideID]
+            }
+            return ids.compactMap { $0 }
+        })
+        let visibleShells = visibleWindows.compactMap { workspace in
+            workspace.spaceLayout.visible.contains(.terminal) ? workspace.terminalPane?.shell : nil
+        }
         for pane in panes {
-            let sessionVisible = pane.id == selected || pane.id == peekedPaneID
+            let sessionVisible = visibleIDs.contains(pane.id)
             let activeShell = pane.shell
             for view in pane.surfaces {
                 // Background shell tabs aren't mounted, so keep them occluded.
                 let backgroundTab = view !== activeShell && pane.shells.contains { $0 === view }
-                let visible = isVisible && !backgroundTab && (sessionVisible || view === visibleShell)
+                let visible = !backgroundTab && (sessionVisible || visibleShells.contains { $0 === view })
                 // Always sent: a new surface's flag starts false while its
                 // renderer starts visible, so comparing would skip hiding it.
                 guard let surface = view.surface else { continue }
@@ -5497,9 +5563,12 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     private func adopt(_ pane: PCodeSessionPane) {
+        // The creating presentation may disappear before the first turn. Bind
+        // callbacks to the long-lived owner and resolve UI targets at delivery.
+        if let sharedOwner { return sharedOwner.adopt(pane) }
         MainActor.assumeIsolated {
             pane.filesStore.willNavigate = { [weak self, weak pane] destination in
-                guard let self, let pane, !self.showingBoard else { return }
+                guard let pane, let self = self?.presentation(for: pane), !self.showingBoard else { return }
                 if self.alongsidePane === pane {
                     // Only the main pane mounts an inspector. Selection records the split for Back.
                     self.select(pane)
@@ -5524,7 +5593,7 @@ final class PCodeWorkspace: ObservableObject {
             self.clearAcknowledgedFailure(for: pane)
         }
         pane.onTurnFinished = { [weak self, weak pane] in
-            guard let self, let pane else { return }
+            guard let pane, let self = self?.presentation(for: pane) else { return }
             if PCodeUnread.finishedResponseStaysRead(viewed: self.isViewed(pane), alreadyUnread: pane.unseen) {
                 self.markSeen(pane)
             } else {
@@ -5538,7 +5607,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         var previousActivity = pane.activity
         pane.onActivityChange = { [weak self, weak pane] in
-            guard let self else { return }
+            guard let self = pane.flatMap({ self?.presentation(for: $0) }) ?? self else { return }
             if let pane {
                 let old = previousActivity
                 previousActivity = pane.activity
@@ -5568,11 +5637,11 @@ final class PCodeWorkspace: ObservableObject {
             }
             // Folder headers always surface live running/waiting/failed dots (collapsed or expanded).
             self.syncKeepAwake()
-            self.objectWillChange.send()
+            self.resources.objectWillChange.send()
         }
         // Sending a prompt in a session is as deliberate as reading gets, and resolves prior errors.
         pane.composer?.onUserSubmit = { [weak self, weak pane] in
-            guard let self, let pane else { return }
+            guard let pane, let self = self?.presentation(for: pane) else { return }
             let key = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
             if self.statusGroupSticky?.key == key {
                 self.statusGroupSticky = nil
@@ -5583,7 +5652,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         pane.onBlankEnded = { [weak self] in
             // The draft row becomes a session row, sorted with the others.
-            self?.objectWillChange.send()
+            self?.resources.objectWillChange.send()
         }
     }
 
@@ -5594,6 +5663,7 @@ final class PCodeWorkspace: ObservableObject {
     /// window is on screen (a locked screen or asleep display leaves it key).
     private func isViewed(_ pane: PCodeSessionPane) -> Bool {
         pane.id == selected && (window?.isKeyWindow ?? false) && windowVisible()
+            && spaceLayout.visible.contains(.sessions) && !isConductorSplitOverlay
     }
 
     /// Whether a host's `unseen` flag still stands (not answered with Mark as Read).
@@ -6594,31 +6664,31 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     private func presentSearchResult(_ info: PCodeSessionInfo, turnID: String?) {
-            if let turnID, let current = self.selectedPane, current.sessionID == info.id, !self.showingBoard,
-               current.navigationPosition?() != .turn(turnID, offset: -12) {
-                self.leaveNavigationLocation()
-            }
-            guard let pane = self.open(info), let turnID else { return }
-            // By now `select` has activated Sessions, but SwiftUI may still be reporting
-            // the *previous* space's bounds. Use the restored sidebar and split proposal.
-            let total = self.window?.contentView?.bounds.width ?? 0
-            var width = self.detailSize.width
-            if total > 0 {
-                let detail = total - self.effectiveSidebarWidth(in: total) - PCodeChromeStyle.panelOuterInset
-                width = self.spaceLayout.width(of: .sessions, in: detail, fraction: self.spaceFraction)
-            }
-            if self.showingConductor && !self.isConductorPoppedOut,
-               PCodeConductorLayout.shouldUseOverlay(totalWidth: width) {
-                self.dismissConductor(recordHistory: false)
-            }
-            if !self.spaceLayout.isSplit, self.alongsidePane != nil { width = (width - 1) / 2 }
-            pane.uncoverSearchResult(width: width)
-            // After the selection settles, so a pane already loaded scrolls now.
-            let generation = self.navigationGeneration
-            DispatchQueue.main.async { [weak self, weak pane] in
-                guard let self, self.navigationGeneration == generation, self.selectedPane === pane else { return }
-                pane?.revealTurn(turnID)
-            }
+        if let turnID, let current = self.selectedPane, current.sessionID == info.id, !self.showingBoard,
+           current.navigationPosition?() != .turn(turnID, offset: -12) {
+            self.leaveNavigationLocation()
+        }
+        guard let pane = self.open(info), let turnID else { return }
+        // By now `select` has activated Sessions, but SwiftUI may still be reporting
+        // the *previous* space's bounds. Use the restored sidebar and split proposal.
+        let total = self.window?.contentView?.bounds.width ?? 0
+        var width = self.detailSize.width
+        if total > 0 {
+            let detail = total - self.effectiveSidebarWidth(in: total) - PCodeChromeStyle.panelOuterInset
+            width = self.spaceLayout.width(of: .sessions, in: detail, fraction: self.spaceFraction)
+        }
+        if self.showingConductor && !self.isConductorPoppedOut,
+           PCodeConductorLayout.shouldUseOverlay(totalWidth: width) {
+            self.dismissConductor(recordHistory: false)
+        }
+        if !self.spaceLayout.isSplit, self.alongsidePane != nil { width = (width - 1) / 2 }
+        pane.uncoverSearchResult(width: width)
+        // After the selection settles, so a pane already loaded scrolls now.
+        let generation = self.navigationGeneration
+        DispatchQueue.main.async { [weak self, weak pane] in
+            guard let self, self.navigationGeneration == generation, self.selectedPane === pane else { return }
+            pane?.revealTurn(turnID)
+        }
     }
 
     func updateDockBadge() {
@@ -6920,6 +6990,10 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func close(_ pane: PCodeSessionPane, stopHost: Bool = true, preserveLayout: Bool) {
+        if let owner = otherOwner(of: pane) {
+            return owner.close(pane, stopHost: stopHost, preserveLayout: preserveLayout)
+        }
+        if alongsideID == pane.id { alongsideID = nil }
         peek.clearHover(paneID: pane.id)
         resources.pendingTakenTasks.removeValue(forKey: pane.id)
         if statusGroupSticky?.key == PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id) {
@@ -6955,14 +7029,15 @@ final class PCodeWorkspace: ObservableObject {
         if selected == pane.id {
             navigationGeneration &+= 1
             let preserveNonSessionLayout = preserveLayout && spaceLayout.focused != .sessions
-            if panes.isEmpty {
+            let eligible = panes.filter { includesProject(projectPath(for: $0)) && otherOwner(of: $0) == nil }
+            if eligible.isEmpty {
                 selected = nil
                 showingDirectoryPicker = false
                 if !preserveNonSessionLayout {
                     launcherFocusTrigger += 1
                 }
             } else {
-                let fallback = panes[min(index, panes.count - 1)]
+                let fallback = eligible[min(index, eligible.count - 1)]
                 if preserveNonSessionLayout {
                     // Keep split/maximized layout, space focus, and unread dwell untouched
                     // while updating the background session selection to the fallback pane.
@@ -7088,7 +7163,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func dockTerminal() {
-        guard let pane = terminalPane else { return }
+        guard !focusOtherTerminalOwner(), let pane = terminalPane else { return }
         spaceLayout.dockTerminal()
         pinnedTerminalID = nil
         if pane !== selectedPane { select(pane) }
@@ -7106,7 +7181,8 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func undockTerminal(from pane: PCodeSessionPane) {
-        guard panes.contains(where: { $0 === pane }) else { return }
+        guard panes.contains(where: { $0 === pane }), !focusOtherTerminalOwner(of: pane),
+              includesProject(projectPath(for: pane)) else { return }
         pane.shellVisible = false
         ensureShell(for: pane)
         pinnedTerminalID = (pane === selectedPane ? nil : pane.id)
@@ -7140,6 +7216,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor func toggleTerminalSplit() {
+        guard !focusOtherTerminalOwner() else { return }
         var next = spaceLayout
         next.toggleSplit(with: .terminal)
         guard next != spaceLayout else { return }
@@ -7392,17 +7469,17 @@ final class PCodeWorkspace: ObservableObject {
             sessionID: sessionID, restoringHost: existingHostID != nil,
             forkedFrom: fork?.sourceSessionID)
         pane.launchHostID = launchHostID
-        session.onSessionReported = { [weak self, weak pane] sessionID, hostID in
-            guard let self, let pane else { return }
-            self.sessionReported(pane, sessionID: sessionID, hostID: hostID)
+        session.onSessionReported = { [weak owner = serviceOwner, weak pane] sessionID, hostID in
+            guard let owner, let pane else { return }
+            owner.presentation(for: pane).sessionReported(pane, sessionID: sessionID, hostID: hostID)
         }
-        session.onCloseRequested = { [weak self, weak pane] in
-            guard let self, let pane else { return }
-            self.close(pane)
+        session.onCloseRequested = { [weak owner = serviceOwner, weak pane] in
+            guard let owner, let pane else { return }
+            owner.close(pane)
         }
-        session.onBtwWillOpen = { [weak self, weak pane] explicit in
-            guard let self, let pane else { return true }
-            return MainActor.assumeIsolated { self.btwWillOpen(in: pane, explicit: explicit) }
+        session.onBtwWillOpen = { [weak owner = serviceOwner, weak pane] explicit in
+            guard let owner, let pane else { return true }
+            return MainActor.assumeIsolated { owner.presentation(for: pane).btwWillOpen(in: pane, explicit: explicit) }
         }
         // Apply the checkout before spawning so the project's default host never starts.
         draftSource?.moveDraft(to: session)
@@ -7536,6 +7613,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Remember the shown session, for `restore` to show again.
     private func saveSelected() {
+        saveSpacePresentation()
         guard !restarting, let id = selectedPane?.sessionID else { return }
         UserDefaults.standard.set(id, forKey: Self.selectedKey)
     }
@@ -7626,6 +7704,14 @@ extension PCodeWorkspace {
     final class Resources: ObservableObject {
         @MainActor lazy var browserRegistry = PCodeBrowserRegistry()
         let spacePresentations = PCodeSpacePresentations()
+        weak var conductorPresenter: PCodeWorkspace?
+        @Published var conductorPane: PCodeSessionPane?
+        @Published var conductorProfileID = PCodeConductor.loadProfileID()
+        var conductorCancellable: AnyCancellable?
+        var conductorProfileSwitchGeneration: UInt64 = 0
+        var conductorStoppingSessionIDs: Set<String> = []
+        var conductorStopWaiters: [String: [() -> Void]] = [:]
+        var conductorPendingStopSessionID: String?
         @Published var panes: [PCodeSessionPane] = []
         @Published var dormant: [PCodeSessionInfo] = []
         /// When the user last had each open session on screen: selected, or shown until it

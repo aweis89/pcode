@@ -165,15 +165,34 @@ extension PCodeWorkspace {
         }
     }
 
-    func otherOwner(of pane: PCodeSessionPane) -> PCodeWorkspace? {
-        presentations.first { other in
-            guard other !== self else { return false }
-            if other.selected == pane.id || other.alongsideID == pane.id || other.pinnedTerminalID == pane.id
-                || other.peek.target?.paneID == pane.id { return true }
-            return MainActor.assumeIsolated {
-                other.browserFocusStore === pane.browserStore || other.globalBrowserSplitStoreIDs.contains(pane.browserStore.storeID)
-            }
+    /// Resolve from the resource, not the most recently focused window. A
+    /// saved Peek of a session already on screen cannot claim its live view.
+    func presentation(for pane: PCodeSessionPane) -> PCodeWorkspace {
+        let windows = presentations
+        if let owner = windows.first(where: {
+            $0.selected == pane.id || $0.alongsideID == pane.id || $0.pinnedTerminalID == pane.id
+        }) { return owner }
+        return MainActor.assumeIsolated {
+            windows.first { workspace in
+                workspace.browserFocusStore === pane.browserStore
+                    || workspace.globalBrowserSplitStoreIDs.contains(pane.browserStore.storeID)
+                    || workspace.peek.target?.paneID == pane.id
+            } ?? self
         }
+    }
+
+    func otherOwner(of pane: PCodeSessionPane) -> PCodeWorkspace? {
+        let owner = presentation(for: pane)
+        return owner === self ? nil : owner
+    }
+
+    /// Check the unfiltered reference before activating or splitting: an
+    /// empty Terminal surface is not a substitute for following its owner.
+    func focusOtherTerminalOwner(of pane: PCodeSessionPane? = nil) -> Bool {
+        guard let pane = pane ?? panes.first(where: { $0.id == pinnedTerminalID }) ?? selectedPane,
+              let owner = otherOwner(of: pane) else { return false }
+        MainActor.assumeIsolated { PCodeWorkspaceController.focus(owner) }
+        return true
     }
 
     func destination(for sessionID: String, project: String) -> PCodeWorkspace {

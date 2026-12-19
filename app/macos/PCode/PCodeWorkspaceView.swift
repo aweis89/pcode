@@ -323,8 +323,10 @@ struct PCodeWorkspaceView: View {
                                         conductorVisible: workspace.showingConductor && !workspace.isConductorPoppedOut
                                     )
                                 }
-                                PCodeInAppNotificationOverlay(watcher: workspace.notificationWatcher)
-                                    .padding(.trailing, PCodeChromeStyle.panelOuterInset)
+                                if PCodeWorkspaceController.existing?.workspace === workspace {
+                                    PCodeInAppNotificationOverlay(watcher: workspace.notificationWatcher)
+                                        .padding(.trailing, PCodeChromeStyle.panelOuterInset)
+                                }
                             }
                             .padding(.leading, detailLeadingInset)
                             .padding(.bottom, PCodeChromeStyle.panelOuterInset)
@@ -568,7 +570,7 @@ struct PCodeWorkspaceView: View {
             workspace: workspace, peek: workspace.peek, sideInset: sideInset,
             resolveLivePane: { paneID in
                 guard paneID != workspace.selected, paneID != workspace.alongsideID else { return nil }
-                return workspace.panes.first { $0.id == paneID }
+                return workspace.panes.first { $0.id == paneID && workspace.otherOwner(of: $0) == nil }
             },
             onForkFromTurn: { target, turnID, turnNumber, excerpt in
                 MainActor.assumeIsolated {

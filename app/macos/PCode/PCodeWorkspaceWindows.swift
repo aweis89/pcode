@@ -129,8 +129,13 @@ final class PCodeWorkspaceWindows: NSObject {
         // A URL or notification can order the last closed window front directly.
         if open.isEmpty, controller === root { _ = shared(controller.workspace.ghostty) }
         guard let index = open.firstIndex(where: { $0 === controller }) else { return }
+        let previous = open.first
         open.remove(at: index)
         open.insert(controller, at: 0)
+        if previous !== controller {
+            previous?.workspace.objectWillChange.send()
+            controller.workspace.objectWillChange.send()
+        }
         PCodeInspectorState.workspaceWindow = controller.window
         controller.workspace.browserRegistry.selectSpace(controller.workspace.activeSpaceID)
         save()
@@ -142,7 +147,7 @@ final class PCodeWorkspaceWindows: NSObject {
         if open.count == 1 { save() }
         open.remove(at: index)
         controller.workspace.closeBrowserWindows()
-        controller.workspace.browserFocusStore = nil
+        controller.workspace.releaseConductor()
         controller.workspace.detachSpacePresentation()
         PCodeInspectorState.workspaceWindow = open.first?.window
         save()
