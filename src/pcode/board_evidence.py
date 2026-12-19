@@ -10,8 +10,8 @@ from pcode.change_events import ChangeEvent, read_events
 from pcode.conversation_tree import side_record
 from pcode.history import project_path
 from pcode.notifications import ATTENTION_FILE
-from pcode.worktree import WORKTREES_DIR
 from pcode.sessions import read_info, session_records, session_root
+from pcode.worktree import WORKTREES_DIR
 
 
 @dataclass(frozen=True)
