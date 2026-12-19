@@ -188,6 +188,7 @@ final class PCodeHostWatcher {
     // Below: touched only on `queue`.
     private var source: DispatchSourceFileSystemObject?
     private var scanPending = false
+    private let entries = PCodeSnapshotCache<PCodeJournalStamp, PCodeHostStatus>()
     /// Pids already confirmed to be pcode hosts, so a rescan only needs `kill(pid, 0)`.
     private var verifiedPIDs = Set<Int32>()
     private var pollTimer: DispatchSourceTimer?
@@ -264,13 +265,14 @@ final class PCodeHostWatcher {
             var st = stat()
             guard Darwin.lstat(file.path, &st) == 0,
                   (st.st_mode & S_IFMT) == S_IFREG,
-                  st.st_uid == uid,
-                  let data = try? Data(contentsOf: file),
-                  let status = PCodeHostStatus.parse(data),
-                  // The file is named for the host it describes.
-                  status.hostID == file.deletingPathExtension().lastPathComponent
-            else { return nil }
-            return status
+                  st.st_uid == uid else { return nil }
+            return entries.value(file.path, version: PCodeJournalStamp(stat: st)) {
+                guard let data = try? Data(contentsOf: file),
+                      let status = PCodeHostStatus.parse(data),
+                      status.hostID == file.deletingPathExtension().lastPathComponent
+                else { return nil }
+                return status
+            }
         }
     }
 

@@ -69,10 +69,11 @@ struct PCodeCompletionPolicy: Codable, Equatable, Sendable {
         "pcode.completionPolicy.\(project)"
     }
 
+    private static let cache = PCodeSnapshotCache<Data, PCodeCompletionPolicy>(limit: 64)
+
     static func load(project: String) -> Self {
-        guard let data = UserDefaults.standard.data(forKey: key(for: project)),
-              let policy = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
-        return policy
+        guard let data = UserDefaults.standard.data(forKey: key(for: project)) else { return Self() }
+        return cache.value(project, version: data) { try? JSONDecoder().decode(Self.self, from: data) } ?? Self()
     }
 
     func save(project: String) throws {

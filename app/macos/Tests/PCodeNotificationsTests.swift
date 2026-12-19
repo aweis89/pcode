@@ -481,6 +481,34 @@ struct PCodeNotificationsTests {
         }
     }
 
+    @Test @MainActor func scansRetryPartialTrafficAndDeliverReplacedAttentionOnce() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let watcher = PCodeNotificationWatcher(directory: directory, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        var ids: [String] = []
+        var traffic = 0
+        watcher.onEvent = { ids.append($0.id) }
+        watcher.onTraffic = { _ in traffic += 1 }
+        watcher.postNative = { _ in }
+        let event = directory.appendingPathComponent("event.json")
+        let cue = directory.appendingPathComponent("test.traffic.json")
+        try Data("{".utf8).write(to: cue)
+        for id in ["first", "second"] {
+            let attention = PCodeSessionAttention(id: id, sessionID: "s", kind: "info", message: "Hello")
+            try JSONEncoder().encode(attention).write(to: event, options: .atomic)
+            watcher.scanDirectoryNow()
+            watcher.scanDirectoryNow()
+            let deadline = Date().addingTimeInterval(3)
+            while ids.last != id && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(ids.last == id)
+            let json = #"{"source":"s","target":"t","operation":"ask_host","timestamp":1}"#
+            try Data(json.utf8).write(to: cue, options: .atomic)
+        }
+        #expect(ids == ["first", "second"])
+        #expect(traffic == 1)
+    }
+
     @Test @MainActor func watcherDeallocatesCleanlyWithoutTrapping() {
         var watcher: PCodeNotificationWatcher? = PCodeNotificationWatcher(
             directory: FileManager.default.temporaryDirectory

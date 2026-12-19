@@ -9,6 +9,22 @@ import Testing
 /// plus tests CRUD and pure Kanban board column derivation.
 @Suite
 struct PCodeTaskStoreTests {
+    @Test func unchangedSnapshotsSkipParsingAndPartialWritesRetry() {
+        let cache = PCodeSnapshotCache<Int, String>()
+        var loads = 0
+        func read(_ version: Int, _ value: String?) -> String? {
+            cache.value("file", version: version) {
+                loads += 1
+                return value
+            }
+        }
+        for _ in 0..<20 { #expect(read(1, "first") == "first") }
+        #expect(loads == 1)
+        #expect(read(2, nil) == nil)
+        #expect(read(2, "replacement") == "replacement")
+        #expect(loads == 3)
+    }
+
     @Test func jiraSnapshotSurvivesLocalEdits() throws {
         let snapshot = #"{"instance":"https://example.atlassian.net","id":"42","key":"EX-2","title":"Fix paging","description":"First\nSecond","url":"https://example.atlassian.net/browse/EX-2","status":"Open","priority":"High","updated":"today"}"#
         var task = PCodeTask(id: "abc", title: "Fix paging", extra: [.init(key: "jira", value: snapshot)])
