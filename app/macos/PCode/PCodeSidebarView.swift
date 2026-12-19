@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 struct PCodeSidebarView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var folderHeights: PCodeFolderHeights
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject var folderDrag: PCodeSidebarFolderDragState
@@ -204,7 +205,7 @@ struct PCodeSidebarView: View {
     private func sidebarFolderLayoutSnapshot() -> SidebarFolderLayoutSnapshot {
         let groups = workspace.sidebarProjectGroups
         let collapsed = workspace.collapsedFolders
-        let customHeights = workspace.folderHeights
+        let customHeights = folderHeights.custom
         var itemsByPath: [String: [PCodeSidebarFolderItem]] = [:]
         var orderKeysByPath: [String: [String]] = [:]
         var autoFitOrderSignature: [String: [String]] = [:]
@@ -318,6 +319,7 @@ struct PCodeSidebarView: View {
     ) -> some View {
         PCodeFolderSectionView(
             workspace: workspace,
+            height: folderHeights.custom[group.path] ?? PCodeFolderHeights.autoFit,
             folderDrag: folderDrag,
             group: group,
             displayItems: displayItems,
@@ -407,7 +409,7 @@ struct PCodeSidebarView: View {
                 workspace.moveFolder(group.path, relativeTo: first, edge: .before)
             }
         }
-        if workspace.folderHeights[group.path] != nil {
+        if folderHeights.custom[group.path] != nil {
             Button("Reset Section Height") { workspace.resetFolderHeight(for: group.path) }
         }
         Divider()

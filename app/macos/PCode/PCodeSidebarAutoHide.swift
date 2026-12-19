@@ -20,6 +20,13 @@ protocol PCodeSidebarAutoHideHost: AnyObject {
 /// Its own object rather than workspace state so that sliding the sidebar open and
 /// shut redraws only the views that watch it, not everything observing the workspace.
 final class PCodeSidebarAutoHide: ObservableObject {
+    // The title bar and workspace layout already observe this object. A divider
+    // drag must not wake the session list and every other workspace observer.
+    private static let widthKey = "PCodeWorkspaceSidebarWidth"
+    @Published var width: CGFloat {
+        didSet { defaults.set(Double(width), forKey: Self.widthKey) }
+    }
+
     static let defaultsKey = "PCodeWorkspaceSidebarAutoHide"
     private static let revealDelay: TimeInterval = 0.05
     private static let hideDelay: TimeInterval = 0.22
@@ -93,6 +100,10 @@ final class PCodeSidebarAutoHide: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        let stored = defaults.double(forKey: Self.widthKey)
+        width = stored > 0
+            ? PCodeSidebarLayout.clampedWidth(CGFloat(stored), totalWidth: 0)
+            : PCodeSidebarLayout.defaultWidth
         autoHide = defaults.bool(forKey: Self.defaultsKey)
     }
 

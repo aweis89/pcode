@@ -5,7 +5,7 @@ import Testing
 
 /// `PCodeProjectGroupsCache`: `projectGroups` is built once and every input change
 /// reaches the next read. The fixture stands in for `PCodeWorkspace` (which needs a
-/// running Ghostty app) and wires the cache the same way: its own `objectWillChange`,
+/// running Ghostty app) and wires the cache the same way: shared resources' `objectWillChange`,
 /// its panes, and `buildProjectGroups` over its published inputs.
 @MainActor
 @Suite
@@ -121,15 +121,54 @@ struct PCodeProjectGroupsCacheTests {
         #expect(fixture.cache.buildCount == builds)
     }
 
-    @Test func buildExpiresWhenTheMainQueueNextDrains() async throws {
-        let fixture = Fixture()
-        fixture.history = [try info("one", project: projectA)]
-        _ = fixture.groups
-        _ = fixture.groups
-        #expect(fixture.cache.buildCount == 1)
+    private func drainMainQueue() async {
         await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
-        _ = fixture.groups
+    }
+
+    @Test func settledHistoryBuildSurvivesRepeatedMainQueueDrains() async throws {
+        let fixture = Fixture()
+        fixture.history = try (0..<100).map { try info("s-\($0)", project: projectA) }
+        await drainMainQueue() // let the initial publication settle
+        for _ in 0..<12 {
+            #expect(fixture.groups.first?.recentSessions.count == 100)
+            await drainMainQueue()
+        }
+        #expect(fixture.cache.buildCount == 1)
+        fixture.history = [try info("new", project: projectB)]
+        #expect(fixture.groups.map(\.path) == [projectB])
         #expect(fixture.cache.buildCount == 2)
+    }
+
+    @Test func synchronousReadDuringWillSetDoesNotPoisonNextTurn() async throws {
+        let fixture = Fixture()
+        let subscription = fixture.$history.dropFirst().sink { _ in _ = fixture.groups }
+        defer { subscription.cancel() }
+        fixture.history = [try info("new", project: projectB)]
+        await drainMainQueue()
+        #expect(fixture.groups.map(\.path) == [projectB])
+    }
+
+    @Test func unpublishedPaneInputsAreCheckedOncePerTurn() async {
+        let cache = PCodeProjectGroupsCache()
+        var waiting = false
+        var checks = 0
+        func read() {
+            _ = cache.groups(paneInputs: {
+                checks += 1
+                return [.init(pane: ObjectIdentifier(cache), started: .distantPast, browserWaiting: waiting)]
+            }) { [] }
+        }
+        read()
+        read()
+        #expect(checks == 1)
+        await drainMainQueue()
+        read()
+        #expect(checks == 2)
+        #expect(cache.buildCount == 1)
+        waiting = true
+        await drainMainQueue()
+        read()
+        #expect(cache.buildCount == 2)
     }
 
     @Test func explicitInvalidateForcesRebuild() throws {

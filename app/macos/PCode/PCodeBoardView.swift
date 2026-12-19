@@ -175,12 +175,18 @@ struct PCodeCompletionSettings: View {
 
 // MARK: - Main Kanban Board View Mode
 
+/// Per-presentation search. Typing only filters the board, not the workspace.
+final class PCodeBoardFilter: ObservableObject {
+    @Published var search = ""
+}
+
 /// Full Kanban board view mode inside the main Pcode.app window (`⌥⌘B`).
 ///
 /// Four columns:
 /// - Manual: `Backlog` (backed directly by local task files).
 /// - Automatic: `Running`, `Inbox`, and `Done` (derived live from session state).
 struct PCodeBoardView: View {
+    @ObservedObject var filter: PCodeBoardFilter
     @ObservedObject var workspace: PCodeWorkspace
     @EnvironmentObject var ghostty: Ghostty.App
 
@@ -280,7 +286,7 @@ struct PCodeBoardView: View {
     }
 
     private func filteredColumns(_ raw: [PCodeTaskColumn: [PCodeBoardCard]]) -> [PCodeTaskColumn: [PCodeBoardCard]] {
-        let q = workspace.boardSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = filter.search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return raw }
         var out: [PCodeTaskColumn: [PCodeBoardCard]] = [:]
         for col in PCodeTaskColumn.allCases {
@@ -402,21 +408,21 @@ struct PCodeBoardView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             ZStack(alignment: .leading) {
-                if workspace.boardSearch.isEmpty {
+                if filter.search.isEmpty {
                     Text("Filter cards…")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .allowsHitTesting(false)
                 }
-                TextField("", text: $workspace.boardSearch)
+                TextField("", text: $filter.search)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
             }
             .frame(minWidth: 64, idealWidth: 140, maxWidth: 220)
-            if !workspace.boardSearch.isEmpty {
+            if !filter.search.isEmpty {
                 Button {
-                    workspace.boardSearch = ""
+                    filter.search = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 11))
@@ -826,7 +832,7 @@ struct PCodeBoardView: View {
     }
 
     private var isFiltering: Bool {
-        !workspace.boardSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !filter.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// A lane emptied by the card filter says so instead of suggesting there is no work.

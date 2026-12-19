@@ -5,9 +5,62 @@ import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// The list observes switches between auto-fit and custom layout. During a drag
+/// only the section whose divider is moving needs the intermediate sizes.
+final class PCodeFolderHeights: ObservableObject {
+    final class Height: ObservableObject {
+        @Published fileprivate(set) var value: CGFloat?
+        fileprivate init(_ value: CGFloat?) { self.value = value }
+    }
+
+    static let autoFit = Height(nil)
+    private static let key = "PCodeWorkspaceFolderHeights"
+    private let defaults: UserDefaults
+    @Published private(set) var custom: [String: Height]
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let stored = defaults.dictionary(forKey: Self.key) as? [String: Double] ?? [:]
+        var result: [String: Height] = [:]
+        for (path, value) in stored where value > 0 {
+            result[PCodeWorkspace.normalizePath(path)] = Height(PCodeSidebarLayout.clampedFolderHeight(CGFloat(value)))
+        }
+        custom = result
+    }
+
+    func set(_ height: CGFloat?, for path: String) {
+        guard custom[path]?.value != height else { return }
+        if let height {
+            if let existing = custom[path] { existing.value = height }
+            else { custom[path] = Height(height) }
+        } else {
+            custom.removeValue(forKey: path)
+        }
+        defaults.set(custom.compactMapValues { $0.value.map { Double($0) } }, forKey: Self.key)
+    }
+}
+
+private extension View {
+    /// Only a task-launched pane can match a backlog row. Keep the modifier
+    /// mounted for that pane after the glide so clearing its temporary match
+    /// doesn't reset hover, focus or scroll identity on the next render.
+    @ViewBuilder
+    func taskLaunchGeometry(row: PCodeSidebarRow, id: String, namespace: Namespace.ID) -> some View {
+        if case .pane(let pane) = row, pane.launchedTaskID != nil, !id.contains("#dup") {
+            matchedGeometryEffect(
+                id: PCodeSidebarBacklogSection.launchGeometryID(taskID: row.launchGlideTaskID, fallback: id),
+                in: namespace
+            )
+        } else {
+            self
+        }
+    }
+}
+
 /// One project folder section in the sidebar: auto-fits its sessions until the user drags its bottom divider.
 struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var height: PCodeFolderHeights.Height
     @ObservedObject var folderDrag: PCodeSidebarFolderDragState
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     let group: PCodeProjectGroup
@@ -35,7 +88,7 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
 
     var body: some View {
         let collapsed = workspace.collapsedFolders.contains(group.path)
-        let customHeight = workspace.folderHeights[group.path]
+        let customHeight = height.value
         let effectiveHeight = customHeight.map {
             PCodeSidebarLayout.effectiveFolderHeight(customHeight: $0, contentHeight: measuredHeight)
         }
@@ -286,7 +339,7 @@ struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                             // Keep the ScrollView mounted at full content height until release so dragging
                             // back up never remounts mid-drag, while still showing zero empty space.
                             // Ignore downward nudges when already at full height so a remembered cap isn't lost.
-                            if dragDidResize, workspace.folderHeights[group.path] != nil {
+                            if dragDidResize, workspace.folderHeights.custom[group.path] != nil {
                                 workspace.setFolderHeight(currentContent, maxHeight: currentContent, for: group.path)
                             }
                         }
@@ -427,14 +480,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                     )
                     .equatable()
                     .padding(.top, topSpacing)
-                    .matchedGeometryEffect(
-                        id: PCodeSidebarBacklogSection.launchGeometryID(
-                            // A duplicated row (`#dup`) must not share the id with its twin.
-                            taskID: renderItem.id.contains("#dup") ? nil : entry.row.launchGlideTaskID,
-                            fallback: renderItem.id
-                        ),
-                        in: taskLaunchNamespace
-                    )
+                    .taskLaunchGeometry(row: entry.row, id: renderItem.id, namespace: taskLaunchNamespace)
                     .transition(
                         PCodeSidebarMotion.rowTransition(
                             section: section,
