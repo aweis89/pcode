@@ -557,7 +557,7 @@ struct PCodeWorkspaceView: View {
                     Text("Open a session to use its terminal.").foregroundStyle(.secondary)
                 }
             case .board:
-                PCodeBoardView(workspace: workspace)
+                PCodeBoardView(filter: workspace.boardFilter, workspace: workspace)
                     .pcodeInsetPanel(background: ghostty.config.backgroundColor,
                                      isDark: !NSColor(ghostty.config.backgroundColor).isLightColor)
             case .browser:
@@ -765,6 +765,7 @@ private struct PCodeSidebarHostRoot: View {
             visibility: workspace.windowVisibility,
             content: PCodeSidebarView(
                 workspace: workspace,
+                folderHeights: workspace.folderHeights,
                 folderDrag: folderDrag,
                 spaceEditor: $spaceEditor,
                 onEditProjectSettings: onEditProjectSettings

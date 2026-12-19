@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import Testing
 @testable import Ghostty
@@ -31,6 +32,42 @@ final class PCodeSidebarAutoHideTests {
         let host = Host()
         sidebar.host = host
         return (sidebar, host, defaults)
+    }
+
+    @Test func sidebarWidthPersistsWithoutChangingAutoHide() {
+        let (sidebar, _, defaults) = make(autoHide: true)
+        sidebar.width = 320
+        let restored = PCodeSidebarAutoHide(defaults: defaults)
+        #expect(restored.width == 320)
+        #expect(restored.autoHide)
+    }
+
+    @Test func draggingOneFolderOnlyPublishesItsIntermediateSizesToThatSection() throws {
+        let (_, _, defaults) = make()
+        let heights = PCodeFolderHeights(defaults: defaults)
+        let a = PCodeWorkspace.normalizePath("/tmp/sidebar-a")
+        let b = PCodeWorkspace.normalizePath("/tmp/sidebar-b")
+        heights.set(200, for: a)
+        heights.set(200, for: b)
+        let first = try #require(heights.custom[a])
+        let second = try #require(heights.custom[b])
+        var listChanges = 0
+        var firstChanges = 0
+        var secondChanges = 0
+        let subscriptions = [
+            heights.objectWillChange.sink { listChanges += 1 },
+            first.objectWillChange.sink { firstChanges += 1 },
+            second.objectWillChange.sink { secondChanges += 1 },
+        ]
+        defer { subscriptions.forEach { $0.cancel() } }
+        for height in 200...240 { heights.set(CGFloat(height), for: a) }
+        #expect(listChanges == 0)
+        #expect(firstChanges == 40)
+        #expect(secondChanges == 0)
+        #expect(PCodeFolderHeights(defaults: defaults).custom[a]?.value == 240)
+        heights.set(nil, for: a)
+        #expect(listChanges == 1)
+        #expect(PCodeFolderHeights(defaults: defaults).custom[a] == nil)
     }
 
     @Test func loadsAndPersistsTheAutoHideSetting() {

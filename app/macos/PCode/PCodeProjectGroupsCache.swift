@@ -4,23 +4,11 @@ import Foundation
 /// Keeps one build of `PCodeWorkspace.projectGroups` until something it reads may
 /// have changed.
 ///
-/// One SwiftUI update pass reads `projectGroups` from the sidebar, Conductor, the
-/// board and more, and each read used to regroup and re-sort every session. The
-/// inputs are spread over the workspace's published properties, a few private
-/// dictionaries, and every open pane's own published state (activity, host status,
-/// blank/draft, session ID). Invalidation is deliberately conservative, so the
-/// sidebar is never staler than it would be without the cache:
-///
-/// - the workspace's `objectWillChange` (every `@Published` input, plus the explicit
-///   sends that follow changes to unpublished state),
-/// - each open pane's `objectWillChange` and its browser store's (paused tabs read as
-///   waiting), see `observe(panes:)`,
-/// - an explicit `invalidate()` from the workspace's unpublished inputs,
-/// - and the end of the current main run-loop turn, so an input nobody announces can
-///   at worst go unseen for the rest of the turn it changed in.
-///
-/// That expiry is a backstop, not a redraw: SwiftUI can render from a build made earlier
-/// in the same turn. Any new input must announce itself through one of the first three.
+/// Shared resource publications, the two local ordering preferences, profile
+/// changes and pane/browser publications invalidate immediately. Window chrome,
+/// selection and unrelated presentation state aren't grouping inputs. The first
+/// read each turn checks the few pane inputs that can change without publishing
+/// (notably a background browser tab pausing) rather than sorting history again.
 ///
 /// Main thread only; `PCodeWorkspace.projectGroups` builds afresh off the main thread.
 final class PCodeProjectGroupsCache {
@@ -28,17 +16,33 @@ final class PCodeProjectGroupsCache {
     private var ownerSubscription: AnyCancellable?
     private var extraSubscriptions: [AnyCancellable] = []
     private var paneSubscriptions: [UUID: AnyCancellable] = [:]
-    private var expiryScheduled = false
+    struct PaneInput: Equatable {
+        let pane: ObjectIdentifier
+        let started: Date
+        let browserWaiting: Bool
+    }
+    private var inputs: [PaneInput] = []
+    private var validatedThisTurn = false
+    private var invalidationScheduled = false
     /// How many times `groups(_:)` has called its builder (tests).
     private(set) var buildCount = 0
 
     /// The cached groups, or `build()`'s result, kept until the next invalidation.
-    func groups(_ build: () -> [PCodeProjectGroup]) -> [PCodeProjectGroup] {
+    func groups(
+        paneInputs: () -> [PaneInput] = { [] },
+        _ build: () -> [PCodeProjectGroup]
+    ) -> [PCodeProjectGroup] {
+        if !validatedThisTurn {
+            let current = paneInputs()
+            if current != inputs { groups = nil }
+            inputs = current
+            validatedThisTurn = true
+            DispatchQueue.main.async { [weak self] in self?.validatedThisTurn = false }
+        }
         if let groups { return groups }
         let built = build()
         buildCount += 1
         groups = built
-        scheduleTurnExpiry()
         return built
     }
 
@@ -46,7 +50,7 @@ final class PCodeProjectGroupsCache {
         groups = nil
     }
 
-    /// Invalidate whenever `publisher` (the workspace's `objectWillChange`) fires.
+    /// Invalidate whenever `publisher` (the shared resources' `objectWillChange`) fires.
     func observe(_ publisher: ObservableObjectPublisher) {
         ownerSubscription = publisher.sink { [weak self] _ in self?.invalidateOnMain() }
     }
@@ -76,22 +80,18 @@ final class PCodeProjectGroupsCache {
     }
 
     private func invalidateOnMain() {
-        if Thread.isMainThread {
-            invalidate()
-        } else {
+        guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in self?.invalidate() }
+            return
         }
-    }
-
-    /// Drop the build once the main queue next drains, so it never outlives the
-    /// run-loop turn that built it.
-    private func scheduleTurnExpiry() {
-        guard !expiryScheduled else { return }
-        expiryScheduled = true
+        invalidate()
+        // Combine publishes before storage changes. Don't retain a build made
+        // by another synchronous subscriber reading the old value indefinitely.
+        guard !invalidationScheduled else { return }
+        invalidationScheduled = true
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.expiryScheduled = false
-            self.invalidate()
+            self?.invalidationScheduled = false
+            self?.invalidate()
         }
     }
 }

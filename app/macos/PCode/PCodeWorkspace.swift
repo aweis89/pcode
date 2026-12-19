@@ -44,7 +44,6 @@ final class PCodeWorkspace: ObservableObject {
                 }
                 browserRegistry.sync(workspace: self)
             }
-            for workspace in presentations { workspace.projectGroupsCache.observe(panes: panes) }
             paneTitles.observe(panes: panes)
             syncDetachedHostStatuses()
             publishHistory()
@@ -338,18 +337,19 @@ final class PCodeWorkspace: ObservableObject {
         get { resources.allHostStatuses }
         set {
             resources.allHostStatuses = newValue
-            for workspace in presentations { workspace.projectGroupsCache.invalidate() }
+            resources.groupInputsChanged.send()
         }
     }
     private var historyByID: [String: PCodeSessionInfo] {
         get { resources.historyByID }
         set {
             resources.historyByID = newValue
-            for workspace in presentations { workspace.projectGroupsCache.invalidate() }
+            resources.groupInputsChanged.send()
         }
     }
     /// `projectGroups`' last build (see `PCodeProjectGroupsCache` for what clears it).
     let projectGroupsCache = PCodeProjectGroupsCache()
+    private var projectPaneSubscription: AnyCancellable?
 
     /// The saved session with this exact ID, if the history list has it.
     func savedSessionInfo(_ id: String) -> PCodeSessionInfo? { historyByID[id] }
@@ -404,7 +404,11 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
     @Published var boardProjectPath: String?
-    @Published var boardSearch = ""
+    let boardFilter = PCodeBoardFilter()
+    var boardSearch: String {
+        get { boardFilter.search }
+        set { boardFilter.search = newValue }
+    }
     var workMonitor: PCodeWorkMonitor { resources.workMonitor }
     var reviewItems: [String: PCodeReviewItem] {
         get { resources.reviewItems }
@@ -599,8 +603,13 @@ final class PCodeWorkspace: ObservableObject {
         resourceSubscription = resources.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
-        projectGroupsCache.observe(objectWillChange)
-        projectGroupsCache.observe(panes: panes)
+        projectGroupsCache.observe(resources.objectWillChange)
+        projectGroupsCache.observe(resources.groupInputsChanged)
+        projectGroupsCache.observe($sidebarGroupMode.dropFirst())
+        projectGroupsCache.observe($sidebarSortMode.dropFirst())
+        projectPaneSubscription = resources.$panes.sink { [weak self] panes in
+            self?.projectGroupsCache.observe(panes: panes)
+        }
         MainActor.assumeIsolated {
             spacesSubscription = browserRegistry.$state.dropFirst().sink { [weak self] _ in
                 self?.objectWillChange.send()
@@ -3225,37 +3234,16 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
     }
-    /// User-dragged heights for folder sections (nil = auto-fit).
-    @Published private(set) var folderHeights: [String: CGFloat] = {
-        guard let stored = UserDefaults.standard.dictionary(forKey: PCodeWorkspace.folderHeightsKey) as? [String: Double] else {
-            return [:]
-        }
-        var result: [String: CGFloat] = [:]
-        for (path, value) in stored where value > 0 {
-            result[PCodeWorkspace.normalizePath(path)] = PCodeSidebarLayout.clampedFolderHeight(CGFloat(value))
-        }
-        return result
-    }() {
-        didSet {
-            if folderHeights != oldValue {
-                let raw = folderHeights.mapValues { Double($0) }
-                UserDefaults.standard.set(raw, forKey: Self.folderHeightsKey)
-            }
-        }
-    }
+    let folderHeights = PCodeFolderHeights()
     /// Whether the ⌘⇧N floating Command Center overlay is open (used when a session pane is active).
     @Published var showingDirectoryPicker = false
     /// Incremented to focus the inline project launcher when no session pane is open.
     @Published var launcherFocusTrigger = 0
 
     /// Saved sidebar width in points (clamped at layout time to the current window width).
-    @Published var sidebarWidth: CGFloat = {
-        let stored = UserDefaults.standard.double(forKey: PCodeWorkspace.sidebarWidthKey)
-        return stored > 0
-            ? PCodeSidebarLayout.clampedWidth(CGFloat(stored), totalWidth: 0)
-            : PCodeSidebarLayout.defaultWidth
-    }() {
-        didSet { UserDefaults.standard.set(Double(sidebarWidth), forKey: Self.sidebarWidthKey) }
+    var sidebarWidth: CGFloat {
+        get { sidebar.width }
+        set { if sidebar.width != newValue { sidebar.width = newValue } }
     }
 
     /// The auto-hiding sidebar's state and hover timers, observed on its own (`PCodeSidebarAutoHide`).
@@ -3265,8 +3253,6 @@ final class PCodeWorkspace: ObservableObject {
     private static let hiddenKey = "PCodeWorkspaceHiddenFolders"
     private static let collapsedKey = "PCodeWorkspaceCollapsedFolders"
     private static let starredKey = "PCodeWorkspaceStarredSessions"
-    private static let folderHeightsKey = "PCodeWorkspaceFolderHeights"
-    private static let sidebarWidthKey = "PCodeWorkspaceSidebarWidth"
     private static let sidebarSortModeKey = "PCodeWorkspaceSidebarSortMode"
     /// Named for the old Flat List / Project Folders setting; `PCodeSidebarGroupMode` keeps its values.
     private static let sidebarGroupModeKey = "PCodeWorkspaceSidebarLayoutMode"
@@ -3311,14 +3297,11 @@ final class PCodeWorkspace: ObservableObject {
     func setFolderHeight(_ height: CGFloat, maxHeight: CGFloat? = nil, for path: String) {
         let normalized = Self.normalizePath(path)
         let clamped = PCodeSidebarLayout.clampedFolderHeight(height, maxHeight: maxHeight)
-        guard folderHeights[normalized] != clamped else { return }
-        folderHeights[normalized] = clamped
+        folderHeights.set(clamped, for: normalized)
     }
 
     func resetFolderHeight(for path: String) {
-        let normalized = Self.normalizePath(path)
-        guard folderHeights[normalized] != nil else { return }
-        folderHeights.removeValue(forKey: normalized)
+        folderHeights.set(nil, for: Self.normalizePath(path))
     }
 
     func effectiveSidebarWidth(in totalWidth: CGFloat) -> CGFloat {
@@ -3552,7 +3535,12 @@ final class PCodeWorkspace: ObservableObject {
     /// Discovery, Inbox and process-wide watchers must not inherit a window's filter.
     var allProjectGroups: [PCodeProjectGroup] {
         guard Thread.isMainThread else { return buildProjectGroupsNow() }
-        return projectGroupsCache.groups {
+        return projectGroupsCache.groups(paneInputs: {
+            MainActor.assumeIsolated {
+                panes.map { .init(pane: ObjectIdentifier($0), started: $0.sessionStartedAt,
+                                  browserWaiting: $0.browserStore.hasAnyTabPaused) }
+            }
+        }) {
             buildProjectGroupsNow(stable: sidebarGroupMode == .project && sidebarSortMode == .stable)
         }
     }
@@ -7889,6 +7877,8 @@ extension PCodeWorkspace {
         /// Sessions a live host held at the last history load.
         var hostedAtLastLoad: Set<String> = []
         @Published var detachedHostStatuses: [String: PCodeHostStatus] = [:]
+        // Also reaches a detached service owner, absent from activePresentations.
+        let groupInputsChanged = PassthroughSubject<Void, Never>()
         var allHostStatuses: [String: PCodeHostStatus] = [:]
         var historyByID: [String: PCodeSessionInfo] = [:]
         let taskWatcher = PCodeTaskWatcher()
