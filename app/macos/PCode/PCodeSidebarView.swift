@@ -14,6 +14,7 @@ struct PCodeSidebarView: View {
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDropTargeted = false
+    @Binding var spaceEditor: PCodeSpaceDraft?
     let onEditProjectSettings: (PCodeProjectGroup) -> Void
 
     private var sidebarBackground: Color {
@@ -154,6 +155,11 @@ struct PCodeSidebarView: View {
                     }
                 }
             }
+            Divider()
+            PCodeSpaceBar(workspace: workspace, registry: workspace.browserRegistry,
+                          editor: $spaceEditor, showsArchive: browserSidebarActive)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(sidebarBackground)
@@ -406,6 +412,8 @@ struct PCodeSidebarView: View {
         }
         Button("New Schedule…") { workspace.presentNewSchedule(projectPath: group.path) }
         Button("Project Settings…") { onEditProjectSettings(group) }
+        PCodeProjectSpaceMenu(workspace: workspace, registry: workspace.browserRegistry,
+                              editor: $spaceEditor, path: group.path)
         if let first = sectionPaths.first, first != group.path {
             Button("Move to Top of Section") {
                 workspace.moveFolder(group.path, relativeTo: first, edge: .before, isActive: group.isActive)

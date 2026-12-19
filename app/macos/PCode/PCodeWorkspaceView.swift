@@ -248,6 +248,7 @@ struct PCodeWorkspaceView: View {
     @State private var sidebarHandleHovered = false
     @FocusState private var sidebarHandleFocused: Bool
     @State private var projectSettingsGroup: PCodeProjectGroup?
+    @State private var spaceEditor: PCodeSpaceDraft?
     @StateObject private var folderDrag = PCodeSidebarFolderDragState()
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
 
@@ -346,6 +347,7 @@ struct PCodeWorkspaceView: View {
                                     workspace: workspace,
                                     ghostty: ghostty,
                                     folderDrag: folderDrag,
+                                    spaceEditor: $spaceEditor,
                                     onEditProjectSettings: { projectSettingsGroup = $0 }
                                 )
                                 .frame(width: panelWidth, height: geometry.size.height)
@@ -498,6 +500,10 @@ struct PCodeWorkspaceView: View {
             folderDrag.onDraggingChanged = nil
             workspace.peek.stopMonitoring()
             sidebar.stopMonitoring()
+        }
+        // Anchor outside the auto-hiding sidebar so moving to the sheet can't dismiss it.
+        .sheet(item: $spaceEditor) { draft in
+            PCodeSpaceEditor(workspace: workspace, draft: draft)
         }
         .sheet(item: $projectSettingsGroup) { group in
             PCodeProjectSettingsSheet(
@@ -708,6 +714,7 @@ private struct PCodeSidebarHost: NSViewRepresentable {
     let workspace: PCodeWorkspace
     let ghostty: Ghostty.App
     let folderDrag: PCodeSidebarFolderDragState
+    @Binding var spaceEditor: PCodeSpaceDraft?
     let onEditProjectSettings: (PCodeProjectGroup) -> Void
 
     final class Coordinator {
@@ -728,6 +735,7 @@ private struct PCodeSidebarHost: NSViewRepresentable {
             workspace: workspace,
             ghostty: ghostty,
             folderDrag: folderDrag,
+            spaceEditor: $spaceEditor,
             onEditProjectSettings: { coordinator.onEditProjectSettings($0) }
         )
         let hosting = NSHostingView(rootView: root)
@@ -744,6 +752,7 @@ private struct PCodeSidebarHostRoot: View {
     let workspace: PCodeWorkspace
     let ghostty: Ghostty.App
     let folderDrag: PCodeSidebarFolderDragState
+    @Binding var spaceEditor: PCodeSpaceDraft?
     let onEditProjectSettings: (PCodeProjectGroup) -> Void
 
     var body: some View {
@@ -752,6 +761,7 @@ private struct PCodeSidebarHostRoot: View {
             content: PCodeSidebarView(
                 workspace: workspace,
                 folderDrag: folderDrag,
+                spaceEditor: $spaceEditor,
                 onEditProjectSettings: onEditProjectSettings
             )
             .environmentObject(ghostty)

@@ -7,6 +7,36 @@ import Testing
 
 @Suite
 struct PCodeSidebarTests {
+    @MainActor @Test func newSpaceFromProjectStartsWithOnlyThatProject() {
+        let root = "/tmp/projects/one"
+        var draft = PCodeSpaceDraft(project: root)
+        #expect(draft.isNew)
+        #expect(draft.space.includesProject(root))
+        #expect(!draft.space.includesProject("/tmp/projects/two"))
+        draft.setIncluded(false, path: root)
+        #expect(draft.space.projectScope == .explicit([]))
+        #expect(PCodeSpaceDraft().space.projectScope == .all)
+    }
+
+    @MainActor @Test func editingSpaceCanExcludeRuleMatchWithoutChangingOriginal() {
+        let original = PCodeBrowserSpace(name: "Projects", icon: "star", profileID: UUID(),
+                                         projectScope: PCodeProjectScope(directories: ["/tmp/projects"]))
+        var draft = PCodeSpaceDraft(space: original)
+        draft.space.name = "  Renamed  "
+        draft.icon = " "
+        draft.setIncluded(false, path: "/tmp/projects/one")
+        #expect(!draft.isNew)
+        #expect(draft.id == original.id)
+        #expect(draft.name == "Renamed")
+        #expect(draft.space.icon == nil)
+        #expect(draft.space.profileID == original.profileID)
+        #expect(!draft.space.includesProject("/tmp/projects/one"))
+        #expect(draft.space.includesProject("/tmp/projects/two"))
+        #expect(original.includesProject("/tmp/projects/one"))
+        draft.setIncluded(true, path: "/tmp/projects/one")
+        #expect(draft.space.includesProject("/tmp/projects/one"))
+    }
+
     @MainActor @Test func splitPagesKeepHistorySwipesOverSidebarMarkers() throws {
         let frame = NSRect(x: 0, y: 0, width: 600, height: 300)
         let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
