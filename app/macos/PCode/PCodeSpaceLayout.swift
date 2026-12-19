@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum PCodeSpace: String, CaseIterable {
+enum PCodeSpace: String, CaseIterable, Codable {
     case sessions, browser, board, terminal
     static func available(boardEnabled: Bool) -> [Self] {
         allCases.filter { boardEnabled || $0 != .board }
@@ -150,6 +150,20 @@ struct PCodeSpaceLayout: Equatable {
         let width = max(0, total - PCodeChromeStyle.panelChannelWidth)
         let first = Self.leftWidth(width, fraction: fraction)
         return space == left ? first : width - first
+    }
+}
+
+extension PCodeSpaceLayout: Codable {
+    enum CodingKeys: CodingKey { case left, right, focused, maximized }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        left = try values.decode(PCodeSpace.self, forKey: .left)
+        right = try values.decodeIfPresent(PCodeSpace.self, forKey: .right)
+        if right == left { right = nil }
+        focused = try values.decode(PCodeSpace.self, forKey: .focused)
+        if focused != left && focused != right { focused = left }
+        maximized = try values.decode(Bool.self, forKey: .maximized) && right != nil
     }
 }
 
