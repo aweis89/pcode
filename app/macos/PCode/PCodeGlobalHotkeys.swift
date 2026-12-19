@@ -39,21 +39,21 @@ final class PCodeGlobalHotkeys: ObservableObject {
     static let defaultsKey = "PCodeGlobalHotkeys"
     nonisolated private static let signature: OSType = 0x5043_4F44  // 'PCOD'
 
-    @Published private(set) var hotkeys: [PCodeSpace: PCodeGlobalHotkey] = [:]
+    @Published private(set) var hotkeys: [PCodeSurface: PCodeGlobalHotkey] = [:]
     /// Spaces whose hotkey macOS refused, usually because another app holds it.
-    @Published private(set) var failed: Set<PCodeSpace> = []
+    @Published private(set) var failed: Set<PCodeSurface> = []
 
     private let defaults: UserDefaults
     /// False in tests: persistence only, no system-wide registration.
     private let live: Bool
-    private var refs: [PCodeSpace: EventHotKeyRef] = [:]
+    private var refs: [PCodeSurface: EventHotKeyRef] = [:]
     /// While a Settings recorder listens: a registered hotkey would take its keys first.
     var suspended = false {
         didSet { if suspended != oldValue { apply() } }
     }
     private var handler: EventHandlerRef?
     /// Overridable for tests; by default opens the space like its URL does.
-    var onPress: (PCodeSpace) -> Void = { space in
+    var onPress: (PCodeSurface) -> Void = { space in
         PCodeSystemURLHandler.shared.open(URL(string: "pcode://space/\(space.rawValue)")!, fromSelf: false)
     }
 
@@ -63,19 +63,19 @@ final class PCodeGlobalHotkeys: ObservableObject {
         hotkeys = Self.load(from: defaults)
     }
 
-    func hotkey(for space: PCodeSpace) -> PCodeGlobalHotkey? { hotkeys[space] }
+    func hotkey(for space: PCodeSurface) -> PCodeGlobalHotkey? { hotkeys[space] }
 
     /// Bind `space` to `hotkey` (nil unbinds it) and register the change at once.
-    func set(_ hotkey: PCodeGlobalHotkey?, for space: PCodeSpace) {
+    func set(_ hotkey: PCodeGlobalHotkey?, for space: PCodeSurface) {
         hotkeys[space] = hotkey
         save()
         apply()
     }
 
     /// Spaces other than `space` bound to the same chord.
-    func conflicts(for space: PCodeSpace) -> [PCodeSpace] {
+    func conflicts(for space: PCodeSurface) -> [PCodeSurface] {
         guard let mine = hotkeys[space] else { return [] }
-        return PCodeSpace.allCases.filter { $0 != space && hotkeys[$0]?.binding == mine.binding }
+        return PCodeSurface.allCases.filter { $0 != space && hotkeys[$0]?.binding == mine.binding }
     }
 
     /// Install the Carbon handler and register the saved hotkeys. Called at launch.
@@ -107,10 +107,10 @@ final class PCodeGlobalHotkeys: ObservableObject {
         for ref in refs.values { UnregisterEventHotKey(ref) }
         refs = [:]
         guard !suspended else { return }
-        var refused: Set<PCodeSpace> = []
+        var refused: Set<PCodeSurface> = []
         // Two spaces on one chord: only the first registers, and the UI flags the clash.
         var taken: Set<[UInt32]> = []
-        for space in PCodeSpace.allCases {
+        for space in PCodeSurface.allCases {
             guard let hotkey = hotkeys[space], taken.insert(hotkey.binding).inserted else { continue }
             var ref: EventHotKeyRef?
             let status = RegisterEventHotKey(
@@ -123,13 +123,13 @@ final class PCodeGlobalHotkeys: ObservableObject {
         failed = refused
     }
 
-    nonisolated static func id(for space: PCodeSpace) -> UInt32 {
-        UInt32(PCodeSpace.allCases.firstIndex(of: space)! + 1)
+    nonisolated static func id(for space: PCodeSurface) -> UInt32 {
+        UInt32(PCodeSurface.allCases.firstIndex(of: space)! + 1)
     }
 
-    nonisolated static func space(forID id: UInt32) -> PCodeSpace? {
+    nonisolated static func space(forID id: UInt32) -> PCodeSurface? {
         let index = Int(id) - 1
-        return PCodeSpace.allCases.indices.contains(index) ? PCodeSpace.allCases[index] : nil
+        return PCodeSurface.allCases.indices.contains(index) ? PCodeSurface.allCases[index] : nil
     }
 
     private func save() {
@@ -137,14 +137,14 @@ final class PCodeGlobalHotkeys: ObservableObject {
         if let data = try? JSONEncoder().encode(raw) { defaults.set(data, forKey: Self.defaultsKey) }
     }
 
-    static func load(from defaults: UserDefaults) -> [PCodeSpace: PCodeGlobalHotkey] {
+    static func load(from defaults: UserDefaults) -> [PCodeSurface: PCodeGlobalHotkey] {
         guard let data = defaults.data(forKey: defaultsKey),
               let raw = try? JSONDecoder().decode([String: PCodeGlobalHotkey].self, from: data)
         else { return [:] }
-        var result: [PCodeSpace: PCodeGlobalHotkey] = [:]
+        var result: [PCodeSurface: PCodeGlobalHotkey] = [:]
         for (id, hotkey) in raw {
             // Unknown spaces come from another build; hand-edited chords must still be safe.
-            guard let space = PCodeSpace(rawValue: id), hotkey.shortcut.isUsable, hotkey.isSafe else { continue }
+            guard let space = PCodeSurface(rawValue: id), hotkey.shortcut.isUsable, hotkey.isSafe else { continue }
             result[space] = hotkey
         }
         return result

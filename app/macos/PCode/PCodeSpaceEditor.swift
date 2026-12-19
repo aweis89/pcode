@@ -3,12 +3,12 @@ import SwiftUI
 
 /// Keep edits local until Save, including for a Space created from a project's menu.
 struct PCodeSpaceDraft: Identifiable {
-    var space: PCodeBrowserSpace
+    var space: PCodeSpace
     let isNew: Bool
     var id: UUID { space.id }
 
-    init(space: PCodeBrowserSpace? = nil) {
-        self.space = space ?? PCodeBrowserSpace(name: "")
+    init(space: PCodeSpace? = nil) {
+        self.space = space ?? PCodeSpace(name: "")
         isNew = space == nil
     }
 
@@ -75,8 +75,8 @@ struct PCodeSpaceEditor: View {
                 TextField("Space name", text: $draft.space.name)
                 TextField("Emoji or SF Symbol", text: $draft.icon).frame(width: 145)
                 Picker("Colour", selection: $draft.space.color) {
-                    Text("Automatic").tag(PCodeBrowserSpaceColor?.none)
-                    ForEach(PCodeBrowserSpaceColor.allCases) { color in
+                    Text("Automatic").tag(PCodeSpaceColor?.none)
+                    ForEach(PCodeSpaceColor.allCases) { color in
                         Text(color.label).tag(Optional(color))
                     }
                 }.frame(width: 160)

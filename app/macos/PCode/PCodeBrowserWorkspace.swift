@@ -24,7 +24,7 @@ extension PCodeBrowserRegistry {
         for store: PCodeInspectorBrowserStore,
         sessionID: UUID,
         projectPath: String?,
-        space: PCodeBrowserSpace? = nil
+        space: PCodeSpace? = nil
     ) -> [PCodeBrowserSharePicker.Candidate] {
         let order = PCodeBrowserTabOrder(sessionID: sessionID, projectPath: projectPath)
         let candidates = space.map { space in entries.filter { $0.belongs(to: space) } } ?? entries
@@ -128,21 +128,10 @@ extension PCodeWorkspace {
         return window.isVisible && !view.isHiddenOrHasHiddenAncestor
     }
 
-    func switchBrowserSpace(_ id: UUID) {
-        switchSpace(id)
-    }
-
     /// The Space's store remembers its own selection even while no window shows it.
     /// Do not open the Browser surface just because the presentation changed.
     func applyBrowserSpaceSelection() {
         globalBrowserStore.configurePlaceholder(profileID: emptySpaceProfileID)
-    }
-
-    /// A space switch has no opener: don't borrow a login or folder from the previous space.
-    func openEmptyBrowserSpace() {
-        globalBrowserStore.newTab(profileID: emptySpaceProfileID)
-        browserFocusStore = nil
-        openGlobalBrowser()
     }
 
     var emptySpaceProfileID: UUID? { browserRegistry.profileID(in: activeSpaceID) ?? browserProfileID }

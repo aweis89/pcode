@@ -160,7 +160,7 @@ struct PCodeSwipeMarker: NSViewRepresentable {
 
     static func workspace(_ workspace: PCodeWorkspace) -> Self {
         Self(kind: .workspace, owner: workspace, scrub: { amount, ended in
-            let spaces = PCodeSpace.available(boardEnabled: PCodeTaskBoardVisibility.shared.enabled)
+            let spaces = PCodeSurface.available(boardEnabled: PCodeTaskBoardVisibility.shared.enabled)
             guard let index = spaces.firstIndex(of: workspace.spaceLayout.focused) else {
                 workspace.spaceSwipe.amount = 0
                 return
@@ -168,7 +168,7 @@ struct PCodeSwipeMarker: NSViewRepresentable {
             let offset = PCodeSidebarSwipe.preview(amount, index: index, count: spaces.count)
             if ended {
                 workspace.spaceSwipe.amount = 0
-                if abs(offset) >= 0.5 { workspace.activateSpace(spaces[index + Int(offset.rounded())]) }
+                if abs(offset) >= 0.5 { workspace.activateSurface(spaces[index + Int(offset.rounded())]) }
             } else {
                 workspace.spaceSwipe.amount = offset
             }

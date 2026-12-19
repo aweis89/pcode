@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum PCodeSpace: String, CaseIterable, Codable {
+enum PCodeSurface: String, CaseIterable, Codable {
     case sessions, browser, board, terminal
     static func available(boardEnabled: Bool) -> [Self] {
         allCases.filter { boardEnabled || $0 != .board }
@@ -22,20 +22,20 @@ enum PCodeSpace: String, CaseIterable, Codable {
 /// Focus drives command routing. Visibility drives mounting, so a click in the
 /// other pane never tears down the current transcript or browser.
 struct PCodeSpaceLayout: Equatable {
-    private(set) var left: PCodeSpace = .sessions
-    private(set) var right: PCodeSpace?
-    private(set) var focused: PCodeSpace = .sessions
+    private(set) var left: PCodeSurface = .sessions
+    private(set) var right: PCodeSurface?
+    private(set) var focused: PCodeSurface = .sessions
     private(set) var maximized = false
-    private var previous: (PCodeSpace, PCodeSpace)?
+    private var previous: (PCodeSurface, PCodeSurface)?
     var isSplit: Bool { right != nil && !maximized }
-    var visible: [PCodeSpace] { if let right, !maximized { [left, right] } else { [focused] } }
+    var visible: [PCodeSurface] { if let right, !maximized { [left, right] } else { [focused] } }
 
     static func == (a: Self, b: Self) -> Bool {
         a.left == b.left && a.right == b.right && a.focused == b.focused && a.maximized == b.maximized
             && a.previous?.0 == b.previous?.0 && a.previous?.1 == b.previous?.1
     }
 
-    mutating func activate(_ space: PCodeSpace) {
+    mutating func activate(_ space: PCodeSurface) {
         guard space != focused else { return }
         if space == left || space == right {
             maximized = false
@@ -47,7 +47,7 @@ struct PCodeSpaceLayout: Equatable {
         focused = space
     }
 
-    mutating func split(with space: PCodeSpace, onLeft: Bool? = nil) {
+    mutating func split(with space: PCodeSurface, onLeft: Bool? = nil) {
         guard space != focused || right != nil else { return }
         maximized = false
         if let right, space == left || space == right {
@@ -62,7 +62,7 @@ struct PCodeSpaceLayout: Equatable {
     }
 
     /// Toggles `space` in a split: closes it if already split and visible, otherwise splits with it.
-    mutating func toggleSplit(with space: PCodeSpace) {
+    mutating func toggleSplit(with space: PCodeSurface) {
         if isSplit && visible.contains(space) {
             remove(space)
         } else {
@@ -72,7 +72,7 @@ struct PCodeSpaceLayout: Equatable {
 
     /// Shows `space` beside `anchor` without moving `anchor` or its focus: unsplit, `space`
     /// takes the right; split, it replaces whatever is opposite `anchor`.
-    mutating func place(_ space: PCodeSpace, beside anchor: PCodeSpace) {
+    mutating func place(_ space: PCodeSurface, beside anchor: PCodeSurface) {
         guard space != anchor else { return }
         maximized = false
         if right != nil, anchor == right {
@@ -99,7 +99,7 @@ struct PCodeSpaceLayout: Equatable {
         if right != nil { maximized.toggle() }
     }
 
-    mutating func keep(_ space: PCodeSpace) {
+    mutating func keep(_ space: PCodeSurface) {
         if let right { previous = (left, right) }
         self.right = nil
         left = space
@@ -107,7 +107,7 @@ struct PCodeSpaceLayout: Equatable {
         maximized = false
     }
 
-    mutating func remove(_ space: PCodeSpace) {
+    mutating func remove(_ space: PCodeSurface) {
         guard space == left || space == right else { return }
         keep(space == left ? right ?? .sessions : left)
     }
@@ -129,7 +129,7 @@ struct PCodeSpaceLayout: Equatable {
         activate(.terminal)
     }
 
-    func reopen(boardEnabled: Bool) -> PCodeSpace {
+    func reopen(boardEnabled: Bool) -> PCodeSurface {
         if let previous, boardEnabled || (previous.0 != .board && previous.1 != .board) {
             if previous.0 == focused { return previous.1 }
             if previous.1 == focused { return previous.0 }
@@ -145,7 +145,7 @@ struct PCodeSpaceLayout: Equatable {
     }
 
     /// The same proposal for the real pane and for decisions about resizing it (e.g. search).
-    func width(of space: PCodeSpace, in total: CGFloat, fraction: CGFloat) -> CGFloat {
+    func width(of space: PCodeSurface, in total: CGFloat, fraction: CGFloat) -> CGFloat {
         guard isSplit else { return max(0, total) }
         let width = max(0, total - PCodeChromeStyle.panelChannelWidth)
         let first = Self.leftWidth(width, fraction: fraction)
@@ -158,17 +158,17 @@ extension PCodeSpaceLayout: Codable {
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        left = try values.decode(PCodeSpace.self, forKey: .left)
-        right = try values.decodeIfPresent(PCodeSpace.self, forKey: .right)
+        left = try values.decode(PCodeSurface.self, forKey: .left)
+        right = try values.decodeIfPresent(PCodeSurface.self, forKey: .right)
         if right == left { right = nil }
-        focused = try values.decode(PCodeSpace.self, forKey: .focused)
+        focused = try values.decode(PCodeSurface.self, forKey: .focused)
         if focused != left && focused != right { focused = left }
         maximized = try values.decode(Bool.self, forKey: .maximized) && right != nil
     }
 }
 
 extension PCodeWorkspace {
-    @MainActor func activateSpace(_ space: PCodeSpace) {
+    @MainActor func activateSurface(_ space: PCodeSurface) {
         guard space != .terminal || !focusOtherTerminalOwner(), space != spaceLayout.focused else { return }
         switch space {
         case .board: openBoard(for: effectiveBoardProjectPath)
@@ -183,14 +183,14 @@ extension PCodeWorkspace {
         }
     }
 
-    @MainActor func splitWith(_ space: PCodeSpace, onLeft: Bool? = nil) {
+    @MainActor func splitWith(_ space: PCodeSurface, onLeft: Bool? = nil) {
         guard space != .terminal || !focusOtherTerminalOwner(),
               space != .board || PCodeTaskBoardVisibility.shared.enabled else { return }
         var next = spaceLayout
         next.split(with: space, onLeft: onLeft)
         guard next != spaceLayout else { return }
         if space == .browser && isGlobalBrowserPoppedOut { dockGlobalBrowser() }
-        else if space == .sessions || !spaceLayout.visible.contains(space) { activateSpace(space) }
+        else if space == .sessions || !spaceLayout.visible.contains(space) { activateSurface(space) }
         spaceLayout = next
     }
 

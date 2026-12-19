@@ -26,7 +26,7 @@ final class PCodeSystemURLHandler: NSObject {
     private(set) var pending: [PCodeOpenURLServer.Request] = []
     static let maxPending = 20
     /// The latest `pcode://space/...` that arrived before the workspace window existed.
-    private(set) var pendingSpace: PCodeSpace?
+    private(set) var pendingSpace: PCodeSurface?
 
     /// Overridable for tests.
     var workspaceModeEnabled: () -> Bool = { PCodeWorkspaceMode.enabled }
@@ -35,7 +35,7 @@ final class PCodeSystemURLHandler: NSObject {
         PCodeOpenURLServer.handleWorkspaceRequest(request, workspace: workspace)
     }
     var fallbackOpener: (URL) -> Void = { PCodeSystemURLHandler.openInOtherBrowser($0) }
-    var showSpace: (PCodeSpace, PCodeWorkspace) -> Void = { space, workspace in
+    var showSpace: (PCodeSurface, PCodeWorkspace) -> Void = { space, workspace in
         PCodeSystemURLHandler.show(space, in: workspace)
     }
 
@@ -96,11 +96,11 @@ final class PCodeSystemURLHandler: NSObject {
     static let appScheme = "pcode"
 
     /// The space a `pcode://space/<name>` URL names, or nil for anything else.
-    nonisolated static func space(from url: URL) -> PCodeSpace? {
+    nonisolated static func space(from url: URL) -> PCodeSurface? {
         guard url.scheme?.lowercased() == appScheme, url.host?.lowercased() == "space" else { return nil }
         let parts = url.path.split(separator: "/")
         guard parts.count == 1 else { return nil }
-        return PCodeSpace(rawValue: parts[0].lowercased())
+        return PCodeSurface(rawValue: parts[0].lowercased())
     }
 
     private func openAppURL(_ url: URL) {
@@ -117,7 +117,7 @@ final class PCodeSystemURLHandler: NSObject {
     }
 
     /// Fronts the workspace window on `space`, the way its Show shortcut does.
-    private static func show(_ space: PCodeSpace, in workspace: PCodeWorkspace) {
+    private static func show(_ space: PCodeSurface, in workspace: PCodeWorkspace) {
         let action = space.showAction
         NSApp.unhide(nil)
         NSApp.activate(ignoringOtherApps: true)

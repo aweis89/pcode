@@ -34,7 +34,7 @@ struct PCodeBrowserEntry: Identifiable {
     }
 
     @MainActor
-    func belongs(to space: PCodeBrowserSpace) -> Bool {
+    func belongs(to space: PCodeSpace) -> Bool {
         if sessionID != nil, let projectPath { return space.includesProject(projectPath) }
         return belongs(to: space.id)
     }
@@ -56,7 +56,7 @@ final class PCodeBrowserRegistry: ObservableObject {
     @Published private(set) var dormant: [PCodeBrowserDormantTab] = []
     @Published private(set) var state = PCodeBrowserSpacesState()
 
-    var spaces: [PCodeBrowserSpace] { state.spaces }
+    var spaces: [PCodeSpace] { state.spaces }
     /// The favourites the active space shows: its own plus the shared ones.
     var favorites: [PCodeBrowserFavorite] { favorites(in: activeSpaceID) }
     func favorites(in space: UUID) -> [PCodeBrowserFavorite] {
@@ -67,7 +67,7 @@ final class PCodeBrowserRegistry: ObservableObject {
     var libraryBookmarks: [PCodeBrowserLibraryBookmark] { state.libraryBookmarks }
     var archive: [PCodeBrowserArchivedTab] { state.archive }
     var activeSpaceID: UUID { state.activeSpaceID ?? state.spaces[0].id }
-    var activeSpace: PCodeBrowserSpace { state.spaces.first { $0.id == activeSpaceID } ?? state.spaces[0] }
+    var activeSpace: PCodeSpace { state.spaces.first { $0.id == activeSpaceID } ?? state.spaces[0] }
 
     private struct Metadata {
         var pinned = false
@@ -181,7 +181,7 @@ final class PCodeBrowserRegistry: ObservableObject {
 
     func setSidebarRows(_ rows: [UUID], in space: UUID) { drawnSidebarRows[space] = rows }
 
-    func sidebarRows(in space: PCodeBrowserSpace) -> [UUID] {
+    func sidebarRows(in space: PCodeSpace) -> [UUID] {
         let visible = entries.filter { $0.favoriteID == nil && $0.belongs(to: space) }
         if let rows = drawnSidebarRows[space.id] {
             let live = Set(visible.map(\.id))
@@ -423,7 +423,7 @@ final class PCodeBrowserRegistry: ObservableObject {
     }
 
     /// Folders exist only while they hold tabs, so renaming moves every member.
-    func renameFolder(_ old: String, to new: String?, in space: PCodeBrowserSpace? = nil) {
+    func renameFolder(_ old: String, to new: String?, in space: PCodeSpace? = nil) {
         if refreshPending { refresh() }
         let name = Self.folderName(new)
         for entry in entries where entry.folder == old {
@@ -774,13 +774,13 @@ final class PCodeBrowserRegistry: ObservableObject {
 
     /// Returns the new space, which becomes active.
     @discardableResult
-    func addSpace(name: String, icon: String? = nil, color: PCodeBrowserSpaceColor? = nil,
-                  profileID: UUID? = nil) -> PCodeBrowserSpace {
+    func addSpace(name: String, icon: String? = nil, color: PCodeSpaceColor? = nil,
+                  profileID: UUID? = nil) -> PCodeSpace {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let used = Set(state.spaces.compactMap(\.color))
-        let space = PCodeBrowserSpace(
+        let space = PCodeSpace(
             name: trimmed.isEmpty ? "Space \(state.spaces.count + 1)" : trimmed, icon: icon,
-            color: color ?? PCodeBrowserSpaceColor.allCases.first { !used.contains($0) } ?? .gray,
+            color: color ?? PCodeSpaceColor.allCases.first { !used.contains($0) } ?? .gray,
             profileID: profileID)
         updateState {
             $0.spaces.append(space)
@@ -789,7 +789,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         return space
     }
 
-    func updateSpace(_ id: UUID, _ change: (inout PCodeBrowserSpace) -> Void) {
+    func updateSpace(_ id: UUID, _ change: (inout PCodeSpace) -> Void) {
         updateState { state in
             guard let index = state.spaces.firstIndex(where: { $0.id == id }) else { return }
             var space = state.spaces[index]
@@ -837,7 +837,7 @@ final class PCodeBrowserRegistry: ObservableObject {
     }
 
     /// The neighbouring space for a swipe, wrapping at the ends.
-    func adjacentSpace(_ step: Int, from id: UUID? = nil) -> PCodeBrowserSpace? {
+    func adjacentSpace(_ step: Int, from id: UUID? = nil) -> PCodeSpace? {
         guard state.spaces.count > 1, let index = state.spaces.firstIndex(where: { $0.id == (id ?? activeSpaceID) }) else {
             return nil
         }
@@ -997,7 +997,7 @@ final class PCodeBrowserRegistry: ObservableObject {
             return summary
         }
         let name = "Imported from \(sourceName)"
-        let space: PCodeBrowserSpace
+        let space: PCodeSpace
         if let existing = state.spaces.first(where: { $0.name == name }) {
             space = existing
             selectSpace(existing.id)

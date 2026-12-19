@@ -1256,7 +1256,7 @@ enum PCodeDestinationLayout {
     }
 
     static func compactWidth(sidebarVisible: Bool, boardEnabled: Bool) -> CGFloat {
-        sidebarVisible ? 0 : toggleWidth * CGFloat(PCodeSpace.available(boardEnabled: boardEnabled).count) + dividerWidth
+        sidebarVisible ? 0 : toggleWidth * CGFloat(PCodeSurface.available(boardEnabled: boardEnabled).count) + dividerWidth
     }
 }
 

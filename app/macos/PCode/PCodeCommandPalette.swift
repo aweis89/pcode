@@ -458,17 +458,17 @@ extension PCodeWorkspace {
         case .inspectorActivity: selectInspectorTab(.activity)
         case .conversationTree: showConversationTree()
         case .inspectorBrowser: selectInspectorTab(.browser)
-        case .showSessions: activateSpace(.sessions)
-        case .showBrowser: activateSpace(.browser)
-        case .showBoard: activateSpace(.board)
-        case .showTerminal: activateSpace(.terminal)
+        case .showSessions: activateSurface(.sessions)
+        case .showBrowser: activateSurface(.browser)
+        case .showBoard: activateSurface(.board)
+        case .showTerminal: activateSurface(.terminal)
         case .splitSessions: splitWith(.sessions)
         case .splitBrowser: splitWith(.browser)
         case .splitBoard: splitWith(.board)
         case .splitTerminal: toggleTerminalSplit()
         case .toggleSpaceSplit: toggleSpaceSplit()
-        case .focusLeftSpace: if spaceLayout.isSplit { activateSpace(spaceLayout.left) }
-        case .focusRightSpace: if spaceLayout.isSplit, let right = spaceLayout.right { activateSpace(right) }
+        case .focusLeftSpace: if spaceLayout.isSplit { activateSurface(spaceLayout.left) }
+        case .focusRightSpace: if spaceLayout.isSplit, let right = spaceLayout.right { activateSurface(right) }
         case .toggleBoard: toggleBoard()
         case .toggleGlobalBrowser: toggleGlobalBrowser()
         case .findBrowserTab: showBrowserPalette(.tabs)

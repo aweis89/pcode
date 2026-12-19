@@ -147,7 +147,6 @@ final class PCodeWorkspaceWindows: NSObject {
         if open.count == 1 { save() }
         open.remove(at: index)
         controller.workspace.closeBrowserWindows()
-        controller.workspace.releaseConductor()
         controller.workspace.detachSpacePresentation()
         PCodeInspectorState.workspaceWindow = open.first?.window
         save()

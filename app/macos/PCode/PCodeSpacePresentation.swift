@@ -80,7 +80,7 @@ extension PCodeWorkspace {
         presentedSpaceID ?? MainActor.assumeIsolated { browserRegistry.activeSpaceID }
     }
 
-    var activeSpace: PCodeBrowserSpace {
+    var activeSpace: PCodeSpace {
         MainActor.assumeIsolated {
             browserRegistry.spaces.first { $0.id == activeSpaceID } ?? browserRegistry.activeSpace
         }
@@ -260,7 +260,7 @@ extension PCodeWorkspace {
         MainActor.assumeIsolated {
             endSessionSearch()
             peek.dismiss(restoreFocus: false)
-            dismissConductor(recordHistory: false)
+            releaseConductor()
             if isGlobalBrowserPoppedOut { dockGlobalBrowser() }
             clearGlobalBrowserSplit()
             browserFocusStore = nil
@@ -274,6 +274,9 @@ extension PCodeWorkspace {
         alongsideID = nil
         pinnedTerminalID = nil
         boardProjectPath = nil
+        // The primary controller outlives its closed window. Unmount its
+        // browser and shell before another window can present their Space.
+        spaceLayout = PCodeSpaceLayout()
         linkLayoutReturn = nil
         showingQuickAddTask = false
         showingDirectoryPicker = false
@@ -281,6 +284,7 @@ extension PCodeWorkspace {
         presentedSpaceID = nil
         waitingForSceneRestore = false
         syncOcclusion()
+        MainActor.assumeIsolated { browserRegistry.globalBrowserVisibilityDidChange() }
     }
 
     /// The window manager calls this for the first presentation as well as a
@@ -323,6 +327,7 @@ extension PCodeWorkspace {
             }
             waitingForSceneRestore = !hasRestored || resources.restoring
             if !waitingForSceneRestore { restoreSpacePanes(saved) }
+            browserRegistry.globalBrowserVisibilityDidChange()
             PCodeWorkspaceController.spaceDidChange(in: self)
         }
     }

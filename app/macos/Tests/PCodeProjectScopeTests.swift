@@ -18,8 +18,8 @@ struct PCodeProjectScopeTests {
          "profileID":"\(profile)","spaceID":"\(first)"}]}
         """.utf8)
         let state = try JSONDecoder().decode(PCodeBrowserSpacesState.self, from: data)
-        #expect(state.spaces == [PCodeBrowserSpace(id: first, name: "One"),
-                                 PCodeBrowserSpace(id: second, name: "Two", icon: "star", color: .blue, profileID: profile)])
+        #expect(state.spaces == [PCodeSpace(id: first, name: "One"),
+                                 PCodeSpace(id: second, name: "Two", icon: "star", color: .blue, profileID: profile)])
         #expect(state.activeSpaceID == second)
         #expect(state.favorites.first?.spaceID == first)
         #expect(state.spaces.allSatisfy { $0.includesProject("/projects/sample") })
@@ -28,9 +28,9 @@ struct PCodeProjectScopeTests {
 
     @Test func movingOnlyChangesSourceAndDestination() throws {
         let root = "/projects/sample"
-        let all = PCodeBrowserSpace(name: "All")
-        let empty = PCodeBrowserSpace(name: "Empty", projectScope: .explicit([]))
-        let other = PCodeBrowserSpace(name: "Other", projectScope: .explicit([root]))
+        let all = PCodeSpace(name: "All")
+        let empty = PCodeSpace(name: "Empty", projectScope: .explicit([]))
+        let other = PCodeSpace(name: "Other", projectScope: .explicit([root]))
         var state = try roundTrip(PCodeBrowserSpacesState(spaces: [all, empty, other]))
         #expect(!state.spaces[1].includesProject(root))
         state.moveProject(root, from: all.id, to: UUID())
@@ -49,7 +49,7 @@ struct PCodeProjectScopeTests {
     @Test func exclusionsOverrideRulesAndExplicitAddsRestoreProjects() throws {
         let profile = UUID()
         let scope = PCodeProjectScope(profileIDs: [profile], directories: ["/projects/team/"])
-        let space = PCodeBrowserSpace(name: "Team", projectScope: scope)
+        let space = PCodeSpace(name: "Team", projectScope: scope)
         var state = PCodeBrowserSpacesState(spaces: [space])
         let project = "/projects/team/sample"
         #expect(scope.includesProject(project) { _ in nil })

@@ -19,7 +19,7 @@ struct PCodeSidebarTests {
     }
 
     @MainActor @Test func editingSpaceCanExcludeRuleMatchWithoutChangingOriginal() {
-        let original = PCodeBrowserSpace(name: "Projects", icon: "star", profileID: UUID(),
+        let original = PCodeSpace(name: "Projects", icon: "star", profileID: UUID(),
                                          projectScope: PCodeProjectScope(directories: ["/tmp/projects"]))
         var draft = PCodeSpaceDraft(space: original)
         draft.space.name = "  Renamed  "

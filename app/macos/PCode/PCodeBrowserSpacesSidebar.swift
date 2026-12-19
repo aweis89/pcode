@@ -264,10 +264,10 @@ struct PCodeBrowserFavoritesGrid: View {
         }
         .padding(4)
         .modifier(TabDrop(key: "favorites:", dropTarget: $dropTarget, registry: registry) { ids in
-            for id in ids { registry.addFavorite(from: id) }
+            for id in ids { registry.addFavorite(from: id, in: workspace.activeSpaceID) }
         } openLink: { url in
             let profileID = registry.profileID(in: workspace.activeSpaceID) ?? PCodeBrowserProfile.defaultID
-            registry.addFavorite(url: url, profileID: profileID)
+            registry.addFavorite(url: url, profileID: profileID, in: workspace.activeSpaceID)
         })
     }
 
@@ -296,7 +296,7 @@ struct PCodeBrowserFavoritesGrid: View {
         if registry.spaces.count > 1 {
             Toggle("Show in All Spaces", isOn: Binding(
                 get: { favorite.isShared },
-                set: { registry.setFavoriteShared(favorite.id, $0) }))
+                set: { registry.setFavoriteShared(favorite.id, $0, in: workspace.activeSpaceID) }))
         }
         Divider()
         Button("Remove from Favourites") { registry.removeFavorite(favorite.id) }
@@ -369,7 +369,7 @@ struct PCodeSpaceBar: View {
     @State private var swipe: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private func preview(_ amount: CGFloat) -> PCodeBrowserSpace? {
+    private func preview(_ amount: CGFloat) -> PCodeSpace? {
         guard abs(amount) >= 0.5 else { return nil }
         return registry.adjacentSpace(amount > 0 ? 1 : -1, from: workspace.activeSpaceID)
     }
@@ -435,7 +435,7 @@ struct PCodeSpaceBar: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: shown.id)
     }
 
-    private func dot(_ space: PCodeBrowserSpace, active: Bool) -> some View {
+    private func dot(_ space: PCodeSpace, active: Bool) -> some View {
         let unread = workspace.spaceUnreadCount(space.id)
         return Button { workspace.switchSpace(space.id) } label: {
             Group {
@@ -472,7 +472,7 @@ struct PCodeSpaceBar: View {
     }
 
     @ViewBuilder
-    private func spaceMenu(_ space: PCodeBrowserSpace, chooseWindowTarget: Bool = false) -> some View {
+    private func spaceMenu(_ space: PCodeSpace, chooseWindowTarget: Bool = false) -> some View {
         Button("Edit Space and Projects…") { editor = PCodeSpaceDraft(space: space) }
         if chooseWindowTarget && registry.spaces.count > 1 {
             Menu("Open in New Window") {
@@ -489,7 +489,7 @@ struct PCodeSpaceBar: View {
         }
     }
 
-    private func delete(_ space: PCodeBrowserSpace) {
+    private func delete(_ space: PCodeSpace) {
         let alert = NSAlert()
         alert.messageText = "Delete \u{201C}\(space.name)\u{201D}?"
         alert.informativeText = "Its tabs, pinned tabs and archived tabs move to the neighbouring space. Projects and sessions are not deleted."

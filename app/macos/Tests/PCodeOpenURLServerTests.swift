@@ -222,7 +222,7 @@ struct PCodeOpenURLServerTests {
     }
 
     @Test func appURLNamesASpace() {
-        func space(_ s: String) -> PCodeSpace? { PCodeSystemURLHandler.space(from: URL(string: s)!) }
+        func space(_ s: String) -> PCodeSurface? { PCodeSystemURLHandler.space(from: URL(string: s)!) }
         #expect(space("pcode://space/board") == .board)
         #expect(space("pcode://space/terminal")?.showAction == .showTerminal)
         #expect(space("pcode://space/Sessions") == .sessions)
@@ -237,7 +237,7 @@ struct PCodeOpenURLServerTests {
         let handler = PCodeSystemURLHandler()
         handler.workspaceModeEnabled = { true }
         handler.workspace = { nil }
-        var shown: [PCodeSpace] = []
+        var shown: [PCodeSurface] = []
         handler.showSpace = { space, _ in shown.append(space) }
         var fallbacks: [URL] = []
         handler.fallbackOpener = { fallbacks.append($0) }

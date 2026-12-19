@@ -18,7 +18,7 @@ struct PCodeGlobalHotkeysTests {
     @Test func noneBoundByDefaultAndChangesRoundTrip() {
         let defaults = freshDefaults()
         let hotkeys = PCodeGlobalHotkeys(defaults: defaults, live: false)
-        #expect(PCodeSpace.allCases.allSatisfy { hotkeys.hotkey(for: $0) == nil })
+        #expect(PCodeSurface.allCases.allSatisfy { hotkeys.hotkey(for: $0) == nil })
 
         hotkeys.set(boardKey, for: .board)
         #expect(PCodeGlobalHotkeys(defaults: defaults, live: false).hotkey(for: .board) == boardKey)
@@ -65,7 +65,7 @@ struct PCodeGlobalHotkeysTests {
         let mods = boardKey.carbonModifiers
         #expect(mods == UInt32(cmdKey) | UInt32(optionKey) | UInt32(controlKey))
         #expect(PCodeGlobalHotkeys.space(forID: 4) == .terminal)
-        for space in PCodeSpace.allCases {
+        for space in PCodeSurface.allCases {
             #expect(PCodeGlobalHotkeys.space(forID: PCodeGlobalHotkeys.id(for: space)) == space)
         }
         #expect(PCodeGlobalHotkeys.space(forID: 0) == nil)

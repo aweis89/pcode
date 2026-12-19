@@ -32,8 +32,15 @@ final class PCodeWorkspace: ObservableObject {
             MainActor.assumeIsolated {
                 guard browserRegistry.started else { return }
                 for pane in oldValue where !panes.contains(where: { $0 === pane }) {
-                    pane.browserStore.retireTabs(to: globalBrowserStore)
-                    if browserFocusStore === pane.browserStore { browserFocusStore = nil }
+                    let owner = presentation(for: pane)
+                    let project = projectPath(for: pane)
+                    let home = owner.includesProject(project) ? owner.activeSpaceID
+                        : browserRegistry.spaces.first { $0.includesProject(project) }?.id ?? activeSpaceID
+                    let destination = browserRegistry.globalStore(for: home)
+                    pane.browserStore.retireTabs(to: destination, activate: owner.browserFocusStore === pane.browserStore)
+                    for workspace in presentations where workspace.browserFocusStore === pane.browserStore {
+                        workspace.browserFocusStore = nil
+                    }
                 }
                 browserRegistry.sync(workspace: self)
             }
@@ -215,10 +222,11 @@ final class PCodeWorkspace: ObservableObject {
     /// The palette's choice, run once its sheet has finished closing.
     var pendingCommandPaletteAction: PCodeCommandPalette.Action?
     /// The projectless browser assistant (`BrowserAssistantPanel`); its process starts on first use.
-    @MainActor lazy var browserAssistant = PCodeBrowserAssistant(source: .init(
+    @MainActor private lazy var sharedBrowserAssistant = PCodeBrowserAssistant(source: .init(
         stores: { [weak self] in self?.assistantBrowserStores ?? [] },
-        currentTabID: { [weak self] in self?.displayedBrowserStore.activeTab.id }
+        currentTabID: { [weak self] in self?.presentations.first?.displayedBrowserStore.activeTab.id }
     ))
+    @MainActor var browserAssistant: PCodeBrowserAssistant { serviceOwner.sharedBrowserAssistant }
     private var globalBrowserWindowController: PCodeGlobalBrowserWindowController?
     /// File > New Browser Window windows, each with its own tabs (`PCodeBrowserWindows.swift`).
     @MainActor var browserWindowControllers: [PCodeBrowserWindowController] = []
@@ -423,7 +431,7 @@ final class PCodeWorkspace: ObservableObject {
     /// The sidebar shows session search instead of the project list.
     @Published private(set) var sessionSearchActive = false
     private weak var preSearchResponder: NSView?
-    private var preSearchSpace: PCodeSpace?
+    private var preSearchSpace: PCodeSurface?
     @Published var usagePopoverShown = false
 
     func toggleUsagePopover() {
@@ -7249,7 +7257,7 @@ final class PCodeWorkspace: ObservableObject {
         if spaceLayout.visible.contains(.terminal) {
             closeTerminalSpace()
         } else {
-            activateSpace(.terminal)
+            activateSurface(.terminal)
         }
     }
 
@@ -7260,7 +7268,7 @@ final class PCodeWorkspace: ObservableObject {
         guard next != spaceLayout else { return }
         let removedTerminal = !next.visible.contains(.terminal)
         if !removedTerminal && !spaceLayout.visible.contains(.terminal) {
-            activateSpace(.terminal)
+            activateSurface(.terminal)
         }
         spaceLayout = next
         if removedTerminal {

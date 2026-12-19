@@ -30,7 +30,7 @@ struct PCodeSidebarView: View {
     private var sidebarHeader: some View {
         VStack(spacing: 8) {
             PCodeSpaceSwitcher(workspace: workspace,
-                               spaces: PCodeSpace.available(boardEnabled: taskBoard.enabled),
+                               spaces: PCodeSurface.available(boardEnabled: taskBoard.enabled),
                                compact: false)
             Divider()
             // Tighter than the header's 8pt so the action rows read as one group between the dividers.

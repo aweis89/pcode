@@ -5,7 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// A tint for a space: its dot in the switcher and its wash behind the tab list.
-enum PCodeBrowserSpaceColor: String, Codable, CaseIterable, Identifiable, Sendable {
+enum PCodeSpaceColor: String, Codable, CaseIterable, Identifiable, Sendable {
     case blue, purple, pink, red, orange, yellow, green, teal, gray
 
     var id: String { rawValue }
@@ -161,17 +161,17 @@ struct PCodeBrowserDormantTab: Identifiable, Equatable {
 
 /// Arc-style space: its own pinned tabs, tabs and Archive. A space may browse as one
 /// profile, but needs none.
-struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
+struct PCodeSpace: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var name: String
     /// An SF Symbol name, or a short emoji.
     var icon: String?
-    var color: PCodeBrowserSpaceColor?
+    var color: PCodeSpaceColor?
     /// New tabs in this space use this profile.
     var profileID: UUID?
     var projectScope: PCodeProjectScope
 
-    init(id: UUID = UUID(), name: String, icon: String? = nil, color: PCodeBrowserSpaceColor? = nil,
+    init(id: UUID = UUID(), name: String, icon: String? = nil, color: PCodeSpaceColor? = nil,
          profileID: UUID? = nil, projectScope: PCodeProjectScope = .all) {
         self.id = id
         self.name = name
@@ -186,8 +186,8 @@ struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
         projectScope.includesProject(path) { PCodeProfileStore.shared.profile(forProject: $0).id }
     }
 
-    static func personal() -> PCodeBrowserSpace {
-        PCodeBrowserSpace(name: "Personal", icon: "person.crop.circle", color: .blue)
+    static func personal() -> PCodeSpace {
+        PCodeSpace(name: "Personal", icon: "person.crop.circle", color: .blue)
     }
 
     var tint: Color { color?.color ?? .accentColor }
@@ -209,7 +209,7 @@ struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
         name = (try? container.decodeIfPresent(String.self, forKey: .name)) ?? "Space"
         icon = (try? container.decodeIfPresent(String.self, forKey: .icon)) ?? nil
         color = ((try? container.decodeIfPresent(String.self, forKey: .color)) ?? nil)
-            .flatMap(PCodeBrowserSpaceColor.init(rawValue:))
+            .flatMap(PCodeSpaceColor.init(rawValue:))
         profileID = (try? container.decodeIfPresent(UUID.self, forKey: .profileID)) ?? nil
         projectScope = (try? container.decode(PCodeProjectScope.self, forKey: .projectScope)) ?? .all
     }
@@ -220,14 +220,14 @@ struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
 struct PCodeBrowserSpacesState: Codable, Equatable {
     static let archiveCap = 200
 
-    var spaces: [PCodeBrowserSpace] = [.personal()]
+    var spaces: [PCodeSpace] = [.personal()]
     var activeSpaceID: UUID?
     var favorites: [PCodeBrowserFavorite] = []
     var libraryBookmarks: [PCodeBrowserLibraryBookmark] = []
     /// Newest first, capped at `archiveCap`. Page titles are sanitized before saving.
     var archive: [PCodeBrowserArchivedTab] = []
 
-    init(spaces: [PCodeBrowserSpace] = [.personal()], activeSpaceID: UUID? = nil,
+    init(spaces: [PCodeSpace] = [.personal()], activeSpaceID: UUID? = nil,
          favorites: [PCodeBrowserFavorite] = [], archive: [PCodeBrowserArchivedTab] = [],
          libraryBookmarks: [PCodeBrowserLibraryBookmark] = []) {
         self.spaces = spaces

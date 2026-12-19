@@ -83,8 +83,8 @@ struct PCodeWindowTitleBar: View {
     @AppStorage(PCodeNotificationSettings.badgeKey) private var showBadge = true
     @State private var titleBarWidth: CGFloat = 0
 
-    private var spaces: [PCodeSpace] {
-        PCodeSpace.available(boardEnabled: taskBoard.enabled)
+    private var spaces: [PCodeSurface] {
+        PCodeSurface.available(boardEnabled: taskBoard.enabled)
     }
 
     private var windowInset: CGFloat {
@@ -308,19 +308,19 @@ extension PCodeDestinationLayout {
 
 struct PCodeSpaceSwitcher: View {
     @ObservedObject var workspace: PCodeWorkspace
-    let spaces: [PCodeSpace]
+    let spaces: [PCodeSurface]
     let compact: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var swipe: PCodeSpaceSwipeProgress
 
-    init(workspace: PCodeWorkspace, spaces: [PCodeSpace], compact: Bool) {
+    init(workspace: PCodeWorkspace, spaces: [PCodeSurface], compact: Bool) {
         self.workspace = workspace
         self.spaces = spaces
         self.compact = compact
         self.swipe = workspace.spaceSwipe
     }
 
-    private func symbol(for space: PCodeSpace) -> String {
+    private func symbol(for space: PCodeSurface) -> String {
         switch space {
         case .sessions: return "bubble.left.and.bubble.right"
         case .browser: return "globe"
@@ -365,7 +365,7 @@ struct PCodeSpaceSwitcher: View {
         }
     }
 
-    private func segment(_ space: PCodeSpace, showLabel: Bool) -> some View {
+    private func segment(_ space: PCodeSurface, showLabel: Bool) -> some View {
         let focused = workspace.spaceLayout.focused == space
         let visible = workspace.spaceLayout.visible.contains(space)
         let name = space.rawValue.capitalized
@@ -374,7 +374,7 @@ struct PCodeSpaceSwitcher: View {
             if !focused && modifiers.contains(.option) {
                 workspace.splitWith(space)
             } else {
-                workspace.activateSpace(space)
+                workspace.activateSurface(space)
             }
         } label: {
             VStack(spacing: 4) {
@@ -406,7 +406,7 @@ struct PCodeSpaceSwitcher: View {
         .onDrag {
             let provider = NSItemProvider()
             let data = Data(space.rawValue.utf8)
-            provider.registerDataRepresentation(forTypeIdentifier: PCodeSpace.dragType, visibility: .ownProcess) { completion in
+            provider.registerDataRepresentation(forTypeIdentifier: PCodeSurface.dragType, visibility: .ownProcess) { completion in
                 completion(data, nil)
                 return nil
             }
@@ -417,7 +417,7 @@ struct PCodeSpaceSwitcher: View {
 
 private struct PCodeSpaceLayoutMenu: View {
     @ObservedObject var workspace: PCodeWorkspace
-    let spaces: [PCodeSpace]
+    let spaces: [PCodeSurface]
 
     var body: some View {
         let layout = workspace.spaceLayout
