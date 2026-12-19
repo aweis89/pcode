@@ -166,11 +166,61 @@ enum PCodeTranscriptMarkdown {
         let document = Document(parsing: markdown, options: [])
         let lines = splitMarkdownLines(markdown)
         let refDefs = extractLinkReferenceDefinitions(from: lines, document: document)
+        return blocks(for: document.children, lines: lines, referenceDefinitions: refDefs)
+    }
 
+    /// Parse complete lines once. Keep the *whole* last AST child open, not just its last
+    /// rendered row: list numbering, quote copy text and all chunks of one code card can
+    /// still change together. Return a byte boundary in the original, unnormalized source.
+    static func settledPrefix(
+        of source: String
+    ) -> (blocks: [PCodeMarkdownBlock], bytes: Int, retainContext: Bool) {
+        let document = Document(parsing: source, options: [])
+        let lines = splitMarkdownLines(source)
+        let children = Array(document.children)
+        guard let last = children.last else {
+            // A definition alone may still acquire a title on the next line.
+            return ([], source.utf8.contains(UInt8(ascii: "[")) ? 0 : source.utf8.count, false)
+        }
+
+        // GFM can synthesize a range-less paragraph before a table whose source range
+        // includes that paragraph. Its fallback formatting depends on the document prefix;
+        // leave it for the authoritative parse instead of emitting it twice or differently.
+        guard children.allSatisfy({ $0.range != nil }) else { return ([], 0, false) }
+        let blank = lines.count >= 3 && lines[lines.count - 2].isEmpty
+        let closed: Bool
+        if let code = last as? CodeBlock {
+            closed = blank && NestedCodeSplitter.isFenced(code, lines: lines)
+                && !NestedCodeSplitter.isUnclosedFence(code, lines: lines)
+        } else {
+            // Other nodes (even thematic breaks) can extend their source range across blanks.
+            closed = blank && (last is Paragraph || last is Table || last is Heading)
+        }
+
+        var count = children.count
+        var end = source.endIndex
+        if !closed {
+            count -= 1
+            guard count > 0, let start = last.range?.lowerBound.line, lines.indices.contains(start - 1)
+            else { return ([], 0, false) }
+            end = lines[start - 1].startIndex
+        }
+        let defs = extractLinkReferenceDefinitions(from: lines, document: document)
+        let settled = blocks(for: children.prefix(count), lines: lines, referenceDefinitions: defs)
+        // Definitions have document-wide scope (including links inside table cells).
+        // Keep this source window intact rather than dropping or reconstructing them.
+        // cmark may include a definition in the source range of the following paragraph,
+        // so the uncovered-line extraction above alone isn't sufficient to detect them.
+        return (settled, source.utf8.distance(from: source.startIndex, to: end), source.contains("]:"))
+    }
+
+    private static func blocks(
+        for children: some Sequence<any Markup>, lines: [Substring], referenceDefinitions refDefs: String
+    ) -> [PCodeMarkdownBlock] {
         var blocks: [PCodeMarkdownBlock] = []
         blocks.reserveCapacity(8)
 
-        for child in document.children {
+        for child in children {
             if let codeBlock = child as? CodeBlock {
                 appendCodeBlock(codeBlock, indent: .none, to: &blocks)
             } else if let table = child as? Table {
@@ -221,19 +271,6 @@ enum PCodeTranscriptMarkdown {
         }
         guard let code = node as? CodeBlock, code.parent is ListItem || code.parent is BlockQuote else {
             return false
-        }
-        return NestedCodeSplitter.isUnclosedFence(code, lines: lines)
-    }
-
-    /// Whether `markdown` ends in a top-level `CodeBlock` that later lines can still extend:
-    /// an indented (non-fenced) code block (which can even continue after a blank line) or an
-    /// unclosed fenced code block (including 1–3-space indented opening fences).
-    static func endsInContinuableTopLevelCodeBlock(_ markdown: String) -> Bool {
-        let document = Document(parsing: markdown, options: [])
-        guard let code = document.children.reversed().first as? CodeBlock else { return false }
-        let lines = splitMarkdownLines(markdown)
-        if !NestedCodeSplitter.isFenced(code, lines: lines) {
-            return true
         }
         return NestedCodeSplitter.isUnclosedFence(code, lines: lines)
     }
