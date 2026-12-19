@@ -1312,7 +1312,8 @@ class SavedSession(SessionJournal):
             node = self.tree.nodes[run_id]
             if node.kind == "compaction":
                 if node.history is None:
-                    return self.checkpoint_history(run_id)
+                    # Scans the journal; keep a long session's host responsive.
+                    return await asyncio.to_thread(self.checkpoint_history, run_id)
                 return deepcopy(node.history)
             # Never opt into interrupted snapshots with pending tool calls.
             snapshot = await self.store.latest_snapshot(run_id=run_id)

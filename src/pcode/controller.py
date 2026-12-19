@@ -7582,15 +7582,16 @@ class SessionController:
         from pcode.aside import retire_reply
 
         with self.activity.waiting("Summarizing side thread"):
-            reply = await self.side_reply(follows)
+            reply = None
             try:
+                reply = await self.side_reply(follows)
                 summary = await self.runtime.summarize_aside(reply, instructions)
             finally:
-                if reply is not follows.reply:
+                if reply is not None and reply is not follows.reply:
                     retire_reply(reply)
-                else:
+                if follows.reply is not None:
                     # Read back for the summary; journaled, so let it go again.
-                    follows.reply = reply.released()
+                    follows.reply = follows.reply.released()
         await self.send_side_summary(follows, summary)
 
     async def send_side_summary(self, follows: Aside, summary: str) -> None:
