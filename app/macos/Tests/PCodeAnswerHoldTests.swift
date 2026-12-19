@@ -201,6 +201,16 @@ extension PCodeTranscriptTests {
         #expect(scroll.returnToPreviousButton.isHidden)
     }
 
+    @Test @MainActor func unreadReopenWithoutResolvableDividerStillShowsAnswer() throws {
+        let (scroll, doc) = Self.holdDoc()
+        let rows = [Self.prompt("p1")] + (0..<40).map { Self.prose("m1-b\($0)") }
+        doc.setItems(rows, pinToBottom: true)
+        doc.showNewDivider(after: .init(prompts: 1, complete: true), scroll: true, preferAnswer: true)
+        let top = try Self.answerTopOnScreen(doc, scroll)
+        #expect(abs(top - PCodeTranscriptDocumentView.answerHoldTopMargin) < 1)
+        #expect(scroll.returnToPreviousButton.isHidden)
+    }
+
     @Test @MainActor func revealLatestAnswerPutsALongAnswerAtTheTop() throws {
         let (scrollView, doc) = Self.holdDoc()
         var items = (0..<30).map { Self.row("old-\($0)", .prose(markdown: "Earlier line \($0)", referenceDefinitions: "", copyMarkdown: nil)) }

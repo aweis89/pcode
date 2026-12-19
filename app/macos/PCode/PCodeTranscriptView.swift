@@ -4640,11 +4640,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let viewport = unobstructedViewportHeight(in: scrollView)
         // Wait until the scroll view has laid out before consuming the one-shot scroll.
         guard viewport > 0, bounds.width > 1 else { return }
-        guard newDividerPosition == nil || newDividerItemID != nil else { return }
         if preferUnreadAnswer, !isTurnStreaming,
            let answer = PCodeNarration.latestAnswerStart(in: items),
            layoutEngine.entries.indices.contains(answer.index),
-           newDividerPosition == nil || (newDividerRowIndex().map { answer.index >= $0 } ?? false) {
+           answer.index >= (newDividerRowIndex() ?? 0) {
             newDividerScrollPending = false
             placeAnswer(answer, in: scrollView, viewport: viewport)
             let top = scrollView.contentView.bounds.minY + scrollView.contentInsets.top

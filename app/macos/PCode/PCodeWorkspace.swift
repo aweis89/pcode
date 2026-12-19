@@ -5820,13 +5820,14 @@ final class PCodeWorkspace: ObservableObject {
 
     /// The window became key or came on screen: the session it shows starts being read.
     func selectedMaybeSeen() {
-        // Back at a session that got a response meanwhile: mark where it starts,
-        // leaving the scroll position to the transcript's own return-to-pane glide.
+        // A session can finish while its window is in the background, without a remount.
         if let pane = selectedPane, pane.unseen, pane.newDividerPosition == nil, isViewed(pane),
            let position = pane.sessionID.flatMap({ resources.lastSeenPositions[$0] })
             .flatMap(PCodeNewDivider.Position.init(encoded:)) {
             pane.newDividerPosition = position
-            pane.shownTranscript?.transcriptDocumentView.showNewDivider(after: position, scroll: false)
+            let completed = pane.activity == .idle
+            pane.shownTranscript?.transcriptDocumentView.showNewDivider(
+                after: position, scroll: completed, preferAnswer: completed, previous: pane.previousReadingPosition)
         }
         captureSelectedPosition()
         restartDwell()
@@ -5887,8 +5888,10 @@ final class PCodeWorkspace: ObservableObject {
     /// read. Left unread (stepped past), what they had seen before still stands.
     private func recordLastSeen(_ pane: PCodeSessionPane) {
         guard !pane.unseen, let id = pane.sessionID,
-              let prompts = pane.shownTranscript?.transcriptDocumentView.mainPromptCount, prompts > 0
-        else { return }
+              let document = pane.shownTranscript?.transcriptDocumentView else { return }
+        let prompts = document.mainPromptCount
+        guard prompts > 0 else { return }
+        pane.previousReadingPosition = document.navigationPosition(snapshotBottom: true)
         resources.lastSeenPositions[id] = PCodeNewDivider.Position(
             prompts: prompts, complete: pane.activity != .running && pane.activity != .waiting).encoded
     }
@@ -6792,7 +6795,6 @@ final class PCodeWorkspace: ObservableObject {
             // The composer being left keeps its unsent text as a draft (`drafts.py`).
             leaving.composer?.saveDrafts()
             recordLastSeen(leaving)
-            leaving.previousReadingPosition = leaving.shownTranscript?.transcriptDocumentView.navigationPosition(snapshotBottom: true)
             leaving.newDividerPosition = nil
         }
         if changing {
