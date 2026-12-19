@@ -833,9 +833,8 @@ enum PCodeTaskStore {
 
 /// Watches one directory per project off the main thread and publishes what `list` reads
 /// from it, so views update the moment the CLI, an agent, or the app writes a file.
-/// Tasks and schedules both keep one Markdown file per item in such a directory.
-class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
-    @Published private(set) var itemsByProject: [String: [Item]] = [:]
+class PCodeProjectSnapshotWatcher<Snapshot: Equatable>: ObservableObject {
+    @Published private(set) var itemsByProject: [String: Snapshot] = [:]
 
     private static var coalesce: DispatchTimeInterval { .milliseconds(40) }
     /// A backstop only: file events report changes at once. The poll catches what they
@@ -845,7 +844,7 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
 
     private let rootDirectory: URL
     private let resolveDirectory: (String) -> URL
-    private let list: (URL) -> [Item]
+    private let list: (URL) -> Snapshot
     private let discoverProjects: (() -> [String])?
     private let queue: DispatchQueue
     private var explicitProjects: [String] = []
@@ -866,7 +865,7 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
         label: String,
         root: URL,
         directory: @escaping (String) -> URL,
-        list: @escaping (URL) -> [Item],
+        list: @escaping (URL) -> Snapshot,
         discoverProjects: (() -> [String])? = nil
     ) {
         rootDirectory = root
@@ -895,7 +894,7 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
         return resolved
     }
 
-    private func items(for projectPath: String) -> [Item] {
+    private func items(for projectPath: String) -> Snapshot {
         list(directory(for: projectPath))
     }
 
@@ -952,7 +951,7 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
         return changed
     }
 
-    private func publish(_ items: [Item], for projectPath: String) {
+    private func publish(_ items: Snapshot, for projectPath: String) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if self.itemsByProject[projectPath] != items {
@@ -1039,7 +1038,7 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
     }
 
     private func scanAll() {
-        var next: [String: [Item]] = [:]
+        var next: [String: Snapshot] = [:]
         for path in watchedProjects {
             next[path] = items(for: path)
         }
@@ -1049,6 +1048,9 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
         }
     }
 }
+
+/// Tasks and schedules keep one Markdown file per item in their project directories.
+typealias PCodeProjectFilesWatcher<Item: Equatable> = PCodeProjectSnapshotWatcher<[Item]>
 
 /// Watches each project's local task directory so Backlog and board views update
 /// immediately when the CLI, an agent, or the app writes a card.
@@ -1249,6 +1251,19 @@ struct PCodeBoardDecision: Codable, Equatable, Sendable {
 
 /// Pure rules turning a project's task files + live session snapshots into the four columns.
 enum PCodeTaskBoard {
+    /// A linked outcome may reopen after delivery. Keep the file and review receipt intact,
+    /// but don't release dependents on the Board, in the backlog or at launch.
+    static func prerequisites(_ tasks: [PCodeTask], trackedWork: [String: [PCodeTrackedWorkItem]],
+                              stale: (PCodeTask) -> Bool = { _ in false }) -> [String: PCodeTask] {
+        Dictionary(tasks.map { task in
+            var effective = task
+            if task.done && (stale(task) || trackedWork[task.sessionID]?.contains(where: { $0.status != .done }) == true) {
+                effective.done = false
+            }
+            return (task.id, effective)
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
     static func activeBlockers(for task: PCodeTask, in tasksByID: [String: PCodeTask]) -> [PCodeTask] {
         task.blockedBy.compactMap { blockerID in
             guard let blocker = tasksByID[blockerID], !blocker.done else { return nil }
@@ -1333,13 +1348,7 @@ enum PCodeTaskBoard {
                   decision.sessionID == task.sessionID, let session = sessionsByID[task.sessionID] else { return false }
             return !session.canAutoComplete || !decision.applies(to: session)
         }
-        let tasksByID = Dictionary(tasks.map { task in
-            var effective = task
-            if stale(task) || trackedWork[task.sessionID]?.contains(where: { $0.status != .done }) == true {
-                effective.done = false
-            }
-            return (task.id, effective)
-        }, uniquingKeysWith: { first, _ in first })
+        let tasksByID = prerequisites(tasks, trackedWork: trackedWork, stale: stale)
         var claimedSessions = Set<String>()
 
         for task in tasks {

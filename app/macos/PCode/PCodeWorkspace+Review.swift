@@ -75,7 +75,7 @@ final class PCodeWorkMonitor {
             .sink { [weak workspace] _ in workspace?.refreshSessionWork() }
             .store(in: &subscriptions)
         workspace.resources.$tasksByProject.map { Set($0.keys) }.removeDuplicates()
-            .combineLatest(workspace.resources.$trackedWorkIndex.map(\.projects).removeDuplicates())
+            .combineLatest(workspace.resources.$trackedWorkIndex.map(\.loadedProjects).removeDuplicates())
             .receive(on: DispatchQueue.main)
             .sink { [weak workspace] _ in workspace?.refreshSessionWork() }
             .store(in: &subscriptions)
@@ -399,11 +399,11 @@ extension PCodeWorkspace {
 }
 
 extension PCodeBoardCard {
-    /// Only task-file writes wait for the first work snapshot. A missing file publishes
+    /// Only task-file writes require a current work snapshot. A missing file publishes
     /// an empty list; Git review and saving human receipts never depend on this watcher.
     func taskToComplete(after decision: PCodeBoardDecision, index: PCodeTrackedWorkIndex, project: String) -> PCodeTask? {
         guard let task, !task.done, task.sessionID == decision.sessionID, !isBlocked,
-              index.projects.contains(project), !hasOutstandingWork,
+              index.loadedProjects.contains(project), !hasOutstandingWork,
               decision.currentWork(for: session)?.status == .done else { return nil }
         return task
     }

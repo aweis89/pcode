@@ -800,7 +800,10 @@ final class PCodeWorkspace: ObservableObject {
             }
         trackedWorkSubscription = trackedWorkWatcher.$itemsByProject
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] map in self?.resources.trackedWorkIndex = PCodeTrackedWorkIndex(map) }
+            .sink { [weak self] snapshots in
+                guard let self else { return }
+                self.resources.trackedWorkIndex = PCodeTrackedWorkIndex(snapshots: snapshots, previous: self.trackedWorkIndex)
+            }
         scheduleWatcherSubscription = scheduleWatcher.$itemsByProject
             .receive(on: DispatchQueue.main)
             .sink { [weak self] map in
@@ -4535,6 +4538,11 @@ final class PCodeWorkspace: ObservableObject {
         return []
     }
 
+    func taskPrerequisites(for projectPath: String) -> [String: PCodeTask] {
+        let project = Self.normalizePath(projectPath)
+        return PCodeTaskBoard.prerequisites(tasks(for: project), trackedWork: trackedWorkIndex.board[project] ?? [:])
+    }
+
     // MARK: Scheduled prompts
 
     func schedules(for projectPath: String) -> [PCodeSchedule] {
@@ -4822,12 +4830,6 @@ final class PCodeWorkspace: ObservableObject {
             setTaskDone(false, id: id, projectPath: normalized)
         case .running:
             guard task.sessionID.isEmpty, !task.done else { return }
-            let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            let blockers = PCodeTaskBoard.activeBlockers(for: task, in: byID)
-            if !blockers.isEmpty {
-                selectedPane?.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
-                return
-            }
             startTask(task, projectPath: normalized, switchToSession: false)
         case .needsYou:
             break
@@ -4849,9 +4851,7 @@ final class PCodeWorkspace: ObservableObject {
         let normalized = Self.normalizePath(projectPath)
         // Re-read from disk so we never double-start a card that was already claimed or started.
         var latest = PCodeTaskStore.get(id: task.id, projectPath: normalized) ?? task
-        let all = tasks(for: normalized)
-        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: byID)
+        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: taskPrerequisites(for: normalized))
         guard blockers.isEmpty else {
             selectedPane?.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
             return nil
@@ -4927,9 +4927,7 @@ final class PCodeWorkspace: ObservableObject {
     func takeTask(_ task: PCodeTask, in pane: PCodeSessionPane) {
         let project = projectPath(for: pane)
         let latest = PCodeTaskStore.get(id: task.id, projectPath: project) ?? task
-        let all = tasks(for: project)
-        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: byID)
+        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: taskPrerequisites(for: project))
         guard blockers.isEmpty else {
             pane.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
             return

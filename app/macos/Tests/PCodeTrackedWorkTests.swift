@@ -167,6 +167,46 @@ struct PCodeTrackedWorkTests {
         #expect(current.taskToComplete(after: receipt, index: noItems, project: "repo")?.id == "linked01")
     }
 
+    @Test func unavailableWorkRetainsObligationsAndNeverClosesTasks() throws {
+        let receipt = PCodeBoardDecision.verified(.init(sessionID: "session1", status: .done, reason: "Merged"),
+                                                  at: Date(), previous: nil, finished: true)
+        let verified = try card([], linked: true, decision: receipt)
+        let items = try fixture()
+        let prior = PCodeTrackedWorkIndex(["repo": items])
+        let failure: [String: PCodeTrackedWorkSnapshot] = ["repo": .unavailable]
+        for previous in [PCodeTrackedWorkIndex(), PCodeTrackedWorkIndex(["repo": []]), prior] {
+            let failed = PCodeTrackedWorkIndex(snapshots: failure, previous: previous)
+            #expect(failed.board == previous.board)
+            #expect(failed.requests == previous.requests)
+            #expect(failed.bySession == previous.bySession)
+            #expect(verified.taskToComplete(after: receipt, index: failed, project: "repo") == nil)
+            let recovered = PCodeTrackedWorkIndex(snapshots: ["repo": .loaded([])], previous: failed)
+            #expect(recovered.bySession.isEmpty)
+            #expect(verified.taskToComplete(after: receipt, index: recovered, project: "repo")?.id == "linked01")
+        }
+    }
+
+    @Test func linkedPrerequisiteMatchesBoardBacklogAndLaunchWithoutRewritingTask() throws {
+        let prerequisite = PCodeTask(id: "linked01", title: "Delivered", done: true, sessionID: "session1")
+        let dependent = PCodeTask(id: "next0001", title: "Next", blockedBy: [prerequisite.id])
+        let tasks = [prerequisite, dependent]
+        var item = try fixture()[1]
+        item.inbox = false
+        for (visible, complete) in [(true, false), (false, false), (true, true)] {
+            item.board = visible
+            item.status = complete ? .done : .waiting
+            let index = PCodeTrackedWorkIndex(["repo": [item]])
+            let work = try #require(index.board["repo"])
+            let columns = PCodeTaskBoard.buildColumns(tasks: tasks, sessions: [], trackedWork: work)
+            let backlog = try #require(columns[.backlog]?.first)
+            let byID = PCodeTaskBoard.prerequisites(tasks, trackedWork: work)
+            let blockers = PCodeTaskBoard.activeBlockers(for: dependent, in: byID)
+            #expect(blockers.map(\.id) == backlog.blockerIDs)
+            #expect(backlog.isBlocked == (visible && !complete))
+            #expect(columns.values.flatMap { $0 }.first { $0.task?.id == prerequisite.id }?.task?.done == true)
+        }
+    }
+
     @MainActor @Test func watcherSeesAtomicReplacements() async throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let project = tmp.appendingPathComponent("repo").path
@@ -175,17 +215,28 @@ struct PCodeTrackedWorkTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmp) }
         let file = directory.appendingPathComponent("work-items.json")
-        try data().write(to: file, options: .atomic)
+        #expect(PCodeTrackedWorkSnapshot.read(in: directory) == .loaded([]))
+        // A directory in place of the file forces a read error even under privileged tests.
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        #expect(PCodeTrackedWorkSnapshot.read(in: directory) == .unavailable)
+        try FileManager.default.removeItem(at: file)
         let watcher = PCodeTrackedWorkWatcher(root: root)
-        watcher.setProjects([project])
         let key = PCodeWorkspace.normalizePath(project)
-        for expected in [3, 0] {
-            if expected == 0 { try Data("[]".utf8).write(to: file, options: .atomic) }
+        let valid = try data()
+        let corrupt = Data("[{".utf8)
+        let items = try fixture()
+        let cases: [(Data, PCodeTrackedWorkSnapshot)] = [
+            (corrupt, .unavailable), (valid, .loaded(items)), (corrupt, .unavailable),
+            (valid, .loaded(items)), (Data("[]".utf8), .loaded([])),
+        ]
+        for (bytes, expected) in cases {
+            try bytes.write(to: file, options: .atomic)
+            watcher.setProjects([project])
             let deadline = Date().addingTimeInterval(8)
-            while watcher.itemsByProject[key]?.count != expected, Date() < deadline {
+            while watcher.itemsByProject[key] != expected, Date() < deadline {
                 try await Task.sleep(nanoseconds: 50_000_000)
             }
-            #expect(watcher.itemsByProject[key]?.count == expected)
+            #expect(watcher.itemsByProject[key] == expected)
         }
     }
 }

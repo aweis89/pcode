@@ -50,17 +50,29 @@ struct PCodeTrackedWorkItem: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
-final class PCodeTrackedWorkWatcher: PCodeProjectFilesWatcher<PCodeTrackedWorkItem> {
+enum PCodeTrackedWorkSnapshot: Equatable {
+    case loaded([PCodeTrackedWorkItem])
+    case unavailable
+
+    static func read(in directory: URL) -> Self {
+        do {
+            let data = try Data(contentsOf: directory.appendingPathComponent("work-items.json"))
+            return .loaded(try JSONDecoder().decode([PCodeTrackedWorkItem].self, from: data))
+        } catch CocoaError.fileReadNoSuchFile {
+            return .loaded([])
+        } catch {
+            return .unavailable
+        }
+    }
+}
+
+final class PCodeTrackedWorkWatcher: PCodeProjectSnapshotWatcher<PCodeTrackedWorkSnapshot> {
     init(root: URL? = nil) {
         super.init(
             label: "pcode.tracked-work.watcher",
             root: root ?? PCodeTaskStore.tasksRoot(),
             directory: { PCodeTaskStore.projectDirectory(for: $0, root: root) },
-            list: { directory in
-                let file = directory.appendingPathComponent("work-items.json")
-                guard let data = try? Data(contentsOf: file) else { return [] }
-                return (try? JSONDecoder().decode([PCodeTrackedWorkItem].self, from: data)) ?? []
-            }
+            list: PCodeTrackedWorkSnapshot.read(in:)
         )
     }
 }
@@ -68,14 +80,33 @@ final class PCodeTrackedWorkWatcher: PCodeProjectFilesWatcher<PCodeTrackedWorkIt
 /// Build once on publication, not on each bell, Board or transcript redraw. Project aliases
 /// (worktrees) can resolve to the same directory. Session IDs are global across projects.
 struct PCodeTrackedWorkIndex {
-    let projects: Set<String>
+    private let lastGood: [String: [PCodeTrackedWorkItem]]
+    let loadedProjects: Set<String>
     let bySession: [String: [PCodeTrackedWorkItem]]
     let board: [String: [String: [PCodeTrackedWorkItem]]]
     let inbox: [PCodeTrackedWorkItem]
     let requests: [PCodeTrackedWorkItem]
 
     init(_ map: [String: [PCodeTrackedWorkItem]] = [:]) {
-        projects = Set(map.keys)
+        self.init(snapshots: map.mapValues(PCodeTrackedWorkSnapshot.loaded), previous: nil)
+    }
+
+    /// Keep known obligations visible on failure, but only a current successful read
+    /// can confirm that no outcome is outstanding. Drop projects no longer watched.
+    init(snapshots: [String: PCodeTrackedWorkSnapshot], previous: Self?) {
+        var map: [String: [PCodeTrackedWorkItem]] = [:]
+        var loaded = Set<String>()
+        for (project, snapshot) in snapshots {
+            switch snapshot {
+            case .loaded(let items):
+                loaded.insert(project)
+                map[project] = items
+            case .unavailable:
+                map[project] = previous?.lastGood[project]
+            }
+        }
+        lastGood = map
+        loadedProjects = loaded
         board = map.mapValues { Dictionary(grouping: $0.filter(\.board), by: \.sessionID) }
         var sessions: [String: [PCodeTrackedWorkItem]] = [:]
         for items in map.values {

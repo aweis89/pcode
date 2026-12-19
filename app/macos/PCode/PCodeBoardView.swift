@@ -1344,7 +1344,7 @@ struct PCodeSidebarBacklogSection: View {
     var body: some View {
         if taskBoard.enabled, !pendingTasks.isEmpty {
             let collapsed = workspace.isBacklogCollapsed(projectPath)
-            let tasksByID = Dictionary(allTasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let tasksByID = workspace.taskPrerequisites(for: projectPath)
 
             VStack(alignment: .leading, spacing: 2) {
                 // A quiet footer line at the row title inset, not a section header:
