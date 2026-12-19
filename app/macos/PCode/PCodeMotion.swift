@@ -206,11 +206,6 @@ enum PCodeMotion {
         reduceMotion ? nil : .snappy(duration: scaled(listReorderDuration), extraBounce: 0)
     }
 
-    /// Ambient breathing pulse (paused completely under Reduce Motion).
-    static func pulse(reduceMotion: Bool = false) -> Animation? {
-        reduceMotion ? nil : .easeInOut(duration: scaled(pulseDuration)).repeatForever(autoreverses: true)
-    }
-
     // MARK: - Reusable SwiftUI Transitions
 
     /// Centered/top modal card pop-in and fade-away (Directory Picker, Quick Add, Quick Open, Popup).

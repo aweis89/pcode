@@ -29,7 +29,6 @@ private final class PCodeDiffPulsingDotLayerView: NSView {
             key: "pulse",
             activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 24, preferred: 20),
             inactiveFrameRate: nil,
-            respectsReduceMotion: true,
             makeAnimation: { _ in
                 let scale = CABasicAnimation(keyPath: "transform.scale")
                 scale.fromValue = 0.75

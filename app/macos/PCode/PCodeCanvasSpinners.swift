@@ -51,9 +51,6 @@ struct PCodeSpinFrame {
     let c1: PCodeGyroSpinner.RGB
     let c2: PCodeGyroSpinner.RGB
     let isLight: Bool
-    /// Reduce Motion: this one frame is all the user sees, so a design should
-    /// show each state's complete icon rather than a moment from mid-cycle.
-    var isStill = false
     /// Room around the slot that is still drawable, for glows.
     var bleed: Double = 0
 
@@ -111,7 +108,7 @@ typealias PCodeSpinDraw = (inout GraphicsContext, PCodeSpinFrame, PCodeSpinScrat
 
 /// Hosts one canvas design on `PCodeActivityMorphEngine`, so it gets the same
 /// debounce, ~400ms spring between states, amber shift on retries, off-screen
-/// pause and static Reduce Motion pose as `PCodeMorphSpinner`.
+/// pause as `PCodeMorphSpinner`.
 struct PCodeCanvasMorphSpinner: View {
     let draw: PCodeSpinDraw
     let phase: String
@@ -121,7 +118,6 @@ struct PCodeCanvasMorphSpinner: View {
     var phaseStabilized: Bool = false
 
     @Environment(\.pcodeWindowOnScreen) private var onScreen
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         PCodeCanvasMorphSpinnerRepresentable(
@@ -132,8 +128,7 @@ struct PCodeCanvasMorphSpinner: View {
             baseC2: PCodeGyroSpinner.RGB(secondary, isLight: isLight),
             isLight: isLight,
             phaseStabilized: phaseStabilized,
-            environmentOnScreen: onScreen,
-            reduceMotion: reduceMotion
+            environmentOnScreen: onScreen
         )
         .accessibilityHidden(true)
     }
@@ -148,7 +143,6 @@ private struct PCodeCanvasMorphSpinnerRepresentable: NSViewRepresentable {
     let isLight: Bool
     let phaseStabilized: Bool
     let environmentOnScreen: Bool
-    let reduceMotion: Bool
 
     func makeNSView(context: Context) -> PCodeCanvasSpinnerHostView {
         let view = PCodeCanvasSpinnerHostView(draw: draw)
@@ -160,8 +154,7 @@ private struct PCodeCanvasMorphSpinnerRepresentable: NSViewRepresentable {
             baseC2: baseC2,
             isLight: isLight,
             phaseStabilized: phaseStabilized,
-            environmentOnScreen: environmentOnScreen,
-            reduceMotion: reduceMotion
+            environmentOnScreen: environmentOnScreen
         )
         return view
     }
@@ -175,8 +168,7 @@ private struct PCodeCanvasMorphSpinnerRepresentable: NSViewRepresentable {
             baseC2: baseC2,
             isLight: isLight,
             phaseStabilized: phaseStabilized,
-            environmentOnScreen: environmentOnScreen,
-            reduceMotion: reduceMotion
+            environmentOnScreen: environmentOnScreen
         )
     }
 
@@ -187,7 +179,7 @@ private struct PCodeCanvasMorphSpinnerRepresentable: NSViewRepresentable {
 
 /// AppKit host that renders a `PCodeSpinDraw` design off the main SwiftUI `ViewGraph` via
 /// `ImageRenderer` into a single `CALayer`, driven by `PCodeSharedFrameClock` (30fps active,
-/// 8fps inactive, paused when hidden or under Reduce Motion).
+/// 8fps inactive, paused when hidden).
 final class PCodeCanvasSpinnerHostView: NSView {
     /// Glows reach past the 28x22 slot. The bitmap layer is this much larger on every side
     /// without taking more room in the strip, so glows fade out instead of being clipped.
@@ -206,7 +198,6 @@ final class PCodeCanvasSpinnerHostView: NSView {
     private var isLight: Bool = false
     private var phaseStabilized: Bool = false
     private var environmentOnScreen: Bool = true
-    private var reduceMotion: Bool = false
     private var windowState: PCodeWindowActivityState = .hidden
     private var hasRenderedOnce = false
     private var lastRenderedSize: CGSize = .zero
@@ -272,15 +263,13 @@ final class PCodeCanvasSpinnerHostView: NSView {
         baseC2: PCodeGyroSpinner.RGB,
         isLight: Bool,
         phaseStabilized: Bool,
-        environmentOnScreen: Bool,
-        reduceMotion: Bool
+        environmentOnScreen: Bool
     ) {
         let visualChanged =
             self.rawTarget != rawTarget
             || self.attention != attention
             || self.isLight != isLight
             || self.phaseStabilized != phaseStabilized
-            || self.reduceMotion != reduceMotion
             || self.baseC1.r != baseC1.r
             || self.baseC1.g != baseC1.g
             || self.baseC1.b != baseC1.b
@@ -296,7 +285,6 @@ final class PCodeCanvasSpinnerHostView: NSView {
         self.isLight = isLight
         self.phaseStabilized = phaseStabilized
         self.environmentOnScreen = environmentOnScreen
-        self.reduceMotion = reduceMotion
 
         syncClock()
         if visualChanged || !hasRenderedOnce {
@@ -349,7 +337,7 @@ final class PCodeCanvasSpinnerHostView: NSView {
     }
 
     private func effectiveTier() -> PCodeWindowActivityState {
-        guard environmentOnScreen, !reduceMotion else { return .hidden }
+        guard environmentOnScreen else { return .hidden }
         return windowState
     }
 
@@ -379,24 +367,22 @@ final class PCodeCanvasSpinnerHostView: NSView {
             rawTarget: rawTarget,
             attention: attention,
             at: now,
-            reduceMotion: reduceMotion,
-            paused: paused || reduceMotion,
+            paused: paused,
             dwellSeconds: phaseStabilized ? 0 : PCodeActivityMorphEngine.dwellSeconds
         )
-        let dt = reduceMotion ? 0.0 : lastTickTime.map { max(0.0, min(now - $0, 0.1)) } ?? 0.0
+        let dt = lastTickTime.map { max(0.0, min(now - $0, 0.1)) } ?? 0.0
         lastTickTime = now
 
         let attn = PCodeActivityState.attentionColors(isLight: isLight)
         let k = engine.attentionWeight
         let frame = PCodeSpinFrame(
             size: slotSize,
-            t: reduceMotion ? 0.65 : now,
+            t: now,
             dt: dt,
             w: PCodeActivityState.allCases.map { engine.weight(for: $0) },
             c1: baseC1.mixed(with: attn.primary, t: k),
             c2: baseC2.mixed(with: attn.secondary, t: k),
             isLight: isLight,
-            isStill: reduceMotion,
             bleed: Double(Self.bleed)
         )
         frameNumber &+= 1
@@ -990,7 +976,7 @@ enum PCodeGlyphsSpinner {
         if f.w[2] > 0.001 {
             // A shell prompt: the chevron nudges forward, the cursor blinks.
             let nudge = 0.10 * pow(max(0.0, sin(t * M.tau / 0.9)), 2.0)
-            let blink = f.isStill || M.fract(t / 0.9) < 0.55 ? 1.0 : 0.22
+            let blink = M.fract(t / 0.9) < 0.55 ? 1.0 : 0.22
             let chevron: [(Double, Double)] = [
                 (-0.86 + nudge, -0.50), (-0.58 + nudge, -0.25), (-0.30 + nudge, 0.0),
                 (-0.58 + nudge, 0.25), (-0.86 + nudge, 0.50),
@@ -1002,8 +988,7 @@ enum PCodeGlyphsSpinner {
         }
         if f.w[3] > 0.001 {
             // Three lines of text written out one after another, then wiped.
-            // Held still, show all three lines fully written.
-            let cycle = f.isStill ? 0.83 : M.fract(t / 1.9)
+            let cycle = M.fract(t / 1.9)
             let wipe = M.smooth((cycle - 0.84) / 0.16)
             let lengths = [1.70, 1.70, 1.05]
             for k in 0..<strokes {
@@ -1093,7 +1078,7 @@ enum PCodeHarmonicMatrixSpinner {
         let thinkPhase = M.fract(t / 1.75) * M.tau
         let thinkDriftA = M.fract(t / 3.5) * M.tau
         let thinkDriftB = M.fract(t / 3.9) * M.tau
-        let execStep = f.isStill ? 2.15 : M.fract(t / 1.06) * Double(cellCount)
+        let execStep = M.fract(t / 1.06) * Double(cellCount)
         let respFast = M.fract(t / 1.02) * M.tau
         let respSlow = M.fract(t / 2.6) * M.tau
 
@@ -1108,9 +1093,7 @@ enum PCodeHarmonicMatrixSpinner {
             let distCenter = hypot(Double(col - 1), Double(row - 1))
 
             // Waiting: calm 3x3 micro-dots breathing radially from the centre cell.
-            let wWave = f.isStill
-                ? (i == 4 ? 1.0 : (distCenter < 1.1 ? 0.55 : 0.25))
-                : 0.5 + 0.5 * sin(waitPhase - distCenter * 1.15)
+            let wWave = 0.5 + 0.5 * sin(waitPhase - distCenter * 1.15)
             let wx = gx * 0.90
             let wy = gy * 0.90
             let ww = 0.19 + 0.07 * wWave
@@ -1121,11 +1104,9 @@ enum PCodeHarmonicMatrixSpinner {
 
             // Thinking: expanded neural lattice pulsing diagonally with synapse edges.
             let diag = Double(col + row) * 0.72
-            let tPulse = f.isStill
-                ? (0.38 + 0.62 * (0.5 + 0.5 * cos(Double(col + row - 2) * 1.15)))
-                : 0.5 + 0.5 * sin(thinkPhase - diag)
-            let driftX = f.isStill ? 0.0 : sin(thinkDriftA + Double(i)) * 0.038
-            let driftY = f.isStill ? 0.0 : cos(thinkDriftB + Double(i) * 1.3) * 0.038
+            let tPulse = 0.5 + 0.5 * sin(thinkPhase - diag)
+            let driftX = sin(thinkDriftA + Double(i)) * 0.038
+            let driftY = cos(thinkDriftB + Double(i) * 1.3) * 0.038
             let tx = gx * 1.08 + driftX
             let ty = gy * 1.08 + driftY
             let tw = 0.18 + 0.12 * tPulse
@@ -1153,9 +1134,7 @@ enum PCodeHarmonicMatrixSpinner {
             let ry = 0.0
             let rw = 0.138
             let env = 0.45 + 0.55 * sin(frac * .pi)
-            let voice = f.isStill
-                ? (0.5 + 0.5 * sin(frac * 5.2 - 1.1) * cos(frac * 2.1 - 0.5))
-                : 0.5 + 0.5 * sin(frac * 5.2 - respFast) * cos(frac * 2.1 - respSlow)
+            let voice = 0.5 + 0.5 * sin(frac * 5.2 - respFast) * cos(frac * 2.1 - respSlow)
             let rh = (0.30 + 1.18 * voice) * env
             let rr = 0.5
             let ra = 0.44 + 0.56 * voice
@@ -1255,19 +1234,19 @@ enum PCodeAstrolabeSpinner {
         let wResp = f.w[3]
 
         let peak = f.w.max() ?? 1.0
-        let morphEnergy = f.isStill ? 0.0 : M.clamp01(2.0 * (1.0 - peak))
+        let morphEnergy = M.clamp01(2.0 * (1.0 - peak))
 
         let breathPhase = M.fract(t / 3.0) * M.tau
-        let breath = f.isStill ? 0.55 : (0.5 + 0.5 * sin(breathPhase))
-        let waitSpin = f.isStill ? 0.35 : M.fract(t / 16.5) * M.tau
+        let breath = (0.5 + 0.5 * sin(breathPhase))
+        let waitSpin = M.fract(t / 16.5) * M.tau
 
         // 6 ticks per full revolution (4.2 ticks/sec); wrap modulo 6 so the
         // angle stays in [0, tau) even at large epoch timestamps.
         let tickCycle = M.fract(t * 4.2 / 6.0) * 6.0
-        let (detentSteps, rawDetentPulse) = steppedDetent(ticks: f.isStill ? 0.55 : tickCycle)
-        let detentPulse = f.isStill ? 0.35 : rawDetentPulse
-        let respWaveShift = f.isStill ? 0.5 : M.fract(t * 2.6 / Double(arcCount)) * Double(arcCount)
-        let respJewelPulse = f.isStill ? 0.5 : (0.5 + 0.5 * sin(M.fract(t / 1.25) * M.tau))
+        let (detentSteps, rawDetentPulse) = steppedDetent(ticks: tickCycle)
+        let detentPulse = rawDetentPulse
+        let respWaveShift = M.fract(t * 2.6 / Double(arcCount)) * Double(arcCount)
+        let respJewelPulse = (0.5 + 0.5 * sin(M.fract(t / 1.25) * M.tau))
 
         let swirl = morphEnergy * 0.38
         let cosSwirl = cos(swirl)
@@ -1285,16 +1264,14 @@ enum PCodeAstrolabeSpinner {
             let wAng = (id / Double(arcCount)) * M.tau + waitSpin
             let wSweep = Double.pi * 0.24
             let wThick = 0.088
-            let wAlpha = f.isStill ? 0.64 : (0.40 + 0.34 * (0.5 + 0.5 * sin(breathPhase + id)))
+            let wAlpha = (0.40 + 0.34 * (0.5 + 0.5 * sin(breathPhase + id)))
             let wMix = (side == 0) ? 0.20 : 0.75
 
             // Thinking: 3 concentric counter-rotating astrolabe rings.
             let tRad = ringRadii[pair]
             let speed = ringSpeeds[pair]
             let tPeriod = M.tau / abs(speed)
-            let tSpin = f.isStill
-                ? Double(pair) * 0.8
-                : (speed >= 0 ? 1.0 : -1.0) * M.fract(t / tPeriod) * M.tau
+            let tSpin = (speed >= 0 ? 1.0 : -1.0) * M.fract(t / tPeriod) * M.tau
             let tAng = tSpin + Double(side) * .pi + Double(pair) * 0.7
             let tSweep = pair == 0 ? 1.55 : (pair == 1 ? 1.25 : 1.05)
             let tThick = pair == 1 ? 0.105 : 0.085

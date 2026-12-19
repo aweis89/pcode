@@ -2457,10 +2457,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 }
                 return items[firstIdx].depth == 1
             }
-            // Currently collapsed (about to expand in `toggleToolGroupExpansion`): `firstID`'s
-            // run will inline iff the work group has no inner `.toolGroup` steps and no tool
+            // Currently collapsed (about to expand in `toggleToolGroupExpansion`): an expanded
+            // work group flattens every inner run, so `firstID`'s run lands at depth 1.
+            guard ownerID.hasPrefix(PCodeToolGrouper.digestIDPrefix) else { return true }
+            // A digest only inlines its run when it has no inner `.toolGroup` steps and no tool
             // entries outside `runMemberIDs` (otherwise `firstID` + `item` would form a collapsed
-            // inner `tool-group-\(firstID)` inside a multi-run group/digest).
+            // inner `tool-group-\(firstID)` inside it).
             for step in wg.workSteps {
                 switch step {
                 case .toolGroup:

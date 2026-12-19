@@ -38,9 +38,6 @@ struct PCodeMotionTests {
 
         #expect(PCodeMotion.listReorder(reduceMotion: false) != nil)
         #expect(PCodeMotion.listReorder(reduceMotion: true) == nil)
-
-        #expect(PCodeMotion.pulse(reduceMotion: false) != nil)
-        #expect(PCodeMotion.pulse(reduceMotion: true) == nil)
     }
 
     @Test func speedScaleScalesDurationsAndClampsNegativeValues() {
