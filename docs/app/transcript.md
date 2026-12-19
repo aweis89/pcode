@@ -5,7 +5,7 @@ The transcript renders your conversation natively with Swift and AppKit: no Elec
 ![Native transcript showing prompt band, inline thinking block, collapsed tool summaries, Markdown answer, and Python code block](../assets/screenshots/app/transcript-light.png#only-light)
 ![Native transcript showing prompt band, inline thinking block, collapsed tool summaries, Markdown answer, and Python code block](../assets/screenshots/app/transcript-dark.png#only-dark)
 
-*A finished turn in the native transcript: full-bleed prompt band, muted thinking block, collapsed tool groups, rich Markdown, and syntax-highlighted code with Copy.*
+*A finished turn in the native transcript: full-bleed prompt band, inline thinking block, collapsed tool groups, rich Markdown, and syntax-highlighted code with Copy.*
 
 ## Activity and Results
 
@@ -34,15 +34,17 @@ Prompts keep your literal text, style inline `` `code` `` spans, and link worksp
 
 Automated messages use **event cards** instead of your prompt style. Click a card header to expand or collapse it. Successful jobs, scheduled follow-ups, and agent reports start compact; failures, questions, and instructions from Conductor or a side thread open with their text visible. Adjacent routine results share a summary you can expand to see each one. Use the action on a card to inspect output or answer a worker without losing your place.
 
-Short progress notes the agent writes before calling tools are automatically dimmed and clamped to two lines so final answers stand out (click to expand, or disable in **Settings > General > Notes**). Final answers and direct replies to steering messages stay full size, with actions to copy raw Markdown, branch, or fork into a new session.
+Progress notes the agent writes between tool calls render at full size in Activity so you can follow its investigation and decisions as they happen (final answers still stand out with their copy, branch, and fork actions). If you prefer quieter transcripts, turn on **Dim progress notes** in **Settings > Transcript** to clamp them to two dimmed lines and fold them into work groups. Final answers and direct replies to steering messages always stay full size.
 
-Model reasoning renders inline as muted text beside a left hairline rail that pulses while streaming. Toggle reasoning session-wide with the **Thinking** pill above the composer or `/show-thinking`; hidden thoughts stay recorded and appear immediately when turned back on.
+Model reasoning is shown by default in Activity, set slightly back from final answers beside a left hairline rail that pulses while streaming. Toggle reasoning per session with the **Thinking** pill above the composer or `/show-thinking`; hidden thoughts stay recorded and appear immediately when turned back on.
+
+When a turn spawns sub-agents, a compact **Active agents** strip stays pinned below the **Activity | Results** switcher showing **Main** and each worker's current operation, live elapsed clock, and status. Finished workers collapse into a count you can expand. Click any worker chip to watch its live stream in place without losing your scroll position in Main, or to answer a worker's pending question directly.
 
 ## Expandable tool calls, diffs, and hover peek
 
 Running tools stay inline with an accent-colored spinner and a right-aligned clock. Waiting for a running background job updates its original row rather than adding another clock. With tool grouping enabled, a failed delegation followed immediately by a successful retry of the same task is tucked under the replacement agent. Expand it to see the earlier attempt.
 
-Running shell commands stream their newest output line (`⎿ …`) directly underneath so you can follow progress without opening the inspector. Once two or more consecutive tool or edit calls finish, they fold into a single expandable summary row showing the count, then file edits and the other top categories, and any failures (such as `18 tools · 4 edits · 11 shells · 3 reads`). Sub-agents keep their own row with a live step ticker, expanding to reveal their report and nested calls. Toggle grouping with `/group-tools` or in **Settings > Transcript**.
+Running shell commands stream up to their five newest output lines (`│` / `╰`) directly underneath so you can follow a build or test run without opening the inspector. Live file edits (up to 60 lines) open with their inline diff while they arrive when **Edits and writes** auto-expand is on, and stay open until you close them. Failed tool calls and commands that exit non-zero with output keep their own row with their closing lines in failure colour instead of folding into a collapsed group. Once two or more consecutive routine tool or edit calls finish, they fold into a single expandable summary row showing the count, file edits, and the other top categories (such as `18 tools · 4 edits · 11 shells · 3 reads`). Sub-agents keep their own row with a live step ticker, expanding to reveal their report and nested calls. Toggle grouping with `/group-tools` or in **Settings > Transcript**.
 
 In **Settings > Transcript > Auto-expand tool groups**, choose which calls open their containing groups. **Edits and writes** is on by default so you can see filenames and line counts without opening each diff. Searches and file listings, file reads, and shell commands are opt-in. You can still collapse a group yourself.
 

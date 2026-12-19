@@ -86,7 +86,7 @@ extension PCodeTranscriptTests {
                      "**\(String(repeating: "word ", count: 24))done**"] {
             let body = PCodeThinkingCardView.attributedText(for: PCodeThinkingPayload(text: text), typography: typography, theme: theme)
             let expected = PCodeTranscriptMarkdown.attributedString(
-                forProse: text, typography: typography, theme: PCodeThinkingCardView.mutedTheme(theme),
+                forProse: text, typography: typography, theme: PCodeThinkingCardView.thinkingTheme(theme),
                 scale: PCodeThinkingCardView.bodyScale)
             #expect(body.isEqual(to: expected))
         }
@@ -1398,5 +1398,85 @@ extension PCodeTranscriptTests {
 
         let answerYAfter = try #require(Self.screenY(firstAnswerID, doc, scrollView))
         #expect(answerYAfter >= answerYBefore - 0.5)
+    }
+
+    /// A running shell command displaying multiple live output lines that settles to a
+    /// shorter success or 3-line failure row while answer text is visible below must hold
+    /// its height so visible answer text never moves up.
+    @Test @MainActor func multiLineLiveCommandSettlingAboveVisibleAnswerNeverMovesAnswerUp() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        let fiveLines = (1...6).map { "step \($0) compiling module" }.joined(separator: "\n")
+        let running = PCodePeekToolCall(
+            id: 1, name: "shell", detail: "make build", failed: false,
+            elapsedSeconds: nil, command: "make build", output: fiveLines,
+            isRunning: true, startedAt: Date(timeIntervalSinceNow: -60))
+        var items = (0..<16).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to fill the viewport.") }
+        items.append(PCodeTranscriptItem(id: "call-cmd", payload: .tool(running, isExpanded: false), spacingAfter: 5))
+        items.append(Self.prose("answer", "The build completed cleanly."))
+        doc.setItems(items, pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+
+        let cmdIdx = try #require(doc.indexOfItem(id: "call-cmd"))
+        let liveHeight = doc.layoutEngine.entries[cmdIdx].height
+        #expect(liveHeight > PCodeToolRowHeader.height * 3)
+        let answerYBefore = try #require(Self.screenY("answer", doc, scrollView))
+
+        // Settling into a 3-line conspicuous failure (shorter than 5 live lines) must hold height.
+        let failed = PCodePeekToolCall(
+            id: 1, name: "shell", detail: "make build", failed: false,
+            elapsedSeconds: 4, command: "make build", output: fiveLines + "\nFAILED target",
+            isRunning: false, exitCode: 1)
+        doc.upsertItem(PCodeTranscriptItem(id: "call-cmd", payload: .tool(failed, isExpanded: false), spacingAfter: 5))
+        doc.layoutSubtreeIfNeeded()
+
+        #expect(doc.isHoldingShrink(id: "call-cmd"))
+        #expect(doc.layoutEngine.entries[cmdIdx].height == liveHeight)
+        #expect(try #require(Self.screenY("answer", doc, scrollView)) >= answerYBefore - 0.5)
+    }
+
+    /// An edit that opened live with its diff must keep its height when its summary and turn
+    /// end arrive while answer prose is visible below it.
+    @Test @MainActor func openLiveEditRowSettlingNeverMovesVisibleAnswerUp() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scrollView) {} }
+        doc.groupTools = true
+        doc.demoteNotes = false
+        doc.autoExpand = [.edits]
+        doc.setItems((0..<12).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text.") },
+                     pinToBottom: true)
+
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Patch file", isSide: false, runID: "r1"), reveal: false, isLive: true)
+        reducer.apply(.editPreview(callID: "e1", path: "app.swift", text: "+let a = 1\n+let b = 2\n+let c = 3", kind: "edit"),
+                      reveal: false, isLive: true)
+        reducer.apply(.editCompleted(
+            callID: "e1", parentCallID: "", path: "app.swift", operation: "edit",
+            patch: "-let a = 0\n+let a = 1\n+let b = 2\n+let c = 3", added: 3, removed: 1, truncated: false),
+            reveal: false, isLive: true)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.isItemExpanded(id: "call-e1"))
+        let editIdx = try #require(doc.indexOfItem(id: "call-e1"))
+        let openHeight = doc.layoutEngine.entries[editIdx].height
+
+        doc.beginStreamingMessage(id: "ans")
+        doc.appendStreamingDelta("Patched the constants.\n\n", reveal: false)
+        scrollView.layoutSubtreeIfNeeded()
+        let ansID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        let answerYBefore = try #require(Self.screenY(ansID, doc, scrollView))
+
+        reducer.apply(.toolSummary(
+            callID: "e1", parentCallID: "", name: "edit_file", detail: "app.swift", command: "",
+            failed: false, elapsedSeconds: 0.2, error: "", result: "ok", isBackgroundJob: false),
+            reveal: false, isLive: true)
+        doc.finishStreamingMessage(reveal: false)
+        reducer.apply(.turnEnded(status: .complete), reveal: false, isLive: true)
+        doc.flushHeldOpenToolFolds()
+        scrollView.layoutSubtreeIfNeeded()
+
+        let settledIdx = try #require(doc.indexOfItem(id: "call-e1"))
+        #expect(doc.isItemExpanded(id: "call-e1"))
+        #expect(abs(doc.layoutEngine.entries[settledIdx].height - openHeight) < 0.5)
+        #expect(try #require(Self.screenY(ansID, doc, scrollView)) >= answerYBefore - 0.5)
     }
 }

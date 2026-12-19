@@ -22,6 +22,8 @@ struct PCodeNativeActivityStrip: View {
     @ObservedObject var session: PCodeComposerSession
     @ObservedObject var btwDrawer: PCodeDrawer
     @ObservedObject var commandsStore: PCodeInspectorCommandsStore
+    var runningCommands: PCodeRunningCommandsState? = nil
+    var agentsStore: PCodeInspectorAgentsStore? = nil
     /// Whether the transcript shows thinking, for the trailing toggle.
     let showsThinking: Bool
     let colorScheme: ColorScheme
@@ -29,6 +31,8 @@ struct PCodeNativeActivityStrip: View {
     var showsCompactStop = false
     /// Shows or hides the plan's checklist; nil where the strip is only a picture.
     var onTogglePlan: (() -> Void)? = nil
+    /// Jumps to a waiting worker's stream in Activity when clicked from the strip.
+    var onOpenWaitingWorker: ((String) -> Void)? = nil
     /// Opens a background job in the Session Inspector's Activity tab.
     var onOpenJobsPill: (() -> Void)? = nil
 
@@ -95,6 +99,16 @@ struct PCodeNativeActivityStrip: View {
             } else {
                 // Idle, the row says what the session is, or what a new one can do.
                 PCodeStripIdleLabel(idle: session.state.stripIdle, frozen: session.hasDraft)
+            }
+
+            if status.busy, let runningCommands, let agentsStore {
+                PCodeActivityStripDetailView(
+                    busy: status.busy,
+                    phase: status.phase,
+                    runningCommands: runningCommands,
+                    agentsStore: agentsStore,
+                    isDark: stripColorScheme == .dark,
+                    onOpenWaitingWorker: onOpenWaitingWorker)
             }
 
             if status.busy, let first = session.workerActivity.first {
@@ -209,6 +223,64 @@ struct PCodeNativeActivityStrip: View {
         }
         .frame(height: PCodeDock.statusStripHeight)
         .environment(\.colorScheme, stripColorScheme)
+    }
+}
+
+/// Observes the foreground command and waiting-worker stores locally so changes do not
+/// re-render the rest of the composer tray.
+private struct PCodeActivityStripDetailView: View {
+    let busy: Bool
+    let phase: String
+    @ObservedObject var runningCommands: PCodeRunningCommandsState
+    @ObservedObject var agentsStore: PCodeInspectorAgentsStore
+    let isDark: Bool
+    let onOpenWaitingWorker: ((String) -> Void)?
+
+    var body: some View {
+        let waitingWorkers = agentsStore.agents.filter {
+            $0.isActive && !($0.pendingQuestion?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+        if let detail = PCodeActivityStripDetail.detail(
+            busy: busy,
+            phase: phase,
+            command: runningCommands.running.only,
+            workerQuestions: waitingWorkers.count
+        ) {
+            switch detail {
+            case .command(let command):
+                Text(command)
+                    .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                    .foregroundStyle(.secondary.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help("Running: \(command)")
+            case .workerQuestions:
+                let label = HStack(spacing: 4) {
+                    Image(systemName: "questionmark.bubble.fill")
+                        .font(.system(size: 9.5))
+                    Text(detail.text)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(Capsule(style: .continuous).fill(Color.orange.opacity(isDark ? 0.18 : 0.12)))
+                .contentShape(Capsule())
+
+                if let targetID = waitingWorkers.first?.id, let onOpenWaitingWorker {
+                    Button {
+                        onOpenWaitingWorker(targetID)
+                    } label: {
+                        label
+                    }
+                    .buttonStyle(.plain)
+                    .help("Jump to the worker waiting for your answer")
+                } else {
+                    label
+                }
+            }
+        }
     }
 }
 

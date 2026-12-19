@@ -318,19 +318,29 @@ struct PCodeNativeSessionPaneContent: View {
                 ZStack(alignment: .bottom) {
                     // Results is laid over the transcript, never in place of it: the
                     // transcript stays mounted so its pin, answer hold and scroll position
-                    // are exactly as the reader left them. The attention banner stays in
-                    // the layout with it (Results lists the flag under "Needs you"), so
-                    // switching views never resizes the transcript either.
-                    VStack(spacing: 0) {
-                        if switchesViews, let workspace {
-                            PCodeSessionAttentionHost(workspace: workspace, pane: pane)
+                    // are exactly as the reader left them. The attention banner and active
+                    // agents strip stay in the layout with it, so switching views never
+                    // resizes the transcript either.
+                    PCodeActiveAgentsPaneLayer(
+                        pane: pane,
+                        session: session,
+                        agentsStore: pane.agentsStore,
+                        ui: pane.activeAgentsUI,
+                        theme: theme,
+                        background: baseBackgroundColor,
+                        enabled: switchesViews
+                    ) {
+                        VStack(spacing: 0) {
+                            if switchesViews, let workspace {
+                                PCodeSessionAttentionHost(workspace: workspace, pane: pane)
+                            }
+                            PCodeMainWindowTranscriptView(
+                                sessionID: pane.sessionID,
+                                hostID: session.hostID,
+                                bottomContentInset: 0,
+                                nativePane: pane,
+                                surfaceBackground: surfaceBackground)
                         }
-                        PCodeMainWindowTranscriptView(
-                            sessionID: pane.sessionID,
-                            hostID: session.hostID,
-                            bottomContentInset: 0,
-                            nativePane: pane,
-                            surfaceBackground: surfaceBackground)
                     }
                     .opacity(showsResults ? 0 : 1)
                     .allowsHitTesting(!showsResults)
@@ -413,10 +423,15 @@ struct PCodeNativeSessionPaneContent: View {
                             session: session,
                             btwDrawer: session.btwDrawer,
                             commandsStore: pane.commandsStore,
+                            runningCommands: pane.runningCommands,
+                            agentsStore: pane.agentsStore,
                             showsThinking: pane.showsThinking,
                             colorScheme: colorScheme,
                             showsCompactStop: hideComposer && session.composerStatus.busy && interactive,
                             onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
+                            onOpenWaitingWorker: (interactive && switchesViews) ? { agentID in
+                                pane.showActiveAgent(agentID)
+                            } : nil,
                             onOpenJobsPill: (interactive && canOpenInspector) ? {
                                 workspace?.dismissDockedConductorIfNeeded()
                                 pane.flushDeferredInspectorEvents()

@@ -1107,6 +1107,9 @@ protocol PCodeTranscriptTarget: AnyObject {
     var showThinking: Bool { get set }
     func indexOfRawItem(id: String) -> Int?
     func isItemExpanded(id: String) -> Bool
+    /// Whether an edit arriving live at `depth` opens with its diff showing (`lineCount` is
+    /// nil while it still streams as a preview). History never asks.
+    func opensLiveEdit(depth: Int, lineCount: Int?) -> Bool
     func flushDeferredSettles()
     func flushHeldOpenToolFolds()
     func beginStreamingTurn(
@@ -1238,6 +1241,7 @@ final class PCodeTranscriptRawBuilder: PCodeTranscriptTarget {
 
     func indexOfRawItem(id: String) -> Int? { rawItemIndexByID[id] }
     func isItemExpanded(id: String) -> Bool { false }
+    func opensLiveEdit(depth: Int, lineCount: Int?) -> Bool { false }
     func flushDeferredSettles() {}
     func flushHeldOpenToolFolds() {}
 
@@ -1685,6 +1689,7 @@ final class PCodeTranscriptEventReducer {
         let projectShowThinking = builder.showThinkingOverride ?? showThinking ?? PCodeThinkingVisibility.loadDefaultFromPreferences()
         let projection: PCodeToolGrouper.Projection?
         let autoExpand = PCodeAutoExpand.load()
+        let demoteNotes = PCodeTranscriptPreferences.storedDemoteNotes()
         if preproject {
             let rawProjection = PCodeToolGrouper.project(
                 rawItems: builder.rawItems,
@@ -1693,7 +1698,7 @@ final class PCodeTranscriptEventReducer {
                 expandedGroupIDs: [],
                 absorbPulses: [:],
                 heldOpenIDs: [],
-                demoteNotes: true,
+                demoteNotes: demoteNotes,
                 expandedNoteIDs: [], expansion: .init(automatic: autoExpand))
             var items = rawProjection.items
             PCodeTranscriptDocumentView.normalizeStackedToolSpacings(&items)
@@ -1714,7 +1719,7 @@ final class PCodeTranscriptEventReducer {
             precomputedProjection: projection,
             projectedAutoExpand: autoExpand,
             projectedGroupTools: true,
-            projectedDemoteNotes: true,
+            projectedDemoteNotes: demoteNotes,
             projectedShowThinking: projectShowThinking)
     }
 
@@ -2319,7 +2324,8 @@ final class PCodeTranscriptEventReducer {
                 return
             }
             guard kind == "edit" else { return }
-            if doc.indexOfRawItem(id: itemID) == nil {
+            let isNewRow = doc.indexOfRawItem(id: itemID) == nil
+            if isNewRow {
                 // A new row at the tail: whatever streamed above it is complete.
                 settleActiveThinking(in: doc, reveal: reveal)
                 finishActiveStreamIfNeeded(in: doc, reveal: reveal)
@@ -2341,9 +2347,13 @@ final class PCodeTranscriptEventReducer {
                 failed: existingTool?.failed ?? existingDiff?.failed ?? false,
                 elapsedSeconds: existingTool?.elapsedSeconds ?? existingDiff?.elapsedSeconds)
             diffsByCallID[callID] = payload
+            // A live edit opens as it starts streaming and stays as the reader leaves it.
+            let isExpanded = isNewRow
+                ? liveClock && doc.opensLiveEdit(depth: depth, lineCount: nil)
+                : doc.isItemExpanded(id: itemID)
             let item = PCodeTranscriptItem(
                 id: itemID,
-                payload: .diff(payload, isExpanded: doc.isItemExpanded(id: itemID)),
+                payload: .diff(payload, isExpanded: isExpanded),
                 spacingAfter: 5,
                 depth: depth)
             doc.upsertItem(item, reveal: reveal)
@@ -2380,9 +2390,20 @@ final class PCodeTranscriptEventReducer {
                 failed: existingTool?.failed ?? existingDiff?.failed ?? false,
                 elapsedSeconds: existingTool?.elapsedSeconds ?? existingDiff?.elapsedSeconds)
             diffsByCallID[key] = payload
+            // An edit with no row yet (it had no preview, or its call's row is a plain tool
+            // row) opens with its diff when it arrives live and is short enough to read in
+            // passing. A row the reader has seen keeps the state they left it in.
+            let replacesToolRow = existingTool != nil && existingDiff == nil
+            let isExpanded: Bool
+            if doc.indexOfRawItem(id: itemID) == nil || (replacesToolRow && !doc.isItemExpanded(id: itemID)) {
+                isExpanded = liveClock && doc.opensLiveEdit(
+                    depth: depth, lineCount: PCodeDiffCardView.diffLineCount(for: payload))
+            } else {
+                isExpanded = doc.isItemExpanded(id: itemID)
+            }
             let item = PCodeTranscriptItem(
                 id: itemID,
-                payload: .diff(payload, isExpanded: doc.isItemExpanded(id: itemID)),
+                payload: .diff(payload, isExpanded: isExpanded),
                 spacingAfter: 5,
                 depth: depth)
             insertWithParentNesting(item: item, parentCallID: parentCallID, reveal: reveal, in: doc)

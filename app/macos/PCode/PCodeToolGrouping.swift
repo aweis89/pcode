@@ -139,7 +139,11 @@ final class PCodeTranscriptPreferences: ObservableObject {
 
     private enum Keys {
         static let groupTools = "PCodeTranscriptGroupTools"
-        static let demoteNotes = "PCodeTranscriptDemoteNotes"
+        /// Opt-in since Activity became the view for watching work (`dev/session-display.md`).
+        static let dimNotes = "PCodeTranscriptDimNotes"
+        /// The same switch from when it defaulted to on. Its stored value is dropped rather
+        /// than migrated: `true` there cannot be told apart from never having chosen.
+        static let legacyDemoteNotes = "PCodeTranscriptDemoteNotes"
         static let foldSummaryFade = "PCodeTranscriptFoldSummaryFade"
         static let promptStyle = "PCodeTranscriptPromptStyle"
         static let revealBlurRise = "PCodeTranscriptRevealBlurRise"
@@ -166,13 +170,20 @@ final class PCodeTranscriptPreferences: ObservableObject {
         }
     }
 
-    /// When `true` (default), an assistant message followed by a tool call in the same turn
+    /// When `true` (default off), an assistant message followed by a tool call in the same turn
     /// shows dimmed and clamped to two lines, expandable in place; the turn's answer is untouched.
+    /// Off, progress notes read at full size, which is what Activity is for.
     @Published var demoteNotes: Bool {
         didSet {
             guard demoteNotes != oldValue else { return }
-            defaults.set(demoteNotes, forKey: Keys.demoteNotes)
+            defaults.set(demoteNotes, forKey: Keys.dimNotes)
         }
+    }
+
+    /// The stored `demoteNotes` choice, readable off the main thread (history is projected
+    /// there before a transcript exists to ask).
+    static func storedDemoteNotes(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: Keys.dimNotes)
     }
 
     /// When `true` (default off), a group's summary cross-fades to its new text as a tool
@@ -259,11 +270,8 @@ final class PCodeTranscriptPreferences: ObservableObject {
         } else {
             self.groupTools = defaults.bool(forKey: Keys.groupTools)
         }
-        if defaults.object(forKey: Keys.demoteNotes) == nil {
-            self.demoteNotes = true
-        } else {
-            self.demoteNotes = defaults.bool(forKey: Keys.demoteNotes)
-        }
+        defaults.removeObject(forKey: Keys.legacyDemoteNotes)
+        self.demoteNotes = Self.storedDemoteNotes(defaults)
         self.promptStyle = defaults.string(forKey: Keys.promptStyle)
             .flatMap(PCodePromptStyle.init(rawValue:)) ?? .defaultStyle
     }
@@ -692,12 +700,15 @@ enum PCodeToolGrouper {
         }
     }
 
+    /// Whether a row joins a run of tool calls that folds into one group. Sub-agents and
+    /// background jobs are followed on their own rows; a failure keeps its own row so it is
+    /// never buried in a collapsed group (`PCodePeekToolCall.isConspicuousFailure`).
     static func isGroupable(_ item: PCodeTranscriptItem) -> Bool {
         switch item.payload {
         case .tool(let call, _):
-            return !isDelegateTool(call.name) && !call.isBackgroundJob
-        case .diff:
-            return true
+            return !isDelegateTool(call.name) && !call.isBackgroundJob && !call.isConspicuousFailure
+        case .diff(let diff, _):
+            return !diff.failed
         default:
             return false
         }

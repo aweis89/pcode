@@ -377,7 +377,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 bypassCommandSectionHolds: true)
         }
     }
-    /// When `true` (default), an assistant message followed by a tool row in the same turn
+    /// When `true` (opt-in, default off), an assistant message followed by a tool row in the same turn
     /// collapses to one dimmed, two-line `.narration` row that expands in place.
     var demoteNotes: Bool = PCodeTranscriptPreferences.shared.demoteNotes {
         didSet {
@@ -1750,6 +1750,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
+    /// The longest diff a live edit opens with. Longer ones (a new file, a rewrite) arrive
+    /// as their one-line row: a screenful of patch per edit is not watching, it is scrolling.
+    static let liveEditOpenLineLimit = 60
+
+    /// Whether an edit arriving live opens with its diff showing: a top-level edit, short
+    /// enough to read in passing (a streaming preview always is, while it streams), with
+    /// "Edits and writes" on under Auto-expand. It then stays open until the reader closes
+    /// it, so nothing above later text ever shrinks on its own; a reloaded history starts
+    /// folded like any other fresh view.
+    func opensLiveEdit(depth: Int, lineCount: Int?) -> Bool {
+        guard !isReloadingHistory, depth == 0, autoExpand.contains(.edits) else { return false }
+        return (lineCount ?? 0) <= Self.liveEditOpenLineLimit
+    }
+
     private struct FoldSnapshot {
         let targetGroupID: String?
         let rawItemID: String?
@@ -2128,7 +2142,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         // A nested call settles in place inside its parent's window: no hold, ghost or pulse.
         let isNested = item.depth > 0
+        // A call that settles as a failure keeps its own row (`PCodeToolGrouper.isGroupable`):
+        // it folds nowhere, so it has nothing to wait for or animate towards.
         var settlesLive = reveal && isGroupableItem && !isNested && wasActiveBefore && !isActiveAfter
+            && PCodeToolGrouper.isGroupable(item)
         let settlesInExpandedGroup = settlesLive && groupTools && isRawItemInExpandedGroup(rawIndex: existingRawIdx)
         var foldingBatchIDs: [String] = []
         if !isActiveAfter {

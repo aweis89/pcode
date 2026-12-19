@@ -204,6 +204,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// object so the pane's many other publishes do not re-render the views that read it.
     let viewMode = PCodeSessionViewModeState()
     let resultsUI = PCodeSessionResultsUIState()
+    /// Whose stream Activity shows (Main or one worker) and whether finished workers are listed.
+    let activeAgentsUI = PCodeActiveAgentsUIState()
+    /// The foreground commands running now, for the status strip above the composer.
+    let runningCommands = PCodeRunningCommandsState()
     private var viewModeSubscriptions: Set<AnyCancellable> = []
     /// A main turn began, so the next unpaired turn end is its end (`noteTurnEventForViewMode`).
     private var viewModeTurnOpen = false
@@ -307,7 +311,34 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             applyOrDeferClosedInspectorEvent(event)
         }
         treeStore.apply(event)
+        runningCommands.apply(event)
         noteTurnEventForViewMode(event)
+    }
+
+    /// Answer, message or stop a top-level worker on this pane's host, and keep what the
+    /// reader said in the worker's conversation.
+    @MainActor
+    func manageWorker(
+        action: String,
+        workerID: String,
+        text: String,
+        completion: @escaping @MainActor (Result<String, Error>) -> Void
+    ) {
+        let agentsStore = agentsStore
+        let target = agentsStore.agents.first { $0.isActive && $0.workerID == workerID }?.id
+        PCodeHostControlRPC.manageWorker(
+            action: action,
+            workerID: workerID,
+            text: text,
+            sessionID: sessionID,
+            hostID: controlHostID,
+            completion: { [weak agentsStore] result in
+                if case .success = result, let target, action == "message" || action == "answer" {
+                    agentsStore?.recordUserMessage(agentID: target, text: text)
+                }
+                completion(result)
+            }
+        )
     }
 
     @MainActor
@@ -1042,6 +1073,15 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// tree, an inspector row): bring Activity forward, or the scroll happens out of sight.
     func showActivityForReveal() {
         guard composer != nil else { return }
+        activeAgentsUI.select(PCodeActiveAgents.mainID)
+        viewMode.reveal(.activity)
+    }
+
+    /// Bring Activity forward with `agentID`'s stream selected (e.g. clicking a worker-question
+    /// cue in the status strip).
+    func showActiveAgent(_ agentID: String) {
+        guard composer != nil else { return }
+        activeAgentsUI.select(agentID)
         viewMode.reveal(.activity)
     }
 

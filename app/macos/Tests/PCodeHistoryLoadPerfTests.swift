@@ -423,14 +423,15 @@ extension PCodeTranscriptTests {
             .turnEnded(status: .complete),
         ]
 
+        let storedDemoteNotes = PCodeTranscriptPreferences.storedDemoteNotes()
         let baselineDoc = Self.makeDoc()
-        baselineDoc.demoteNotes = true
+        baselineDoc.demoteNotes = storedDemoteNotes
         baselineDoc.showThinking = true
         PCodeTranscriptEventReducer(documentView: baselineDoc).loadHistory(events, showThinking: true)
 
         let prepared = PCodeTranscriptEventReducer.prepareHistory(events, showThinking: true)
         let preparedDoc = Self.makeDoc()
-        preparedDoc.demoteNotes = true
+        preparedDoc.demoteNotes = storedDemoteNotes
         preparedDoc.showThinking = true
         let liveReducer = PCodeTranscriptEventReducer(documentView: preparedDoc)
         liveReducer.loadPreparedHistory(prepared, showThinking: true)
@@ -439,8 +440,9 @@ extension PCodeTranscriptTests {
         #expect(preparedDoc.items.map(\.id) == baselineDoc.items.map(\.id))
         #expect(preparedDoc.rawItems.map(\.spacingAfter) == baselineDoc.rawItems.map(\.spacingAfter))
         #expect(preparedDoc.items.map(\.spacingAfter) == baselineDoc.items.map(\.spacingAfter))
-        #expect(prepared.matchingProjection(groupTools: true, demoteNotes: true, showThinking: true) != nil)
-        #expect(prepared.matchingProjection(groupTools: true, demoteNotes: true, showThinking: false) == nil)
+        #expect(prepared.matchingProjection(groupTools: true, demoteNotes: storedDemoteNotes, showThinking: true) != nil)
+        #expect(prepared.matchingProjection(groupTools: true, demoteNotes: !storedDemoteNotes, showThinking: true) == nil)
+        #expect(prepared.matchingProjection(groupTools: true, demoteNotes: storedDemoteNotes, showThinking: false) == nil)
 
         // Swapping prepared history over an already-populated doc never publishes an empty frame.
         var hasItemsChanges: [Bool] = []

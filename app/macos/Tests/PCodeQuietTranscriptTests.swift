@@ -185,7 +185,7 @@ extension PCodeTranscriptTests {
         #expect(PCodeToolGrouper.project(rawItems: raw, groupTools: false, expandedGroupIDs: [], absorbPulses: [:]).items.map(\.id) == raw.map(\.id))
     }
 
-    @Test func transcriptPreferencesDefaultsToDemotedNotesAndPersists() {
+    @Test func transcriptPreferencesDefaultsToFullSizeNotesAndPersistsOptIn() {
         let suite = "PCodeQuietTranscriptTests-\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else {
             Issue.record("Could not create a UserDefaults suite")
@@ -193,7 +193,9 @@ extension PCodeTranscriptTests {
         }
         defer { defaults.removePersistentDomain(forName: suite) }
         let prefs = PCodeTranscriptPreferences(defaults: defaults)
-        #expect(prefs.demoteNotes)
+        #expect(prefs.demoteNotes == false)
+        prefs.demoteNotes = true
+        #expect(PCodeTranscriptPreferences(defaults: defaults).demoteNotes == true)
         prefs.demoteNotes = false
         #expect(PCodeTranscriptPreferences(defaults: defaults).demoteNotes == false)
     }
@@ -1048,6 +1050,7 @@ extension PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        doc.demoteNotes = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Fix it", isSide: false, runID: "r1"), reveal: false)

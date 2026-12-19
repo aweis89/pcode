@@ -28,8 +28,13 @@ struct PCodeTranscriptSettingsPane: View {
                 Toggle("Cross-fade the summary as a call folds in", isOn: $transcriptPrefs.foldSummaryFade)
                     .disabled(!transcriptPrefs.groupTools)
                     .settingsAnchor("transcript.foldSummaryFade")
-                Toggle("Dim and fold notes between tool calls", isOn: $transcriptPrefs.demoteNotes)
-                    .settingsAnchor("transcript.demoteNotes")
+                Toggle(isOn: $transcriptPrefs.demoteNotes) {
+                    PCodeSettingLabel(
+                        "Dim progress notes",
+                        detail: "Shrinks what the model writes between tool calls to two dim lines and "
+                            + "folds it in with the calls around it.")
+                }
+                .settingsAnchor("transcript.demoteNotes")
             }
 
             Section {
