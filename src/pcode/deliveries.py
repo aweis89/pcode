@@ -18,7 +18,7 @@ import re
 import stat
 import tempfile
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from pcode.sessions import session_root
@@ -91,6 +91,28 @@ def checkpoint(entries: list[dict]) -> tuple[str, str | None]:
     return last["revision"], landed if re.fullmatch(r"[0-9a-f]{40,64}", landed) else None
 
 
+@contextmanager
+def _locked(path: Path):
+    fd = os.open(path.with_name(".deliveries.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _write(path: Path, entries: list[dict]) -> None:
+    fd, name = tempfile.mkstemp(prefix=".deliveries.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(entries, stream)
+        os.replace(name, path)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(name)
+        raise
+
+
 def record(
     session_id: str, row: dict, *, since: str, revision: str, landed: str, policy: dict
 ) -> list[dict]:
@@ -101,52 +123,39 @@ def record(
     an older turn must not land after it and rewind the checkpoint.
     """
     path = _path(session_id)
-    if not revision or row.get("status") != "done" or row.get("sessionID") != session_id:
+    if path is None or not revision or row.get("status") != "done":
         return load(session_id)
-    if path is None:
-        return []
+    if row.get("sessionID") != session_id:
+        return load(session_id)
     try:
-        lock = os.open(
-            path.with_name(".deliveries.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
-        )
+        with _locked(path):
+            entries = load(session_id)
+            if since != checkpoint(entries)[0] or any(e["revision"] == revision for e in entries):
+                return entries
+            # A receipt never carries a click revision or an action.
+            stored = {k: v for k, v in row.items() if k != "changes"}
+            stored.update(revision="", canMerge=False, canAccept=False)
+            stored.setdefault("changedAt", time.time())
+            entry = {"revision": revision, "since": since, "landed": landed, "policy": policy}
+            entries = [*entries, entry | {"row": stored}][-_LIMIT:]
+            _write(path, entries)
+            return entries
     except OSError:
         return load(session_id)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        return _append(path, session_id, row, since, revision, landed, policy)
-    finally:
-        os.close(lock)
 
 
-def _append(
-    path: Path, session_id: str, row: dict, since: str, revision: str, landed: str, policy: dict
-) -> list[dict]:
-    entries = load(session_id)
-    if since != checkpoint(entries)[0] or any(e["revision"] == revision for e in entries):
-        return entries
-    # A receipt never carries a click revision or an action.
-    stored = {k: v for k, v in row.items() if k != "changes"}
-    stored.update(revision="", canMerge=False, canAccept=False)
-    stored.setdefault("changedAt", time.time())
-    entry = {
-        "revision": revision,
-        "since": since,
-        "landed": landed,
-        "policy": policy,
-        "row": stored,
-    }
-    entries = [*entries, entry][-_LIMIT:]
-    with suppress(OSError):
-        fd, name = tempfile.mkstemp(prefix=".deliveries.", suffix=".tmp", dir=path.parent)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump(entries, stream)
-            os.replace(name, path)
-        except BaseException:
-            with suppress(OSError):
-                os.unlink(name)
-            raise
-    return entries
+def reverify(session_id: str, since: str, policy: dict) -> None:
+    """A delivered change passed again under `policy`: remember that policy."""
+    path = _path(session_id)
+    if path is None:
+        return
+    with suppress(OSError), _locked(path):
+        entries = load(session_id)
+        match = [e for e in entries if e["since"] == since]
+        if not match or match[-1].get("policy") == policy:
+            return
+        match[-1]["policy"] = policy
+        _write(path, entries)
 
 
 def history(entries: list[dict], *, exclude: str = "") -> list[dict]:

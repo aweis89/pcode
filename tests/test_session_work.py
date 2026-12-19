@@ -473,22 +473,34 @@ def test_delivered_change_stays_done_and_next_edit_starts_a_new_change(repo, ses
     assert second["changes"][0]["status"] == "done" and second["paths"] == ["next"]
 
 
-def test_follow_up_shell_work_and_policy_changes_are_not_silently_done(repo, sessions):
+def test_follow_up_tool_turns_and_policy_changes_reverify_the_delivered_change(
+    repo, sessions, monkeypatch
+):
     git(repo, "merge", "--ff-only", "topic")
     first = review.perform(repo, AUTO, "probe", "session")
     assert first["status"] == "done"
-    session = sessions["session"]
-    # A later shell turn may have changed files: never reuse the receipt.
-    sessions["session"] = replace(session, commits=[], paths=[], read_only=False, revision="sh")
-    assert review.perform(repo, AUTO, "probe", "session")["status"] != "done"
-    sessions["session"] = replace(session, commits=[], paths=[], read_only=True, revision="q")
-    assert review.perform(repo, AUTO, "probe", "session")["status"] == "done"
-    # A stricter policy, or a rewound baseline, makes the old receipt unverified.
+    whole = sessions["session"]
+    later = {"since": replace(whole, commits=[], paths=[], read_only=False, revision="sh")}
+
+    def scoped(project, sid, since="", start=None):
+        if sid != "session":
+            return sessions.get(sid)
+        return later["since"] if since else replace(whole, revision=later["since"].revision)
+
+    monkeypatch.setattr(review, "evidence", scoped)
+    # A shell turn after delivery: verify the same change again, not a stale receipt.
+    again = review.perform(repo, AUTO, "probe", "session")
+    assert again["status"] == "done" and again["changeID"] == first["changeID"]
+    assert again["changes"] == []
+    # A stricter policy is checked for real, then remembered once it passes.
     stricter = review.perform(repo, AUTO | {"requirePush": True}, "probe", "session")
-    assert stricter["status"] == "unverified" and "policy" in stricter["reason"]
+    assert stricter["status"] == "blocked" and stricter["changeID"] == first["changeID"]
+    later["since"] = replace(later["since"], read_only=True, revision="q")
+    assert review.perform(repo, AUTO, "probe", "session")["status"] == "done"
+    # A rewound baseline: the change is no longer delivered.
     git(repo, "reset", "-q", "--hard", "HEAD~1")
     rewound = review.perform(repo, AUTO, "probe", "session")
-    assert rewound["status"] == "unverified" and not rewound["canMerge"]
+    assert rewound["status"] != "done" and rewound["changeID"] == first["changeID"]
 
 
 def test_a_stale_probe_cannot_rewind_the_delivery_checkpoint(repo, sessions):

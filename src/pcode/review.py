@@ -248,23 +248,18 @@ def _follow_up_only(session: Evidence) -> bool:
     return _delivered_since(session) and session.read_only and not session.unscoped
 
 
-def _stored(entries: list[dict], policy: dict[str, object], checks: _Checks) -> dict[str, object]:
-    """The last delivered change, still done only under the policy and history it passed."""
-    row = dict(entries[-1]["row"])
-    row["changes"] = deliveries.history(entries[:-1])
-    reason = ""
-    if entries[-1].get("policy") != policy:
-        reason = "Delivery policy changed since this change was verified"
-    elif policy.get("requirement", "merged") == "merged" and row.get("source") == "local":
-        try:
-            base = checks.git("rev-parse", "--verify", f"refs/heads/{row.get('base')}^{{commit}}")
-            if not row.get("head") or not checks.contains(base, [str(row["head"])]):
-                reason = f"No longer on {row.get('base')}; check the baseline"
-        except _Blocked:
-            reason = "Could not recheck the delivered change"
-    if reason:
-        row.update(status="unverified", reason=reason)
-    return row
+def _still_delivered(entry: dict, policy: dict[str, object], checks: _Checks) -> bool:
+    """Cheap recheck of a receipt: same policy, and local work still on its baseline."""
+    if entry.get("policy", policy) != policy:
+        return False
+    row = entry["row"]
+    if policy.get("requirement", "merged") != "merged" or row.get("source") != "local":
+        return True
+    try:
+        base = checks.git("rev-parse", "--verify", f"refs/heads/{row.get('base')}^{{commit}}")
+        return bool(row.get("head")) and checks.contains(base, [str(row["head"])])
+    except _Blocked:
+        return False
 
 
 def _current(project: Path, sid: str, entries: list[dict]) -> tuple[Evidence | None, str]:
@@ -357,11 +352,18 @@ def perform(
             raise _Blocked("The session has changed since this delivery.")
         return _detail(checks, change, since)
     session, mark = _current(project, sid, entries)
-    if entries and session is not None and _follow_up_only(session):
-        # The last change stays delivered. There is nothing to act on.
-        if action != "probe":
-            raise _Blocked("This work is not ready to complete")
-        return _stored(entries, policy, checks)
+    if entries and session is not None and _delivered_since(session):
+        if _follow_up_only(session) and _still_delivered(entries[-1], policy, checks):
+            # The last change stays delivered. There is nothing to act on.
+            if action != "probe":
+                raise _Blocked("This work is not ready to complete")
+            row = dict(entries[-1]["row"])
+            row["changes"] = deliveries.history(entries[:-1])
+            return row
+        # Later turns ran tools, or the policy or baseline moved: verify the
+        # delivered change again, including everything since, from its start.
+        entries = entries[:-1]
+        session, mark = _current(project, sid, entries)
     current = inspect(checks, sid, policy, session)
     row = _annotate(current.snapshot(sid, policy), sid, session, mark, entries)
     if action == "probe":
@@ -383,7 +385,7 @@ def perform(
     def validate() -> None:
         # Run after the provider's potentially slow checks, under the local
         # operation locks where applicable, immediately before the write.
-        if _current(project, sid, deliveries.load(sid))[0] != change.evidence:
+        if _current(project, sid, entries)[0] != change.evidence:
             raise _Blocked("Session changed; refresh before completing")
         _check_policy(policy_path, sid, policy, required=persisted)
 
@@ -442,6 +444,7 @@ def _remember(
     # Only a delivered change is a checkpoint; a read-only result depends on policy.
     if row["status"] == "done" and session is not None and not _delivered_since(session):
         change = current.change
+        deliveries.reverify(sid, since, policy)
         deliveries.record(
             sid,
             row,
