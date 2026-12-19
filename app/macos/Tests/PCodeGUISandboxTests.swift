@@ -398,6 +398,20 @@ struct PCodeGUISandboxLifecycleTests {
         #expect(display.holders.isEmpty)
     }
 
+    @Test @MainActor func lateLaunchCleanupCannotReleaseReplacementPane() {
+        let display = PCodeVirtualDisplay(backend: FakeBackend())
+        let sandbox = PCodeGUISandbox(display: display)
+        let old = sandbox.session("same", directory: "/tmp")
+        display.acquire(old.holderKey)
+        sandbox.endSession(old.id)
+        let replacement = sandbox.session(old.id, directory: "/tmp")
+        display.acquire(replacement.holderKey)
+        display.release(old.holderKey)
+        #expect(display.holders == [replacement.holderKey])
+        sandbox.endSession(replacement.id)
+        #expect(!display.isActive)
+    }
+
     @Test @MainActor func statusReleasesLastExitedAppEvenBeforeTheSweep() {
         let suite = UserDefaults(suiteName: "pcode.gui-sandbox.tests.\(UUID().uuidString)")!
         let display = PCodeVirtualDisplay(backend: FakeBackend(), linger: 600)
@@ -544,6 +558,19 @@ struct PCodeTestDisplayTests {
         #expect(screen.contains(placed))
         let big = PCodeTestDisplay.placement(for: NSRect(x: 0, y: 0, width: 4000, height: 3000), on: screen, index: 5)
         #expect(screen.contains(big))
+    }
+
+    @Test @MainActor func orderOutWhileWaitingCancelsEarlierShowsOnlyForThatWindow() {
+        let first = NSWindow(), second = NSWindow()
+        var orders: [String] = []
+        PCodeTestDisplay.withPendingOrders {
+            PCodeTestDisplay.order(first) { orders.append("show first") }
+            PCodeTestDisplay.order(second) { orders.append("show second") }
+            PCodeTestDisplay.order(first, out: true) { orders.append("hide first") }
+            #expect(orders == ["hide first"])
+            return nil
+        }
+        #expect(orders == ["hide first", "show second"])
     }
 
     @Test @MainActor func shownWindowsLandOnTheVirtualDisplayWhenThereIsOne() {

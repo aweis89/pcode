@@ -43,7 +43,7 @@ enum PCodeTestDisplay {
     // Finish placing any windows ordered during that wait before showing them, rather
     // than recursively requesting displays or letting a window flash on a real screen.
     private static var acquiring = false
-    private static var pendingOrders: [() -> Void] = []
+    private static var pendingOrders: [(window: NSWindow, perform: () -> Void)] = []
 
     /// The virtual display's screen, got on first use and held for the whole process;
     /// nil when visible tests were asked for or the display can't be had.
@@ -55,17 +55,27 @@ enum PCodeTestDisplay {
     /// Never released early: on release macOS moves any window a test leaked onto a real
     /// screen, which is exactly the pop-up this avoids.
     static var screen: NSScreen? {
+        withPendingOrders(resolveScreen)
+    }
+
+    @discardableResult
+    static func withPendingOrders(_ lookup: () -> NSScreen?) -> NSScreen? {
+        guard !acquiring else { return nil }
+        acquiring = true
+        let target = lookup()
+        acquiring = false
+        while !pendingOrders.isEmpty {
+            let order = pendingOrders.removeFirst()
+            if let target { place(order.window, on: target) }
+            order.perform()
+        }
+        return target
+    }
+
+    private static func resolveScreen() -> NSScreen? {
         guard !isVisibleRequested, !unavailable else { return nil }
         let display = PCodeVirtualDisplay.shared
         if display.isActive, let screen = display.screen { return screen }
-        guard !acquiring else { return nil }
-        acquiring = true
-        defer {
-            acquiring = false
-            let orders = pendingOrders
-            pendingOrders.removeAll()
-            for order in orders { order() }
-        }
         if case .success = display.acquire(holder, providerWait: 5), let screen = display.waitForScreen() {
             return screen
         }
@@ -97,8 +107,8 @@ enum PCodeTestDisplay {
     /// Put `window` on the test display (no-op when there is none, or when it is already
     /// there). A child window moves with its whole parent chain, so anchored panels and
     /// popups keep their position relative to their parent.
-    static func place(_ window: NSWindow) {
-        guard let screen, !isOn(screen, window.frame) else { return }
+    private static func place(_ window: NSWindow, on screen: NSScreen) {
+        guard !isOn(screen, window.frame) else { return }
         var root = window
         while let parent = root.parent { root = parent }
         if root !== window, isOn(screen, root.frame) {
@@ -125,8 +135,7 @@ enum PCodeTestDisplay {
 
     /// Place `window` and order it in front, without activating the test host.
     static func show(_ window: NSWindow) {
-        place(window)
-        window.orderFrontRegardless()
+        order(window) { window.orderFrontRegardless() }
     }
 
     // MARK: - Automatic placement
@@ -150,26 +159,23 @@ enum PCodeTestDisplay {
         method_exchangeImplementations(a, b)
     }
 
-    static func order(_ window: NSWindow, perform: @escaping () -> Void) {
-        if acquiring {
-            pendingOrders.append { place(window); perform() }
+    static func order(_ window: NSWindow, out: Bool = false, perform: @escaping () -> Void) {
+        if out {
+            pendingOrders.removeAll { $0.window === window }
+            perform()
             return
         }
-        place(window)
-        perform()
+        // Include the initiating order: the window could close while we wait.
+        pendingOrders.append((window, perform))
+        if !acquiring { _ = screen }
     }
-
 }
 
 /// After `install()` swaps implementations, each `pcodeTest_` call below runs AppKit's
 /// original method.
 extension NSWindow {
     @objc fileprivate func pcodeTest_order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
-        if place == .out {
-            pcodeTest_order(place, relativeTo: otherWin)
-        } else {
-            PCodeTestDisplay.order(self) { self.pcodeTest_order(place, relativeTo: otherWin) }
-        }
+        PCodeTestDisplay.order(self, out: place == .out) { self.pcodeTest_order(place, relativeTo: otherWin) }
     }
 
     @objc fileprivate func pcodeTest_orderFrontRegardless() {

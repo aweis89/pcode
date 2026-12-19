@@ -43,7 +43,9 @@ final class PCodeGUISandboxSession: ObservableObject, Identifiable {
         self.directory = directory
     }
 
-    var holderKey: String { "session:" + id }
+    // A launch can finish after the pane closes and reopens with the same ID.
+    // Its eventual release must only ever refer to this instance.
+    let holderKey = "session:" + UUID().uuidString
 
     func admit(_ pid: pid_t, name: String, simulator: Bool = false) {
         if simulator { allowlist.simulator = pid } else { allowlist.admit(pid) }
