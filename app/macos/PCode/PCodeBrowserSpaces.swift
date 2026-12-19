@@ -169,14 +169,21 @@ struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
     var color: PCodeBrowserSpaceColor?
     /// New tabs in this space use this profile.
     var profileID: UUID?
+    var projectScope: PCodeProjectScope
 
     init(id: UUID = UUID(), name: String, icon: String? = nil, color: PCodeBrowserSpaceColor? = nil,
-         profileID: UUID? = nil) {
+         profileID: UUID? = nil, projectScope: PCodeProjectScope = .all) {
         self.id = id
         self.name = name
         self.icon = icon
         self.color = color
         self.profileID = profileID
+        self.projectScope = projectScope
+    }
+
+    @MainActor
+    func includesProject(_ path: String) -> Bool {
+        projectScope.includesProject(path) { PCodeProfileStore.shared.profile(forProject: $0).id }
     }
 
     static func personal() -> PCodeBrowserSpace {
@@ -192,7 +199,7 @@ struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, icon, color, profileID
+        case id, name, icon, color, profileID, projectScope
     }
 
     /// Lenient: an unknown colour never loses the space.
@@ -204,6 +211,7 @@ struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
         color = ((try? container.decodeIfPresent(String.self, forKey: .color)) ?? nil)
             .flatMap(PCodeBrowserSpaceColor.init(rawValue:))
         profileID = (try? container.decodeIfPresent(UUID.self, forKey: .profileID)) ?? nil
+        projectScope = (try? container.decode(PCodeProjectScope.self, forKey: .projectScope)) ?? .all
     }
 }
 
@@ -248,6 +256,24 @@ struct PCodeBrowserSpacesState: Codable, Equatable {
         var seen = Set<UUID>()
         libraryBookmarks = bookmarks.compactMap(\.sanitized).filter { seen.insert($0.id).inserted }
         normalize()
+    }
+
+    mutating func addProject(_ path: String, to destination: UUID) {
+        guard let index = spaces.firstIndex(where: { $0.id == destination }) else { return }
+        spaces[index].projectScope.add(path)
+    }
+
+    mutating func removeProject(_ path: String, from source: UUID) {
+        guard let index = spaces.firstIndex(where: { $0.id == source }) else { return }
+        spaces[index].projectScope.remove(path)
+    }
+
+    mutating func moveProject(_ path: String, from source: UUID, to destination: UUID) {
+        guard source != destination,
+              let from = spaces.firstIndex(where: { $0.id == source }),
+              let to = spaces.firstIndex(where: { $0.id == destination }) else { return }
+        spaces[to].projectScope.add(path)
+        spaces[from].projectScope.remove(path)
     }
 
     /// At least one space, unique ids, an active space that exists, favourites that belong to a
