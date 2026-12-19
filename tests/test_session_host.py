@@ -2710,6 +2710,59 @@ def test_stop_can_leave_the_worktree_for_the_terminal(tmp_path, host_dir):
     asyncio.run(run())
 
 
+def test_host_watch_reuses_only_unchanged_entries_and_rechecks_liveness(host_dir):
+    cache = {}
+    entry = HostEntry("aaaa1111", os.getpid(), "m", "/", turns=1)
+    write_entry(entry)
+    [first] = list_hosts(watch_cache=cache)
+    with patch("pcode.host_protocol.os.open", side_effect=AssertionError("reread")):
+        assert list_hosts(watch_cache=cache) == [first]
+    # A short turn can finish between polls without changing the state, size or mtime.
+    path = host_dir / "aaaa1111.json"
+    before = path.stat()
+    entry.turns = 2
+    write_entry(entry, touch=False)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert list_hosts(watch_cache=cache) == [entry]
+    with patch("pcode.host_protocol._alive", return_value=False):
+        assert list_hosts(watch_cache=cache) == []
+    assert not cache and not path.exists()
+
+
+def test_host_watch_drops_invalid_and_missing_entries(host_dir):
+    cache = {}
+    entry = HostEntry("aaaa1111", os.getpid(), "m", "/")
+    write_entry(entry)
+    assert list_hosts(watch_cache=cache) == [entry]
+    path = host_dir / "aaaa1111.json"
+    path.write_text("{")
+    assert list_hosts(watch_cache=cache) == [] and not cache
+    write_entry(entry)
+    assert list_hosts(watch_cache=cache) == [entry]
+    target = path.rename(host_dir / "other")
+    path.symlink_to(target)
+    assert list_hosts(watch_cache=cache) == [] and not cache
+    write_entry(entry)
+    assert list_hosts(watch_cache=cache) == [entry]
+    path.unlink()
+    assert list_hosts(watch_cache=cache) == [] and not cache
+
+
+def test_registry_lists_once_and_preserves_a_live_hosts_old_carry(host_dir):
+    entry = HostEntry(".hidden", os.getpid(), "m", "/")
+    write_entry(entry)
+    carry = host_dir / ".hidden.carry"
+    carry.touch()
+    os.utime(carry, (1, 1))
+    with patch("pcode.host_protocol.os.listdir", wraps=os.listdir) as listing:
+        assert list_hosts(host_dir) == [entry]
+        listing.assert_called_once_with(host_dir)
+    assert carry.exists()
+    assert list_hosts(host_dir / "missing") == []
+    with patch("pcode.host_protocol.os.listdir", side_effect=PermissionError):
+        assert list_hosts(host_dir) == []
+
+
 def test_registry_forgets_hosts_whose_process_is_gone(host_dir):
     process = subprocess.Popen([sys.executable, "-c", "pass"])
     process.wait()

@@ -17,6 +17,7 @@ import contextlib
 import json
 import os
 import re
+import stat
 import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -287,10 +288,32 @@ def _write(entry: HostEntry, target: Path) -> None:
     os.replace(temporary, target)
 
 
-def _read(path: Path) -> HostEntry | None:
+type HostWatchCache = dict[Path, tuple[tuple[int, ...], HostEntry]]
+
+
+def _read(path: Path, cache: HostWatchCache | None = None) -> HostEntry | None:
     try:
-        data = json.loads(path.read_text())
-        return HostEntry(**{f.name: data[f.name] for f in fields(HostEntry) if f.name in data})
+        if cache is None:
+            data = json.loads(path.read_text())
+        else:
+            # Every attached terminal polls every host. Reuse only this watcher's
+            # unchanged records; _write replaces even same-size updates atomically.
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            key = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            cached = cache.get(path)
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd) as file:
+                data = json.load(file)
+        entry = HostEntry(**{f.name: data[f.name] for f in fields(HostEntry) if f.name in data})
+        if cache is not None:
+            if entry.id != path.stem:
+                return None
+            cache[path] = (key, entry)
+        return entry
     except OSError, ValueError, TypeError:
         return None
 
@@ -323,16 +346,30 @@ def _alive(pid: int) -> bool:
 
 
 def list_hosts(
-    directory: Path | None = None, *, include_conductor: bool = False
+    directory: Path | None = None,
+    *,
+    include_conductor: bool = False,
+    watch_cache: HostWatchCache | None = None,
 ) -> list[HostEntry]:
-    """Running hosts, most recently active first; a dead host's files are removed."""
+    """Running hosts, most recently active first; a dead host's files are removed.
+
+    With a watch_cache, treat returned entries as read-only between polls.
+    """
     directory = directory or host_dir()
+    # One directory snapshot for both the registry and orphaned handovers.
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        names = []
     entries = []
-    if not directory.is_dir():
-        return entries
+    carries = []
     live_ids: set[str] = set()
-    for path in directory.glob("*.json"):
-        if (entry := _read(path)) is None:
+    for name in names:
+        if name.endswith(".carry"):
+            carries.append(directory / name)
+        if not name.endswith(".json"):
+            continue
+        if (entry := _read(directory / name, watch_cache)) is None:
             continue
         if not _alive(entry.pid):
             remove_entry(entry.id, directory)
@@ -341,7 +378,11 @@ def list_hosts(
         if entry.conductor and not include_conductor:
             continue
         entries.append(entry)
-    _sweep_carries(directory, live_ids)
+    if watch_cache is not None:
+        for path in list(watch_cache):
+            if path.parent != directory or path.stem not in live_ids:
+                del watch_cache[path]
+    _sweep_carries(carries, live_ids)
     return sorted(entries, key=lambda entry: entry.updated, reverse=True)
 
 
@@ -351,9 +392,9 @@ def list_hosts(
 ORPHAN_CARRY_SECONDS = 900.0
 
 
-def _sweep_carries(directory: Path, running: set[str]) -> None:
+def _sweep_carries(carries: list[Path], running: set[str]) -> None:
     cutoff = time.time() - ORPHAN_CARRY_SECONDS
-    for path in directory.glob("*.carry"):
+    for path in carries:
         try:
             if path.stem not in running and path.stat().st_mtime < cutoff:
                 path.unlink()
