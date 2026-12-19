@@ -16,7 +16,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Do not use the key window to find a background session's host. The
     /// service owner may be detached while other presentations are visible.
     var presentations: [PCodeWorkspace] {
-        let visible = PCodeWorkspaceController.workspaces.filter { $0.resources === resources }
+        let visible = resources.activePresentations()
         return visible.isEmpty && window == nil ? [self] : visible
     }
     @Published var presentedSpaceID: UUID?
@@ -693,10 +693,11 @@ final class PCodeWorkspace: ObservableObject {
                   sheetWindow === self.window else { return }
             self.sidebar.scheduleHideIfPointerOutside()
         })
-        if owner == nil { startApplicationServices() }
     }
 
-    private func startApplicationServices() {
+    /// The application host starts these once, never when constructing a presentation.
+    func startApplicationServices() {
+        guard sharedOwner == nil, reconcileTimer == nil else { return }
         typographySizeSubscription = PCodeTypography.shared.$size
             .map(PCodeTypography.clampSize)
             .removeDuplicates()
@@ -2534,20 +2535,7 @@ final class PCodeWorkspace: ObservableObject {
                     saved: saved, marked: Set(marked), ready: ready, all: all, selectedID: selectedID,
                     hosted: hosted, openElsewhere: openElsewhere)
                 self.reopenHostPanes(savedHosts, live: liveHosts)
-                for workspace in self.presentations where workspace.waitingForSceneRestore {
-                    guard workspace.selected == nil else { workspace.waitingForSceneRestore = false; continue }
-                    let state = self.resources.spacePresentations[workspace.activeSpaceID]
-                    if workspace === self, state == nil, let selectedID,
-                       let pane = self.panes.first(where: { $0.sessionID == selectedID }),
-                       self.includesProject(self.projectPath(for: pane)), self.otherOwner(of: pane) == nil {
-                        self.waitingForSceneRestore = false
-                        self.selected = pane.id
-                        self.syncOcclusion()
-                        self.selectedMaybeSeen()
-                    } else {
-                        workspace.restoreSpacePanes(state)
-                    }
-                }
+                self.restorePresentations(legacySelectionID: selectedID)
                 // Everything open is back: forget touches of sessions that no longer are.
                 let open = self.openSessionIDs
                 if self.resources.openTouched.keys.contains(where: { !open.contains($0) }) {
@@ -2628,7 +2616,7 @@ final class PCodeWorkspace: ObservableObject {
         let infos = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let requested = Set(presentations.flatMap { workspace -> [String] in
             guard let state = resources.spacePresentations[workspace.activeSpaceID] else { return [] }
-            return [state.selection, state.alongside, state.terminal].compactMap { $0?.sessionID }
+            return state.sessionIDs
         })
         // Any session a host holds (`hosted`), even one a terminal is attached
         // to as well: `pcode -c` attaches to the host, and the window shows them all.
@@ -4152,6 +4140,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Background opens must not attach to the host a just-hibernated pane is stopping.
     /// Recheck the pid in case a newer release started while we waited.
     private func afterHostRelease(_ sessionID: String, perform: @escaping @MainActor () -> Void) {
+        if let sharedOwner { return sharedOwner.afterHostRelease(sessionID, perform: perform) }
         guard let pid = resources.releasing[sessionID], kill(pid, 0) == 0 else {
             resources.releasing[sessionID] = nil
             MainActor.assumeIsolated { perform() }
@@ -4168,6 +4157,26 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
+    /// Waiting for the old host is shared; the intent to show a pane belongs to
+    /// the requesting presentation. Closing it cannot block another window's wake.
+    private var pendingWakes: [String: UUID] = [:]
+
+    func cancelPendingSelection() {
+        pendingSelection.settle()
+        pendingSplit = nil
+        pendingWakes.removeAll()
+    }
+
+    private func afterWake(_ id: String, perform: @escaping @MainActor (PCodeWorkspace) -> Void) {
+        let ticket = UUID()
+        pendingWakes[id] = ticket
+        afterHostRelease(id) { [weak self] in
+            guard let self, self.pendingWakes[id] == ticket else { return }
+            self.pendingWakes[id] = nil
+            perform(self)
+        }
+    }
+
     /// Open a closed/dormant Peek target in the background (waiting for any releasing host to
     /// finish exiting first, like `wake(_:)`) and invoke `onReady` with the live pane.
     private func openForPeek(
@@ -4178,22 +4187,19 @@ final class PCodeWorkspace: ObservableObject {
         let freshInfo = target.sessionID.flatMap { historyByID[$0] } ?? target.info
         guard let info = freshInfo else { return }
         if let pid = resources.releasing[info.id], kill(pid, 0) == 0 {
-            guard !resources.waking.contains(info.id) else { return }
-            resources.waking.insert(info.id)
+            guard pendingWakes[info.id] == nil else { return }
             if !forSplit { peek.engage() }
             let sessionID = info.id
-            afterHostRelease(sessionID) { [weak self] in
-                guard let self else { return }
-                self.resources.waking.remove(sessionID)
+            afterWake(sessionID) { workspace in
                 // A click on the row while this waited (`choose`) is answered here:
                 // `wake` left the session to this open.
                 let key = PCodeUnread.key(sessionID: sessionID, paneID: nil)
-                let clicked = self.pendingSelection.rowKey == key
-                defer { self.pendingSelection.settle(key) }
-                let wanted = forSplit ? self.pendingSplit == sessionID : self.peek.target?.sessionID == sessionID
+                let clicked = workspace.pendingSelection.rowKey == key
+                defer { workspace.pendingSelection.settle(key) }
+                let wanted = forSplit ? workspace.pendingSplit == sessionID : workspace.peek.target?.sessionID == sessionID
                 guard clicked || wanted else { return }
-                let latest = self.historyByID[sessionID] ?? info
-                guard let pane = self.open(latest, select: clicked) else { return }
+                let latest = workspace.historyByID[sessionID] ?? info
+                guard let pane = workspace.open(latest, select: clicked) else { return }
                 if !clicked { onReady(pane) }
             }
             return
@@ -5329,7 +5335,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Start a dormant session in a pane and show it.
     func wake(_ sessionID: String) {
-        guard let info = dormant.first(where: { $0.id == sessionID }), !resources.waking.contains(sessionID) else { return }
+        guard let info = dormant.first(where: { $0.id == sessionID }), pendingWakes[sessionID] == nil else { return }
         // Hibernated moments ago, its host may still be on its way out: a pane
         // would attach to it just before it goes. Wait for it, briefly, first.
         guard let pid = resources.releasing[sessionID], kill(pid, 0) == 0 else {
@@ -5337,16 +5343,17 @@ final class PCodeWorkspace: ObservableObject {
             open(historyByID[sessionID] ?? info)
             return
         }
-        resources.waking.insert(sessionID)
         if peek.target?.matches(paneID: nil, sessionID: sessionID) == true {
             peek.engage()
         }
-        afterHostRelease(sessionID) { [weak self] in
-            guard let self else { return }
-            self.resources.waking.remove(sessionID)
-            defer { self.pendingSelection.settle(PCodeUnread.key(sessionID: sessionID, paneID: nil)) }
-            guard let info = self.dormant.first(where: { $0.id == sessionID }) else { return }
-            self.open(self.historyByID[sessionID] ?? info)
+        let key = PCodeUnread.key(sessionID: sessionID, paneID: nil)
+        let fromClick = pendingSelection.rowKey == key
+        afterWake(sessionID) { workspace in
+            defer { workspace.pendingSelection.settle(key) }
+            guard !fromClick || workspace.pendingSelection.rowKey == key,
+                  let info = workspace.dormant.first(where: { $0.id == sessionID }),
+                  workspace.includesProject(info.normalizedProjectPath) else { return }
+            workspace.open(workspace.historyByID[sessionID] ?? info)
         }
     }
 
@@ -5391,8 +5398,8 @@ final class PCodeWorkspace: ObservableObject {
     /// same in `reopen`.
     func sweepExpiredOpen(now: Date = Date()) {
         guard hasRestored, !resources.restoring, !restarting else { return }
-        let peeked = peek.target?.sessionID
-        let candidates = dormant.filter { $0.id != peeked && resources.releasing[$0.id] == nil && !resources.waking.contains($0.id) }
+        let inUse = Set(presentations.flatMap { Array($0.pendingWakes.keys) + [$0.peek.target?.sessionID].compactMap { $0 } })
+        let candidates = dormant.filter { !inUse.contains($0.id) && resources.releasing[$0.id] == nil }
         let expired = Self.expiredOpenIDs(
             candidates.map { historyByID[$0.id] ?? $0 }, touched: resources.openTouched, unseen: unseenIDs, now: now)
         if !expired.isEmpty {
@@ -6589,7 +6596,7 @@ final class PCodeWorkspace: ObservableObject {
             self.activate(row)
             // Selecting settles it. Still pending, the session didn't open, unless it is
             // a dormant one waiting for its old host to go (`wake` settles that).
-            if row.sessionID.map(self.resources.waking.contains) != true { self.pendingSelection.settle(key) }
+            if row.sessionID.flatMap({ self.pendingWakes[$0] }) == nil { self.pendingSelection.settle(key) }
         }
     }
 
@@ -6744,6 +6751,7 @@ final class PCodeWorkspace: ObservableObject {
 
     func select(_ pane: PCodeSessionPane, preservePeekPromotion: Bool = false, recordHistory: Bool = true) {
         if let owner = otherOwner(of: pane) {
+            pendingSelection.settle()
             MainActor.assumeIsolated { PCodeWorkspaceController.focus(owner) }
             if owner.selected != pane.id || !owner.spaceLayout.visible.contains(.sessions) {
                 owner.select(pane, recordHistory: recordHistory)
@@ -6752,7 +6760,10 @@ final class PCodeWorkspace: ObservableObject {
         }
         if !includesProject(projectPath(for: pane)) {
             let target = revealProject(projectPath(for: pane))
-            if target !== self { return target.select(pane, recordHistory: recordHistory) }
+            if target !== self {
+                pendingSelection.settle()
+                return target.select(pane, recordHistory: recordHistory)
+            }
         }
         waitingForSceneRestore = false
         if recordHistory && (showingBoard || selected != pane.id) { leaveNavigationLocation() }
@@ -7748,6 +7759,8 @@ extension PCodeWorkspace {
     /// workspace starts the watchers, restores sessions and reconciles hosts.
     /// Presentations read and mutate these same collections, never copies.
     final class Resources: ObservableObject {
+        /// Provided by the host, in focus order. The model doesn't own the windows.
+        var activePresentations: () -> [PCodeWorkspace] = { [] }
         @MainActor lazy var browserRegistry = PCodeBrowserRegistry()
         let spacePresentations = PCodeSpacePresentations()
         weak var conductorPresenter: PCodeWorkspace?
@@ -7907,8 +7920,6 @@ extension PCodeWorkspace {
         )
         /// Sessions this app hibernated, by the pid of the host still letting go of each.
         var releasing: [String: Int32] = [:]
-        /// Dormant sessions waiting for that host to go before they start (`wake`).
-        var waking: Set<String> = []
         var restarting = false
     }
 }

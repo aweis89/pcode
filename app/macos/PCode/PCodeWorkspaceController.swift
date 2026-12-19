@@ -12,10 +12,6 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
 
     static var existing: PCodeWorkspaceController? { windows.current }
 
-    nonisolated static var workspaces: [PCodeWorkspace] {
-        MainActor.assumeIsolated { windows.open.map(\.workspace) }
-    }
-
     static func shared(_ ghostty: Ghostty.App) -> PCodeWorkspaceController {
         windows.shared(ghostty)
     }
@@ -45,14 +41,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
             controller.workspace.reloadHistory()
             controller.workspace.launcherFocusTrigger += 1
         }
-        // A harness launch (scripts/gdbg.py) is driven over the debug socket and
-        // must never pull focus from, or cover, the app the user is working in.
-        // If the user activates the app themselves later, show it normally.
-        if ProcessInfo.processInfo.environment["PCODE_BACKGROUND_LAUNCH"] != nil && !NSApp.isActive {
-            controller.window?.orderBack(nil)
-        } else {
-            focus(controller.workspace)
-        }
+        focus(controller.workspace)
         PCodeStartupTrace.mark("window shown", once: true)
     }
 
@@ -91,6 +80,12 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
         workspace.window = window
+        // Keep Mission Control and the Window menu useful even though the
+        // custom title bar hides AppKit's title inside the window.
+        titleSubscription = workspace.$presentedSpaceID.combineLatest(workspace.browserRegistry.$state)
+            .map { id, state in state.spaces.first { $0.id == id }?.name ?? "pcode" }
+            .removeDuplicates()
+            .sink { [weak window] title in window?.title = title }
         lastWindowWasCompact = PCodeInspectorState.isCompactWindow(width: window.frame.width)
         syncTitlebarMetrics(for: window)
         workspace.followAppearance()
@@ -168,6 +163,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private var titleSubscription: AnyCancellable?
     private var configSubscription: AnyCancellable?
     private var fontSizeKeyMonitor: Any?
     private weak var windowActivityMonitor: PCodeWindowActivityMonitor?

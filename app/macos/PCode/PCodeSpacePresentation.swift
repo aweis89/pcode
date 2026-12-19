@@ -20,6 +20,7 @@ struct PCodeSpacePresentation: Codable {
     var selection: PCodeSpacePane?
     var alongside: PCodeSpacePane?
     var terminal: PCodeSpacePane?
+    var sessionIDs: [String] { [selection, alongside, terminal].compactMap { $0?.sessionID } }
     var layout = PCodeSpaceLayout()
     var fraction: CGFloat = 0.5
     var boardProject: String?
@@ -268,6 +269,7 @@ extension PCodeWorkspace {
             commandPalette = nil
         }
         navigationGeneration &+= 1
+        cancelPendingSelection()
         windowStoppedViewing()
         selectedPane?.composer?.saveDrafts()
         selected = nil
@@ -332,7 +334,28 @@ extension PCodeWorkspace {
         }
     }
 
-    func restoreSpacePanes(_ state: PCodeSpacePresentation?) {
+    /// Reserve explicit selections, secondary panes and pinned terminals for
+    /// their Spaces before assigning any window an unclaimed fallback session.
+    func restorePresentations(legacySelectionID: String?) {
+        let pending = presentations.filter(\.waitingForSceneRestore)
+        let saved = pending.map { resources.spacePresentations[$0.activeSpaceID] }
+        let reserved = Set(saved.compactMap { $0 }.flatMap(\.sessionIDs))
+        for (workspace, state) in zip(pending, saved) {
+            guard workspace.selected == nil else { workspace.waitingForSceneRestore = false; continue }
+            if workspace === self, state == nil, let legacySelectionID, !reserved.contains(legacySelectionID),
+               let pane = panes.first(where: { $0.sessionID == legacySelectionID }),
+               includesProject(projectPath(for: pane)), otherOwner(of: pane) == nil {
+                waitingForSceneRestore = false
+                selected = pane.id
+                syncOcclusion()
+                selectedMaybeSeen()
+            } else {
+                workspace.restoreSpacePanes(state, reserving: reserved)
+            }
+        }
+    }
+
+    func restoreSpacePanes(_ state: PCodeSpacePresentation?, reserving reserved: Set<String> = []) {
         waitingForSceneRestore = false
         func available(_ pane: PCodeSessionPane) -> Bool {
             includesProject(projectPath(for: pane)) && otherOwner(of: pane) == nil
@@ -346,11 +369,15 @@ extension PCodeWorkspace {
                   includesProject(info.normalizedProjectPath), resources.releasing[id] == nil else { return nil }
             return open(info, select: false)
         }
-        let preferred = resolve(state?.selection) ?? panes.first(where: available)
+        let preferred = resolve(state?.selection) ?? panes.first { pane in
+            pane.sessionID.map(reserved.contains) != true && available(pane)
+        }
         if let pane = preferred {
             selected = pane.id
             pane.lastShownAt = Date()
-        } else if let info = dormant.first(where: { includesProject($0.normalizedProjectPath) && resources.releasing[$0.id] == nil }) {
+        } else if let info = dormant.first(where: {
+            !reserved.contains($0.id) && includesProject($0.normalizedProjectPath) && resources.releasing[$0.id] == nil
+        }) {
             selected = open(info, select: false)?.id
         }
         if let side = resolve(state?.alongside), side.id != selected { alongsideID = side.id }

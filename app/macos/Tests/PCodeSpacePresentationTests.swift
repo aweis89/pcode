@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import Ghostty
 
@@ -44,6 +44,74 @@ struct PCodeSpacePresentationTests {
         let afterDeletion = PCodeSpacePresentations(defaults: defaults)
         #expect(afterDeletion[work] == nil)
         #expect(afterDeletion[personal] != nil)
+    }
+
+    /// Use the test host's one Ghostty instance. Neither presentation starts
+    /// application services, attaches to a host, or creates an NSWindow.
+    @Test @MainActor func overlappingSpacesReserveLivePanesBeforeChoosingFallbacks() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let first = PCodeWorkspace(ghostty: ghostty)
+        let second = PCodeWorkspace(ghostty: ghostty, sharing: first)
+        let resources = first.resources
+        resources.activePresentations = { [weak first, weak second] in [first, second].compactMap { $0 } }
+        let registry = PCodeBrowserRegistry(file: nil, settings: PCodeBrowserProfileTrustTests.makeSettings())
+        resources.browserRegistry = registry
+        let one = registry.activeSpaceID
+        let two = registry.addSpace(name: "Second").id
+        let root = PCodeWorkspace.normalizePath("/tmp/presentation-\(UUID())")
+        let panes = (0..<3).map { index in
+            let hostID = "cafe000\(index)"
+            let session = PCodeComposerSession(
+                directory: root, resumeSessionID: nil, launchHostID: hostID, existingHostID: hostID)
+            return PCodeSessionPane(composer: session, directory: root, projectPath: root, sessionID: "test-\(index)")
+        }
+        defer {
+            resources.spacePresentations[one] = nil
+            resources.spacePresentations[two] = nil
+            registry.stop()
+            for pane in panes { pane.browserStore.teardown(); pane.composer?.stop() }
+        }
+        resources.panes = panes
+        var saved = PCodeSpacePresentation()
+        saved.selection = PCodeSpacePane(panes[0])
+        saved.alongside = PCodeSpacePane(panes[1])
+        saved.terminal = PCodeSpacePane(panes[2])
+        resources.spacePresentations[two] = saved
+        first.presentedSpaceID = one
+        second.presentedSpaceID = two
+        first.waitingForSceneRestore = true
+        second.waitingForSceneRestore = true
+        first.restorePresentations(legacySelectionID: panes[0].sessionID)
+        #expect(first.selected == nil && first.terminalPane == nil)
+        #expect(second.selectedPane === panes[0] && second.alongsidePane === panes[1])
+        #expect(second.terminalPane === panes[2])
+        #expect(first.otherOwner(of: panes[2]) === second)
+        #expect(second.serviceOwner === first && first.browserRegistry === second.browserRegistry)
+        #expect(first.globalBrowserStore !== second.globalBrowserStore)
+        #expect(first.switchSpace(two) === second)
+        #expect(first.activeSpaceID == one && second.activeSpaceID == two)
+
+        first.pendingSelection.choose("other") { Issue.record("Redirected choice must not run again") }
+        first.select(panes[0])
+        #expect(first.selected == nil && first.pendingSelection.rowKey == nil)
+        let event = PCodeSessionAttention(id: "notice", sessionID: "test-0", kind: "question", message: "Ready?")
+        first.handleNotificationEvent(event)
+        #expect(second.attention(for: "test-0") == event)
+        #expect(first.activeSpaceID == one && first.selected == nil)
+        #expect(first.destination(for: "test-0", project: root) === second)
+
+        second.pendingSelection.choose("stale") { Issue.record("Dismissed presentation must not navigate") }
+        second.detachSpacePresentation()
+        #expect(second.selected == nil && second.pendingSelection.rowKey == nil)
+        #expect(first.otherOwner(of: panes[0]) == nil)
+        #expect(first.panes.count == 3)
+        first.restoreSpacePanes(nil)
+        #expect(first.selectedPane === panes[0])
+        first.removeProjectFromSpace(root)
+        #expect(first.selected == nil && first.panes.count == 3)
+        #expect(!first.includesProject(root))
+        #expect(first.projectGroups.allSatisfy { $0.path != root })
+        #expect(first.allProjectGroups.contains { $0.path == root })
     }
 
     @Test func damagedLayoutCannotMountTheSameSurfaceTwice() throws {

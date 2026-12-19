@@ -70,13 +70,18 @@ final class PCodeWorkspaceWindows: NSObject {
             primary = root
         } else {
             PCodeWorkspaceMode.warmLoginShellCache()
-            primary = Controller(workspace: PCodeWorkspace(ghostty: ghostty))
+            let workspace = PCodeWorkspace(ghostty: ghostty)
+            workspace.resources.activePresentations = { [weak self] in
+                MainActor.assumeIsolated { self?.open.map(\.workspace) ?? [] }
+            }
+            primary = Controller(workspace: workspace)
             root = primary
             NotificationCenter.default.addObserver(self, selector: #selector(terminate),
                 name: NSApplication.willTerminateNotification, object: nil)
         }
         open = [primary]
         let workspace = primary.workspace
+        workspace.startApplicationServices()
         let registry = workspace.browserRegistry
         if !registry.started { registry.start(workspace: workspace) }
         let saved = PCodeWorkspaceWindowState.restored(from: UserDefaults.standard.data(forKey: defaultsKey),
@@ -119,6 +124,10 @@ final class PCodeWorkspaceWindows: NSObject {
 
     func focus(_ workspace: PCodeWorkspace) {
         guard let controller = open.first(where: { $0.workspace === workspace }) else { return }
+        if ProcessInfo.processInfo.environment["PCODE_BACKGROUND_LAUNCH"] != nil && !NSApp.isActive {
+            controller.window?.orderBack(nil)
+            return
+        }
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         controller.window?.attachedSheet?.makeKey()
