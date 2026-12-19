@@ -19,18 +19,6 @@ Measured on macOS arm64 (36 GB RAM, 11 logical CPUs) during active multi-session
 
 ### Priority 1 — High-ROI RAM Wins
 
-- [ ] **#1 Cap and reap parked/worker `claude` subprocesses** *(in progress)*
-  - **Impact:** Saves 600 MB–1.2 GB+ RSS per busy host.
-  - **Where:** `src/pcode/claude_sdk/session_pool.py`, `src/pcode/claude_sdk/model.py`, `src/pcode/memory_pressure.py`, `src/pcode/worker_channel.py`, `src/pcode/aside.py`.
-  - **Root cause:** Parked sessions (`open_tool_ids` non-empty) bypass `MAX_IDLE_SESSIONS` / `MAX_IDLE_TOTAL` and live for 30 minutes (`PARKED_SECONDS = 1800`) even after cancel/fork/compaction/turn end. Workers and `/btw` asides omit `KEEP_WARM_SETTING = False` and linger for 10 minutes (`IDLE_SECONDS`). `memory_low()` only triggers when `psutil.virtual_memory().available < 10%`, missing macOS compression/swap pressure.
-  - **Plan:** Reap parked sessions when their run/tool scope ends or cap orphaned parked sessions; opt non-continuable workers and asides out of keep-warm; improve macOS memory-pressure detection (include swap/compressed-memory pressure).
-
-- [ ] **#2 Defer WebKit hydration at `Pcode.app` launch and allow unloading off-screen browser tabs** *(in progress)*
-  - **Impact:** Saves ~200–350 MB RSS + `WebKit.WebContent` helper + GPU tiles when Browser is unused or hidden.
-  - **Where:** `app/macos/PCode/PCodeWorkspaceController.swift`, `app/macos/PCode/PCodeBrowserRegistry.swift`, `app/macos/PCode/PCodeBrowserTab.swift`, `app/macos/PCode/PCodeWorkspace.swift`.
-  - **Root cause:** `PCodeWorkspaceController.show` calls `browserRegistry.start(workspace:)`, which restores and immediately calls `global.activeTab.hydrate()` even when the Browser space is not shown. `canUnload` permanently exempts `activeTabID` even when the Browser space is off-screen, and `canAutoUnload` permanently exempts all session-owned tabs even under critical memory pressure.
-  - **Plan:** Defer `global.activeTab.hydrate()` until the Browser space is actually shown (and hydrate on demand when entering Browser or switching tabs); allow idle/memory-pressure unloading of the global active tab when the Browser space is not visible (and idle off-screen session tabs under critical pressure when no agent is driving/holding them).
-
 - [ ] **#3 Fix transcript parking and wire memory-pressure eviction in `Pcode.app`**
   - **Impact:** Saves ~100–200 MB dirty RAM + Retina `CALayer` backing stores (`owned unmapped (graphics)`).
   - **Where:** `app/macos/PCode/PCodeTranscriptView.swift` (`releaseCachesForParking`, `reusePools`), `app/macos/PCode/PCodeJournalCache.swift`, `app/macos/PCode/PCodePeek.swift` (`PCodeTranscriptLoader`), `app/macos/PCode/PCodeFileIndex.swift`, `app/macos/PCode/PCodeSyntaxHighlighter.swift`.
@@ -78,4 +66,12 @@ Measured on macOS arm64 (36 GB RAM, 11 logical CPUs) during active multi-session
 
 ## Fixed
 
-*(None yet — items move here with commit SHA and verification notes once merged.)*
+- [x] **#1 Cap and reap parked/worker `claude` subprocesses** (`e9c1b4b4`, `111f68df` — 2026-12-18)
+  - **Where:** `src/pcode/claude_sdk/{session_pool,session,model,workspace}.py`, `src/pcode/memory_pressure.py`, `src/pcode/agent.py`, `src/pcode/aside_guard.py`, `src/pcode/compaction.py`, `src/pcode/extensions/workflows.py`.
+  - **Fix:** Bounded parked sessions (`MAX_PARKED_SESSIONS = 4`, evicting `keep_warm=False` workers before parents; `PARKED_SECONDS = 600`), added run-scoped reaping on run end/cancel and supersession dropping without touching concurrent runs, bound `run_id`/`keep_warm` via `ContextVar` + `_KeepWarmModel` so workers, `/btw` asides, compaction summaries, workflow workers, and mixed `FailoverModel` chains drop their CLI on finish without leaking settings or breaking tool-round reuse/fork indexing, and added zero-subprocess macOS kernel VM pressure detection (`kern.memorystatus_vm_pressure_level >= 2`).
+  - **Verification:** `make lint` clean; 237 focused tests passing across `test_claude_sdk.py`, `test_memory_pressure.py`, `test_aside.py`, `test_session_naming.py`, `test_advisor.py`, `test_compaction.py`, `test_workflows.py`, `test_stream_timeout.py` (plus `test_worker_channel.py` and `test_isolated_delegation.py`).
+
+- [x] **#2 Defer WebKit hydration at `Pcode.app` launch and allow unloading off-screen browser tabs** (`6d728a06`, `b8edb214` — 2026-12-18)
+  - **Where:** `app/macos/PCode/PCodeBrowserRegistry.swift`, `app/macos/PCode/PCodeBrowserTab.swift`, `app/macos/PCode/PCodeBrowserSplit.swift`, `app/macos/PCode/PCodeBrowserSplitView.swift`, `app/macos/PCode/PCodeWorkspace.swift`.
+  - **Fix:** Deferred `global.activeTab.hydrate()` and `PCodeBrowserContentBlocker.shared.prepareIfNeeded()` at launch when the global Browser is hidden, made `PCodeBrowserTab.contentBlocker` lazy, allowed idle and memory-pressure unloading of `global.activeTab` while Browser is hidden (stamping `lastActive` on leave/enter and preserving `autoUnload == .never`, session-owned tab protection, and `webView.window == nil` guards), prevented Browser split transitions from hydrating unrelated unloaded tabs, and warmed content blocking on cold-launch direct opens.
+  - **Verification:** `make app-test` across `PCodeBrowserUnloadTests`, `PCodeBrowserRegistryTests`, `PCodeGlobalBrowserTests`, `PCodeBrowserContentBlockingTests`, `PCodeBrowserSpacesTests`, `PCodeBrowserSplitTests`: 99/99 passed.
