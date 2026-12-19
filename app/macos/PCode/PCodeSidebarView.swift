@@ -14,6 +14,7 @@ struct PCodeSidebarView: View {
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDropTargeted = false
+    @State private var workTarget: PCodeWorkTarget?
     let onEditProjectSettings: (PCodeProjectGroup) -> Void
 
     private var sidebarBackground: Color {
@@ -158,6 +159,9 @@ struct PCodeSidebarView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(sidebarBackground)
+        .sheet(item: $workTarget) { target in
+            PCodeWorkTypesSheet(workspace: workspace, target: target).id(target.id)
+        }
         .background(PCodeSwipeMarker.workspace(workspace))
         .onHover { workspace.sidebar.hoverChanged($0) }
         .overlay(
@@ -427,6 +431,15 @@ struct PCodeSidebarView: View {
         }
     }
 
+    private func workItem(_ row: PCodeSidebarRow) -> some View {
+        Button {
+            workspace.peek.dismiss(restoreFocus: false)
+            workTarget = PCodeWorkTarget(row, title: workspace.displayTitle(for: row))
+        } label: {
+            Label("Work Types…", systemImage: "list.bullet.rectangle")
+        }
+    }
+
     @ViewBuilder private func scheduleItem(_ row: PCodeSidebarRow) -> some View {
         Button {
             workspace.presentNewSchedule(forSession: row)
@@ -460,6 +473,7 @@ struct PCodeSidebarView: View {
         }
         readStateItem(.pane(pane))
         errorStateItem(.pane(pane))
+        workItem(.pane(pane))
         if let id = pane.sessionID {
             let pinned = workspace.isStarred(id)
             Button {
@@ -512,6 +526,7 @@ struct PCodeSidebarView: View {
         } label: {
             Label("Fork Session…", systemImage: "arrow.triangle.branch")
         }
+        workItem(.dormant(info))
         scheduleItem(.dormant(info))
         Divider()
         Button("Close Session") { workspace.closeDormant(info.id) }
@@ -544,6 +559,7 @@ struct PCodeSidebarView: View {
         } label: {
             Label("Fork Session…", systemImage: "arrow.triangle.branch")
         }
+        workItem(.hosted(hosted))
         scheduleItem(.hosted(hosted))
         Divider()
         Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(hosted.info.workspace) }
@@ -571,6 +587,7 @@ struct PCodeSidebarView: View {
         } label: {
             Label("Fork Session…", systemImage: "arrow.triangle.branch")
         }
+        workItem(.recent(info))
         scheduleItem(.recent(info))
         Button { workspace.archive(info: info) } label: {
             Label("Archive Session", systemImage: "archivebox")
