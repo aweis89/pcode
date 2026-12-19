@@ -60,13 +60,14 @@ extension PCodeWorkspace {
     /// Session stores can be reachable from overlapping Spaces, but the WKWebView
     /// can have only one parent. Route explicit reveals to the existing host.
     func otherBrowserOwner(of store: PCodeInspectorBrowserStore) -> PCodeWorkspace? {
-        PCodeWorkspaceController.workspaces.first { other in
+        presentations.first { other in
             guard other !== self else { return false }
             if let space = browserRegistry.spaceID(for: store) { return other.activeSpaceID == space }
             if other.browserFocusStore === store || other.globalBrowserSplitStoreIDs.contains(store.storeID) {
                 return true
             }
-            return [other.selectedPane, other.alongsidePane, other.terminalPane].contains { pane in
+            let peeked = other.peek.target?.paneID.flatMap { id in other.panes.first { $0.id == id } }
+            return [other.selectedPane, other.alongsidePane, other.terminalPane, peeked].contains { pane in
                 guard let pane else { return false }
                 return pane.browserStore === store || pane.browserPreviewID == store.activeTabID
             }
@@ -74,8 +75,12 @@ extension PCodeWorkspace {
     }
 
     func showBrowserTab(_ id: UUID, beside pane: PCodeSessionPane? = nil) {
+        _ = revealBrowserTab(id, beside: pane)
+    }
+
+    private func revealBrowserTab(_ id: UUID, beside pane: PCodeSessionPane? = nil) -> PCodeWorkspace? {
         guard let entry = browserRegistry.entries.first(where: { $0.id == id }),
-              entry.store.tabs.contains(where: { $0.id == id }) else { return }
+              entry.store.tabs.contains(where: { $0.id == id }) else { return nil }
         let host: PCodeWorkspace
         if let owner = otherBrowserOwner(of: entry.store) {
             PCodeWorkspaceController.focus(owner)
@@ -88,6 +93,7 @@ extension PCodeWorkspace {
             host = self
         }
         host.presentBrowserEntry(entry, beside: host === self ? pane : nil)
+        return host
     }
 
     private func presentBrowserEntry(_ entry: PCodeBrowserEntry, beside pane: PCodeSessionPane?) {
@@ -129,12 +135,7 @@ extension PCodeWorkspace {
     /// The Space's store remembers its own selection even while no window shows it.
     /// Do not open the Browser surface just because the presentation changed.
     func applyBrowserSpaceSelection() {
-        let store = globalBrowserStore
-        if store.isPristineBlank, store.profileForNewTab(emptySpaceProfileID).id != store.activeTab.historyProfileID {
-            let placeholder = store.activeTabID
-            store.newTab(profileID: emptySpaceProfileID)
-            store.closeTab(placeholder)
-        }
+        globalBrowserStore.configurePlaceholder(profileID: emptySpaceProfileID)
     }
 
     /// A space switch has no opener: don't borrow a login or folder from the previous space.
@@ -167,8 +168,7 @@ extension PCodeWorkspace {
     }
 
     func popOutBrowserTab(_ id: UUID) {
-        showBrowserTab(id)
-        popOutGlobalBrowser()
+        revealBrowserTab(id)?.popOutGlobalBrowser()
     }
 
     /// Opens `url` in a newly created tab, or asks its address bar to focus when creating a blank tab.
@@ -371,7 +371,7 @@ extension PCodeWorkspace {
         guard paneID == nil || target != nil else { return }
         let destination = target?.browserStore ?? globalBrowserStore
         guard destination !== entry.store else { return }
-        if let owner = otherBrowserOwner(of: destination) {
+        if let owner = otherBrowserOwner(of: entry.store) ?? otherBrowserOwner(of: destination) {
             PCodeWorkspaceController.focus(owner)
             return
         }
