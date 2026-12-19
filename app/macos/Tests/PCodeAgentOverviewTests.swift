@@ -10,7 +10,7 @@ struct PCodeAgentOverviewTests {
                      command: "", purpose: "check the changes")
     }
 
-    @Test func firstDelegationOpensWithInspectorShutButHistoryDoesNot() {
+    @Test func liveDelegationShowsOnlyTheBarUntilExplicitlyOpened() {
         let dir = FileManager.default.temporaryDirectory.path
         let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,
                                            launchHostID: "deadbeef", existingHostID: "deadbeef")
@@ -28,14 +28,21 @@ struct PCodeAgentOverviewTests {
         pane.applyInspectorEvent(delegate("first"))
         #expect(!pane.hasDeferredInspectorEvents)
         #expect(!pane.inspectorState.isOpen)
-        #expect(overview.mode == .docked)
+        #expect(overview.mode == .collapsed)
+        #expect(!overview.hidesComposerWhenDocked)
+        overview.toggleExpanded()
+        #expect(overview.mode == .expanded)
+        overview.toggleExpanded()
+        #expect(overview.mode == .collapsed)
         #expect(overview.cards(in: store.agents).map(\.id) == ["first"])
         pane.applyInspectorEvent(delegate("second"))
         store.updateWorkerState(callID: "first", status: .waiting, pendingQuestion: "Which format?")
         store.updateWorkerState(callID: "second", status: .completed)
         #expect(overview.cards(in: store.agents).map(\.id) == ["first", "second"])
+        #expect(overview.mode == .collapsed)
         pane.inspectorState.openSource()
         pane.showAgentOverview(callID: "old")
+        #expect(overview.mode == .docked)
         #expect(pane.inspectorState.isOpen) // A side-by-side file stays visible.
         #expect(overview.focusedID == "old")
         // Live workers stay ahead of finished ones (creation order within each group).
@@ -49,6 +56,8 @@ struct PCodeAgentOverviewTests {
         #expect(overview.mode == .docked)
         pane.applyInspectorEvent(.turnStarted(prompt: "New topic", isSide: false, runID: "c"))
         #expect(overview.mode == .hidden)
+        pane.applyInspectorEvent(delegate("third"))
+        #expect(overview.mode == .collapsed)
     }
 
     @Test func searchHitUncoversTheAnswerWithoutLosingWorkerDraftsOrSplitFiles() {
@@ -84,6 +93,7 @@ struct PCodeAgentOverviewTests {
         store.apply(.history([delegate("past")]))
         #expect(store.overview.mode == .hidden)
         store.apply(delegate("one"))
+        store.overview.open()
         store.overview.input(for: "one").draft = "Check edge cases"
         store.overview.collapse()
         store.apply(delegate("two"))
@@ -96,9 +106,10 @@ struct PCodeAgentOverviewTests {
         #expect(store.overview.mode == .hidden)
         store.apply(delegate("three"))
         #expect(store.overview.mode == .collapsed)
-        other.apply(delegate("other"))
-        #expect(other.overview.mode == .docked)
         store.overview.open(callID: "three")
+        other.apply(delegate("other"))
+        #expect(other.overview.mode == .collapsed)
+        #expect(store.overview.mode == .docked)
         store.overview.toggleExpanded()
         store.apply(delegate("four"))
         #expect(store.overview.mode == .expanded)
@@ -135,7 +146,7 @@ struct PCodeAgentOverviewTests {
         let state = PCodeAgentOverviewState()
         state.workersChanged([PCodeInspectorAgentItem(id: "w", role: "Check")])
         state.canDock = false
-        #expect(state.mode == .docked) // Automatic fallback is the bar.
+        #expect(state.mode == .collapsed)
         state.canDock = nil
         state.open(callID: "w")
         state.canDock = false
@@ -153,7 +164,7 @@ struct PCodeAgentOverviewTests {
         let state = PCodeAgentOverviewState()
         state.canDock = false
         state.workersChanged([PCodeInspectorAgentItem(id: "w", role: "Check")])
-        #expect(state.mode == .docked)
+        #expect(state.mode == .collapsed)
         state.open(callID: "w")
         #expect(state.mode == .expanded)
         state.collapse()
@@ -375,6 +386,7 @@ struct PCodeAgentOverviewTests {
         let live = PCodeInspectorAgentItem(id: "live", role: "Run", status: .running, createdSequence: 2)
         let done = PCodeInspectorAgentItem(id: "done", role: "Done", status: .completed, createdSequence: 1)
         state.workersChanged([done, live])
+        state.open()
         #expect(state.mode == .docked)
         #expect(state.hidesComposerWhenDocked)
         let ordered = state.cards(in: [done, live])

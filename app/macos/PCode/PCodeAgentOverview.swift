@@ -93,9 +93,9 @@ final class PCodeAgentOverviewState: ObservableObject {
             if kept.count != folds.count { folds = kept }
         }
         if let focusedID, !agents.contains(where: { $0.id == focusedID }) { self.focusedID = nil }
-        // History replay settles its workers before publishing. Only a live delegation opens us.
+        // A live delegation shows only the bar. Opening the tray is an explicit action.
         if mode == .hidden, agents.contains(where: \.isActive) {
-            mode = prefersCollapsed ? .collapsed : .docked
+            collapse()
         }
     }
 
