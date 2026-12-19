@@ -386,7 +386,7 @@ extension PCodeWorkspace {
             }
         }
         guard accepted else { throw PCodeReviewError(error: "The session did not accept feedback.") }
-        composer.onUserSubmit?()
+        composer.noteUserSubmit()
         forgetWork(id)
     }
 }

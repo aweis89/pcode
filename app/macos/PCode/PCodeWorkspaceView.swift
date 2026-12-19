@@ -1148,7 +1148,11 @@ struct PCodeSessionPaneView: View {
                 : 0
             VStack(spacing: 0) {
                 if interactive, let workspace {
-                    PCodeSessionAttentionHost(workspace: workspace, pane: pane)
+                    PCodeSessionAttentionHost(
+                        workspace: workspace, pane: pane,
+                        yieldsToResults: PCodeSessionViewSwitcherPlacement.applies(
+                            interactive: interactive, isConductor: pane.composer?.isConductor ?? true,
+                            inPeek: onInteract != nil, isBlank: pane.isBlank))
                 }
                 ZStack {
                     if let surface = pane.surface {
@@ -1159,6 +1163,7 @@ struct PCodeSessionPaneView: View {
                         PCodeNativeSessionPaneContent(
                             pane: pane,
                             session: composer,
+                            viewMode: pane.viewMode,
                             interactive: interactive,
                             canOpenInspector: effectiveCanOpenInspector,
                             onInteract: onInteract,

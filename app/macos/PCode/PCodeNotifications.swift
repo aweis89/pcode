@@ -730,8 +730,21 @@ final class PCodeNotificationWatcher: ObservableObject {
 struct PCodeSessionAttentionHost: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var pane: PCodeSessionPane
+    /// At the top of a pane that switches views: Results lists the flag under "Needs you"
+    /// itself, so the banner above it steps aside while Results shows.
+    var yieldsToResults = false
 
     var body: some View {
+        if yieldsToResults {
+            PCodeSessionAttentionResultsGate(viewMode: pane.viewMode) {
+                PCodeSessionAttentionHost(workspace: workspace, pane: pane)
+            }
+        } else {
+            banner
+        }
+    }
+
+    @ViewBuilder private var banner: some View {
         if let sid = pane.sessionID,
            !sid.isEmpty,
            let attention = workspace.attention(for: sid)
@@ -746,6 +759,15 @@ struct PCodeSessionAttentionHost: View {
                 }
             )
         }
+    }
+}
+
+private struct PCodeSessionAttentionResultsGate<Content: View>: View {
+    @ObservedObject var viewMode: PCodeSessionViewModeState
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if viewMode.mode != .results { content() }
     }
 }
 

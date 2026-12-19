@@ -2318,7 +2318,7 @@ final class PCodeWorkspace: ObservableObject {
                 }
             }
             guard accepted else { return false }
-            composer.onUserSubmit?()
+            composer.noteUserSubmit()
         } else if inline, existing != nil, let surfaceModel = pane.surface?.surfaceModel {
             // Preserve inline chips for a live terminal. Raw keystrokes have no acceptance
             // signal, so never use them for a notification's background reply.
@@ -6629,6 +6629,7 @@ final class PCodeWorkspace: ObservableObject {
             leaving.newDividerPosition = nil
         }
         if changing {
+            pane.noteOpenedForViewMode()
             if pane.unseen, let id = pane.sessionID { unreadOpenedAt[id] = Date() }
             // Unread as it is opened: the transcript marks where the new part starts.
             pane.newDividerPosition = pane.unseen

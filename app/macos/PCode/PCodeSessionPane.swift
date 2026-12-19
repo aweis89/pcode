@@ -200,6 +200,11 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let agentsStore: PCodeInspectorAgentsStore
     let commandsStore: PCodeInspectorCommandsStore
     let treeStore: PCodeConversationTreeStore
+    /// Which of the session's two views is showing (`dev/session-display.md`). Its own
+    /// object so the pane's many other publishes do not re-render the views that read it.
+    let viewMode = PCodeSessionViewModeState()
+    let resultsUI = PCodeSessionResultsUIState()
+    private var viewModeSubscriptions: Set<AnyCancellable> = []
     @Published var browserPreviewID: UUID?
     let browserStore: PCodeInspectorBrowserStore
     /// `PCODE_DEBUG_ACTIVITY_FILE`'s poller (`startDebugActivityFeed`).
@@ -565,6 +570,27 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                     }
                 }
         }
+        if let composer {
+            // A follow-up sent mid-turn starts no new turn, so the turn cycle alone misses it.
+            composer.userSubmits
+                .filter { $0 }
+                .sink { [weak self] _ in
+                    guard let self else { return }
+                    self.viewMode.promptSubmitted(sessionID: self.sessionID)
+                }
+                .store(in: &viewModeSubscriptions)
+            // A session selected before its journal loaded gets its default once it has.
+            MainActor.assumeIsolated { self.treeStore.$tree }
+                .removeDuplicates()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] tree in
+                    guard let self else { return }
+                    self.viewMode.historyChanged(
+                        sessionID: self.sessionID, running: self.isTurnInFlight,
+                        hasAnswer: PCodeSessionResults.hasAnswer(in: tree))
+                }
+                .store(in: &viewModeSubscriptions)
+        }
         browserPauseSubscription = browserStore.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -927,14 +953,42 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         if transition.started {
             hasUnannouncedFailure = false
             paneErrorDismissed = false
+            viewMode.turnStarted(sessionID: sessionID)
             onTurnStarted?()
         }
         if transition.finished {
             hasUnannouncedFailure = activity == .failed
             self.lastResponseDate = Date()
+            noteTurnEndedForViewMode(failed: activity == .failed)
             onTurnFinished?()
         }
         onActivityChange?()
+    }
+
+    /// A turn is running or waiting on the user, as the Results view and its defaults see it.
+    var isTurnInFlight: Bool { activity == .running || activity == .waiting }
+
+    /// The session was selected: apply the view mode's default, or the reader's saved choice.
+    func noteOpenedForViewMode(onlyIfNew: Bool = false) {
+        guard composer != nil else { return }
+        let hasAnswer = MainActor.assumeIsolated { PCodeSessionResults.hasAnswer(in: treeStore.tree) }
+        if onlyIfNew {
+            viewMode.openIfNeeded(sessionID: sessionID, running: isTurnInFlight, hasAnswer: hasAnswer)
+        } else {
+            viewMode.opened(sessionID: sessionID, running: isTurnInFlight, hasAnswer: hasAnswer)
+        }
+    }
+
+    private func noteTurnEndedForViewMode(failed: Bool) {
+        guard composer != nil else { return }
+        let (followingLive, hasAnswer) = MainActor.assumeIsolated {
+            // Scrolled up means reading earlier activity; anything else (pinned, or the
+            // window was away) leaves the reader at the live end.
+            let scrolledUp = transcriptScrollView?.transcriptDocumentView.stickyBottom.mode == .userScrolledUp
+            return (!scrolledUp, PCodeSessionResults.hasAnswer(in: treeStore.tree, lenient: true))
+        }
+        viewMode.turnEnded(
+            sessionID: sessionID, followingLive: followingLive, hasAnswer: hasAnswer, failed: failed)
     }
 
     /// Dismiss the startup overlay once pcode is live.

@@ -39,6 +39,8 @@ struct PCodeNativeSessionPaneContent: View {
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
+    /// `pane.viewMode`: Activity (the transcript) or Results, where this pane switches views.
+    @ObservedObject var viewMode: PCodeSessionViewModeState
     /// False for a non-interactive snapshot; true for both the active pane and interactive Peek.
     var interactive = true
     /// True where the pane has a Session Inspector to jump into (false in Peek).
@@ -302,15 +304,36 @@ struct PCodeNativeSessionPaneContent: View {
             let hideComposer = overviewHidesComposer
             let showStrip = !hideComposer || showsActivityStrip
             let noticeVerticalPadding: CGFloat = (hideComposer && !showsActivityStrip) ? 6 : 0
+            let switchesViews = PCodeSessionViewSwitcherPlacement.applies(
+                interactive: interactive, isConductor: session.isConductor,
+                inPeek: onInteract != nil, isBlank: pane.isBlank)
+            let showsResults = switchesViews && viewMode.mode == .results
             VStack(spacing: 0) {
+                if switchesViews {
+                    PCodeSessionViewSwitcher(
+                        viewMode: viewMode, sessionID: pane.sessionID,
+                        isRunning: session.composerStatus.busy, background: baseBackgroundColor)
+                }
                 // Upper region: transcript, ending cleanly above the composer tray.
                 ZStack(alignment: .bottom) {
+                    // Results is laid over the transcript, never in place of it: the
+                    // transcript stays mounted so its pin, answer hold and scroll position
+                    // are exactly as the reader left them.
                     PCodeMainWindowTranscriptView(
                         sessionID: pane.sessionID,
                         hostID: session.hostID,
                         bottomContentInset: 0,
                         nativePane: pane,
                         surfaceBackground: surfaceBackground)
+                        .opacity(showsResults ? 0 : 1)
+                        .allowsHitTesting(!showsResults)
+                        .accessibilityHidden(showsResults)
+
+                    if showsResults {
+                        PCodeSessionResultsView(
+                            pane: pane, session: session, workspace: workspace, theme: theme,
+                            contentWidth: cardWidth, canOpenInspector: canOpenInspector)
+                    }
 
                     // Soft bottom dissolve so scrolled lines melt into the composer tray.
                     LinearGradient(
@@ -457,6 +480,10 @@ struct PCodeNativeSessionPaneContent: View {
                 value: session.toast)
             .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: isFocused)
             .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: draftMode)
+            .onAppear {
+                // The pane restored at launch is shown without ever being selected.
+                if switchesViews { pane.noteOpenedForViewMode(onlyIfNew: true) }
+            }
             .onChange(of: session.mcpState.shouldShowIndicator) { _, visible in
                 if !visible { mcpPopoverShown = false }
             }
