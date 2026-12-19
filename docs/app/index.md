@@ -56,10 +56,11 @@ attaches the window to it.
 - **Sidebar (`⌥⌘S`):** projects, status-grouped sessions, Unread filter
   (`⌃⌘U`), session search (`⇧⌘O`), and floating **Peek** cards. See
   [projects and sessions](sessions.md).
-- **Conversation & composer:** native [transcript](transcript.md),
-  [composer](composer.md) with model/effort/sandbox controls and inline
-  `$provider:model` overrides, `/side` drawer (`Ctrl+Q`), and conversation tree
-  (`⌥⌘T`).
+- **Conversation & composer:** **Activity | Results** views at the top of each
+  session ([transcript](transcript.md): live Activity while a turn runs,
+  artifact-native Results once it settles), [composer](composer.md) with
+  model/effort/sandbox controls and inline `$provider:model` overrides, `/side`
+  drawer (`Ctrl+Q`), and conversation tree (`⌥⌘T`).
 - **Inspector (`⌘I`, expand with `⇧⌘F`):**
   - **Files (`⌥⌘1`, Quick Open `⌘P`):** pre-disk live diffs, branch review,
     native source editor with [language servers](../language-servers.md), and

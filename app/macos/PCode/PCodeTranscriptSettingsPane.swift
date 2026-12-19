@@ -31,8 +31,8 @@ struct PCodeTranscriptSettingsPane: View {
                 Toggle(isOn: $transcriptPrefs.demoteNotes) {
                     PCodeSettingLabel(
                         "Dim progress notes",
-                        detail: "Shrinks what the model writes between tool calls to two dim lines and "
-                            + "folds it in with the calls around it.")
+                        detail: "In Activity, shrinks what the model writes between tool calls to two dim lines "
+                            + "and folds it in with the calls around it. Results always omits progress notes.")
                 }
                 .settingsAnchor("transcript.demoteNotes")
             }
@@ -50,7 +50,8 @@ struct PCodeTranscriptSettingsPane: View {
             } header: {
                 Text("Auto-expand tool groups")
             } footer: {
-                Text("Show rows in groups containing these tools. Individual diffs and output stay folded.")
+                Text("Show rows in groups containing these tools. Edits and writes also opens short live diffs "
+                    + "while a turn runs; historical diffs and command output stay folded.")
             }
             .disabled(!transcriptPrefs.groupTools)
 

@@ -104,6 +104,11 @@ struct PCodeActiveAgents: Equatable {
         return result
     }
 
+    /// Whether the Active Agents strip has any entries to show for the current turn.
+    static func hasEntries(agents: [PCodeInspectorAgentItem], currentTurnIndex: Int?) -> Bool {
+        agents.contains { $0.isActive || ($0.turnIndex != nil && $0.turnIndex == currentTurnIndex) }
+    }
+
     static func mainEntry(busy: Bool, phase: String, startedAt: Date?) -> Entry {
         let trimmed = phase.trimmingCharacters(in: .whitespacesAndNewlines)
         return Entry(
@@ -215,5 +220,17 @@ enum PCodeActivityStripDetail: Equatable {
             .trimmingCharacters(in: .whitespaces) ?? ""
         guard !line.isEmpty else { return nil }
         return .target(line.count > targetLimit ? String(line.prefix(targetLimit - 1)) + "…" : line)
+    }
+
+    /// The bottom composer strip omits its inline worker summary when Activity's Active
+    /// Agents strip is already showing those workers at the top of the pane. In Results
+    /// (and non-switching panes such as Conductor or Peek) the top strip is absent, so the
+    /// summary stays visible.
+    static func showsWorkerSummary(
+        busy: Bool,
+        hasWorkerActivity: Bool,
+        activeAgentsStripVisible: Bool
+    ) -> Bool {
+        busy && hasWorkerActivity && !activeAgentsStripVisible
     }
 }

@@ -181,6 +181,19 @@ Phase 3 (build order step 3, artifact-native Results) is in `app/macos/PCode`:
   - Clicking **Answer** on a worker question in Results routes directly to Activity with that worker selected in `activeAgentsUI`, so the reader replies inline without opening the Inspector. Notification opens (`openSessionFromNotification`), review sheet "Open Session" (`openSessionForReview`), and Inbox past-PR row opens apply the same routing.
 - **Tests:** Expanded `PCodeSessionViewModePolicyTests` and `PCodeSessionResultsTests` in `app/macos/Tests/PCodeSessionResultsTests.swift`.
 
+Phase 4 (build order step 4, simplify surfaces and docs) is in `app/macos/PCode`:
+
+- **Single source for plan, approval, thinking, and worker status:**
+  - `PCodePlanPlacement.showsFloatingCard(..., showingResults:)` (`PCodePlanCard.swift`, wired in `PCodeComposerView.swift`) suppresses the pinned gutter plan card while Results is showing (Results already shows Plan steps inline; the status strip's Plan popover remains reachable on click).
+  - `PCodeSessionResultsView.needsYouSection` reuses `PCodeApprovalCard` directly when `session.pendingApproval` is live (preserving MCP Cancel, server identity, and scrollable selectable details), and `PCodeNativeSessionPaneContent.cards(verticalPadding:showingResults:)` suppresses the duplicate approval card above the composer while Results is showing.
+  - `PCodeNativeActivityStrip` hides `PCodeThinkingToggle` when viewing Results (`showsThinkingToggle: interactive && !showsResults`), since Results never shows thinking.
+  - `PCodeActivityStripDetail.showsWorkerSummary` (`PCodeActiveAgents.swift`, rendered inside `PCodeActivityStripDetailView` in `PCodeNativeActivityStrip.swift`) suppresses the composer strip's inline `workerActivity` summary while Activity's top Active Agents strip is visible for the current turn, keeping it visible in Results, Conductor, and Peek.
+- **Command palette & settings clarity:**
+  - `PCodeCommandPalette.Command` adds `.showActivity` ("Show Session Activity") and `.showResults` ("Show Session Results") for switching panes.
+  - `PCodeTranscriptSettingsPane.swift` and `PCodeSettingsSearch.swift` clarify that **Dim progress notes** applies to Activity (Results always omits notes) and update the stale **Auto-expand tool groups** footer to match live inline edit previews.
+  - Updated `docs/app/index.md`, `docs/app/composer.md`, and `docs/app/transcript.md` to match the two-view display.
+- **Tests:** Added coverage in `PCodeInspectorPlanAndWrapTests.swift`, `PCodeActiveAgentsTests.swift`, and `PCodeCommandPaletteTests.swift`.
+
 Deferred / not built yet:
 
 - **"All agents" interleaved, attributed stream** (Phase 2): `PCodeInspectorAgentsStore.streamLogs` stores per-worker `[PCodeHostEvent]` without cross-agent sequence numbers or timestamps, and Main's transcript lives in `PCodeTranscriptDocumentView.rawItems`. Building a truthful chronological merge requires host-level event ordering/attribution across Main and workers rather than guessing arrival order in the UI.

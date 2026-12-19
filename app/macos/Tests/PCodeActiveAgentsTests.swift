@@ -204,4 +204,24 @@ struct PCodeActiveAgentsTests {
             Issue.record("Expected a truncated target")
         }
     }
+
+    @Test func bottomStripWorkerSummaryStepsAsideWhenActiveAgentsStripIsVisible() {
+        let activeWorker = Self.agent(id: "w1", status: .running, turnIndex: 2)
+        let oldFinishedWorker = Self.agent(id: "w0", status: .completed, turnIndex: 1)
+
+        #expect(PCodeActiveAgents.hasEntries(agents: [activeWorker], currentTurnIndex: 2))
+        #expect(!PCodeActiveAgents.hasEntries(agents: [oldFinishedWorker], currentTurnIndex: 2))
+        #expect(PCodeActiveAgents.hasEntries(agents: [oldFinishedWorker], currentTurnIndex: 1))
+
+        // Hidden in Activity while the top Active Agents strip already shows the team.
+        #expect(!PCodeActivityStripDetail.showsWorkerSummary(
+            busy: true, hasWorkerActivity: true, activeAgentsStripVisible: true))
+        // Visible in Results (and non-switching panes like Conductor/Peek) where the top strip is absent.
+        #expect(PCodeActivityStripDetail.showsWorkerSummary(
+            busy: true, hasWorkerActivity: true, activeAgentsStripVisible: false))
+        #expect(!PCodeActivityStripDetail.showsWorkerSummary(
+            busy: false, hasWorkerActivity: true, activeAgentsStripVisible: false))
+        #expect(!PCodeActivityStripDetail.showsWorkerSummary(
+            busy: true, hasWorkerActivity: false, activeAgentsStripVisible: false))
+    }
 }

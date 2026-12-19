@@ -26,7 +26,7 @@ Visible answer text on screen never jumps upward because a row above it changed 
 
 Prose and code render directly through native macOS text layout: **Sans + Mono** by default (Avenir for prose and bundled JetBrains Mono for code and tool rows, or all-**Mono**), with tabular digits, right-aligned numeric table columns, syntax-highlighted code blocks with copy buttons, and horizontal scrolling for wide tables and code blocks. File paths the agent mentions (such as `src/orders.py:42`) resolve against your workspace on hover and open directly to that line in the [Files tab](files.md).
 
-Completed Markdown blocks settle before they appear, so streamed replies never flash raw `**bold**` markers or re-wrap mid-word. You can pick **Rows** (default), **Typed**, or **Off** in **Settings > General > Streaming**, optionally layering **Blur and rise** or **Accent tint** edge effects and previewing them live in **Window > Text Reveal Playground**. Scrolling up pauses auto-follow so new output never yanks you back down, and returning to an unread session marks the boundary with a **New** hairline divider.
+Completed Markdown blocks settle before they appear, so streamed replies never flash raw `**bold**` markers or re-wrap mid-word. You can pick **Rows** (default), **Typed**, or **Off** in **Settings > Transcript > Streaming**, optionally layering **Blur and rise** or **Accent tint** edge effects and previewing them live in **Window > Text Reveal Playground**. Scrolling up pauses auto-follow so new output never yanks you back down, and returning to an unread session marks the boundary with a **New** hairline divider.
 
 ## Reading a turn
 
@@ -84,4 +84,4 @@ You can also click **Start fresh** on **Conversation start** to begin an empty c
 
 ## Relationship to the terminal transcript
 
-Pcode.app shares the same session history and preferences as the terminal `pcode` CLI: `/show-thinking`, `/group-tools`, `/tree`, and `/copy` work in both. Terminal-only scrollback toggles (`/show-edits`, `/show-commands`, `/show-activity`, `/redraw`, and their `Ctrl` keys) are unnecessary in the app because diffs and commands stay folded inline and appear in full in [Files](files.md) and [Activity](activity.md). See [the terminal transcript](../transcript.md) for the CLI view.
+Pcode.app shares the same session history and preferences as the terminal `pcode` CLI: `/show-thinking`, `/group-tools`, `/tree`, and `/copy` work in both. Terminal-only scrollback toggles (`/show-edits`, `/show-commands`, `/show-activity`, `/redraw`, and their `Ctrl` keys) are unnecessary in the app because historical diffs and commands stay folded inline, live edits open automatically when **Edits and writes** auto-expand is on, and full details appear in [Files](files.md) and [Activity](activity.md). See [the terminal transcript](../transcript.md) for the CLI view.

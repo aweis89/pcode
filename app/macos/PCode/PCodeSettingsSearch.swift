@@ -169,7 +169,7 @@ enum PCodeSettingsSearch {
                 Entry(.transcript, "transcript.foldSummaryFade", "Cross-fade the summary as a call folds in",
                       in: "Layout", ["animation", "fade"]),
                 Entry(.transcript, "transcript.demoteNotes", "Dim progress notes", in: "Layout",
-                      ["notes", "commentary", "fold", "quiet"]),
+                      ["notes", "commentary", "fold", "quiet", "activity", "results"]),
             ]
             rows += PCodeAutoExpand.allCases.map { category in
                 Entry(.transcript, Anchor.autoExpand(category), category.title, in: "Auto-expand tool groups",

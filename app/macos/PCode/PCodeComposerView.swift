@@ -298,16 +298,17 @@ struct PCodeNativeSessionPaneContent: View {
                 : nil
             let planCardWidth = PCodePlanCardLayout.cardWidth(
                 paneWidth: geometry.size.width, typography: typography.snapshot)
-            let showsPlanCard = interactive && PCodePlanPlacement.showsFloatingCard(
-                pinned: session.planCardPinned, cardFits: planCardWidth != nil,
-                hasPlan: !session.state.plan.isEmpty, inlineVisible: inlinePlan != nil)
-            let hideComposer = overviewHidesComposer
-            let showStrip = !hideComposer || showsActivityStrip
-            let noticeVerticalPadding: CGFloat = (hideComposer && !showsActivityStrip) ? 6 : 0
             let switchesViews = PCodeSessionViewSwitcherPlacement.applies(
                 interactive: interactive, isConductor: session.isConductor,
                 inPeek: onInteract != nil, isBlank: pane.isBlank)
             let showsResults = switchesViews && viewMode.mode == .results
+            let showsPlanCard = interactive && PCodePlanPlacement.showsFloatingCard(
+                pinned: session.planCardPinned, cardFits: planCardWidth != nil,
+                hasPlan: !session.state.plan.isEmpty, inlineVisible: inlinePlan != nil,
+                showingResults: showsResults)
+            let hideComposer = overviewHidesComposer
+            let showStrip = !hideComposer || showsActivityStrip
+            let noticeVerticalPadding: CGFloat = (hideComposer && !showsActivityStrip) ? 6 : 0
             VStack(spacing: 0) {
                 if switchesViews {
                     PCodeSessionViewSwitcher(
@@ -403,7 +404,7 @@ struct PCodeNativeSessionPaneContent: View {
 
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
                 VStack(spacing: Self.stripCardSpacing) {
-                    cards(verticalPadding: noticeVerticalPadding)
+                    cards(verticalPadding: noticeVerticalPadding, showingResults: showsResults)
                     // Always laid out while the composer shows so toggling the row never
                     // jolts the transcript; tucked away when idle and docked sub-agents hide
                     // the composer to give the conversation more room.
@@ -424,6 +425,8 @@ struct PCodeNativeSessionPaneContent: View {
                             commandsStore: pane.commandsStore,
                             agentsStore: pane.agentsStore,
                             showsThinking: pane.showsThinking,
+                            showsThinkingToggle: interactive && !showsResults,
+                            activeAgentsStripEnabled: switchesViews && !showsResults,
                             colorScheme: colorScheme,
                             showsCompactStop: hideComposer && session.composerStatus.busy && interactive,
                             onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
@@ -1295,8 +1298,10 @@ struct PCodeNativeSessionPaneContent: View {
     }
 
     /// Startup and turn-error notices above the composer: approval, trust, host/agent failure, or interrupted/failed turn.
-    @ViewBuilder private func cards(verticalPadding: CGFloat) -> some View {
-        if let approval = session.pendingApproval {
+    /// While Results is showing, pending approvals appear in Results' "Needs you" section
+    /// instead of duplicating the card above the composer.
+    @ViewBuilder private func cards(verticalPadding: CGFloat, showingResults: Bool) -> some View {
+        if !showingResults, let approval = session.pendingApproval {
             PCodeApprovalCard(approval: approval) { session.resolveApproval($0, id: approval.id) }
                 .id(approval.id)
                 .padding(.vertical, verticalPadding)

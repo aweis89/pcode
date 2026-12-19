@@ -25,6 +25,11 @@ struct PCodeNativeActivityStrip: View {
     var agentsStore: PCodeInspectorAgentsStore? = nil
     /// Whether the transcript shows thinking, for the trailing toggle.
     let showsThinking: Bool
+    /// Whether to show the trailing Thinking toggle; defaults to `interactive`, hidden in
+    /// Results where thinking is always omitted.
+    var showsThinkingToggle: Bool? = nil
+    /// Whether Activity's top Active Agents strip is mounted for this pane.
+    var activeAgentsStripEnabled = false
     let colorScheme: ColorScheme
     /// Shows a compact Stop button when the main composer card is tucked away during a busy turn.
     var showsCompactStop = false
@@ -106,12 +111,13 @@ struct PCodeNativeActivityStrip: View {
                     phase: status.phase,
                     hostPhase: session.state.phase,
                     target: session.state.phaseTarget,
+                    workerActivity: session.workerActivity,
+                    leadModel: session.state.model,
+                    activeAgentsStripEnabled: activeAgentsStripEnabled,
                     agentsStore: agentsStore,
                     isDark: stripColorScheme == .dark,
                     onOpenWaitingWorker: onOpenWaitingWorker)
-            }
-
-            if status.busy, let first = session.workerActivity.first {
+            } else if status.busy, let first = session.workerActivity.first {
                 let workers = session.workerActivity
                 let summary = PCodeWorkerActivity.label(workers, lead: session.state.model)
                 let palette = PCodeAgentModelPresentation.parse(first.identity.model)?.palette
@@ -195,7 +201,7 @@ struct PCodeNativeActivityStrip: View {
                 .layoutPriority(0.85)
             }
 
-            if interactive {
+            if showsThinkingToggle ?? interactive {
                 PCodeThinkingToggle(shown: showsThinking) { session.toggleThinking() }
                     .layoutPriority(0.9)
             }
@@ -233,6 +239,9 @@ private struct PCodeActivityStripDetailView: View {
     let phase: String
     let hostPhase: String
     let target: String
+    let workerActivity: [PCodeWorkerActivity]
+    let leadModel: String
+    let activeAgentsStripEnabled: Bool
     @ObservedObject var agentsStore: PCodeInspectorAgentsStore
     let isDark: Bool
     let onOpenWaitingWorker: ((String) -> Void)?
@@ -241,6 +250,11 @@ private struct PCodeActivityStripDetailView: View {
         let waitingWorkers = agentsStore.agents.filter {
             $0.isActive && !($0.pendingQuestion?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         }
+        let stripVisible = activeAgentsStripEnabled
+            && PCodeActiveAgents.hasEntries(
+                agents: agentsStore.agents,
+                currentTurnIndex: agentsStore.currentTurnIndex)
+
         if let detail = PCodeActivityStripDetail.detail(
             busy: busy,
             phase: phase,
@@ -282,6 +296,22 @@ private struct PCodeActivityStripDetailView: View {
                     label
                 }
             }
+        }
+
+        if PCodeActivityStripDetail.showsWorkerSummary(
+            busy: busy,
+            hasWorkerActivity: !workerActivity.isEmpty,
+            activeAgentsStripVisible: stripVisible
+        ), let first = workerActivity.first {
+            let summary = PCodeWorkerActivity.label(workerActivity, lead: leadModel)
+            let palette = PCodeAgentModelPresentation.parse(first.identity.model)?.palette
+            Text(summary)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette?.tint(isDark: isDark) ?? Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(workerActivity.map { $0.identity.help }.joined(separator: "\n\n"))
+                .accessibilityLabel("Delegating: \(summary)")
         }
     }
 }

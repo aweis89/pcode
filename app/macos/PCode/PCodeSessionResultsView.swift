@@ -473,16 +473,18 @@ private struct PCodeSessionResultsBody: View {
                     PCodeSessionAttentionHost(workspace: workspace, pane: pane)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 case .approval(let title, let message):
-                    needsYouRow(
-                        symbol: "hand.raised.fill", tint: .orange, title: title, text: message
-                    ) {
-                        if let approval = session.pendingApproval {
-                            Button(approval.denyLabel) { session.resolveApproval(.decline, id: approval.id) }
-                                .controlSize(.small)
-                            Button(approval.allowLabel) { session.resolveApproval(.accept, id: approval.id) }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
+                    if let approval = session.pendingApproval {
+                        // Reuse the composer's approval card so MCP Cancel, server identity,
+                        // and scrollable selectable command details stay identical without
+                        // showing a second copy above the composer.
+                        PCodeApprovalCard(approval: approval) {
+                            session.resolveApproval($0, id: approval.id)
                         }
+                        .id(approval.id)
+                    } else {
+                        needsYouRow(
+                            symbol: "hand.raised.fill", tint: .orange, title: title, text: message
+                        ) { EmptyView() }
                     }
                 case .workerQuestion(let agentID, let worker, let question):
                     needsYouRow(
