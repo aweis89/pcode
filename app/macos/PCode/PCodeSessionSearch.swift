@@ -583,7 +583,7 @@ struct PCodeSessionSearchPanel: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 8)
                     .padding(.bottom, 12)
                 }
                 // A live tab can stop matching or move while navigating the list.

@@ -191,16 +191,30 @@ struct PCodeSidebarReviewButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: badge.status.symbol)
+            Image(systemName: Self.symbol(for: badge.status))
                 .font(.system(size: compact ? 9.5 : 11, weight: .medium))
                 .foregroundStyle(badge.status.tint)
-                .frame(width: compact ? 12 : 14, height: compact ? 14 : 16)
+                .frame(width: compact ? 13 : 15, height: compact ? 14 : 16)
+                // A wider hit area than the glyph, without widening the row layout.
+                .padding(.horizontal, 4)
                 .contentShape(Rectangle())
+                .padding(.horizontal, -4)
         }
         .buttonStyle(.plain)
         .focusable(false)
         .help("\(badge.help)\nClick to open review")
         .accessibilityLabel(badge.number.map { "PR #\($0) \(badge.status.label)" } ?? badge.status.label)
+    }
+
+    /// Without its label the badge is just a glyph, so it avoids the ones the
+    /// leading attention mark (triangle, raised hand) and the schedule clock use.
+    static func symbol(for status: PCodeWorkSnapshot.Status) -> String {
+        switch status {
+        case .blocked: return "exclamationmark.octagon.fill"
+        case .waiting: return "hourglass"
+        case .manual: return "person.crop.circle.badge.questionmark"
+        case .done, .review: return status.symbol
+        }
     }
 }
 
