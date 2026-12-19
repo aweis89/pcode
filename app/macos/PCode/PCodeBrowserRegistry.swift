@@ -110,10 +110,13 @@ final class PCodeBrowserRegistry: ObservableObject {
     /// Defaults to `true` so standalone unit tests treat `global.activeTab` as visible
     /// unless configured otherwise.
     var isGlobalBrowserVisible: () -> Bool = { true }
+    /// Active tab IDs currently mounted in the global Browser's split view (empty when unsplit).
+    var globalBrowserSplitTabIDs: () -> Set<UUID> = { [] }
     /// Warms WebKit content blocking when the global Browser is visible and blocking is enabled.
     /// Overridable in tests to assert launch deferral without touching the shared blocker.
     var prepareContentBlocker: () -> Void = { PCodeBrowserContentBlocker.shared.prepareIfNeeded() }
     private var lastGlobalBrowserVisible: Bool?
+    private var lastDisplayedGlobalActiveTabID: UUID?
     private var restored = false
     private var global: PCodeInspectorBrowserStore?
     private var sessions: [(id: UUID, name: () -> String, store: PCodeInspectorBrowserStore)] = []
@@ -161,15 +164,34 @@ final class PCodeBrowserRegistry: ObservableObject {
     init(
         file: URL? = PCodeBrowserRegistry.defaultFile,
         spacesFile: URL? = nil,
-        isGlobalBrowserVisible: @escaping () -> Bool = { true }
+        isGlobalBrowserVisible: @escaping () -> Bool = { true },
+        globalBrowserSplitTabIDs: @escaping () -> Set<UUID> = { [] }
     ) {
         self.file = file
         self.spacesFile = spacesFile ?? file.map(Self.spacesFile(for:))
         self.isGlobalBrowserVisible = isGlobalBrowserVisible
+        self.globalBrowserSplitTabIDs = globalBrowserSplitTabIDs
     }
 
     private var draining: [PCodeInspectorBrowserStore] = []
     private(set) var started = false
+
+    private func prepareContentBlockerIfEnabled(for global: PCodeInspectorBrowserStore) {
+        if global.settings.contentBlocking.enabled {
+            prepareContentBlocker()
+        }
+    }
+
+    /// Whether `tabID` in `global` is currently displayed on screen (either as the unsplit active
+    /// tab or mounted in an active Browser split).
+    private func isGlobalTabDisplayed(_ tabID: UUID, global: PCodeInspectorBrowserStore) -> Bool {
+        guard isGlobalBrowserVisible() else { return false }
+        let splitIDs = globalBrowserSplitTabIDs()
+        if !splitIDs.isEmpty {
+            return splitIDs.contains(tabID)
+        }
+        return global.activeTabID == tabID
+    }
 
     func start(workspace: PCodeWorkspace) {
         guard !started else { return }
@@ -177,10 +199,16 @@ final class PCodeBrowserRegistry: ObservableObject {
         isGlobalBrowserVisible = { [weak workspace] in
             workspace?.isGlobalBrowserVisible ?? false
         }
+        globalBrowserSplitTabIDs = { [weak workspace] in
+            workspace?.globalBrowserSplitTabIDs ?? []
+        }
         let visible = isGlobalBrowserVisible()
         lastGlobalBrowserVisible = visible
-        if visible, workspace.globalBrowserStore.settings.contentBlocking.enabled {
-            prepareContentBlocker()
+        lastDisplayedGlobalActiveTabID = isGlobalTabDisplayed(
+            workspace.globalBrowserStore.activeTabID, global: workspace.globalBrowserStore)
+            ? workspace.globalBrowserStore.activeTabID : nil
+        if visible {
+            prepareContentBlockerIfEnabled(for: workspace.globalBrowserStore)
         }
         sync(workspace: workspace)
         restore()
@@ -195,22 +223,34 @@ final class PCodeBrowserRegistry: ObservableObject {
     }
 
     /// Updates `lastActive` on visibility transitions and hydrates the deferred global active tab
-    /// when the global Browser space or pop-out window becomes visible.
+    /// when it is actually displayed in the Browser space, pop-out window, or active Browser split.
     func globalBrowserVisibilityDidChange() {
         let visible = isGlobalBrowserVisible()
-        guard visible != lastGlobalBrowserVisible else { return }
+        let displayedActiveID: UUID?
+        if visible, let global, isGlobalTabDisplayed(global.activeTabID, global: global) {
+            displayedActiveID = global.activeTabID
+        } else {
+            displayedActiveID = nil
+        }
+        let visibilityChanged = visible != lastGlobalBrowserVisible
+        let displayedActiveChanged = displayedActiveID != lastDisplayedGlobalActiveTabID
+        guard visibilityChanged || displayedActiveChanged else { return }
         lastGlobalBrowserVisible = visible
+        lastDisplayedGlobalActiveTabID = displayedActiveID
         guard let global else { return }
         if refreshPending { refresh() }
-        let active = global.activeTab
-        if !active.isPlaceholder {
-            metadata[active.id]?.lastActive = now()
-        }
-        if visible {
-            if global.settings.contentBlocking.enabled {
-                prepareContentBlocker()
+        if displayedActiveChanged {
+            if let displayedActiveID, let active = global.tab(withID: displayedActiveID), !active.isPlaceholder {
+                metadata[active.id]?.lastActive = now()
+            } else if !global.activeTab.isPlaceholder {
+                metadata[global.activeTab.id]?.lastActive = now()
             }
-            active.hydrate()
+        }
+        if visible, visibilityChanged {
+            prepareContentBlockerIfEnabled(for: global)
+        }
+        if let displayedActiveID {
+            global.tab(withID: displayedActiveID)?.hydrate()
         }
     }
 
@@ -234,6 +274,8 @@ final class PCodeBrowserRegistry: ObservableObject {
         self.global = global
         if lastGlobalBrowserVisible == nil {
             lastGlobalBrowserVisible = isGlobalBrowserVisible()
+            lastDisplayedGlobalActiveTabID = isGlobalTabDisplayed(global.activeTabID, global: global)
+                ? global.activeTabID : nil
         }
         // An agent action may still hold the tab lock after the pane disappears.
         // Keep those pages indexed without a connection until the transfer completes.
@@ -252,8 +294,9 @@ final class PCodeBrowserRegistry: ObservableObject {
             store.$tabs.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
             store.$activeTabID.dropFirst().sink { [weak self, weak store] id in
                 // Published fires before the change: the tab being left was in use until now
-                // (only while its store is actually visible).
-                if let self, let store, store !== self.global || self.isGlobalBrowserVisible() {
+                // (only while its store is actually showing it).
+                if let self, let store,
+                   store !== self.global || self.isGlobalTabDisplayed(store.activeTabID, global: store) {
                     self.metadata[store.activeTabID]?.lastActive = self.now()
                 }
                 self?.markRecent(id)
@@ -427,7 +470,9 @@ final class PCodeBrowserRegistry: ObservableObject {
                 // The tab on screen is in use, however long it sits there.
                 // Throttle passive bumps while active so noisy tab updates don't rewrite disk every tick.
                 if let rank = activations[tab.id] { metadata[tab.id]?.recency = rank }
-                let shownAsActive = store.activeTabID == tab.id && (store !== global || isGlobalBrowserVisible())
+                let shownAsActive = store === global
+                    ? isGlobalTabDisplayed(tab.id, global: global)
+                    : store.activeTabID == tab.id
                 if activations[tab.id] != nil {
                     metadata[tab.id]?.lastActive = time
                 } else if shownAsActive,
@@ -589,10 +634,10 @@ final class PCodeBrowserRegistry: ObservableObject {
         dormant = closedPins.reversed()
         if let placeholder, global.tabs.count > 1 { global.closeTab(placeholder.id) }
         if isGlobalBrowserVisible() {
-            if global.settings.contentBlocking.enabled {
-                prepareContentBlocker()
+            prepareContentBlockerIfEnabled(for: global)
+            if isGlobalTabDisplayed(global.activeTab.id, global: global) {
+                global.activeTab.hydrate()
             }
-            global.activeTab.hydrate()
         }
         refresh()
     }
@@ -614,6 +659,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         sessions.removeAll()
         draining.removeAll()
         lastGlobalBrowserVisible = nil
+        lastDisplayedGlobalActiveTabID = nil
         started = false
         entries.removeAll()
         restored = false
@@ -766,6 +812,7 @@ final class PCodeBrowserRegistry: ObservableObject {
     func reopen(_ id: UUID, activate: Bool = true) -> PCodeBrowserTab? {
         if refreshPending { refresh() }
         guard let global, let index = dormant.firstIndex(where: { $0.id == id }) else { return nil }
+        prepareContentBlockerIfEnabled(for: global)
         let old = dormant.remove(at: index)
         let tab = global.newTab(url: URL(string: old.url), profileID: old.profileID, activate: activate)
         tab.currentURLString = old.url
@@ -947,9 +994,15 @@ final class PCodeBrowserRegistry: ObservableObject {
     /// With `newTab: true`, always opens a fresh copy in the favourite's profile.
     @discardableResult
     func open(favorite id: UUID, newTab: Bool = false) -> PCodeBrowserEntry? {
-        if !newTab, let entry = tab(for: id) { return entry }
+        if !newTab, let entry = tab(for: id) {
+            if let global {
+                prepareContentBlockerIfEnabled(for: global)
+            }
+            return entry
+        }
         guard let global, let favorite = state.favorites.first(where: { $0.id == id }),
               global.settings.profile(id: favorite.profileID) != nil else { return nil }
+        prepareContentBlockerIfEnabled(for: global)
         let tab = global.newTab(url: URL(string: favorite.url), profileID: favorite.profileID)
         tab.currentURLString = favorite.url
         clock += 1
@@ -976,6 +1029,7 @@ final class PCodeBrowserRegistry: ObservableObject {
     func openLink(_ url: URL, folder: String? = nil, pinned: Bool = false) -> PCodeBrowserTab? {
         guard let global, PCodeBrowserLinkTarget.isWebLink(url) else { return nil }
         if refreshPending { refresh() }
+        prepareContentBlockerIfEnabled(for: global)
         let tab = global.newTab(url: url, profileID: activeSpaceProfileID ?? global.activeTab.historyProfileID,
                                 activate: false)
         tab.currentURLString = url.absoluteString
@@ -996,6 +1050,7 @@ final class PCodeBrowserRegistry: ObservableObject {
     func openExternalLink(_ url: URL, profileID: UUID) -> PCodeBrowserTab? {
         guard let global, PCodeBrowserLinkTarget.isWebLink(url) else { return nil }
         if refreshPending { refresh() }
+        prepareContentBlockerIfEnabled(for: global)
         let targetSpace = matchingSpaceID(forProfileID: profileID) ?? activeSpaceID
         selectSpace(targetSpace)
         let tab = global.newTab(profileID: profileID, activate: true)
@@ -1066,6 +1121,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         guard let global, let item = state.archive.first(where: { $0.id == id }),
               global.settings.profile(id: item.profileID) != nil else { return nil }
         if refreshPending { refresh() }
+        prepareContentBlockerIfEnabled(for: global)
         let tab = global.newTab(url: URL(string: item.url), profileID: item.profileID, activate: activate)
         tab.currentURLString = item.url
         clock += 1
@@ -1089,9 +1145,10 @@ final class PCodeBrowserRegistry: ObservableObject {
 
     /// Whether `entry` is the active tab of a store that is currently showing it.
     private func isShownAsActiveTab(_ entry: PCodeBrowserEntry) -> Bool {
-        guard entry.store.activeTabID == entry.id else { return false }
-        if entry.store === global { return isGlobalBrowserVisible() }
-        return true
+        if entry.store === global {
+            return isGlobalTabDisplayed(entry.id, global: entry.store)
+        }
+        return entry.store.activeTabID == entry.id
     }
 
     /// Whether the user can unload this tab from its menu: it's live, off screen and idle
