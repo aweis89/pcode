@@ -1457,7 +1457,9 @@ final class PCodeComposerSession: ObservableObject {
             return false
         }
         pendingPromptAfterReset = nil
-        noteUserSubmit(isPrompt: !text.hasPrefix("/") && !Self.isShellCommand(text))
+        noteUserSubmit(
+            isPrompt: (!text.hasPrefix("/") || Self.isPathPrompt(text, catalog: completion.catalog))
+                && !Self.isShellCommand(text))
         if Self.isBareBtw(text) {
             // Without a host yet there is nothing to show; queued, the host would only refuse.
             openBtw(focusInput: true)

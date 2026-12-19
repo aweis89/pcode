@@ -171,15 +171,16 @@ struct PCodeSessionResults: Equatable {
         return found.reversed()
     }
 
-    /// Whether the session has anything for Results to lead with. `lenient` counts the
-    /// newest turn's last message before the tree has seen the turn complete: at the moment
-    /// a turn ends the pane's activity can flip ahead of the journal re-read.
-    static func hasAnswer(in tree: PCodeConversationTree, lenient: Bool = false) -> Bool {
-        let turns = mainTurns(in: tree)
-        if turns.contains(where: { $0.finalAnswer != nil }) { return true }
-        guard lenient, let last = turns.last else { return false }
-        return !last.toolAfterResponse && last.status != .failed && last.status != .cancelled
-            && !last.response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// Whether the session has anything for Results to lead with.
+    static func hasAnswer(in tree: PCodeConversationTree) -> Bool {
+        mainTurns(in: tree).contains { $0.finalAnswer != nil }
+    }
+
+    /// Whether the newest turn itself produced an answer. At a turn's end this, not
+    /// `hasAnswer`, decides whether there is something new to read: a cancelled turn in a
+    /// session with older answers has nothing.
+    static func latestTurnHasAnswer(in tree: PCodeConversationTree) -> Bool {
+        mainTurns(in: tree).last?.finalAnswer != nil
     }
 
     /// As the inspector names a worker: its id, else its role.

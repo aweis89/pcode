@@ -487,6 +487,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 if isOverlay {
                     closePanel()
                 }
+                pane.showActivityForReveal()
                 _ = pane.onRevealTranscriptItem?(callID)
             }
         )

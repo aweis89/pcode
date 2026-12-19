@@ -12,8 +12,18 @@ struct PCodeSessionViewModePolicyTests {
 
     @Test func startingAPromptShowsActivity() {
         let results = Policy.State(mode: .results)
-        #expect(reduce(results, .turnStarted).mode == .activity)
         #expect(reduce(results, .promptSubmitted).mode == .activity)
+        #expect(reduce(results, .promptSubmitted, .turnStarted).mode == .activity)
+    }
+
+    @Test func aTurnThatStartsByItselfLeavesTheReaderInResults() {
+        // A continuation or a scheduled prompt: nobody asked to watch it.
+        let reading = reduce(.init(), .opened(running: false, hasAnswer: true, manual: nil), .turnStarted)
+        #expect(reading.mode == .results)
+        let chosen = reduce(.init(), .manualSwitch(.results), .turnStarted)
+        #expect(chosen == .init(mode: .results, isManual: true))
+        // It ends there too, with the new answer.
+        #expect(reduce(reading, .turnEnded(followingLive: true, hasAnswer: true, failed: false)).mode == .results)
     }
 
     @Test func aFollowUpSentFromResultsShowsActivity() {
@@ -82,6 +92,8 @@ struct PCodeSessionViewModePolicyTests {
     @Test func aManualSwitchLastsUntilTheNextPromptOrTurnEnd() {
         let manualResults = reduce(.init(), .turnStarted, .manualSwitch(.results))
         #expect(reduce(manualResults, .promptSubmitted) == .init(mode: .activity))
+        // Activity chosen by hand is a default again once the next turn starts.
+        #expect(reduce(.init(mode: .results), .manualSwitch(.activity), .turnStarted) == .init(mode: .activity))
         // Already in Results when the turn ends: it stays there, as a default again.
         let ended = reduce(manualResults, .turnEnded(followingLive: false, hasAnswer: true, failed: false))
         #expect(ended == .init(mode: .results))
@@ -126,6 +138,7 @@ struct PCodeSessionViewModePolicyTests {
         let decided = PCodeSessionViewModeState(store: store)
         decided.opened(sessionID: "t", running: false, hasAnswer: false)
         decided.turnStarted(sessionID: "t")
+        #expect(!decided.awaitsHistory)
         decided.historyChanged(sessionID: "t", running: false, hasAnswer: true)
         #expect(decided.mode == .activity)
 
@@ -135,7 +148,15 @@ struct PCodeSessionViewModePolicyTests {
         let reopened = PCodeSessionViewModeState(store: store)
         reopened.opened(sessionID: "t", running: true, hasAnswer: true)
         #expect(reopened.mode == .results)
+        // A turn starting by itself keeps the choice; its end drops it.
+        reopened.turnStarted(sessionID: "t")
+        #expect(store.choice(for: "t") == .results)
         reopened.turnEnded(sessionID: "t", followingLive: true, hasAnswer: true, failed: false)
+        #expect(store.choice(for: "t") == nil)
+
+        // A reveal (a search hit in the transcript) shows Activity without saving it.
+        reopened.reveal(.activity)
+        #expect(reopened.mode == .activity)
         #expect(store.choice(for: "t") == nil)
     }
 
@@ -246,17 +267,21 @@ struct PCodeSessionResultsTests {
 
         let only = Self.tree(Self.turn("t1", parent: nil, prompt: "First", answer: "Partial", end: "turn_cancelled"))
         #expect(PCodeSessionResults.build(tree: only).latest == nil)
-        #expect(!PCodeSessionResults.hasAnswer(in: only, lenient: true))
+        #expect(!PCodeSessionResults.hasAnswer(in: only))
+        // An older answer does not make the turn that just ended worth switching for.
+        #expect(PCodeSessionResults.hasAnswer(in: tree))
+        #expect(!PCodeSessionResults.latestTurnHasAnswer(in: tree))
     }
 
-    @Test func theTurnEndCheckCountsAMessageTheTreeHasNotSeenComplete() {
+    @Test func theTurnEndCheckReadsTheLiveTreeAsTheTurnCompletes() {
         var tree = PCodeConversationTree()
         tree.upsertLiveTurn(id: "t1", parentID: nil, prompt: "First", isSide: false)
         tree.updateLiveTurn(id: "t1", response: "The answer.")
-        #expect(!PCodeSessionResults.hasAnswer(in: tree))
-        #expect(PCodeSessionResults.hasAnswer(in: tree, lenient: true))
+        #expect(!PCodeSessionResults.latestTurnHasAnswer(in: tree))
+        tree.updateLiveTurn(id: "t1", status: .completed)
+        #expect(PCodeSessionResults.latestTurnHasAnswer(in: tree))
         tree.updateLiveTurn(id: "t1", incrementTools: true)
-        #expect(!PCodeSessionResults.hasAnswer(in: tree, lenient: true))
+        #expect(!PCodeSessionResults.latestTurnHasAnswer(in: tree))
     }
 
     @Test func sideTurnsAreLeftOut() {

@@ -205,8 +205,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let viewMode = PCodeSessionViewModeState()
     let resultsUI = PCodeSessionResultsUIState()
     private var viewModeSubscriptions: Set<AnyCancellable> = []
-    /// A prompt was sent or a turn began, so the next turn end is a real one for `viewMode`.
+    /// A main turn began, so the next unpaired turn end is its end (`noteTurnEventForViewMode`).
     private var viewModeTurnOpen = false
+    private var viewModeSideTurnOpen = false
     @Published var browserPreviewID: UUID?
     let browserStore: PCodeInspectorBrowserStore
     /// `PCODE_DEBUG_ACTIVITY_FILE`'s poller (`startDebugActivityFeed`).
@@ -255,6 +256,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     /// Scroll to `turnID` now, or once the history holding it loads (soon).
     func revealTurn(_ turnID: String) {
+        showActivityForReveal()
         restoreNavigationPosition(.turn(turnID, offset: -12))
     }
 
@@ -305,6 +307,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             applyOrDeferClosedInspectorEvent(event)
         }
         treeStore.apply(event)
+        noteTurnEventForViewMode(event)
     }
 
     @MainActor
@@ -578,16 +581,14 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 .filter { $0 }
                 .sink { [weak self] _ in
                     guard let self else { return }
-                    self.viewModeTurnOpen = true
                     self.viewMode.promptSubmitted(sessionID: self.sessionID)
                 }
                 .store(in: &viewModeSubscriptions)
             // A session selected before its journal loaded gets its default once it has.
             MainActor.assumeIsolated { self.treeStore.$tree }
-                .removeDuplicates()
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] tree in
-                    guard let self else { return }
+                    guard let self, self.viewMode.awaitsHistory else { return }
                     self.viewMode.historyChanged(
                         sessionID: self.sessionID, running: self.isTurnInFlight,
                         hasAnswer: PCodeSessionResults.hasAnswer(in: tree))
@@ -956,21 +957,11 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         if transition.started {
             hasUnannouncedFailure = false
             paneErrorDismissed = false
-            // A host starting up reads as running too, but it is not a turn: it must not
-            // pull a session just opened on its results back to Activity.
-            if !isStartingUp {
-                viewModeTurnOpen = true
-                viewMode.turnStarted(sessionID: sessionID)
-            }
             onTurnStarted?()
         }
         if transition.finished {
             hasUnannouncedFailure = activity == .failed
             self.lastResponseDate = Date()
-            if viewModeTurnOpen {
-                viewModeTurnOpen = false
-                noteTurnEndedForViewMode(failed: activity == .failed)
-            }
             onTurnFinished?()
         }
         onActivityChange?()
@@ -993,16 +984,65 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         }
     }
 
-    private func noteTurnEndedForViewMode(failed: Bool) {
+    /// Feed `viewMode` the session's own model turns, from the host's turn events rather
+    /// than `activity`: that also reads as running for a `!command`, a slash command or a
+    /// host starting up, none of which is a turn with an answer to switch views for.
+    /// Call after the tree store has applied `event`.
+    @MainActor
+    private func noteTurnEventForViewMode(_ event: PCodeHostEvent) {
         guard composer != nil else { return }
-        let (followingLive, hasAnswer) = MainActor.assumeIsolated {
+        switch event {
+        case .history(let events):
+            // Attached mid-turn: the turn's start is in the history, its end will come live.
+            var mainOpen = false
+            var sideOpen = false
+            for item in events {
+                switch item {
+                case .turnStarted(_, let isSide, _, _, _):
+                    if isSide { sideOpen = true } else { mainOpen = true }
+                case .turnEnded:
+                    if sideOpen { sideOpen = false } else { mainOpen = false }
+                default:
+                    break
+                }
+            }
+            viewModeTurnOpen = mainOpen
+            viewModeSideTurnOpen = sideOpen
+        case .turnStarted(_, let isSide, _, _, _):
+            if isSide {
+                viewModeSideTurnOpen = true
+            } else {
+                viewModeTurnOpen = true
+                viewMode.turnStarted(sessionID: sessionID)
+            }
+        case .turnEnded(let status, _):
+            // As the transcript pairs them: an open side turn ends first.
+            if viewModeSideTurnOpen {
+                viewModeSideTurnOpen = false
+                return
+            }
+            guard viewModeTurnOpen else { return }
+            viewModeTurnOpen = false
             // Scrolled up means reading earlier activity; anything else (pinned, or the
             // window was away) leaves the reader at the live end.
             let scrolledUp = transcriptScrollView?.transcriptDocumentView.stickyBottom.mode == .userScrolledUp
-            return (!scrolledUp, PCodeSessionResults.hasAnswer(in: treeStore.tree, lenient: true))
+            let before = viewMode.mode
+            viewMode.turnEnded(
+                sessionID: sessionID, followingLive: !scrolledUp,
+                hasAnswer: PCodeSessionResults.latestTurnHasAnswer(in: treeStore.tree),
+                failed: status != .complete)
+            // A new answer is read from its start, not from where the last one was left.
+            if before != .results || status == .complete { resultsUI.scrollY = 0 }
+        default:
+            break
         }
-        viewMode.turnEnded(
-            sessionID: sessionID, followingLive: followingLive, hasAnswer: hasAnswer, failed: failed)
+    }
+
+    /// Something asked to show a place in the transcript (a search hit, the conversation
+    /// tree, an inspector row): bring Activity forward, or the scroll happens out of sight.
+    func showActivityForReveal() {
+        guard composer != nil else { return }
+        viewMode.reveal(.activity)
     }
 
     /// Dismiss the startup overlay once pcode is live.

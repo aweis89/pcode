@@ -33,6 +33,7 @@ enum PCodeSessionViewModePolicy {
         case opened(running: Bool, hasAnswer: Bool, manual: PCodeSessionViewMode?)
         /// The user sent a prompt or a follow-up.
         case promptSubmitted
+        /// A model turn began, whoever started it.
         case turnStarted
         /// `followingLive`: the reader had not scrolled up to earlier activity.
         /// `hasAnswer`: the session has an answer to show. `failed`: the turn did not complete.
@@ -55,10 +56,17 @@ enum PCodeSessionViewModePolicy {
             }
             next.offersResults = false
 
-        case .promptSubmitted, .turnStarted:
+        case .promptSubmitted:
             next.mode = .activity
             next.isManual = false
             next.offersResults = false
+
+        case .turnStarted:
+            // The reader's own prompt arrives as `.promptSubmitted`. A turn that starts by
+            // itself (a continuation, a scheduled prompt) must not pull them out of an
+            // answer they are reading, nor undo their choice of Results.
+            next.offersResults = false
+            if state.mode == .activity { next.isManual = false }
 
         case .turnEnded(let followingLive, let hasAnswer, let failed):
             next.isManual = false
@@ -123,7 +131,7 @@ final class PCodeSessionViewModeState: ObservableObject {
     private(set) var isManual = false
     /// The session was opened before its history loaded: the default is applied again once
     /// there is an answer to show, unless something else decided the mode meanwhile.
-    private var awaitsHistory = false
+    private(set) var awaitsHistory = false
     private var hasOpened = false
     private let store: PCodeSessionViewModeStore
 
@@ -170,8 +178,18 @@ final class PCodeSessionViewModeState: ObservableObject {
 
     func turnStarted(sessionID: String?) {
         awaitsHistory = false
-        forget(sessionID)
         apply(.turnStarted)
+        if !isManual { forget(sessionID) }
+    }
+
+    /// Show `mode` because something there was asked for (a search hit in the transcript).
+    /// Not the reader's standing choice, so it is not saved.
+    func reveal(_ mode: PCodeSessionViewMode) {
+        awaitsHistory = false
+        hasOpened = true
+        guard self.mode != mode else { return }
+        self.mode = mode
+        if offersResults, mode == .results { offersResults = false }
     }
 
     func turnEnded(sessionID: String?, followingLive: Bool, hasAnswer: Bool, failed: Bool) {
