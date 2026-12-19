@@ -24,7 +24,7 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 from pcode.claude_sdk.errors import MISSING_SDK, ClaudeSDKMissing
 from pcode.claude_sdk.messages import _digest, lineage, normalize
 from pcode.claude_sdk.session import SessionConfig
-from pcode.claude_sdk.session_pool import current_run_id, pool
+from pcode.claude_sdk.session_pool import current_keep_warm, current_run_id, pool
 from pcode.claude_sdk.web import cli_tool_names
 from pcode.claude_sdk.workspace import CWD_SETTING, KEEP_WARM_SETTING
 
@@ -189,7 +189,7 @@ class ClaudeModel(AnthropicModel):
         config = self.session_config(system, tools, settings, parameters.native_tools)
         mapped = normalize(mapped)
         chain = lineage(mapped)
-        keep_warm = bool(settings.get(KEEP_WARM_SETTING, True))
+        keep_warm = bool(settings.get(KEEP_WARM_SETTING, True)) and current_keep_warm()
         run_id = getattr(run_context, "run_id", None) or current_run_id()
         sessions = pool()
         checkout = await sessions.checkout(

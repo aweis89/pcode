@@ -31,14 +31,14 @@ per side turn, shared with `ask_host(target="self")`) for two-way discussion
 with the main session.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from pydantic_ai import ModelRetry
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ToolFailed
 
 from pcode.claude_sdk import session_pool
-from pcode.claude_sdk.workspace import KEEP_WARM_SETTING, is_claude_model
+from pcode.claude_sdk.workspace import disable_keep_warm_wrapper
 from pcode.conductor_tools import PARENT_ONLY_TOOLS as WORKSPACE_MUTATING_TOOLS
 from pcode.conversation_ids import base_conversation
 from pcode.tool_display import PLAN_TOOLS
@@ -139,23 +139,27 @@ class AsideGuard(AbstractCapability):
         self.self_round_trips += 1
         return self.self_round_trips, self.max_self_round_trips
 
-    async def before_model_request(self, ctx, request_context):
-        if not is_claude_model(request_context.model):
-            return request_context
-        settings = request_context.model_settings or {}
-        if settings.get(KEEP_WARM_SETTING) is False:
-            return request_context
-        return replace(request_context, model_settings={**settings, KEEP_WARM_SETTING: False})
+    def get_wrapper_model(self, model):
+        return disable_keep_warm_wrapper(model)
+
+    async def wrap_model_request(self, ctx, *, request_context, handler):
+        run_id = getattr(ctx, "run_id", None)
+        run_token = session_pool.bind_run(run_id) if run_id else None
+        warm_token = session_pool.bind_keep_warm(False)
+        try:
+            return await handler(request_context)
+        finally:
+            session_pool.unbind_keep_warm(warm_token)
+            if run_token is not None:
+                session_pool.unbind_run(run_token)
 
     async def wrap_run(self, ctx, *, handler):
         run_id = getattr(ctx, "run_id", None)
         if not run_id:
             return await handler()
-        token = session_pool.bind_run(run_id)
         try:
             return await handler()
         finally:
-            session_pool.unbind_run(token)
             session_pool.drop_parked_for_run(run_id)
 
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):

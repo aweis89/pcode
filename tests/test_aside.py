@@ -1283,45 +1283,57 @@ def test_a_content_filter_refusal_names_its_category_not_credentials():
     assert "sk-x" not in error_message(ContentFilterError("x", body=odd))
 
 
-def test_aside_guard_sets_keep_warm_false_for_claude_and_reaps_parked_run(monkeypatch):
+def test_aside_guard_binds_keep_warm_false_in_model_request_and_reaps_parked_run(monkeypatch):
     from types import SimpleNamespace
 
     from pydantic_ai.models import ModelRequestContext
 
     from pcode.aside_guard import AsideGuard
     from pcode.claude_sdk import session_pool as claude_pool
-    from pcode.claude_sdk.workspace import KEEP_WARM_SETTING
 
     guard = AsideGuard()
 
     async def check():
-        claude_ctx = ModelRequestContext(
-            model=SimpleNamespace(system="claude"),
-            messages=[],
-            model_settings={"temperature": 0.5},
-            model_request_parameters=None,
-        )
-        updated = await guard.before_model_request(None, claude_ctx)
-        assert updated.model_settings == {"temperature": 0.5, KEEP_WARM_SETTING: False}
-
-        other_ctx = ModelRequestContext(
+        req_ctx = ModelRequestContext(
             model=SimpleNamespace(system="anthropic"),
             messages=[],
             model_settings={"temperature": 0.5},
             model_request_parameters=None,
         )
-        untouched = await guard.before_model_request(None, other_ctx)
-        assert untouched.model_settings == {"temperature": 0.5}
-
-        reaped: list[str] = []
-        monkeypatch.setattr(claude_pool, "drop_parked_for_run", reaped.append)
         run_ctx = SimpleNamespace(run_id="aside-run-1")
 
+        # Model settings are never mutated (keeps non-Claude providers clean and cache identical).
+        untouched = await guard.before_model_request(run_ctx, req_ctx)
+        assert untouched.model_settings == {"temperature": 0.5}
+
+        # `wrap_model_request` binds both `run_id` and `keep_warm=False`, then restores both.
+        seen_in_request: list[tuple[str | None, bool]] = []
+
+        async def handle_request(_rc):
+            seen_in_request.append((claude_pool.current_run_id(), claude_pool.current_keep_warm()))
+            return "ok"
+
+        result = await guard.wrap_model_request(
+            run_ctx, request_context=req_ctx, handler=handle_request
+        )
+        assert result == "ok"
+        assert seen_in_request == [("aside-run-1", False)]
+        assert claude_pool.current_run_id() is None
+        assert claude_pool.current_keep_warm() is True
+
+        # `wrap_run` does NOT bind `run_id` (so nested tool calls don't inherit it),
+        # while still reaping any parked sessions on exit/cancellation.
+        reaped: list[str] = []
+        seen_in_run: list[tuple[str | None, bool]] = []
+        monkeypatch.setattr(claude_pool, "drop_parked_for_run", reaped.append)
+
         async def fail():
+            seen_in_run.append((claude_pool.current_run_id(), claude_pool.current_keep_warm()))
             raise asyncio.CancelledError
 
         with pytest.raises(asyncio.CancelledError):
             await guard.wrap_run(run_ctx, handler=fail)
+        assert seen_in_run == [(None, True)]
         assert reaped == ["aside-run-1"]
 
     asyncio.run(check())

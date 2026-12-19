@@ -466,6 +466,7 @@ def _delegation(
                     delegation=can_delegate,
                     delegation_depth=child_depth,
                     authority=authority,
+                    keep_warm=False,
                 )
                 child_coder.capabilities.append(JobNotices(jobs))
                 yield _create_worker(
@@ -521,6 +522,7 @@ def create_coder(
     delegation: bool = True,
     delegation_depth: int = 0,
     authority: Authority | None = None,
+    keep_warm: bool = True,
 ) -> CombinedCapability:
     """Compose pcode's coding agent: tools, guidance, planning and delegation.
 
@@ -545,7 +547,7 @@ def create_coder(
         LocalWorkspace(workspace, authority=resolved_authority),
         *capabilities,
         # Isolated workers build their own coder, so each CLI runs in its checkout.
-        ClaudeWorkspace(workspace),
+        ClaudeWorkspace(workspace, keep_warm=keep_warm),
         IdentifiedPlanning(),
         DelegationReporting(),
         ModelOutputLimits(),

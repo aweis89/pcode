@@ -181,6 +181,8 @@ class ClaudeSession:
         self.last_used = time.monotonic()
         # Run that currently owns this session, for reaping orphaned parked runs.
         self.owner_run_id: str | None = None
+        # Whether this session belongs to a keep-warm parent run (evicted after workers).
+        self.keep_warm: bool = True
         # Set by the pool: stop an idle process that went its own way.
         self.retire: Callable[[], None] | None = None
         self._client: Any = None

@@ -93,6 +93,7 @@ class SessionPool:
                 if session.accepts(config, messages, chain):
                     session.busy = True
                     session.owner_run_id = run_id
+                    session.keep_warm = keep_warm
                     idle_ledger.unmark(_key(session))
                     route, point, start = "live", None, len(session.chain)
                     break
@@ -101,10 +102,10 @@ class SessionPool:
                 point, start = self._fork_point(config, messages, chain)
                 route = "fork" if point else "fresh"
         if session is None:
-            session = await self._open(config, point, run_id=run_id)
+            session = await self._open(config, point, run_id=run_id, keep_warm=keep_warm)
             if session is None:  # the transcript to fork is gone
                 route, point, start = "fresh", None, 0
-                session = await self._open(config, None, run_id=run_id)
+                session = await self._open(config, None, run_id=run_id, keep_warm=keep_warm)
         delta = messages[start:]
         try:
             if route == "live":
@@ -152,9 +153,15 @@ class SessionPool:
             s for s in self.sessions if s is not active and not s.busy and s.open_tool_ids
         ]:
             s_chain = getattr(session, "chain", ())
-            same_run = run_id is not None and getattr(session, "owner_run_id", None) == run_id
+            s_owner = getattr(session, "owner_run_id", None)
+            same_run = run_id is not None and s_owner == run_id
             at_tip = anchor is not None and len(s_chain) == start and s_chain[-1] == anchor
-            rewound = keep_warm and anchor is not None and anchor in s_chain
+            rewound = (
+                keep_warm
+                and (s_owner is None or s_owner == run_id)
+                and anchor is not None
+                and anchor in s_chain
+            )
             if same_run or at_tip or rewound:
                 self._drop(session)
                 dropped = True
@@ -171,11 +178,17 @@ class SessionPool:
         return None, 0
 
     async def _open(
-        self, config: SessionConfig, point: ForkPoint | None, *, run_id: str | None = None
+        self,
+        config: SessionConfig,
+        point: ForkPoint | None,
+        *,
+        run_id: str | None = None,
+        keep_warm: bool = True,
     ) -> ClaudeSession | None:
         session = ClaudeSession(config, point)
         session.busy = True
         session.owner_run_id = run_id
+        session.keep_warm = keep_warm
         session.retire = lambda: self._drop(session)
         self.sessions.append(session)
         try:
@@ -202,6 +215,7 @@ class SessionPool:
     def release(self, session: ClaudeSession, *, ok: bool, keep_warm: bool = True) -> None:
         session.busy = False
         session.last_used = time.monotonic()
+        session.keep_warm = keep_warm
         if not ok or (not keep_warm and not session.open_tool_ids):
             session.dead = True
         # Short of memory, even a parked one goes: the next request forks, and
@@ -211,7 +225,7 @@ class SessionPool:
             self._drop(stale)
         parked = sorted(
             (s for s in self.sessions if not s.busy and s.open_tool_ids),
-            key=lambda s: s.last_used,
+            key=lambda s: (getattr(s, "keep_warm", True), s.last_used),
         )
         for stale in parked[: max(0, len(parked) - MAX_PARKED_SESSIONS)]:
             self._drop(stale)
@@ -324,6 +338,7 @@ _pools: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, SessionPool]" = (
 )
 _index: ResumeIndex | None = None
 _current_run_id: ContextVar[str | None] = ContextVar("claude_sdk_run_id", default=None)
+_keep_warm: ContextVar[bool] = ContextVar("claude_sdk_keep_warm", default=True)
 
 
 def current_run_id() -> str | None:
@@ -338,6 +353,20 @@ def bind_run(run_id: str | None):
 
 def unbind_run(token) -> None:
     _current_run_id.reset(token)
+
+
+def current_keep_warm() -> bool:
+    """Whether `claude:` requests in this context may keep a finished CLI warm."""
+    return _keep_warm.get()
+
+
+def bind_keep_warm(keep_warm: bool):
+    """Bind `keep_warm` for nested `ClaudeModel.request_stream` calls."""
+    return _keep_warm.set(keep_warm)
+
+
+def unbind_keep_warm(token) -> None:
+    _keep_warm.reset(token)
 
 
 def pool() -> SessionPool:
