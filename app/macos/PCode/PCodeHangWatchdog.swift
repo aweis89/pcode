@@ -16,9 +16,8 @@ struct PCodeHangDetector {
 
     /// How often the watchdog ticks.
     static let tickInterval: TimeInterval = 1
-    /// Seconds without an ack at which each sample is taken. The second one is there
-    /// because a long hang may be somewhere else than where it started.
-    static let sampleAfter: [TimeInterval] = [5, 30]
+    /// Capture the trigger before the run loop reaches cleanup, then check where it stalled.
+    static let sampleAfter: [TimeInterval] = [1, 5, 30]
     /// A tick this much later than due means the watchdog itself was not running (a
     /// suspended process, a starved machine, a clock that jumped over a sleep), so the
     /// silence says nothing about the main thread.
@@ -41,7 +40,7 @@ struct PCodeHangDetector {
         }
         if late {
             // Restart the measurement. A hang already sampled keeps its start and its count,
-            // so it is reported whole and never gets a third sample.
+            // so it is reported whole without repeating earlier samples.
             measuredFrom = now
             if samples == 0 { heartbeatSent = now }
             return .none
@@ -61,10 +60,33 @@ struct PCodeHangDetector {
     }
 }
 
+/// Only fixed labels, never session IDs, paths, titles or input. Times are relative to
+/// the first sample, not recovery, so a long stall doesn't age out the triggering action.
+struct PCodeHangActivity {
+    enum Event: String, Sendable {
+        case rowEnter, rowExit, folderEnter, folderExit, sidebarClick
+        case selectBegin, reselectBegin, selectEnd, parkTranscript, resumeTranscript, reloadTranscript
+    }
+
+    private var recent: [(Event, TimeInterval)] = []
+
+    mutating func record(_ event: Event, at time: TimeInterval) {
+        if recent.count == 32 { recent.removeFirst() }
+        recent.append((event, time))
+    }
+
+    func summary(at time: TimeInterval) -> String {
+        recent.compactMap { event, stamp in
+            guard time - stamp <= 10 else { return nil }
+            return "\(event.rawValue)@\(Int(((stamp - time) * 1000).rounded()))ms"
+        }.joined(separator: " ")
+    }
+}
+
 /// Records evidence of a frozen UI. macOS keeps no stack trace of an app that beachballs
-/// and is then force-quit, so when the main thread stops answering for 5 seconds this
+/// and is then force-quit, so when the main thread stops answering for a second this
 /// runs `/usr/bin/sample` on the app and saves the result under
-/// ~/Library/Logs/<bundle id>/hangs/, with one line per hang in `hangs.log`.
+/// ~/Library/Logs/<bundle id>/hangs/, with onset and recovery in `hangs.log`.
 ///
 /// Idle cost is one main-queue hop a second. All state lives on `queue`.
 final class PCodeHangWatchdog: @unchecked Sendable {
@@ -77,6 +99,12 @@ final class PCodeHangWatchdog: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var detector = PCodeHangDetector()
     private var sampleNames: [String] = []
+    private var activity = PCodeHangActivity()
+
+    func record(_ event: PCodeHangActivity.Event) {
+        let time = Self.now
+        queue.async { [self] in activity.record(event, at: time) }
+    }
 
     /// Starts watching; later calls do nothing. Off under tests, which stall the main
     /// thread on purpose.
@@ -104,8 +132,15 @@ final class PCodeHangWatchdog: @unchecked Sendable {
             DispatchQueue.main.async { [self] in
                 queue.async { [self] in perform(detector.acked(at: Self.now)) }
             }
-        case .sample:
-            if let name = Self.takeSample() { sampleNames.append(name) }
+        case .sample(let index):
+            let now = Self.now
+            let name = Self.takeSample(seconds: index == 1 ? 1 : 3)
+            if let name { sampleNames.append(name) }
+            // Preserve context even if the user has to force-quit before recovery.
+            if index == 1 {
+                let stamp = Self.timestamp.string(from: Date())
+                Self.appendLog("\(stamp) first sample: \(name ?? "failed") activity: \(activity.summary(at: now))")
+            }
         case .recovered(let duration, _):
             let start = Self.timestamp.string(from: Date(timeIntervalSinceNow: -duration))
             let seconds = String(format: "%.1f", duration)
@@ -134,9 +169,9 @@ final class PCodeHangWatchdog: @unchecked Sendable {
         return Array(samples.dropLast(max(keep, 0)))
     }
 
-    /// Launches `sample` without waiting for it (it runs for 3 seconds and writes the file
+    /// Launches `sample` without waiting for it (it writes the file
     /// itself) and returns the file's name, or nil if it could not be started.
-    private static func takeSample() -> String? {
+    private static func takeSample(seconds: Int) -> String? {
         guard let directory else { return nil }
         let existing = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         for stale in staleSamples(in: existing, keep: keptSamples - 1) {
@@ -146,7 +181,7 @@ final class PCodeHangWatchdog: @unchecked Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
         process.arguments = [
-            String(ProcessInfo.processInfo.processIdentifier), "3",
+            String(ProcessInfo.processInfo.processIdentifier), String(seconds),
             "-file", directory.appendingPathComponent(name).path,
         ]
         process.standardInput = FileHandle.nullDevice

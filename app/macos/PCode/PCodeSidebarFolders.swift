@@ -538,6 +538,7 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
     }
 
     private func hoverChanged(_ inside: Bool) {
+        PCodeHangWatchdog.shared.record(inside ? .folderEnter : .folderExit)
         hovering = inside
         if inside {
             _ = PCodeMenuTracking.shared
