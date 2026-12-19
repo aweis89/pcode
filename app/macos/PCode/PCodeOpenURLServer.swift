@@ -605,7 +605,7 @@ final class PCodeOpenURLServer {
     static func handleWorkspaceRequest(
         _ request: Request,
         settings: PCodeBrowserSettingsStore = .shared,
-        workspace: PCodeWorkspace? = PCodeWorkspaceController.existing?.workspace,
+        workspace: @autoclosure @MainActor () -> PCodeWorkspace? = PCodeWorkspaceController.navigationWorkspace(),
         activateMainWindow: (() -> Void)? = nil
     ) -> Response {
         guard settings.openLinksIn == .pcode || request.fromSystem else {
@@ -614,10 +614,14 @@ final class PCodeOpenURLServer {
         if request.fromShim && !settings.isTerminalOpenRoutingEnabled {
             return Response(ok: false, fallback: true, error: "terminal routing disabled")
         }
+        guard PCodeBrowserLinkTarget.isWebLink(request.url) else {
+            return Response(ok: false, fallback: true, error: "invalid web link")
+        }
         if request.checkOnly {
             return Response(ok: true)
         }
-        guard let workspace else {
+        // Resolving the destination can reopen the last closed window.
+        guard let workspace = workspace() else {
             return Response(ok: false, fallback: true, error: "no workspace window")
         }
         let isTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil

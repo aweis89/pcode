@@ -111,6 +111,11 @@ struct PCodeSpacePresentationTests {
         #expect(first.peek.target == nil && first.selected == nil)
         #expect(second.selectedPane === panes[0] && second.alongsidePane === panes[1])
 
+        let opened = try #require(first.openSessionFromNotification(sessionID: event.sessionID))
+        #expect(opened === panes[0])
+        #expect(first.presentation(for: opened) === second)
+        #expect(first.selected == nil && first.activeSpaceID == one)
+
         second.pendingSelection.choose("stale") { Issue.record("Dismissed presentation must not navigate") }
         second.detachSpacePresentation()
         #expect(second.selected == nil && second.pendingSelection.rowKey == nil)
