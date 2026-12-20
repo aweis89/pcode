@@ -118,10 +118,16 @@ struct PCodePendingApproval: Identifiable {
     var mcpToken: String? = nil
     let id = UUID()
     let title: String
+    /// Prose: why the agent is asking.
     let message: String
+    /// A short secondary note under everything else.
     let detail: String
     let allowLabel: String
     let denyLabel: String
+    /// Text to show verbatim in monospace (the command that runs on Allow), or empty.
+    var code: String = ""
+    /// A `PCodeSettingsSearch` entry id; adds a "Change in Settings…" link that opens it.
+    var settingsEntry: String? = nil
     let resolve: (Choice) -> Void
 }
 

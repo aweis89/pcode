@@ -148,77 +148,154 @@ struct PCodeComposerControl: ViewModifier {
     }
 }
 
-/// Inline approval card above the composer with a scrollable, non-truncated command view.
+/// Inline approval card above the composer, laid out like a macOS alert: the reason as
+/// prose under the title, then the exact command (`code`) verbatim in monospace, then a
+/// short note and an optional Settings link. Long text scrolls; short text is only as
+/// tall as it is.
 struct PCodeApprovalCard: View {
     @EnvironmentObject var ghostty: Ghostty.App
     let approval: PCodePendingApproval
     let choose: (PCodePendingApproval.Choice) -> Void
 
+    private var foreground: Color { ghostty.config.foregroundColor }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.shield.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.orange)
-                Text(approval.title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ghostty.config.foregroundColor.opacity(0.92))
-                Spacer(minLength: 8)
-                if approval.mcpServer != nil {
-                    Button("Cancel") { choose(.cancel) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-                Button(approval.denyLabel) { choose(.decline) }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                Button(approval.allowLabel) { choose(.accept) }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.orange)
-                    .controlSize(.small)
-            }
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.shield.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.orange)
+                .frame(width: 18)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
 
-            if !approval.message.isEmpty {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let server = approval.mcpServer {
-                            Text(verbatim: "Server: \(server)").bold()
-                            Divider()
-                        }
+            VStack(alignment: .leading, spacing: 8) {
+                header
+
+                if !approval.message.isEmpty {
+                    PCodeFittedScroll(maxHeight: 120) {
                         Text(verbatim: approval.message)
+                            .font(.system(size: 12))
+                            .foregroundStyle(foreground.opacity(0.78))
                     }
-                        .lineLimit(nil)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(ghostty.config.foregroundColor.opacity(0.9))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 160)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.primary.opacity(0.06)))
-            }
 
-            if !approval.detail.isEmpty {
-                Text(approval.detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(ghostty.config.foregroundColor.opacity(0.7))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+                if !approval.code.isEmpty {
+                    PCodeFittedScroll(maxHeight: 160) {
+                        Text(verbatim: approval.code)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(foreground.opacity(0.92))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.primary.opacity(0.06)))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+                }
+
+                footer
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 12)
         .background(
-            RoundedRectangle(cornerRadius: 9)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(ghostty.config.backgroundColor)
-                .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 3))
+                .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 3))
         .overlay(
-            RoundedRectangle(cornerRadius: 9)
-                .strokeBorder(Color.orange.opacity(0.45), lineWidth: 1))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(approval.title)
+    }
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(approval.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(foreground.opacity(0.95))
+                    .fixedSize(horizontal: false, vertical: true)
+                if let server = approval.mcpServer {
+                    Text(verbatim: "From \(server)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(foreground.opacity(0.6))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 12)
+            HStack(spacing: 8) {
+                if approval.mcpServer != nil {
+                    Button("Cancel") { choose(.cancel) }
+                        .buttonStyle(.bordered)
+                }
+                Button(approval.denyLabel) { choose(.decline) }
+                    .buttonStyle(.bordered)
+                Button(approval.allowLabel) { choose(.accept) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+            }
+            .controlSize(.small)
+            .fixedSize()
+        }
+    }
+
+    @ViewBuilder private var footer: some View {
+        if !approval.detail.isEmpty || approval.settingsEntry != nil {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                if !approval.detail.isEmpty {
+                    Text(verbatim: approval.detail)
+                        .font(.system(size: 11))
+                        .foregroundStyle(foreground.opacity(0.6))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                Spacer(minLength: 0)
+                if let entry = approval.settingsEntry {
+                    Button {
+                        PCodeSettingsController.shared.show(tab: entry)
+                    } label: {
+                        Label("Change in Settings…", systemImage: "gearshape")
+                            .font(.system(size: 11))
+                    }
+                    .buttonStyle(.link)
+                    .help("Open the setting that controls this prompt")
+                }
+            }
+        }
+    }
+}
+
+/// Selectable, wrapping text that is only as tall as it needs to be, and scrolls once it
+/// passes `maxHeight`. A bare `ScrollView` always grows to its cap, which left short
+/// approval messages in a mostly empty box.
+private struct PCodeFittedScroll<Content: View>: View {
+    let maxHeight: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        // An invisible copy sets the height (its own, capped), and the scroll view fills
+        // exactly that. `ViewThatFits` misjudged this under ideal-size layout, clipping
+        // one-line text and padding short text with empty space.
+        laidOut
+            .hidden()
+            .frame(maxHeight: maxHeight, alignment: .top)
+            .overlay(alignment: .top) {
+                ScrollView { laidOut }
+                    .scrollBounceBehavior(.basedOnSize)
+            }
+    }
+
+    private var laidOut: some View {
+        content
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

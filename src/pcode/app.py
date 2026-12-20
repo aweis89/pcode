@@ -996,6 +996,7 @@ class PreviewApp:
         detail: str = "",
         allow_label: str = "Allow",
         deny_label: str = "Deny",
+        code: str = "",
     ) -> bool:
         """Two-choice confirmation sheet; returns False when dismissed or non-interactive."""
         output, session = self.output, self.prompt_session
@@ -1003,7 +1004,8 @@ class PreviewApp:
             return False
         from pcode.pick_ui import PickItem
 
-        header = "\n".join(part for part in (message, detail) if part)
+        # Reason first, then the exact command, then secondary detail.
+        header = "\n\n".join(part for part in (message, code, detail) if part)
         # Put Deny first so an accidental Enter never approves an unsandboxed command.
         items = [
             PickItem(id="deny", label=deny_label),

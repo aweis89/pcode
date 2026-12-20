@@ -202,11 +202,16 @@ class ExtensionUI:
         detail: str = "",
         allow_label: str = "Allow",
         deny_label: str = "Deny",
+        code: str = "",
     ) -> bool:
-        """Ask the user a yes/no confirmation; returns False when unattended or declined."""
+        """Ask the user a yes/no confirmation; returns False when unattended or declined.
+
+        `message` is prose (why you are asking), `code` an optional command or other text
+        shown verbatim in monospace, and `detail` a short secondary note.
+        """
         if self._confirm is None:
             return False
-        return bool(await self._confirm(title, message, detail, allow_label, deny_label))
+        return bool(await self._confirm(title, message, detail, allow_label, deny_label, code))
 
 
 class ExtensionAPI:

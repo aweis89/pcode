@@ -99,13 +99,15 @@ enum PCodeHostRequests {
             let detail = (args.count > 2 ? args[2] as? String : nil) ?? ""
             let allowLabel = (args.count > 3 ? args[3] as? String : nil) ?? "Allow"
             let denyLabel = (args.count > 4 ? args[4] as? String : nil) ?? "Deny"
+            let code = (args.count > 5 ? args[5] as? String : nil) ?? ""
             session.resolveApproval(.cancel)
             session.pendingApproval = PCodePendingApproval(
                 title: title,
                 message: message,
                 detail: detail,
                 allowLabel: allowLabel,
-                denyLabel: denyLabel
+                denyLabel: denyLabel,
+                code: code
             ) { choice in
                 client.reply(id: id, result: choice == .accept)
             }

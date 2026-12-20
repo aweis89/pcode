@@ -715,6 +715,7 @@ class SessionView(Protocol):
         detail: str = "",
         allow_label: str = "Allow",
         deny_label: str = "Deny",
+        code: str = "",
     ) -> bool: ...
 
     # Side-pane WKWebView browser actions handled by Pcode.app.

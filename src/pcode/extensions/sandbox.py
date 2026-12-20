@@ -196,8 +196,9 @@ def setup(pcode) -> None:
         async with confirm_lock:
             approved = await pcode.ui.confirm(
                 title="Run command outside sandbox?",
-                message=command,
-                detail=f"Directory: {directory}\nReason: {reason}",
+                message=reason,
+                code=command,
+                detail=f"Directory: {directory}",
                 allow_label="Run once",
                 deny_label="Deny",
             )

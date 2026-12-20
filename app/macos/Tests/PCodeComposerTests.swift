@@ -257,6 +257,29 @@ struct PCodeComposerTests {
         #expect(session.pendingApproval?.id == ordinary)
     }
 
+    /// The host sends the reason as prose and the command separately, so the card can show
+    /// the command verbatim in monospace; older hosts omit `code` and still get a card.
+    @Test @MainActor func confirmCarriesTheCommandSeparatelyFromTheReason() throws {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path, resumeSessionID: nil,
+            launchHostID: "deadbeef", history: PCodePromptHistory(drafts: nil))
+        defer { session.stop() }
+        let client = PCodeHostRPCClient()
+        let args: [Any] = ["Run command outside sandbox?", "Needs Docker", "Directory: /tmp",
+                           "Run once", "Deny", "docker compose up"]
+        PCodeHostRequests.handle(id: 1, method: "confirm", args: args, kwargs: [:], session: session, client: client)
+        let card = try #require(session.pendingApproval)
+        #expect(card.message == "Needs Docker")
+        #expect(card.code == "docker compose up")
+        #expect(card.detail == "Directory: /tmp")
+        #expect(card.allowLabel == "Run once")
+
+        PCodeHostRequests.handle(id: 2, method: "confirm", args: Array(args.prefix(5)), kwargs: [:],
+                                 session: session, client: client)
+        #expect(session.pendingApproval?.code == "")
+        #expect(session.pendingApproval?.message == "Needs Docker")
+    }
+
     // MARK: Framing
 
     @Test func helloNamesTheProtocol() throws {

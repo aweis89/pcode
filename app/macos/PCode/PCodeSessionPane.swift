@@ -715,8 +715,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                         composer.pendingApproval = PCodePendingApproval(
                             title: "Let the agent use the GUI Sandbox?",
                             message: "It can launch apps on Pcode's hidden virtual display and click, type and take screenshots in the apps it launches. It can't see or touch anything else.",
-                            detail: "Settings > Agents > GUI Sandbox turns this off.",
-                            allowLabel: "Allow for This Session", denyLabel: "Don't Allow"
+                            detail: "",
+                            allowLabel: "Allow for This Session", denyLabel: "Don't Allow",
+                            settingsEntry: "agents.guiSandbox.enabled"
                         ) { choice in
                             switch choice {
                             case .accept: decide(true)

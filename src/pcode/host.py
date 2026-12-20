@@ -1039,6 +1039,7 @@ class HostView:
         detail: str = "",
         allow_label: str = "Allow",
         deny_label: str = "Deny",
+        code: str = "",
     ) -> bool:
         from pcode.rpc import RemoteError
 
@@ -1059,7 +1060,7 @@ class HostView:
                 try:
                     return bool(
                         await client.peer.request(
-                            "confirm", title, message, detail, allow_label, deny_label
+                            "confirm", title, message, detail, allow_label, deny_label, code
                         )
                     )
                 except ConnectionError, RemoteError:

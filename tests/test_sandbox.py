@@ -486,8 +486,8 @@ def test_run_unsandboxed_prompts_and_respects_approval(repo, tmp_path, monkeypat
     prompts = []
     decision = {"allow": False}
 
-    async def fake_confirm(title, message, detail, allow_label, deny_label):
-        prompts.append((title, message, detail))
+    async def fake_confirm(title, message, detail, allow_label, deny_label, code):
+        prompts.append((title, message, detail, code))
         return decision["allow"]
 
     monkeypatch.setattr(sandbox, "base_roots", lambda workspace: [sandbox.real(workspace)])
@@ -506,7 +506,14 @@ def test_run_unsandboxed_prompts_and_respects_approval(repo, tmp_path, monkeypat
             )
         ],
     )
-    assert len(prompts) == 1
+    assert prompts == [
+        (
+            "Run command outside sandbox?",
+            "needs host tool",
+            f"Directory: {sandbox.real(repo)}",
+            f"echo hi > {outside}",
+        )
+    ]
     assert "declined" in results[0]
     assert not outside.exists()
 
