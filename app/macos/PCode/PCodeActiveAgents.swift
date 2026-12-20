@@ -187,39 +187,16 @@ final class PCodeActiveAgentsUIState: ObservableObject {
     }
 }
 
-/// What the status strip adds beside the phase, where the phase alone does not say what
-/// the session is doing: what the running tool is working on, and that the workers the
-/// parent is waiting for are themselves waiting for an answer.
-enum PCodeActivityStripDetail: Equatable {
-    case target(String)
-    case workerQuestions(Int)
-
-    static let targetLimit = 64
-
-    var text: String {
-        switch self {
-        case .target(let target): return target
-        case .workerQuestions(let count):
-            return count == 1 ? "1 needs your answer" : "\(count) need your answer"
-        }
-    }
-
-    /// - Parameters:
-    ///   - phase: the phase the strip shows (`PCodeComposerStatus.phase`).
-    ///   - hostPhase, target: the host's own phase and what follows it
-    ///     (`PCodeHostClientState.phase`, `phaseTarget`).
-    ///   - workerQuestions: active workers with a pending question.
-    static func detail(busy: Bool, phase: String, hostPhase: String, target: String, workerQuestions: Int) -> Self? {
-        guard busy else { return nil }
-        // "Waiting for 2 sub-agents" would otherwise sit there while the wait is on the reader.
-        if workerQuestions > 0 { return .workerQuestions(workerQuestions) }
-        // The strip can word the phase its own way ("Working with 2 agents", "Waiting for
-        // approval"); the target belongs to the host's phase only.
-        guard phase == hostPhase else { return nil }
-        let line = target.split(whereSeparator: \.isNewline).first.map(String.init)?
-            .trimmingCharacters(in: .whitespaces) ?? ""
-        guard !line.isEmpty else { return nil }
-        return .target(line.count > targetLimit ? String(line.prefix(targetLimit - 1)) + "…" : line)
+/// What the composer strip says about the running turn that the transcript above it does
+/// not. The running tool's command or file is deliberately absent: the live transcript row
+/// and the tail's phase line already show it, right above the strip.
+enum PCodeActivityStripDetail {
+    /// That the workers the parent is waiting for are themselves waiting for an answer;
+    /// "Waiting for 2 sub-agents" would otherwise sit there while the wait is on the reader.
+    /// - Parameter workerQuestions: active workers with a pending question.
+    static func workerQuestionsText(busy: Bool, workerQuestions: Int) -> String? {
+        guard busy, workerQuestions > 0 else { return nil }
+        return workerQuestions == 1 ? "1 needs your answer" : "\(workerQuestions) need your answer"
     }
 
     /// The bottom composer strip omits its inline worker summary when the Active

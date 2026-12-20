@@ -168,55 +168,14 @@ struct PCodeActiveAgentsTests {
         #expect(!PCodeSessionPane.latestOpenTurnHasSubAgents([]))
     }
 
-    @Test func hostStatusSplitsIntoPhaseAndTarget() {
-        var state = PCodeHostClientState()
-        state.promptState = "running"
-        state.promptKind = "user"
-        state.status = "Running command · running the test suite…"
-        #expect(state.phase == "Running command")
-        #expect(state.phaseTarget == "running the test suite")
-        state.status = "Waiting for model…"
-        #expect(state.phaseTarget.isEmpty)
-        // A `!command` or an idle session has no tool target.
-        state.status = "Reading · acme/orders.py…"
-        state.promptKind = "command"
-        #expect(state.phaseTarget.isEmpty)
-        state.promptKind = "user"
-        state.promptState = ""
-        #expect(state.phaseTarget.isEmpty)
-    }
-
-    @Test func activityStripDetailPrioritizesWorkerQuestionsAndShowsTheToolTarget() {
-        func detail(
-            busy: Bool = true, phase: String = "Running command", hostPhase: String = "Running command",
-            target: String = "", questions: Int = 0
-        ) -> PCodeActivityStripDetail? {
-            PCodeActivityStripDetail.detail(
-                busy: busy, phase: phase, hostPhase: hostPhase, target: target, workerQuestions: questions)
+    @Test func activityStripCallsOutOnlyWorkersWaitingForAnAnswer() {
+        func text(busy: Bool = true, questions: Int) -> String? {
+            PCodeActivityStripDetail.workerQuestionsText(busy: busy, workerQuestions: questions)
         }
-        #expect(detail(busy: false, target: "swift test", questions: 1) == nil)
-        #expect(detail(phase: "Waiting for 2 sub-agents", hostPhase: "Waiting for 2 sub-agents", questions: 1)
-            == .workerQuestions(1))
-        #expect(PCodeActivityStripDetail.workerQuestions(1).text == "1 needs your answer")
-        #expect(PCodeActivityStripDetail.workerQuestions(2).text == "2 need your answer")
-
-        // Worker questions beat the tool's target.
-        #expect(detail(target: "swift test", questions: 2) == .workerQuestions(2))
-
-        // The target shows beside the host's own phase: first line only, bounded.
-        #expect(detail(target: "pytest tests/test_a.py\necho done") == .target("pytest tests/test_a.py"))
-        #expect(detail(target: "") == nil)
-        // Not beside a phase the strip worded itself.
-        #expect(detail(phase: "Working with 2 agents", target: "pytest") == nil)
-        #expect(detail(phase: "Waiting for approval", target: "rm -rf build") == nil)
-
-        let long = String(repeating: "a", count: PCodeActivityStripDetail.targetLimit + 20)
-        if case .target(let shown) = detail(target: long) {
-            #expect(shown.count == PCodeActivityStripDetail.targetLimit)
-            #expect(shown.hasSuffix("…"))
-        } else {
-            Issue.record("Expected a truncated target")
-        }
+        #expect(text(busy: false, questions: 1) == nil)
+        #expect(text(questions: 0) == nil)
+        #expect(text(questions: 1) == "1 needs your answer")
+        #expect(text(questions: 2) == "2 need your answer")
     }
 
     @Test func bottomStripWorkerSummaryStepsAsideWhenActiveAgentsStripIsVisible() {

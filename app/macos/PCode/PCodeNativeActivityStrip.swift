@@ -106,9 +106,6 @@ struct PCodeNativeActivityStrip: View {
             } else if status.busy, let agentsStore {
                 PCodeActivityStripDetailView(
                     busy: status.busy,
-                    phase: status.phase,
-                    hostPhase: session.state.phase,
-                    target: session.state.phaseTarget,
                     workerActivity: session.workerActivity,
                     leadModel: session.state.model,
                     activeAgentsStripEnabled: activeAgentsStripEnabled,
@@ -235,9 +232,6 @@ struct PCodeNativeActivityStrip: View {
 /// composer tray.
 private struct PCodeActivityStripDetailView: View {
     let busy: Bool
-    let phase: String
-    let hostPhase: String
-    let target: String
     let workerActivity: [PCodeWorkerActivity]
     let leadModel: String
     let activeAgentsStripEnabled: Bool
@@ -254,46 +248,32 @@ private struct PCodeActivityStripDetailView: View {
                 agents: agentsStore.agents,
                 currentTurnIndex: agentsStore.currentTurnIndex)
 
-        if let detail = PCodeActivityStripDetail.detail(
-            busy: busy,
-            phase: phase,
-            hostPhase: hostPhase,
-            target: target,
-            workerQuestions: waitingWorkers.count
+        if let text = PCodeActivityStripDetail.workerQuestionsText(
+            busy: busy, workerQuestions: waitingWorkers.count
         ) {
-            switch detail {
-            case .target(let target):
-                Text(target)
-                    .font(.system(size: 10.5, weight: .regular, design: .monospaced))
-                    .foregroundStyle(.secondary.opacity(0.85))
+            let label = HStack(spacing: 4) {
+                Image(systemName: "questionmark.bubble.fill")
+                    .font(.system(size: 9.5))
+                Text(text)
+                    .font(.system(size: 10.5, weight: .semibold))
                     .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(target)
-            case .workerQuestions:
-                let label = HStack(spacing: 4) {
-                    Image(systemName: "questionmark.bubble.fill")
-                        .font(.system(size: 9.5))
-                    Text(detail.text)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(.orange)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1.5)
-                .background(Capsule(style: .continuous).fill(Color.orange.opacity(isDark ? 0.18 : 0.12)))
-                .contentShape(Capsule())
+            }
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(Capsule(style: .continuous).fill(Color.orange.opacity(isDark ? 0.18 : 0.12)))
+            .contentShape(Capsule())
 
-                if let targetID = waitingWorkers.first?.id, let onOpenWaitingWorker {
-                    Button {
-                        onOpenWaitingWorker(targetID)
-                    } label: {
-                        label
-                    }
-                    .buttonStyle(.plain)
-                    .help("Jump to the worker waiting for your answer")
-                } else {
+            if let targetID = waitingWorkers.first?.id, let onOpenWaitingWorker {
+                Button {
+                    onOpenWaitingWorker(targetID)
+                } label: {
                     label
                 }
+                .buttonStyle(.plain)
+                .help("Jump to the worker waiting for your answer")
+            } else {
+                label
             }
         }
 
