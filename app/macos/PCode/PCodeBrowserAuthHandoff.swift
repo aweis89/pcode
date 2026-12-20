@@ -13,7 +13,9 @@ extension PCodeInspectorBrowserStore {
         guard let url, let origin = PCodeBrowserAuthHandoff.root(url) else {
             return ["ok": false, "error": "Request an HTTPS site for page approval."]
         }
-        let handoff = PCodeBrowserAuthHandoff(store: self, source: tab, origin: origin, request: request, requested: url)
+        let handoff = PCodeBrowserAuthHandoff(
+            store: self, source: tab, origin: origin, request: request, requested: url, loginDetected: false
+        )
         handoff.start()
         return PCodeBrowserAuthHandoff.blocked
     }
@@ -52,6 +54,10 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     let sourceID: UUID
     let origin: URL
     let suggestedPage: URL?
+    /// The page showed sign-in fields or an auth route. False for the precautionary pause
+    /// before any read in a shared profile, where the user is usually already signed in and
+    /// only needs to review the page.
+    let loginDetected: Bool
     weak var source: PCodeBrowserTab?
     weak var store: PCodeInspectorBrowserStore?
     private weak var settings: PCodeBrowserSettingsStore?
@@ -127,7 +133,11 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
     @Published private(set) var checking = false
     @Published private(set) var problem: String?
 
-    init(store: PCodeInspectorBrowserStore, source: PCodeBrowserTab, origin: URL, request: UUID, requested: URL? = nil) {
+    init(
+        store: PCodeInspectorBrowserStore, source: PCodeBrowserTab, origin: URL, request: UUID,
+        requested: URL? = nil, loginDetected: Bool = true
+    ) {
+        self.loginDetected = loginDetected
         self.store = store
         self.source = source
         sourceID = source.id

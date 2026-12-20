@@ -46,6 +46,8 @@ struct PCodeBrowserAuthHandoffTests {
         for _ in 0..<100 where settings.loginBoundary == nil { try await Task.sleep(for: .milliseconds(10)) }
         let boundary = try #require(settings.loginBoundary)
         #expect(boundary.origin.absoluteString == base + "/")
+        // A precautionary pause leads with review, not sign-in: the user is usually signed in.
+        #expect(!boundary.loginDetected)
         #expect(!tab.hasWebView)
         let vaultID = UUID()
         let protected = try PCodeBitwardenSession(profile: vaultID, sites: sites, prompter: { _ in false })
