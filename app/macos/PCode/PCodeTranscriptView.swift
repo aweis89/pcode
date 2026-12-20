@@ -834,6 +834,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             var ancestor: NSView? = hit
             while let current = ancestor, current !== self {
+                // The result footer is its own SwiftUI surface: its controls take their clicks.
+                if current === resultFooterView { return hit }
                 if current is NSButton || current is NSScroller {
                     return current
                 }
@@ -4938,7 +4940,64 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         CATransaction.commit()
     }
 
+    // MARK: - Result footer
+
+    /// Space the layout keeps below the last row when there is no footer.
+    private static let baseBottomPadding: CGFloat = 16
+    /// Gap between the last row and the footer.
+    private static let resultFooterGap: CGFloat = 10
+
+    /// The session's result (`dev/session-display.md`), drawn below the last row and scrolled
+    /// with the transcript. It is laid out in the layout engine's bottom padding, so every
+    /// pin, hold and height rule treats it as content below the answer: it never sits above
+    /// answer text, and so can never move that text by changing on its own.
+    private(set) var resultFooterView: NSView?
+    private(set) var resultFooterHeight: CGFloat = 0
+
+    func installResultFooter(_ view: NSView) {
+        guard resultFooterView !== view else { return }
+        resultFooterView?.removeFromSuperview()
+        resultFooterView = view
+        addSubview(view)
+        positionResultFooter()
+    }
+
+    func removeResultFooter() {
+        guard resultFooterView != nil else { return }
+        setResultFooterHeight(0)
+        resultFooterView?.removeFromSuperview()
+        resultFooterView = nil
+    }
+
+    /// The footer's content height changed (0 hides it). A reader following the bottom
+    /// follows it, short of the answer hold; a reader anywhere else stays where they are.
+    func setResultFooterHeight(_ height: CGFloat) {
+        let height = layoutEngine.roundToPixel(max(0, height))
+        guard abs(height - resultFooterHeight) > 0.5 else { return }
+        resultFooterHeight = height
+        layoutEngine.setBottomPadding(
+            Self.baseBottomPadding + (height > 0 ? height + Self.resultFooterGap : 0))
+        applyDocumentHeight(
+            layoutEngine.totalHeight, scrollOriginDelta: 0,
+            pinIfNeeded: stickyBottom.shouldProgrammaticallyPin, allowSmoothGlide: false)
+        positionResultFooter()
+    }
+
+    private func positionResultFooter() {
+        guard let footer = resultFooterView else { return }
+        let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
+        let column = columnMetrics(forAvailableWidth: availableWidth)
+        // One point tall while empty, so SwiftUI still lays it out and reports a height.
+        let frame = CGRect(
+            x: column.originX,
+            y: layoutEngine.totalHeight - Self.baseBottomPadding - resultFooterHeight,
+            width: column.proseWidth,
+            height: max(resultFooterHeight, 1))
+        if footer.frame != frame { footer.frame = frame }
+    }
+
     private func positionNewDivider() {
+        positionResultFooter()
         guard let y = newDividerY() else {
             newDividerView?.isHidden = true
             return
@@ -7052,6 +7111,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             frame.size = CGSize(width: clipView.bounds.width, height: targetHeight)
         }
         CATransaction.commit()
+        positionResultFooter()
         if let heldAnswer { holdAtAnswer(heldAnswer) }
     }
 

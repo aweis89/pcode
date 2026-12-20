@@ -120,16 +120,9 @@ struct PCodeCommandPaletteTests {
     @Test func commandsListUnboundActionsAndExcludeThePaletteItself() {
         #expect(Palette.Command.all.first == .newSession)
         #expect(Palette.Command.all.contains(.archivedSessions))
-        #expect(Palette.Command.all.contains(.showActivity))
-        #expect(Palette.Command.all.contains(.showResults))
         #expect(!Palette.Command.all.contains(.shortcut(.commandPalette)))
         let palette = Palette(query: "archived", sources: sources)
         #expect(palette.items.first == .command(.archivedSessions))
-
-        let results = Palette(query: "> results", sources: sources)
-        #expect(results.items.contains(.command(.showResults)))
-        let activity = Palette(query: "> session activity", sources: sources)
-        #expect(activity.items.contains(.command(.showActivity)))
     }
 
     @Test func returnAndModifiersPickTheAction() {

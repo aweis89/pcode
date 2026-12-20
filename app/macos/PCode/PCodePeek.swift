@@ -2226,7 +2226,8 @@ struct PCodePeekOverlay: View {
                 },
                 onWake: { action in
                     onWakeAndInteract(target, action)
-                }
+                },
+                workspace: workspace
             )
             .id(target.sessionID ?? target.title)
             .environmentObject(ghostty)
@@ -2247,8 +2248,11 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
     @ViewBuilder let header: () -> Header
     let onForkFromTurn: (String, Int?, String) -> Void
     let onWake: (PCodePeekWakeAction) -> Void
+    var workspace: PCodeWorkspace? = nil
 
     @State private var showsThinking: Bool? = nil
+    /// The reader left the result to read the transcript.
+    @State private var readsTranscript = false
 
     private var currentSeed: PCodeSessionSeed {
         switch state {
@@ -2340,6 +2344,14 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        case .loaded(let preview) where !readsTranscript && workspace != nil && target.sessionID?.isEmpty == false:
+            // The narrow result first; the whole transcript is one click away.
+            PCodeClosedPeekResultView(
+                sessionID: target.sessionID ?? "", plan: preview.journal.plan,
+                directory: target.directory, workspace: workspace!, theme: theme
+            ) { readsTranscript = true }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
         case .loaded(let preview):

@@ -478,6 +478,56 @@ extension PCodeTranscriptTests {
         #expect(abs(try #require(Self.screenY("after-19", doc, scrollView)) - lastY) < 0.5)
     }
 
+    @Test @MainActor func resultFooterNeverMovesTextTheReaderIsOn() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        var items = (0..<30).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }
+        items.append(Self.prose("answer", "The build passed and the tests are green."))
+        doc.setItems(items, pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        let footer = NSView()
+        doc.installResultFooter(footer)
+        let answerIdx = try #require(doc.indexOfItem(id: "answer"))
+        let answerOffset = doc.layoutEngine.entries[answerIdx].yOffset
+        let bareHeight = doc.layoutEngine.totalHeight
+
+        // Following the bottom: the result lands below the answer and the view follows it,
+        // as it would follow one more row. No row moves in the document.
+        doc.setResultFooterHeight(120)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.layoutEngine.totalHeight > bareHeight + 119)
+        #expect(doc.layoutEngine.entries[answerIdx].yOffset == answerOffset)
+        #expect(footer.frame.minY >= answerOffset + doc.layoutEngine.entries[answerIdx].height)
+        #expect(footer.frame.maxY <= doc.layoutEngine.totalHeight)
+        let viewportBottom = scrollView.contentView.bounds.maxY - scrollView.contentInsets.bottom
+        #expect(footer.frame.maxY <= viewportBottom + 0.5)
+
+        // The next turn starts and the result goes away: the answer on screen stays put
+        // rather than dropping into the space it left.
+        let answerY = try #require(Self.screenY("answer", doc, scrollView))
+        doc.setResultFooterHeight(0)
+        doc.layoutSubtreeIfNeeded()
+        #expect(abs(try #require(Self.screenY("answer", doc, scrollView)) - answerY) < 0.5)
+        #expect(doc.layoutEngine.totalHeight == bareHeight)
+
+        // Reading earlier in the session: the result changing size below moves nothing on screen.
+        doc.unpinFromBottom()
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: 60))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(!doc.stickyBottom.shouldProgrammaticallyPin)
+        let fillerY = try #require(Self.screenY("filler-3", doc, scrollView))
+        doc.setResultFooterHeight(200)
+        doc.layoutSubtreeIfNeeded()
+        #expect(abs(try #require(Self.screenY("filler-3", doc, scrollView)) - fillerY) < 0.5)
+        doc.setResultFooterHeight(40)
+        doc.layoutSubtreeIfNeeded()
+        #expect(abs(try #require(Self.screenY("filler-3", doc, scrollView)) - fillerY) < 0.5)
+
+        doc.removeResultFooter()
+        #expect(footer.superview == nil)
+        #expect(doc.layoutEngine.totalHeight == bareHeight)
+    }
+
     @Test @MainActor func readerCollapsingARowAboveAnAnswerIsNotHeld() {
         let (_, doc) = Self.stabilityDoc()
         let settled = PCodePeekToolCall(

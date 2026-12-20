@@ -202,16 +202,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let agentsStore: PCodeInspectorAgentsStore
     let commandsStore: PCodeInspectorCommandsStore
     let treeStore: PCodeConversationTreeStore
-    /// Which of the session's two views is showing (`dev/session-display.md`). Its own
-    /// object so the pane's many other publishes do not re-render the views that read it.
-    let viewMode = PCodeSessionViewModeState()
-    let resultsUI = PCodeSessionResultsUIState()
-    /// Whose stream Activity shows (Main or one worker) and whether finished workers are listed.
+    /// Whose stream the pane shows (Main or one worker) and whether finished workers are listed.
     let activeAgentsUI = PCodeActiveAgentsUIState()
-    private var viewModeSubscriptions: Set<AnyCancellable> = []
-    /// A main turn began, so the next unpaired turn end is its end (`noteTurnEventForViewMode`).
-    private var viewModeTurnOpen = false
-    private var viewModeSideTurnOpen = false
     @Published var browserPreviewID: UUID?
     let browserStore: PCodeInspectorBrowserStore
     /// `PCODE_DEBUG_ACTIVITY_FILE`'s poller (`startDebugActivityFeed`).
@@ -318,7 +310,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         }
         resolvePendingWorkerQuestionSelectionIfNeeded()
         treeStore.apply(event)
-        noteTurnEventForViewMode(event)
+        if case .conversationReset = event { pendingWorkerQuestionSelection = false }
     }
 
     /// Answer, message or stop a top-level worker on this pane's host, and keep what the
@@ -679,26 +671,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 }
         }
         lastBrowserPaused = MainActor.assumeIsolated { self.browserStore.hasAnyTabPaused }
-        if let composer {
-            // A follow-up sent mid-turn starts no new turn, so the turn cycle alone misses it.
-            composer.userSubmits
-                .filter { $0 }
-                .sink { [weak self] _ in
-                    guard let self else { return }
-                    self.viewMode.promptSubmitted(sessionID: self.sessionID)
-                }
-                .store(in: &viewModeSubscriptions)
-            // A session selected before its journal loaded gets its default once it has.
-            MainActor.assumeIsolated { self.treeStore.$tree }
-                .receive(on: DispatchQueue.main)
-                .sink { [weak self] tree in
-                    guard let self, self.viewMode.awaitsHistory else { return }
-                    self.viewMode.historyChanged(
-                        sessionID: self.sessionID, running: self.isTurnInFlight,
-                        hasAnswer: PCodeSessionResults.hasAnswer(in: tree))
-                }
-                .store(in: &viewModeSubscriptions)
-        }
         browserPauseSubscription = browserStore.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -1071,112 +1043,37 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         onActivityChange?()
     }
 
-    /// A turn is running or waiting on the user, as the Results view and its defaults see it.
-    /// The host's own startup is not one.
+    /// A turn is running or waiting on the user. The host's own startup is not one.
     var isTurnInFlight: Bool { activity == .waiting || (activity == .running && !isStartingUp) }
 
     private var isStartingUp: Bool { composer?.state.startupPending == true }
 
-    /// The session was selected: apply the view mode's default, or the reader's saved choice.
-    func noteOpenedForViewMode(onlyIfNew: Bool = false) {
-        guard composer != nil else { return }
-        let hasAnswer = MainActor.assumeIsolated { PCodeSessionResults.hasAnswer(in: treeStore.tree) }
-        // A turn the history showed still open counts before `activity` catches up.
-        let running = isTurnInFlight || viewModeTurnOpen
-        if onlyIfNew {
-            viewMode.openIfNeeded(sessionID: sessionID, running: running, hasAnswer: hasAnswer)
-        } else {
-            viewMode.opened(sessionID: sessionID, running: running, hasAnswer: hasAnswer)
-        }
-    }
-
-    /// Feed `viewMode` the session's own model turns, from the host's turn events rather
-    /// than `activity`: that also reads as running for a `!command`, a slash command or a
-    /// host starting up, none of which is a turn with an answer to switch views for.
-    /// Call after the tree store has applied `event`.
-    @MainActor
-    private func noteTurnEventForViewMode(_ event: PCodeHostEvent) {
-        guard composer != nil else { return }
-        switch event {
-        case .history(let events):
-            // Attached mid-turn: the turn's start is in the history, its end will come live.
-            var mainOpen = false
-            var sideOpen = false
-            for item in events {
-                switch item {
-                case .turnStarted(_, let isSide, _, _, _):
-                    if isSide { sideOpen = true } else { mainOpen = true }
-                case .turnEnded:
-                    if sideOpen { sideOpen = false } else { mainOpen = false }
-                default:
-                    break
-                }
-            }
-            viewModeTurnOpen = mainOpen
-            viewModeSideTurnOpen = sideOpen
-            if mainOpen { viewMode.attachedMidTurn(sessionID: sessionID) }
-        case .turnStarted(_, let isSide, _, _, _):
-            if isSide {
-                viewModeSideTurnOpen = true
-            } else {
-                viewModeTurnOpen = true
-                viewMode.turnStarted(sessionID: sessionID)
-            }
-        case .turnEnded(let status, _):
-            // As the transcript pairs them: an open side turn ends first.
-            if viewModeSideTurnOpen {
-                viewModeSideTurnOpen = false
-                return
-            }
-            guard viewModeTurnOpen else { return }
-            viewModeTurnOpen = false
-            // Scrolled up means reading earlier activity; anything else (pinned, or the
-            // window was away) leaves the reader at the live end.
-            let scrolledUp = transcriptScrollView?.transcriptDocumentView.stickyBottom.mode == .userScrolledUp
-            let before = viewMode.mode
-            viewMode.turnEnded(
-                sessionID: sessionID, followingLive: !scrolledUp,
-                hasAnswer: PCodeSessionResults.latestTurnHasAnswer(in: treeStore.tree),
-                failed: status != .complete)
-            // A new answer is read from its start, not from where the last one was left.
-            if before != .results || status == .complete { resultsUI.scrollY = 0 }
-        case .conversationReset:
-            viewModeTurnOpen = false
-            viewModeSideTurnOpen = false
-            pendingWorkerQuestionSelection = false
-            resultsUI.scrollY = 0
-        default:
-            break
-        }
-    }
-
     /// Something asked to show a place in the transcript (a search hit, the conversation
-    /// tree, an inspector row): bring Activity forward, or the scroll happens out of sight.
+    /// tree, an inspector row): show the main stream, or the scroll happens under a worker's.
     func showActivityForReveal() {
         guard composer != nil else { return }
         pendingWorkerQuestionSelection = false
         activeAgentsUI.select(PCodeActiveAgents.mainID)
-        viewMode.reveal(.activity)
     }
 
-    /// Bring Activity forward with `agentID`'s stream selected (e.g. clicking a worker-question
-    /// cue in the status strip).
+    /// Show `agentID`'s stream (e.g. clicking a worker-question cue in the status strip).
     func showActiveAgent(_ agentID: String) {
         guard composer != nil else { return }
         pendingWorkerQuestionSelection = false
         activeAgentsUI.select(agentID)
-        viewMode.reveal(.activity)
     }
 
-    /// Opened from a review notification, review sheet, or past PR row: land on Results.
+    /// Opened from a review notification, review sheet, or past PR row: land on the result,
+    /// which is the end of the transcript.
     func openForReview() {
         guard composer != nil else { return }
         pendingWorkerQuestionSelection = false
-        viewMode.openForReview()
+        activeAgentsUI.select(PCodeActiveAgents.mainID)
+        transcriptScrollView?.transcriptDocumentView.scrollToBottomAndPin(byReader: true)
     }
 
-    /// Opened from a worker question (Results "Needs you" or a notification): switch to Activity
-    /// with the waiting worker selected so the reader can answer inline without opening Inspector.
+    /// Opened from a worker question: select the waiting worker so the reader can answer
+    /// inline without opening the Inspector.
     @MainActor
     func openForWorkerQuestion(agentID: String? = nil) {
         guard composer != nil else { return }
@@ -1188,7 +1085,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         } else {
             pendingWorkerQuestionSelection = true
         }
-        viewMode.openForWorkerQuestion()
     }
 
     @MainActor

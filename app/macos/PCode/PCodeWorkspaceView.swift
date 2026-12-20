@@ -1163,9 +1163,9 @@ struct PCodeSessionPaneView: View {
                 ) + 1
                 : 0
             VStack(spacing: 0) {
-                // A pane that switches views draws the banner itself, under its switcher
-                // (`PCodeNativeSessionPaneContent`), where Results can list it instead.
-                if interactive, let workspace, !PCodeSessionViewSwitcherPlacement.applies(
+                // A session's own pane draws the banner itself, with its transcript
+                // (`PCodeNativeSessionPaneContent`).
+                if interactive, let workspace, !PCodeSessionResultPlacement.applies(
                     interactive: interactive, isConductor: pane.composer?.isConductor ?? true,
                     inPeek: onInteract != nil, isBlank: pane.isBlank)
                 {
@@ -1180,7 +1180,6 @@ struct PCodeSessionPaneView: View {
                         PCodeNativeSessionPaneContent(
                             pane: pane,
                             session: composer,
-                            viewMode: pane.viewMode,
                             interactive: interactive,
                             canOpenInspector: effectiveCanOpenInspector,
                             onInteract: onInteract,

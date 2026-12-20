@@ -91,6 +91,20 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
     weak var composerSurface: Ghostty.SurfaceView?
     /// A native-composer pane, which has no editor surface to find it by.
     weak var nativePane: PCodeSessionPane?
+    /// Draw the session's result below the last row (`PCodeTranscriptResultFooter`).
+    var showsResultFooter = false
+
+    /// The session's own pane ends its transcript in the result; anywhere else (Peek,
+    /// Conductor) the transcript ends at its last row.
+    private func syncResultFooter(_ document: PCodeTranscriptDocumentView) {
+        guard showsResultFooter, let pane = nativePane,
+              let workspace = PCodeWorkspaceController.existing?.workspace.presentation(for: pane)
+        else {
+            document.removeResultFooter()
+            return
+        }
+        PCodeTranscriptResultFooter.install(in: document, pane: pane, workspace: workspace, theme: theme)
+    }
 
     /// The pane this transcript belongs to: the native one, else the one running `composerSurface`.
     private func paneResolver() -> () -> PCodeSessionPane? {
@@ -119,6 +133,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.bottomContentInset = bottomContentInset
         scrollView.extraBottomScrollPadding = extraBottomScrollPadding
         scrollView.transcriptDocumentView.holdsAtAnswers = true
+        syncResultFooter(scrollView.transcriptDocumentView)
         scrollView.followComposerToast(nativePane?.composer?.$toast.eraseToAnyPublisher())
         // So a live peek of this pane scrolls this transcript, not another pane's.
         composerSurface?.pcodeTranscriptScrollView = scrollView
@@ -171,6 +186,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         nsView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
         wireFocusHandlers(on: nsView)
         wireWorkspaceRecovery()
+        syncResultFooter(nsView.transcriptDocumentView)
 
         if coord.lastTypographyObjectID != typoID {
             coord.lastTypographyObjectID = typoID
@@ -605,6 +621,8 @@ struct PCodeMainWindowTranscriptView: View {
     /// Optional background override (e.g. Conductor's lifted side-card surface) so the
     /// transcript scroll view and dissolve gradients stay seamless with their card chrome.
     var surfaceBackground: NSColor? = nil
+    /// Draw the session's result below the last row.
+    var showsResultFooter = false
     @ObservedObject private var typography = PCodeTypography.shared
     @StateObject private var controller: PCodeLiveTranscriptController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -616,7 +634,8 @@ struct PCodeMainWindowTranscriptView: View {
         composerSurface: Ghostty.SurfaceView? = nil,
         booting: Bool = false,
         nativePane: PCodeSessionPane? = nil,
-        surfaceBackground: NSColor? = nil
+        surfaceBackground: NSColor? = nil,
+        showsResultFooter: Bool = false
     ) {
         self.sessionID = sessionID
         self.hostID = hostID
@@ -625,6 +644,7 @@ struct PCodeMainWindowTranscriptView: View {
         self.booting = booting
         self.nativePane = nativePane
         self.surfaceBackground = surfaceBackground
+        self.showsResultFooter = showsResultFooter
         _controller = StateObject(wrappedValue: nativePane?.composer?.transcript ?? PCodeLiveTranscriptController())
     }
     @State private var pendingOverlayHeight: CGFloat = 0
@@ -688,7 +708,8 @@ struct PCodeMainWindowTranscriptView: View {
                 bottomContentInset: bottomContentInset,
                 extraBottomScrollPadding: extraScrollPadding,
                 composerSurface: composerSurface,
-                nativePane: nativePane)
+                nativePane: nativePane,
+                showsResultFooter: showsResultFooter)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if bottomContentInset > 0 {
