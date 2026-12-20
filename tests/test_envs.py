@@ -397,3 +397,22 @@ def test_gce_names_its_network_resources_per_network():
         "pcode-nat-default",
     )
     assert network_names("other")[0] != network_names("default")[0]
+
+
+def test_gce_runs_every_gcloud_call_as_its_configuration(monkeypatch):
+    """Without it a work account (gcloud's active one) would create or start the VM."""
+    calls = []
+
+    async def fake(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, b"personal-project\n", b"")
+
+    monkeypatch.setattr("pcode.envs.gce.run_local", fake)
+    config = asyncio.run(GceProvider.complete_config({"configuration": "personal"}))
+    assert config["project"] == "personal-project"
+    env = GceProvider("dev", config, {"ssh_user": "me"})
+    asyncio.run(env.stop())
+    assert all("--configuration=personal" in argv for argv in calls)
+    proxy = next(o for o in env.command(["true"]) if o.startswith("ProxyCommand="))
+    assert proxy.endswith(" --configuration=personal")
+    assert not GceProvider("dev", {"project": "p1"}).gcloud_flags

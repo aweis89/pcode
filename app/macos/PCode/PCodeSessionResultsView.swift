@@ -11,6 +11,7 @@ import SwiftUI
 final class PCodeSessionResultsUIState: ObservableObject {
     @Published var expandedAnswerIDs: Set<String> = []
     @Published var changedFilesExpanded = false
+    @Published var verificationHistoryExpanded = false
     @Published var expandedVerificationIDs: Set<String> = []
     @Published var expandedWorkerIDs: Set<String> = []
     /// Where the reader left Results scrolled.
@@ -1153,12 +1154,24 @@ private struct PCodeSessionResultsBody: View {
 
     private func verificationSection(_ items: [PCodeSessionResults.VerificationResult]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            sectionTitle("Verification", detail: "observed command results · \(items.count)")
-            listCard {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    verificationRow(item)
-                    if index < items.count - 1 { hairline }
+            sectionTitle("Verification")
+            DisclosureGroup(isExpanded: $ui.verificationHistoryExpanded) {
+                listCard {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        verificationRow(item)
+                        if index < items.count - 1 { hairline }
+                    }
                 }
+            } label: {
+                PCodeChipFlowLayout(spacing: 12) {
+                    ForEach(PCodeSessionResults.verificationSummaries(from: items), id: \.kind) { summary in
+                        HStack(spacing: 4) {
+                            verificationStatusGlyph(summary.status)
+                            Text(summary.label).font(.system(size: 12))
+                        }
+                    }
+                }
+                .help("Show verification commands and output")
             }
         }
     }

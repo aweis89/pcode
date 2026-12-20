@@ -56,6 +56,18 @@ pcode env add big gce project=my-proj zone=europe-west4-b machine_type=c3-standa
 pcode env create dev
 ```
 
+If gcloud's active account isn't the one that should pay (a work account, say),
+make a [named configuration](https://cloud.google.com/sdk/docs/configurations)
+for the right one and give it to the environment. Every gcloud call pcode makes
+for it then uses that account and project:
+
+```bash
+gcloud config configurations create personal --no-activate
+gcloud config set account me@gmail.com --configuration=personal
+gcloud config set project my-proj --configuration=personal
+pcode env add dev gce configuration=personal
+```
+
 What you get:
 
 - **No public IP and no open port.** pcode connects through an

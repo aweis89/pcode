@@ -877,6 +877,33 @@ struct PCodeSessionResultsTests {
         #expect(PCodeSessionResults.classifyVerificationCommand("make -C build clean") == nil)
     }
 
+    @Test func verificationSummaryOnlySupersedesMatchingRetries() {
+        let commands: [PCodeInspectorCommandItem] = [
+            .init(id: "1", toolKind: .shell, command: "pytest", status: .failed, sequence: 1),
+            .init(id: "2", toolKind: .shell, command: "pytest a.py", status: .succeeded, sequence: 2),
+            .init(id: "3", toolKind: .shell, command: "make lint", status: .running, sequence: 3),
+        ]
+        let runs = PCodeSessionResults.verifications(from: commands)
+        #expect(PCodeSessionResults.verificationSummaries(from: runs).map(\.label) == ["Tests failed", "Lint running"])
+        let retry = PCodeInspectorCommandItem(
+            id: "4", toolKind: .shell, command: "pytest", status: .succeeded, sequence: 4)
+        let history = PCodeSessionResults.verifications(from: commands + [retry])
+        #expect(history.count == 4)
+        #expect(PCodeSessionResults.verificationSummaries(from: history).map(\.label) == ["Tests passed", "Lint running"])
+    }
+
+    @Test func verificationRetriesRespectWorkerAndStartOrder() {
+        let failed = PCodeInspectorCommandItem(id: "main", command: "pytest", status: .failed, sequence: 2)
+        let older = PCodeInspectorCommandItem(
+            id: "old", command: "pytest", status: .succeeded, sequence: 3, createdSequence: 1)
+        let worker = PCodeInspectorCommandItem(
+            id: "other", parentCallID: "worker", command: "pytest", status: .succeeded, sequence: 4)
+        for pass in [older, worker] {
+            let runs = PCodeSessionResults.verifications(from: [failed, pass])
+            #expect(PCodeSessionResults.verificationSummaries(from: runs).first?.label == "Tests failed")
+        }
+    }
+
     @Test func verificationResultsCaptureObservedStatusExitCodeSnippetAndTurnAttribution() {
         let cmds = [
             PCodeInspectorCommandItem(

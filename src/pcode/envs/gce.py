@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shlex
 import tempfile
 import time
 from pathlib import Path
@@ -82,6 +83,10 @@ class GceProvider(SshProvider):
     capabilities = Capabilities(provision=True, suspend=True, snapshot=True, idle_stop=True)
     settings = (
         Setting("project", "Google Cloud project (default: gcloud's configured project)"),
+        Setting(
+            "configuration",
+            "gcloud configuration (account and project) to run as, e.g. a personal one",
+        ),
         Setting("zone", "Zone", default="us-central1-a"),
         Setting("instance", "VM name (default: pcode-NAME)"),
         Setting("machine_type", "Machine type", default="e2-standard-4"),
@@ -132,10 +137,19 @@ class GceProvider(SshProvider):
     def instance(self) -> str:
         return str(self.config.get("instance") or f"pcode-{self.name}")
 
+    @property
+    def gcloud_flags(self) -> list[str]:
+        """`--configuration`, when set: which Google account every gcloud call uses."""
+        configuration = self.config.get("configuration")
+        return [f"--configuration={configuration}"] if configuration else []
+
     @classmethod
     async def complete_config(cls, config: dict) -> dict:
         if not config.get("project"):
-            result = await run_local(["gcloud", "config", "get-value", "project"], check=False)
+            flags = [f"--configuration={c}"] if (c := config.get("configuration")) else []
+            result = await run_local(
+                ["gcloud", "config", "get-value", "project", *flags], check=False
+            )
             project = result.stdout.decode().strip()
             if result.returncode != 0 or not project or project == "(unset)":
                 raise EnvError("Give project=PROJECT, or set one with `gcloud config set project`.")
@@ -144,7 +158,7 @@ class GceProvider(SshProvider):
 
     async def gcloud(self, *args: str, check: bool = True, timeout: float | None = 600):
         return await run_local(
-            ["gcloud", *args, f"--project={self.project}", "--quiet"],
+            ["gcloud", *args, *self.gcloud_flags, f"--project={self.project}", "--quiet"],
             check=check,
             timeout=timeout,
         )
@@ -389,6 +403,8 @@ class GceProvider(SshProvider):
                 f"gcloud compute start-iap-tunnel {self.instance} 22 --listen-on-stdin "
                 f"--zone={self.zone} --project={self.project} --verbosity=warning"
             )
+            for flag in self.gcloud_flags:
+                proxy += f" {shlex.quote(flag)}"
             options += ["-o", f"ProxyCommand={proxy}"]
         for option in self.setting("ssh_options") or ():
             options += ["-o", str(option)]
