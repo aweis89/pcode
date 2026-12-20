@@ -76,7 +76,8 @@ struct PCodeModelEffortControls: View {
                         }
                     }
                     .modifier(PCodeComposerControl()).disabled(!interactive)
-                    .layoutPriority(1)
+                    .fixedSize(horizontal: !aboveEditor, vertical: true)
+                    .layoutPriority(aboveEditor ? 1 : 0)
                     .help("Reasoning effort: \(effort) (/effort)")
                     .accessibilityLabel("Reasoning effort").accessibilityValue(effort)
                     .floatingCard(isPresented: interactive ? $session.effortPopoverShown : .constant(false)) {
