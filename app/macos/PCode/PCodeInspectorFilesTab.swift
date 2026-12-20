@@ -651,7 +651,11 @@ struct PCodeInspectorFilesTabView: View {
                         Toggle("Markdown Reader View", isOn: $filesStore.markdownReaderMode)
                     }
                     if !(filesStore.activeBuffer?.isMarkdown == true && filesStore.markdownReaderMode) {
-                        Toggle("Wrap Lines", isOn: $filesStore.wrapSourceLines)
+                        if filesStore.activeBuffer?.hasOversizedLine == true {
+                            Text("Wrapping off for very long lines")
+                        } else {
+                            Toggle("Wrap Lines", isOn: $filesStore.wrapSourceLines)
+                        }
                     }
                     Toggle("Follow Files the Agent Reads", isOn: $filesStore.followReads)
                 }
