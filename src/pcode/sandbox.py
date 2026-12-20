@@ -216,7 +216,40 @@ DEFAULT_DENY_READ = (
     "~/Library/Cookies",
     "~/.git-credentials",
     "~/.kube/config",
+    # Password managers: vault caches and CLI or desktop app state.
+    "~/Library/Application Support/Bitwarden",
+    "~/Library/Application Support/Bitwarden CLI",
+    "~/Library/Containers/com.bitwarden.desktop",
+    "~/Library/Group Containers/*.com.bitwarden.desktop",
+    "~/.config/Bitwarden",
+    "~/.config/Bitwarden CLI",
+    "~/Library/Application Support/1Password",
+    "~/Library/Containers/com.1password.1password",
+    "~/Library/Group Containers/*.com.1password",
+    "~/.config/op",
+    # Pcode Browser extension storage (Bitwarden's vault view) and history. Its website
+    # data lives under ~/Library/WebKit, above.
+    "~/Library/Application Support/com.pcode.terminal*/browser-extensions",
+    "~/Library/Application Support/com.pcode.terminal*/browser-history",
+    # The user's own Chromium browsers: saved logins, cookies, autofill data and extension
+    # storage (a password manager extension keeps its vault there).
+    *(
+        f"{root}/*/{name}"
+        for root in (
+            "~/Library/Application Support/Google/Chrome",
+            "~/Library/Application Support/Chromium",
+            "~/Library/Application Support/BraveSoftware/Brave-Browser",
+            "~/Library/Application Support/Microsoft Edge",
+            "~/Library/Application Support/Arc/User Data",
+            "~/.config/google-chrome",
+            "~/.config/chromium",
+        )
+        for name in ("Cookies", "Login Data", "Web Data", "Local Extension Settings")
+    ),
 )
+# Reading or writing the clipboard. A password copied from a vault would otherwise be one
+# `pbpaste` away from any shell command.
+PASTEBOARD_SERVICES = ("com.apple.pasteboard.1",)
 CACHE_DIRS = ("~/.cache", "~/Library/Caches", "~/.npm")
 # Directory names that stay read-only wherever they appear: `.pcode` holds
 # project extensions (one named `sandbox` would replace this one) and
@@ -259,7 +292,7 @@ def load_config() -> dict:
             or not all(isinstance(entry, str) and entry.strip() for entry in value)
         ):
             raise ValueError(f"{path}: '{field_name}' must be a list of non-empty strings")
-    for flag in ("shell_sandbox", "allow_app_ui", "deny_keychain"):
+    for flag in ("shell_sandbox", "allow_app_ui", "deny_keychain", "deny_clipboard"):
         value = data.get(flag)
         if value is not None and not isinstance(value, bool):
             raise ValueError(f"{path}: '{flag}' must be a boolean")
@@ -599,6 +632,10 @@ class Policy:
         if profile is not None or config.get("deny_keychain") is True:
             deny.append("~/Library/Keychains")
             services.extend(remote_profile.KEYCHAIN_SERVICES)
+        # The clipboard likewise: always closed to remote profiles, opt-in locally since
+        # agents and build tools use `pbcopy`.
+        if profile is not None or config.get("deny_clipboard") is True:
+            services.extend(PASTEBOARD_SERVICES)
         # A remote host's additions apply whatever sandbox.json says.
         if profile is not None:
             from pcode.open_url import socket_paths as open_url_sockets

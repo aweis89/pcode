@@ -38,6 +38,11 @@ extension PCodeBrowserTab {
         }
         guard !isClosed, !agentActionRevoked else { return Self.closedResult }
         guard !isAgentBlocked else { return agentBlockedResult(for: action) }
+        if Self.credentialGatedActions.contains(action), await hasPendingCredential() {
+            return Self.pendingCredentialResult
+        }
+        guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+        guard !isAgentBlocked else { return agentBlockedResult(for: action) }
 
         switch action {
         case "navigate":

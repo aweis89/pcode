@@ -50,6 +50,36 @@ extension PCodeBrowserTab {
         return false
     }
 
+    static let pendingCredentialResult: [String: Any] = [
+        "ok": false,
+        "error": "This page holds a password or code the user filled. The agent can't click, type or "
+            + "press keys here until the user finishes signing in or the page navigates. "
+            + "Call browser_request_human so the user can submit it.",
+        "pending_credential": true,
+    ]
+
+    /// Agent actions that can submit a form or otherwise trigger page code.
+    static let credentialGatedActions: Set<String> = [
+        "click", "click_at", "type", "press", "hover", "drag", "select", "check", "fill_form",
+    ]
+
+    /// Masking keeps a filled password out of the agent's reads, but not out of a form it
+    /// submits. True while the main frame or any registered frame holds a credential the agent
+    /// didn't type. A frame that doesn't answer counts as clear: it can't be driven either.
+    func hasPendingCredential() async -> Bool {
+        let body = "window.__pcodeBrowser && window.__pcodeBrowser.hasPendingCredential ? "
+            + "window.__pcodeBrowser.hasPendingCredential() : {ok: true, pending: false}"
+        func probe(_ frame: WKFrameInfo?) async -> Bool {
+            let result = await evalBridge(body, arguments: [:], in: frame, timeoutSeconds: 2)
+            return result["pending"] as? Bool == true
+        }
+        if await probe(nil) { return true }
+        for frame in Array(registeredFrames.values) {
+            if await probe(frame.frameInfo) { return true }
+        }
+        return false
+    }
+
     private func authPageProbe(requireSafe: Bool, frame: WKFrameInfo? = nil) async -> Bool? {
         let result = await evalBridge(
             Self.authPageJS, arguments: ["requireSafe": requireSafe], in: frame, timeoutSeconds: 2

@@ -587,6 +587,60 @@ struct PCodeCredentialProviderTests {
         #expect(elements.contains("[REDACTED]"))
     }
 
+    /// Masking stops the agent reading a filled password, not submitting it. Until the user
+    /// signs in (or the page navigates) agent input on the page is refused; reads still work.
+    @Test @MainActor
+    func agentCannotSubmitAFilledOrUserTypedPassword() async throws {
+        let store = try await loadPage("""
+        <form onsubmit="event.preventDefault(); document.title = 'submitted'">
+          <input id="q" type="search" name="search" placeholder="Search">
+          <input id="user" type="text" name="login" autocomplete="username">
+          <input id="pass" type="password" autocomplete="current-password">
+          <button>Sign in</button>
+        </form>
+        """)
+        func buttonRef() async -> String? {
+            let snapshot = await store.performRPCAction("snapshot", params: [:])
+            let elements = (snapshot["elements"] as? String) ?? ""
+            return elements.split(separator: "\n").first { $0.contains("\"Sign in\"") }
+                .flatMap { $0.split(separator: " ").first }.map(String.init)
+        }
+        let before = try #require(await buttonRef())
+        #expect(await store.performRPCAction("hover", params: ["ref": before])["ok"] as? Bool == true)
+
+        let filled = try await bridge(
+            store,
+            "window.__pcodeBrowser.fillCredentials(origin, 'octocat', 'hunter2', '')",
+            ["origin": "https://example.com"]
+        )
+        #expect(filled["ok"] as? Bool == true)
+        let ref = try #require(await buttonRef())
+        let click = await store.performRPCAction("click", params: ["ref": ref])
+        #expect(click["ok"] as? Bool == false)
+        #expect(click["pending_credential"] as? Bool == true)
+        let press = await store.performRPCAction("click_at", params: ["x": 5, "y": 5])
+        #expect(press["pending_credential"] as? Bool == true)
+        #expect(try await store.webView.evaluateJavaScript("document.title") as? String != "submitted")
+
+        // A password the user typed themselves (no fill involved) blocks just the same.
+        let typedStore = try await loadPage("""
+        <form><input id="pass" type="password"><button>Sign in</button></form>
+        """)
+        _ = try await typedStore.webView.evaluateJavaScript(
+            "document.getElementById('pass').value = 'hunter2'; document.getElementById('pass').type = 'text'"
+        )
+        let typedSnapshot = await typedStore.performRPCAction("snapshot", params: [:])
+        let typedRef = try #require(((typedSnapshot["elements"] as? String) ?? "").split(separator: "\n")
+            .first { $0.contains("\"Sign in\"") }.flatMap { $0.split(separator: " ").first }.map(String.init))
+        let typedClick = await typedStore.performRPCAction("click", params: ["ref": typedRef])
+        #expect(typedClick["pending_credential"] as? Bool == true)
+
+        // Clearing the field lifts the block.
+        _ = try await typedStore.webView.evaluateJavaScript("document.getElementById('pass').value = ''")
+        let cleared = await typedStore.performRPCAction("click", params: ["ref": typedRef])
+        #expect(cleared["pending_credential"] == nil, "\(cleared)")
+    }
+
     @Test @MainActor
     func bridgeFillsSplitOTPBoxesAndSkipsSignupForms() async throws {
         let otpStore = try await loadPage("""

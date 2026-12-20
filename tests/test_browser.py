@@ -880,6 +880,38 @@ def test_reads_come_back_whole_while_action_text_stays_capped(fresh_state):
     assert len(capped) <= browser_state.MAX_CONTENT_TOKENS * 4
 
 
+def test_a_filled_password_is_scrubbed_and_blocks_acting_on_the_page(fresh_state):
+    """In the user's own Chrome a password manager can fill a login unasked."""
+    filled = ["hunter2"]
+
+    async def evaluate(expression, *args):
+        if expression == browser_state._CREDENTIAL_VALUES:
+            return list(filled)
+        return "the field says hunter2"
+
+    page = _fake_page(
+        evaluate=evaluate,
+        inner_text=AsyncMock(return_value="Welcome hunter2"),
+        click=AsyncMock(),
+        fill=AsyncMock(),
+        wait_for_load_state=AsyncMock(),
+    )
+    toolset = _toolset_on(fresh_state, page)
+
+    async def scenario():
+        assert "hunter2" not in await toolset.get_text("#greeting")
+        assert "[REDACTED]" in await toolset.get_text("#greeting")
+        assert await toolset.execute_js("read()") == browser_state._PENDING_CREDENTIAL
+        assert await toolset.click("#submit") == browser_state._PENDING_CREDENTIAL
+        page.click.assert_not_awaited()
+        # A value the agent typed itself (a test login it was given) is its own.
+        await toolset.type_text("#pass", "hunter2")
+        assert await toolset.execute_js("read()") == "the field says hunter2"
+        filled[:] = []
+
+    asyncio.run(scenario())
+
+
 def test_frame_sweep_skips_frames_that_are_not_rendered(fresh_state):
     """A hidden frame's innerText is its raw text, inline scripts and all."""
 

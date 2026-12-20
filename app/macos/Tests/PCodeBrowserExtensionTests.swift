@@ -191,10 +191,16 @@ struct PCodeBrowserExtensionTests {
         ) as? String
         #expect(masked == "editor,exp,note,pass,plain,user")
 
-        // What the agent typed itself stays readable, until something else rewrites it.
+        // While the extension's password sits in the form the agent can't act on the page:
+        // masking stops it reading the password, not submitting it.
         let elements = (snapshot["elements"] as? String) ?? ""
         let searchRef = try #require(elements.split(separator: "\n").first { $0.contains("\"Search\"") }
             .flatMap { $0.split(separator: " ").first }.map(String.init))
+        let refused = await store.performRPCAction("type", params: ["ref": searchRef, "text": "cats"])
+        #expect(refused["pending_credential"] as? Bool == true, "\(refused)")
+        _ = try await pageJS(tab, "document.querySelector('#pass').value = '';")
+
+        // What the agent typed itself stays readable, until something else rewrites it.
         let typed = await store.performRPCAction("type", params: ["ref": searchRef, "text": "cats"])
         #expect((typed["ok"] as? Bool) == true, "\(typed)")
         let afterType = (await store.performRPCAction("snapshot", params: [:]))["elements"] as? String ?? ""

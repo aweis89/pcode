@@ -610,6 +610,12 @@ def test_local_vs_remote_policy_blocks_sockets_and_gates_app_ui_and_keychain(
     assert set(local_custom.deny_services) == set(remote_profile.KEYCHAIN_SERVICES)
     assert "(deny mach-lookup" in local_custom.seatbelt_profile()
 
+    # deny_clipboard closes the pasteboard service on its own.
+    clipboard = sandbox.Policy.build([repo], config={"deny_clipboard": True})
+    assert set(clipboard.deny_services) == set(sandbox.PASTEBOARD_SERVICES)
+    assert '(global-name "com.apple.pasteboard.1")' in clipboard.seatbelt_profile()
+    assert sandbox.Policy.build([repo], config={}).deny_services == []
+
     # Remote profile ignores allow_app_ui and always blocks Keychain.
     remote_profile.activate(remote_profile.RemoteProfile(deny_read=()))
     try:
@@ -619,7 +625,10 @@ def test_local_vs_remote_policy_blocks_sockets_and_gates_app_ui_and_keychain(
         assert real_app in remote.deny_connect
         assert not remote.can_read(real_hosts / "abc.json")
         assert not remote.can_read(keychain_dir / "login.keychain-db")
-        assert set(remote.deny_services) == set(remote_profile.KEYCHAIN_SERVICES)
+        assert set(remote.deny_services) == {
+            *remote_profile.KEYCHAIN_SERVICES,
+            *sandbox.PASTEBOARD_SERVICES,
+        }
     finally:
         remote_profile.activate(None)
     assert host_dir() == hosts
@@ -655,9 +664,27 @@ def test_default_deny_read_targeted_entries_and_safe_exclusions(repo):
         home / "Library" / "Cookies" / "Cookies.binarycookies",
         home / ".git-credentials",
         home / ".kube" / "config",
+        home / "Library" / "Application Support" / "Bitwarden CLI" / "data.json",
+        home / "Library" / "Group Containers" / "ABC.com.bitwarden.desktop" / "data.json",
+        home / "Library" / "Group Containers" / "ABC.com.1password" / "Library" / "x",
+        home / ".config" / "op" / "config",
+        home / "Library" / "Application Support" / "com.pcode.terminal" / "browser-extensions",
+        home / "Library" / "Application Support" / "Google" / "Chrome" / "Default" / "Login Data",
+        home / "Library" / "Application Support" / "Google" / "Chrome" / "Profile 1" / "Cookies",
+        home
+        / "Library"
+        / "Application Support"
+        / "Google"
+        / "Chrome"
+        / "Default"
+        / "Local Extension Settings"
+        / "nngceckbapebfimnlniiiahkandclblb"
+        / "000003.log",
     ):
         assert not rules.can_read(sandbox.real(blocked)), blocked
     for allowed in (
+        home / "Library" / "Application Support" / "Google" / "Chrome" / "Default" / "Bookmarks",
+        home / "Library" / "Application Support" / "com.pcode.terminal" / "theme.json",
         home / ".local" / "state" / "pcode" / "jobs" / "123" / "j1" / "output.log",
         home / ".npmrc",
         home / ".pypirc",
