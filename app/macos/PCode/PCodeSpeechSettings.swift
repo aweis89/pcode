@@ -73,16 +73,23 @@ final class PCodeSpeechPreferences: ObservableObject {
         return true
     }
 
+    /// Adds `term`, replacing an entry that differs only in capitals ("fable" → "Fable").
+    func setTerm(_ term: String) {
+        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        customTerms.removeAll { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+        customTerms.append(trimmed)
+    }
+
     func removeTerm(_ term: String) {
         customTerms.removeAll { $0 == term }
     }
 
-    /// The names cleanup may spell: the user's, the words learned corrections produce, then
-    /// the built-in list, without duplicates.
+    /// The names cleanup may spell: the user's first, then the built-in list, without duplicates.
     /// (Project folder names stay out: "server" or "docs" would let common words be replaced.)
     func terms() -> [String] {
         var seen = Set<String>()
-        return (customTerms + corrections.map(\.meant) + (useBuiltInTerms ? PCodeSpeechCleanup.builtInTerms : []))
+        return (customTerms + (useBuiltInTerms ? PCodeSpeechCleanup.builtInTerms : []))
             .filter { seen.insert($0.lowercased()).inserted }
     }
 }

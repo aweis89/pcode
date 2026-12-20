@@ -98,7 +98,7 @@ On macOS 26 or later, click the microphone beside Send or press `⌥⌘V` to dic
 
 While dictating, Return finishes, `⌘Return` finishes and sends, and Esc cancels and puts your draft back exactly as it was. Dictation replaces any selected text and goes in at the caret, so you can type part of a prompt, insert a file, then speak the rest. `⌘Z` removes a whole dictation in one step.
 
-Speech is transcribed on your Mac and audio is never saved. With Apple Intelligence on, Pcode tidies each dictation on-device: it respells product names it misheard ("clot opus" becomes "Claude Opus"), turns spoken symbols like "dash n zero" into `-n0`, and drops filler words and repeated phrases. It won't add words you didn't say or change numbers, questions or negations, and anything it can't justify stays as you said it.
+Speech is transcribed on your Mac and audio is never saved. With Apple Intelligence on, Pcode tidies each dictation on-device: it respells product names it misheard ("Chesmoe" becomes "chezmoi"), turns spoken symbols like "dash n zero" into `-n0`, and drops filler words and repeated phrases. It won't add words you didn't say or change numbers, questions or negations, and anything it can't justify stays as you said it.
 
 Dictation also learns from your fixes. When you correct a word in text you just dictated, a small prompt above the composer offers to remember it: **Always write "chezmoi" for "Shezmoi"?** Click **Remember** and every later dictation gets it right; ignore it and nothing changes. If the misheard words are ordinary ones ("get up" for "GitHub"), the fix is applied only when the sentence calls for it, which needs Apple Intelligence. Learned corrections are listed in **Settings → Speech**, where you can forget any of them.
 

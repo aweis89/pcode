@@ -39,19 +39,27 @@ enum PCodeSpeechCleanup {
 
     /// The model's rewrite, already filtered by the guard, or nil when the model is
     /// unavailable, fails or takes longer than `timeout`.
+    ///
+    /// `terms` are spelled out for the model. `names` are the ones the guard lets replace
+    /// sound-alike words: only terms that aren't ordinary words, since "there" or "Fable"
+    /// as a sound-alike target would swallow "throw" or "table". Learned `corrections`
+    /// are allowed as exact swaps only.
     static func clean(
-        _ raw: String, terms: [String], corrections: [PCodeSpeechCorrection] = [], timeout: TimeInterval = 5
+        _ raw: String, terms: [String], names: [String], corrections: [PCodeSpeechCorrection] = [],
+        timeout: TimeInterval = 5
     ) async -> String? {
         #if canImport(FoundationModels)
         guard #available(macOS 26.0, *) else { return nil }
         guard case .available = SystemLanguageModel.default.availability else { return nil }
-        let instructions = instructions(terms: terms)
+        var seen = Set<String>()
+        let spelled = (terms + corrections.map(\.meant)).filter { seen.insert($0.lowercased()).inserted }
+        let instructions = instructions(terms: spelled)
         let rewrite: String? = await PCodeDeadline.run(seconds: timeout) {
             let session = LanguageModelSession(instructions: instructions)
             return try? await session.respond(to: "Dictated text: \(raw)").content
         }
         guard let rewrite else { return nil }
-        return PCodeSpeechGuard.merge(raw: raw, clean: rewrite, terms: terms, corrections: corrections)
+        return PCodeSpeechGuard.merge(raw: raw, clean: rewrite, terms: names, corrections: corrections)
         #else
         return nil
         #endif
@@ -207,12 +215,13 @@ enum PCodeSpeechGuard {
         return String(first) + key.dropFirst().filter { !"aeiouy".contains($0) }
     }
 
-    /// Whether two keys have similar skeletons: at most a third of the longer one differs.
-    static func soundsAlike(_ a: String, _ b: String) -> Bool {
+    /// Whether two keys have similar skeletons: at most a third of the longer one differs
+    /// (half with `tolerance: 2`, for offers the user confirms themselves).
+    static func soundsAlike(_ a: String, _ b: String, tolerance: Int = 3) -> Bool {
         let x = skeleton(a).map(String.init), y = skeleton(b).map(String.init)
         let longest = max(x.count, y.count)
         guard longest > 0 else { return true }
-        return editDistance(x, y) <= max(1, longest / 3)
+        return editDistance(x, y) <= max(1, longest / tolerance)
     }
 
     /// The terms spelled by whole words of `keys` ("i term 2" spells `iterm2`; "prompt" never spells `pr`).
@@ -362,52 +371,46 @@ struct PCodeSpeechCorrection: Codable, Equatable, Hashable, Identifiable {
 }
 
 enum PCodeSpeechCorrections {
-    /// `text` with every always-on correction swapped in, longest match first. Punctuation
-    /// around the heard words stays ("Shezmoi," becomes "chezmoi,").
+    /// `text` with every always-on correction swapped in place, longest first. Only whole
+    /// words written as they were heard match (any capitals), so "Shezmoi's" and "(Shezmoi),"
+    /// are fixed, "Shezmoist" is not, and nothing else in the text moves.
     static func apply(_ text: String, _ corrections: [PCodeSpeechCorrection]) -> String {
         let rules = corrections.filter { !$0.contextual }
-            .map { (keys: PCodeSpeechGuard.tokens($0.heard).map(\.key).filter { !$0.isEmpty }, meant: $0.meant) }
-            .filter { !$0.keys.isEmpty }
-            .sorted { $0.keys.count > $1.keys.count }
-        guard !rules.isEmpty else { return text }
-        let tokens = PCodeSpeechGuard.tokens(text)
-        var out: [String] = []
-        var index = 0
-        while index < tokens.count {
-            if let rule = rules.first(where: { rule in
-                index + rule.keys.count <= tokens.count
-                    && zip(rule.keys, tokens[index..<(index + rule.keys.count)]).allSatisfy { $0 == $1.key }
-            }) {
-                let first = tokens[index].text, last = tokens[index + rule.keys.count - 1].text
-                let lead = first.prefix { !$0.isLetter && !$0.isNumber }
-                let trail = String(last.reversed().prefix { !$0.isLetter && !$0.isNumber }.reversed())
-                out.append(lead + rule.meant + trail)
-                index += rule.keys.count
-            } else {
-                out.append(tokens[index].text)
-                index += 1
-            }
+            .map { (words: $0.heard.split(whereSeparator: \.isWhitespace).map(String.init), meant: $0.meant) }
+            .filter { !$0.words.isEmpty }
+            .sorted { $0.words.count > $1.words.count }
+        var out = text
+        for rule in rules {
+            let body = rule.words.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "[ \\t]+")
+            let pattern = "(?<![\\p{L}\\p{N}])" + body + "(?![\\p{L}\\p{N}])"
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            out = regex.stringByReplacingMatches(
+                in: out, range: NSRange(location: 0, length: (out as NSString).length),
+                withTemplate: NSRegularExpression.escapedTemplate(for: rule.meant))
         }
-        return out.joined(separator: " ")
+        return out
     }
 }
 
 /// Watches a draft after a dictation lands for the user fixing a word in it.
 ///
 /// The draft is compared with how the dictation left it (`baseline`). One small replaced
-/// span inside the dictated range is a correction worth offering to remember; typing
-/// elsewhere just moves the baseline along.
+/// span inside the dictated range, whose new words sound like the old ones, is a correction
+/// worth offering to remember; typing elsewhere just moves the baseline along.
 struct PCodeDictationWatch: Equatable {
     enum Offer: Equatable {
         /// Different words: remember `heard` → `meant`.
         case pair(heard: String, meant: String)
-        /// Same word, different capitals ("fable" → "Fable"): remember the spelling as a term.
+        /// The same letters respelled ("fable" → "Fable", "git hub" → "GitHub"): remember the
+        /// spelling as a term.
         case term(String)
     }
 
     private(set) var baseline: String
     /// The dictated text's range in `baseline` (UTF-16).
     private(set) var dictated: NSRange
+    /// The last update was an edit somewhere else, so an offer already made still stands.
+    private(set) var movedOn = false
     /// The draft at the last update, and the edited span then (in that draft).
     private var last: String
     private var lastSpan: NSRange?
@@ -422,26 +425,41 @@ struct PCodeDictationWatch: Equatable {
 
     /// Takes the draft's new text and returns what to offer, if anything.
     mutating func update(_ current: String) -> Offer? {
+        movedOn = false
         // An edit away from the word being fixed starts a fresh comparison, so two
         // corrections in a row are two offers, not one long rewrite.
         if let lastSpan, last != current {
             let step = Self.changedSpan(from: last as NSString, to: current as NSString)
             if step.old.location > NSMaxRange(lastSpan) || NSMaxRange(step.old) < lastSpan.location {
                 rebase(to: last)
+                movedOn = true
             }
         }
         last = current
         let old = baseline as NSString, new = current as NSString
         let change = Self.changedSpan(from: old, to: new)
+        // Back to how it was (a fix undone by hand): nothing to offer, nothing to follow.
+        if change.old.length == 0, change.newLength == 0 {
+            lastSpan = nil
+            return nil
+        }
         // Typing before or after the dictation: follow it.
         if Self.isOutside(change.old, of: dictated) {
             rebase(to: current)
+            movedOn = true
             return nil
         }
-        // Widen to whole words; the text either side is the same in both drafts.
+        // Widen to whole words (the text either side is the same in both drafts), except on
+        // a side where the edit already ends at a space: adding or removing a whole word
+        // must not swallow its neighbour.
+        let removed = old.substring(with: change.old)
+        let added = new.substring(with: NSRange(location: change.old.location, length: change.newLength))
+        func edge(_ text: String, _ pick: (String) -> Character?) -> Bool { pick(text)?.isWhitespace ?? false }
+        let openLeft = !edge(removed, \.first) && !edge(added, \.first)
+        let openRight = !edge(removed, \.last) && !edge(added, \.last)
         var start = change.old.location, tail = old.length - NSMaxRange(change.old)
-        while start > 0, !Self.isSpace(old.character(at: start - 1)) { start -= 1 }
-        while tail > 0, !Self.isSpace(old.character(at: old.length - tail)) { tail -= 1 }
+        if openLeft { while start > 0, !Self.isSpace(old.character(at: start - 1)) { start -= 1 } }
+        if openRight { while tail > 0, !Self.isSpace(old.character(at: old.length - tail)) { tail -= 1 } }
         let oldSpan = NSRange(location: start, length: old.length - tail - start)
         let newSpan = NSRange(location: start, length: max(0, new.length - tail - start))
         lastSpan = newSpan
@@ -462,9 +480,18 @@ struct PCodeDictationWatch: Equatable {
               PCodeSpeechGuard.negationCount(heardKeys) == PCodeSpeechGuard.negationCount(meantKeys)
         else { return nil }
         if heardKey == meantKey {
-            // Punctuation or spacing alone teaches nothing; new capitals do.
-            return heard.lowercased() == meant.lowercased() && !meant.contains(" ") ? .term(meant) : nil
+            // The same letters respelled. Worth remembering as a name when it is one word
+            // with capitals of its own: not lowercasing, and not a sentence's first word.
+            let respelled = !meant.contains(" ") && meant != meant.lowercased()
+            let sentenceCapital = heard.lowercased() == meant.lowercased() && Self.startsSentence(old, at: oldSpan.location)
+            return respelled && !sentenceCapital ? .term(meant) : nil
         }
+        // A rephrase ("fix" → "repair") or a longer or shorter form ("able" → "unable",
+        // "repo" → "repos") is the user changing their words, not fixing a mishearing.
+        guard !heardKey.hasPrefix(meantKey), !heardKey.hasSuffix(meantKey),
+              !meantKey.hasPrefix(heardKey), !meantKey.hasSuffix(heardKey),
+              PCodeSpeechGuard.soundsAlike(heardKey, meantKey, tolerance: 2)
+        else { return nil }
         return .pair(heard: heard, meant: meant)
     }
 
@@ -474,6 +501,9 @@ struct PCodeDictationWatch: Equatable {
         let delta = (current as NSString).length - (baseline as NSString).length
         if NSMaxRange(change.old) <= dictated.location {
             dictated.location += delta
+        } else if change.old.location < dictated.location {
+            // The edit ran across the start of the dictated text: nothing left to watch.
+            dictated = NSRange(location: 0, length: 0)
         } else if change.old.location < NSMaxRange(dictated) {
             dictated.length = max(0, dictated.length + delta)
         }
@@ -497,6 +527,17 @@ struct PCodeDictationWatch: Equatable {
     /// An edit wholly before the dictated text or at or after its end.
     private static func isOutside(_ edit: NSRange, of dictated: NSRange) -> Bool {
         edit.location >= NSMaxRange(dictated) || NSMaxRange(edit) <= dictated.location
+    }
+
+    /// Whether the word at `index` opens the draft, a line or a sentence.
+    private static func startsSentence(_ text: NSString, at index: Int) -> Bool {
+        var cursor = index
+        while cursor > 0, let scalar = UnicodeScalar(text.character(at: cursor - 1)) {
+            if scalar == "\n" || ".?!".unicodeScalars.contains(scalar) { return true }
+            if !CharacterSet.whitespaces.contains(scalar) { return false }
+            cursor -= 1
+        }
+        return cursor == 0
     }
 
     private static func isSpace(_ unit: unichar) -> Bool {

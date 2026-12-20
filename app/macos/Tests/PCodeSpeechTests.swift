@@ -314,6 +314,57 @@ struct PCodeSpeechTests {
         #expect(PCodeSpeechCorrections.apply("Update (Shezmoi), then shezmoi. The get up token", corrections)
             == "Update (chezmoi), then chezmoi. The get up token")
         #expect(PCodeSpeechCorrections.apply("Shezmoist things", corrections) == "Shezmoist things")
+        #expect(PCodeSpeechCorrections.apply("Shezmoi's file.\n  Next  line", corrections) == "chezmoi's file.\n  Next  line")
+        // Heard words never match across a sentence break.
+        let twoWords = [PCodeSpeechCorrection(heard: "dirt envy", meant: "direnv", contextual: false)]
+        #expect(PCodeSpeechCorrections.apply("Dirt envy; dirt. Envy", twoWords) == "direnv; dirt. Envy")
+    }
+
+    /// Edits that are the user changing their words, not fixing a mishearing.
+    @Test(arguments: [
+        ("the cat sat", "the big cat sat"),
+        ("so um yes ok", "so yes ok"),
+        ("a cat", "a a cat"),
+        ("please fix it", "please repair it"),
+        ("is able to", "is unable to"),
+        ("see the repo now", "see the repos now"),
+        ("hello there", "hi there friend"),
+        ("the cat sat", "The cat sat"),
+        ("Done. the cat sat", "Done. The cat sat"),
+        ("Fix The bug", "Fix the bug"),
+    ])
+    func ordinaryEditsAreNotOffered(draft: String, edited: String) {
+        var watch = watch(draft, from: 0)
+        #expect(type(&watch, edited) == nil)
+    }
+
+    @Test func respellingsAreOfferedAsTerms() {
+        var spaced = watch("use git hub now", from: 0)
+        #expect(type(&spaced, "use github now", "use GitHub now") == .term("GitHub"))
+    }
+
+    @Test func aFixStaysOnOfferWhileTypingElsewhere() {
+        var watch = watch("in Shezmoi now", from: 0)
+        #expect(type(&watch, "in chezmoi now") == .pair(heard: "Shezmoi", meant: "chezmoi"))
+        #expect(type(&watch, "in chezmoi now ok") == nil)
+        #expect(watch.movedOn)
+        // Reworking the fixed word itself is not "elsewhere".
+        var reworked = self.watch("in Shezmoi now", from: 0)
+        _ = type(&reworked, "in chezmoi now")
+        #expect(type(&reworked, "in Shezmoi now") == nil)
+        #expect(!reworked.movedOn)
+    }
+
+    @Test func learnedWordsAreNotSoundAlikeTargets() {
+        #expect(PCodeSpeechGuard.merge(raw: "throw the ball over there", clean: "there the ball over there", terms: [])
+            == "throw the ball over there")
+    }
+
+    @Test func settingATermReplacesItsOtherCapitalisation() {
+        let prefs = PCodeSpeechPreferences(defaults: UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!)
+        prefs.addTerm("fable")
+        prefs.setTerm("Fable")
+        #expect(prefs.customTerms == ["Fable"])
     }
 
     @Test func contextualCorrectionsNeedTheRewriteToProposeThem() {
@@ -333,7 +384,9 @@ struct PCodeSpeechTests {
         prefs.addCorrection(heard: "same", meant: "Same", contextual: true)  // nothing to swap
         let reloaded = PCodeSpeechPreferences(defaults: defaults)
         #expect(reloaded.corrections == [PCodeSpeechCorrection(heard: "shezmoi", meant: "chezmoi", contextual: false)])
-        #expect(reloaded.terms().contains("chezmoi"))
+        // A learned word is not a term: as one it could replace any sound-alike.
+        reloaded.useBuiltInTerms = false
+        #expect(reloaded.terms().isEmpty)
         reloaded.removeCorrection(reloaded.corrections[0])
         #expect(PCodeSpeechPreferences(defaults: defaults).corrections.isEmpty)
     }
@@ -344,7 +397,7 @@ struct PCodeSpeechTests {
     }
 
     @Test @MainActor func fixingADictatedWordInTheComposerShowsTheOffer() async throws {
-        let draft = "Update the state in Zqvmoi now"
+        let draft = "Update the state in Chesmoe now"
         let (session, window) = composer(draft, selection: NSRange(location: 0, length: 0), id: "test-dictation-offer")
         defer { session.stop(); window.contentView = nil }
         let textView = session.editor.textView
@@ -354,10 +407,10 @@ struct PCodeSpeechTests {
         defer { PCodeDictation.offerDelay = delay; dictation.dismissSuggestion() }
 
         dictation.watchForCorrections(in: session, dictated: NSRange(location: 0, length: (draft as NSString).length))
-        textView.insertText("chezmoi", replacementRange: (draft as NSString).range(of: "Zqvmoi"))
+        textView.insertText("chezmoi", replacementRange: (draft as NSString).range(of: "Chesmoe"))
         #expect(dictation.suggestion == nil)  // not until the edit rests
         try await Task.sleep(nanoseconds: 300_000_000)
-        #expect(dictation.suggestion?.offer == .pair(heard: "Zqvmoi", meant: "chezmoi"))
+        #expect(dictation.suggestion?.offer == .pair(heard: "Chesmoe", meant: "chezmoi"))
         #expect(dictation.suggestion?.sessionID == ObjectIdentifier(session))
 
         // Sending (the draft empties) ends the offer.
