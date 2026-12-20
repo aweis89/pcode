@@ -527,8 +527,7 @@ struct PCodeNativeSessionPaneContent: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .allowsHitTesting(false)
                                 .transition(PCodeMotion.toastTransition(reduceMotion: reduceMotion))
-                        } else if interactive, let suggestion = dictation.suggestion,
-                                  suggestion.sessionID == ObjectIdentifier(session) {
+                        } else if interactive, let suggestion = dictation.suggestion(for: session) {
                             // The user just fixed a dictated word: offer to remember it.
                             PCodeDictationSuggestionChip(
                                 offer: suggestion.offer, foreground: ghostty.config.foregroundColor,

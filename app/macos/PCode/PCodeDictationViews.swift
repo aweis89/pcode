@@ -165,8 +165,8 @@ struct PCodeDictationSuggestionChip: View {
             Text(Self.question(offer))
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(foreground.opacity(0.88))
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Button("Remember") { PCodeDictation.shared.acceptSuggestion() }
                 .buttonStyle(.plain)
                 .font(.system(size: 11.5, weight: .semibold))

@@ -63,6 +63,11 @@ final class PCodeDictation: ObservableObject {
     }
 
     @Published private(set) var suggestion: Suggestion?
+
+    /// The offer to show in `session`'s composer, if it is the one being watched.
+    func suggestion(for session: PCodeComposerSession) -> Suggestion? {
+        watchSession === session ? suggestion : nil
+    }
     /// Follows the draft after a dictation lands, looking for the user fixing a word in it.
     private var watch: PCodeDictationWatch?
     private weak var watchSession: PCodeComposerSession?
@@ -201,7 +206,10 @@ final class PCodeDictation: ObservableObject {
             if !raw.isEmpty, prefs.cleanup, PCodeSpeechCleanup.isAvailable {
                 self.phase = .polishing
                 let terms = prefs.terms()
-                if let cleaned = await PCodeSpeechCleanup.clean(raw, terms: terms, corrections: prefs.corrections) {
+                // Only made-up words may replace sound-alikes; ordinary ones just get their capitals.
+                let names = terms.filter { !PCodeSpeechPreferences.isOrdinary($0) }
+                if let cleaned = await PCodeSpeechCleanup.clean(
+                    raw, terms: terms, names: names, corrections: prefs.corrections) {
                     text = cleaned
                 }
                 guard self.generation == generation else { return }
@@ -299,7 +307,21 @@ final class PCodeDictation: ObservableObject {
         guard watch != nil, watchSession === session else { return }
         // A send, a history recall or a draft move: the dictated text is gone.
         if programmatic || text.isEmpty { return stopWatching() }
+        guard let textView = session.textView else { return }
+        // An input method is still composing: wait for the finished word.
+        if textView.hasMarkedText() { return }
+        // Undo and redo put old text back; that is not the user teaching a spelling.
+        if let undo = textView.undoManager, undo.isUndoing || undo.isRedoing {
+            pendingOffer?.cancel()
+            pendingOffer = nil
+            clearSuggestion()
+            watch?.rebase(to: text)
+            return
+        }
         let offer = watch?.update(text)
+        // Typing somewhere else leaves a fix just made on offer; reworking the same words
+        // replaces or withdraws it.
+        if offer == nil, watch?.movedOn == true { return }
         pendingOffer?.cancel()
         pendingOffer = nil
         if let suggestion, suggestion.offer != offer { clearSuggestion() }
@@ -335,7 +357,7 @@ final class PCodeDictation: ObservableObject {
                 ? "Will write “\(meant)” for “\(heard)” when it fits."
                 : "Will write “\(meant)” for “\(heard)”.")
         case .term(let term):
-            prefs.addTerm(term)
+            prefs.setTerm(term)
             watchSession?.showToast("Will spell it “\(term)”.")
         }
         dismissSuggestion()
