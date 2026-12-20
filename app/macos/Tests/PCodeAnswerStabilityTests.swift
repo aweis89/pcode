@@ -501,6 +501,27 @@ extension PCodeTranscriptTests {
         let viewportBottom = scrollView.contentView.bounds.maxY - scrollView.contentInsets.bottom
         #expect(footer.frame.maxY <= viewportBottom + 0.5)
 
+        // A result taller than the room left stops following at its top: the reader starts
+        // reading it there rather than at its end, and "Jump to bottom" goes the rest.
+        let viewportHeight = scrollView.contentView.bounds.height
+        doc.setResultFooterHeight(viewportHeight * 2)
+        doc.layoutSubtreeIfNeeded()
+        #expect(!doc.stickyBottom.shouldProgrammaticallyPin)
+        let footerTopOnScreen = footer.frame.minY - scrollView.contentView.bounds.origin.y
+        #expect(abs(footerTopOnScreen - PCodeTranscriptDocumentView.answerHoldTopMargin) < 1)
+        // Growing further (a PR status landing) leaves the reader where they are.
+        let heldOrigin = scrollView.contentView.bounds.origin.y
+        doc.setResultFooterHeight(viewportHeight * 2 + 80)
+        doc.layoutSubtreeIfNeeded()
+        #expect(abs(scrollView.contentView.bounds.origin.y - heldOrigin) < 0.5)
+        // Asking for the bottom goes to the result's end.
+        doc.scrollToBottomAndPin()
+        doc.layoutSubtreeIfNeeded()
+        #expect(footer.frame.maxY <= scrollView.contentView.bounds.maxY + 0.5)
+        #expect(footer.frame.maxY >= scrollView.contentView.bounds.maxY - 40)
+        doc.setResultFooterHeight(120)
+        doc.layoutSubtreeIfNeeded()
+
         // The next turn starts and the result goes away: the answer on screen stays put
         // rather than dropping into the space it left.
         let answerY = try #require(Self.screenY("answer", doc, scrollView))
