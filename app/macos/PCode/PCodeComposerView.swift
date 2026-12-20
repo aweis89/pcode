@@ -443,68 +443,80 @@ struct PCodeNativeSessionPaneContent: View {
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
                 VStack(spacing: Self.stripCardSpacing) {
                     cards(verticalPadding: noticeVerticalPadding)
-                    if showStrip {
-                        HStack(spacing: 4) {
-                            if !hideComposer {
-                                paneControls(width: cardWidth)
+                    let joined = !hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls)
+                    VStack(spacing: joined ? 0 : Self.stripCardSpacing) {
+                        if showStrip {
+                            HStack(spacing: 4) {
+                                if !hideComposer {
+                                    paneControls(width: cardWidth)
+                                }
+                                PCodeNativeActivityStrip(
+                                    pane: pane,
+                                    hasTitleControls: hasTitleControls,
+                                    status: session.composerStatus,
+                                    tasks: session.isTurnRunning || planPopoverShown ? session.state.plan : [],
+                                    mcp: session.mcpState,
+                                    mcpPopoverShown: $mcpPopoverShown,
+                                    planPopoverShown: $planPopoverShown,
+                                    planShown: showsPlanCard || planPopoverShown || inlinePlan != nil,
+                                    interactive: interactive,
+                                    session: session,
+                                    btwDrawer: session.btwDrawer,
+                                    commandsStore: pane.commandsStore,
+                                    agentsStore: pane.agentsStore,
+                                    showsThinking: pane.showsThinking,
+                                    showsThinkingToggle: !hasTitleControls && interactive && !peekResult,
+                                    activeAgentsStripEnabled: showsResult,
+                                    colorScheme: colorScheme,
+                                    showsCompactStop: session.isTurnRunning && interactive,
+                                    onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
+                                    onOpenWaitingWorker: (interactive && showsResult) ? { agentID in
+                                        pane.showActiveAgent(agentID)
+                                    } : nil,
+                                    onOpenJobsPill: (interactive && canOpenInspector) ? {
+                                        workspace?.dismissDockedConductorIfNeeded()
+                                        pane.flushDeferredInspectorEvents()
+                                        let targetID = pane.commandsStore.postTurnFailedJobIDs.last
+                                            ?? pane.commandsStore.commands.first(where: { $0.isRunning && $0.isBackgroundJob })?.id
+                                        pane.commandsStore.clearPostTurnFailedJobs()
+                                        pane.inspectorState.openCommand(callID: targetID)
+                                    } : nil)
                             }
-                            PCodeNativeActivityStrip(
-                                pane: pane,
-                                hasTitleControls: hasTitleControls,
-                                status: session.composerStatus,
-                                tasks: session.isTurnRunning || planPopoverShown ? session.state.plan : [],
-                                mcp: session.mcpState,
-                                mcpPopoverShown: $mcpPopoverShown,
-                                planPopoverShown: $planPopoverShown,
-                                planShown: showsPlanCard || planPopoverShown || inlinePlan != nil,
-                                interactive: interactive,
-                                session: session,
-                                btwDrawer: session.btwDrawer,
-                                commandsStore: pane.commandsStore,
-                                agentsStore: pane.agentsStore,
-                                showsThinking: pane.showsThinking,
-                                showsThinkingToggle: !hasTitleControls && interactive && !peekResult,
-                                activeAgentsStripEnabled: showsResult,
-                                colorScheme: colorScheme,
-                                showsCompactStop: session.isTurnRunning && interactive,
-                                onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
-                                onOpenWaitingWorker: (interactive && showsResult) ? { agentID in
-                                    pane.showActiveAgent(agentID)
-                                } : nil,
-                                onOpenJobsPill: (interactive && canOpenInspector) ? {
-                                    workspace?.dismissDockedConductorIfNeeded()
-                                    pane.flushDeferredInspectorEvents()
-                                    let targetID = pane.commandsStore.postTurnFailedJobIDs.last
-                                        ?? pane.commandsStore.commands.first(where: { $0.isRunning && $0.isBackgroundJob })?.id
-                                    pane.commandsStore.clearPostTurnFailedJobs()
-                                    pane.inspectorState.openCommand(callID: targetID)
-                                } : nil)
-                        }
-                        .padding(.horizontal, 4)
-                        .padding(.top, Self.stripShelfTopPadding)
-                        .accessibilityHidden(!showsActivityStrip && !interactive)
-                        .zIndex(1)
-                    }
-                    if !hideComposer {
-                        composerCard(editorHeight: editorHeight, width: cardWidth)
-                            .onAppear {
-                                composerCardMounted = true
-                                consumePendingPopover()
-                            }
-                            .onDisappear { composerCardMounted = false }
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerCardHeight = $0 }
-                            .overlay(alignment: .topLeading) {
-                                if interactive {
-                                    PCodeComposerCompletionLayer(
-                                        completion: session.completion,
-                                        maxWidth: cardWidth,
-                                        maxHeight: completionMaxHeight,
-                                        anchorX: { session.menuAnchorX() },
-                                        onAccept: { session.takeRow($0) })
+                            .padding(.horizontal, joined ? 8 : 4)
+                            .padding(.top, joined ? 5 : Self.stripShelfTopPadding)
+                            .padding(.bottom, joined ? 4 : 0)
+                            .overlay(alignment: .bottom) {
+                                if joined {
+                                    Rectangle().fill(ghostty.config.foregroundColor.opacity(0.09))
+                                        .frame(height: 1).padding(.horizontal, 14).allowsHitTesting(false)
                                 }
                             }
-                            .zIndex(2)
+                            .accessibilityHidden(!showsActivityStrip && !interactive)
+                            .zIndex(1)
+                        }
+                        if !hideComposer {
+                            composerCard(editorHeight: editorHeight, width: cardWidth)
+                                .background { if !joined { cardSurface } }
+                                .onAppear {
+                                    composerCardMounted = true
+                                    consumePendingPopover()
+                                }
+                                .onDisappear { composerCardMounted = false }
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerCardHeight = $0 }
+                                .overlay(alignment: .topLeading) {
+                                    if interactive {
+                                        PCodeComposerCompletionLayer(
+                                            completion: session.completion,
+                                            maxWidth: cardWidth,
+                                            maxHeight: completionMaxHeight,
+                                            anchorX: { session.menuAnchorX() },
+                                            onAccept: { session.takeRow($0) })
+                                    }
+                                }
+                                .zIndex(2)
+                        }
                     }
+                    .background { if joined { cardSurface } }
                 }
                 .frame(width: cardWidth)
                 .overlay(alignment: .top) {
@@ -711,12 +723,19 @@ struct PCodeNativeSessionPaneContent: View {
         return .session
     }
 
-    private func composerCard(editorHeight: CGFloat, width: CGFloat) -> some View {
+    private var cardSurface: some View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-        let destination = self.destination
         let focusCue = PCodeComposerFocusCue.make(
             focused: isFocused, interactive: interactive, isDark: theme.isDark,
             increasedContrast: contrast == .increased)
+        return shape.fill(cardSurfaceColor)
+            .overlay(shape.strokeBorder(cardBorderColor, lineWidth: focusCue.borderWidth))
+            .allowsHitTesting(false)
+    }
+
+    private func composerCard(editorHeight: CGFloat, width: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+        let destination = self.destination
         return VStack(spacing: 0) {
             if destination.showsTag {
                 Group {
@@ -803,13 +822,6 @@ struct PCodeNativeSessionPaneContent: View {
                 }
             }
         }
-        .background(
-            shape
-                .fill(cardSurfaceColor))
-        .overlay(
-            shape
-                .strokeBorder(cardBorderColor, lineWidth: focusCue.borderWidth)
-                .allowsHitTesting(false))
         .contentShape(shape)
         .onTapGesture {
             guard interactive else { return }
@@ -832,7 +844,7 @@ struct PCodeNativeSessionPaneContent: View {
     private func paneControls(width: CGFloat) -> some View {
         let status = session.composerStatus
         if placement.showsAboveEditor(hasTitleControls: hasTitleControls) {
-            PCodeModelEffortControls(pane: pane, session: session, interactive: interactive)
+            PCodeModelEffortControls(pane: pane, session: session, interactive: interactive, aboveEditor: true)
                 .layoutPriority(1)
         }
         if let draftProject { draftProject }

@@ -112,9 +112,10 @@ struct PCodeComposerModelPillLabel: View {
     let isRateLimitFallback: Bool
     let showsChevron: Bool
     let isDark: Bool
+    var aboveEditor = false
 
     var body: some View {
-        HStack(spacing: 3.5) {
+        HStack(spacing: aboveEditor ? 5 : 3.5) {
             if isRateLimitFallback {
                 Image(systemName: "arrow.turn.down.right")
                     .font(.system(size: 8.5, weight: .semibold))
@@ -127,16 +128,20 @@ struct PCodeComposerModelPillLabel: View {
             }
             if let provider = display.provider {
                 Text(PCodeComposerCompaction.providerLabel(provider))
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: aboveEditor ? 12 : 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .layoutPriority(2)
-                Divider().frame(height: 11)
+                if aboveEditor {
+                    Text("/").foregroundStyle(.tertiary).font(.system(size: 12))
+                } else {
+                    Divider().frame(height: 11)
+                }
             }
             Text(display.model)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
+                .font(.system(size: aboveEditor ? 12 : 11, weight: aboveEditor ? .semibold : .medium))
+                .foregroundStyle(aboveEditor ? Color.primary.opacity(0.82) : Color.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .layoutPriority(1)
@@ -152,7 +157,7 @@ struct PCodeComposerModelPillLabel: View {
             }
             if showsChevron {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(.system(size: aboveEditor ? 9 : 8, weight: .semibold))
                     .foregroundStyle(.secondary.opacity(0.5))
             }
         }
@@ -823,6 +828,7 @@ struct PCodeComposerModelPill: View {
     let interactive: Bool
     let isDark: Bool
     let layout: PCodeComposerToolbarLayout
+    var aboveEditor = false
 
     var body: some View {
         if let display {
@@ -830,7 +836,7 @@ struct PCodeComposerModelPill: View {
                 display: layout.modelDisplay(display),
                 isRateLimitFallback: !rateLimitFallbackFrom.isEmpty,
                 showsChevron: interactive,
-                isDark: isDark
+                isDark: isDark, aboveEditor: aboveEditor
             )
             .frame(maxWidth: layout.tier == .compact ? PCodeComposerToolbarLayout.compactModelCap : nil, alignment: .leading)
             let help = PCodeNativeSessionPaneContent.modelPillTooltip(
