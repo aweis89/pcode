@@ -12,8 +12,9 @@ import FoundationModels
 /// when it is a term fix, a spoken symbol, a filler or a repeat. Anything else stays as
 /// the recogniser heard it, so cleanup can make the text better but never says something new.
 enum PCodeSpeechCleanup {
-    /// Names developers say that the recogniser rarely spells right. Ambiguous English words
-    /// ("Go", "Rust") stay out: the guard would accept them as replacements for real words.
+    /// Names developers say that the recogniser rarely spells right. A term only replaces
+    /// words that sound like it, and "Go" or "Rust" would still sound like real words, so
+    /// they stay out; "Cursor" and "Slack" only ever change case.
     static let builtInTerms = [
         "pcode", "GitHub", "GitLab", "pytest", "tmux", "kubectl", "Kubernetes", "Docker", "Terraform",
         "SwiftUI", "AppKit", "Xcode", "npm", "pnpm", "TypeScript", "JavaScript", "Python", "PR", "SSH",
@@ -43,18 +44,9 @@ enum PCodeSpeechCleanup {
         guard #available(macOS 26.0, *) else { return nil }
         guard case .available = SystemLanguageModel.default.availability else { return nil }
         let instructions = instructions(terms: terms)
-        let rewrite: String? = await withTaskGroup(of: String?.self) { group in
-            group.addTask {
-                let session = LanguageModelSession(instructions: instructions)
-                return try? await session.respond(to: "Dictated text: \(raw)").content
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
+        let rewrite: String? = await PCodeDeadline.run(seconds: timeout) {
+            let session = LanguageModelSession(instructions: instructions)
+            return try? await session.respond(to: "Dictated text: \(raw)").content
         }
         guard let rewrite else { return nil }
         return PCodeSpeechGuard.merge(raw: raw, clean: rewrite, terms: terms)
@@ -122,8 +114,9 @@ enum PCodeSpeechGuard {
             switch hunk {
             case .same(let i, let j):
                 // Same words: take the rewrite's punctuation and capitalisation, unless the
-                // rewrite's edit just before was refused ("Don't change", not "Don't Change").
-                out.append(keptRaw ? a[i].text : b[j].text)
+                // rewrite's edit just before was refused ("Don't change", not "Don't Change")
+                // or the punctuation carries meaning (1.5 vs 15, -5, a question mark).
+                out.append(keptRaw || !sameMeaning(a[i].text, b[j].text) ? a[i].text : b[j].text)
                 keptRaw = false
             case .change(let ra, let rb):
                 let deleted = Array(a[ra]), inserted = Array(b[rb])
@@ -140,12 +133,34 @@ enum PCodeSpeechGuard {
         return merged.isEmpty ? raw : merged
     }
 
+    /// Whether two spellings of the same word say the same thing: equal digits and number
+    /// punctuation (`1.5`, `-5`, `$5`, `5%`), and both or neither a question or exclamation.
+    static func sameMeaning(_ raw: String, _ clean: String) -> Bool {
+        // Digits, plus symbols touching a digit ("anti-gravity" keeps no hyphen).
+        func shape(_ word: String) -> String {
+            var core = Array(word)
+            while let last = core.last, ".,;:!?\"')".contains(last) { core.removeLast() }
+            return String(core.indices.filter { index in
+                if core[index].isNumber { return true }
+                let before = index > 0 && core[index - 1].isNumber
+                let after = index + 1 < core.count && core[index + 1].isNumber
+                return before || after
+            }.map { core[$0] })
+        }
+        func ending(_ word: String) -> Set<Character> { Set(word.filter { "?!".contains($0) }) }
+        return shape(raw) == shape(clean) && ending(raw) == ending(clean)
+    }
+
     static func accepts(
         deleted: [Token], inserted: [Token], raw: [Token], at range: Range<Int>, termKeys: Set<String>
     ) -> Bool {
         let del = deleted.map(\.key).filter { !$0.isEmpty }
         let ins = inserted.map(\.key).filter { !$0.isEmpty }
-        if del.isEmpty && ins.isEmpty { return true }  // punctuation only
+        if del.isEmpty && ins.isEmpty {
+            // Punctuation only, as long as it doesn't make or unmake a question.
+            return Set(deleted.map(\.text).joined().filter { "?!".contains($0) })
+                == Set(inserted.map(\.text).joined().filter { "?!".contains($0) })
+        }
         if ins.isEmpty {
             return del.allSatisfy(fillers.contains) || repeatsNeighbour(del, raw: raw.map(\.key), at: range)
         }
@@ -165,10 +180,31 @@ enum PCodeSpeechGuard {
         else { return false }
         let joinedDel = del.joined(), joinedIns = ins.joined()
         if joinedDel == joinedIns { return true }  // spacing only ("G cloud" → "gcloud")
-        guard del.count <= 6, ins.count <= del.count + 1 else { return false }
-        // A name the recogniser misheard: the rewrite spells a term the raw span lacks.
-        if !newTerms.isEmpty { return true }
-        return del.contains(where: spokenSymbols.contains) && ins.count <= del.count
+        guard del.count <= 6, ins.count <= del.count else { return false }
+        // A name the recogniser misheard: the rewrite spells a term the raw span lacks, and
+        // the raw words sound like it ("clot" ~ "claude", never "branch" → "PR").
+        // Spoken symbols ("dash n zero" → "-n0") count only when each becomes a symbol character.
+        let spoken = del.filter(spokenSymbols.contains).count
+        let symbolChars = inserted.map(\.text).joined()
+            .filter { !$0.isLetter && !$0.isNumber && !".,;:!?\"'".contains($0) }.count
+        let saidSymbols = spoken > 0 && symbolChars >= spoken
+        let spokenWords = saidSymbols ? del.filter { !spokenSymbols.contains($0) } : del
+        guard !newTerms.isEmpty || saidSymbols else { return false }
+        return soundsAlike(spokenWords.joined(), joinedIns)
+    }
+
+    /// A rough sound key: the first letter, then consonants and digits (y counts as a vowel).
+    static func skeleton(_ key: String) -> String {
+        guard let first = key.first else { return "" }
+        return String(first) + key.dropFirst().filter { !"aeiouy".contains($0) }
+    }
+
+    /// Whether two keys have similar skeletons: at most a third of the longer one differs.
+    static func soundsAlike(_ a: String, _ b: String) -> Bool {
+        let x = skeleton(a).map(String.init), y = skeleton(b).map(String.init)
+        let longest = max(x.count, y.count)
+        guard longest > 0 else { return true }
+        return editDistance(x, y) <= max(1, longest / 3)
     }
 
     /// The terms spelled by whole words of `keys` ("i term 2" spells `iterm2`; "prompt" never spells `pr`).
@@ -185,18 +221,23 @@ enum PCodeSpeechGuard {
     }
 
     /// A deleted span that nearly repeats the words just before or after it (a restart
-    /// such as "I only, I only want", or a sentence said twice).
+    /// such as "I only, I only want", or a sentence said twice). The repeat must carry the
+    /// same numbers and negations, so a spoken correction ("30… no, 60") is never dropped.
     static func repeatsNeighbour(_ del: [String], raw: [String], at range: Range<Int>) -> Bool {
         // Short spans must repeat exactly: "don't" is one edit away from any neighbouring word.
         let allowed = del.count >= 4 ? max(1, del.count / 5) : 0
+        func matches(_ window: [String]) -> Bool {
+            editDistance(del, window) <= allowed
+                && digits(window) == digits(del) && negationCount(window) == negationCount(del)
+        }
         for length in [del.count - 1, del.count, del.count + 1] where length > 0 {
-            if range.lowerBound - length >= 0 {
-                let before = raw[(range.lowerBound - length)..<range.lowerBound].filter { !$0.isEmpty }
-                if editDistance(del, Array(before)) <= allowed { return true }
+            if range.lowerBound - length >= 0,
+               matches(raw[(range.lowerBound - length)..<range.lowerBound].filter { !$0.isEmpty }) {
+                return true
             }
-            if range.upperBound + length <= raw.count {
-                let after = raw[range.upperBound..<(range.upperBound + length)].filter { !$0.isEmpty }
-                if editDistance(del, Array(after)) <= allowed { return true }
+            if range.upperBound + length <= raw.count,
+               matches(raw[range.upperBound..<(range.upperBound + length)].filter { !$0.isEmpty }) {
+                return true
             }
         }
         return false
@@ -260,5 +301,39 @@ enum PCodeSpeechGuard {
             }
         }
         return row[b.count]
+    }
+}
+
+/// Runs async work with a deadline that doesn't wait for the work to notice cancellation.
+enum PCodeDeadline {
+    /// `operation`'s result, or nil once `seconds` pass (the operation is then cancelled).
+    static func run<T: Sendable>(
+        seconds: TimeInterval, _ operation: @escaping @Sendable () async -> T?
+    ) async -> T? {
+        let gate = Gate<T>()
+        return await withCheckedContinuation { continuation in
+            gate.continuation = continuation
+            let work = Task { gate.resume(await operation()) }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+                if gate.resume(nil) { work.cancel() }
+            }
+        }
+    }
+
+    /// Resumes the continuation once, from whichever side gets there first.
+    private final class Gate<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        var continuation: CheckedContinuation<T?, Never>?
+
+        @discardableResult
+        func resume(_ value: T?) -> Bool {
+            lock.lock()
+            let pending = continuation
+            continuation = nil
+            lock.unlock()
+            pending?.resume(returning: value)
+            return pending != nil
+        }
     }
 }

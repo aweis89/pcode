@@ -340,7 +340,18 @@ final class PCodeComposerSession: ObservableObject {
         let editor = PCodeComposerEditorView()
         editorMade = true
         editor.textView.onAction = { [weak self] action in self?.perform(action) ?? false }
-        editor.textView.onWindowChange = { [weak self] in self?.focusIfWanted() }
+        editor.textView.onWindowChange = { [weak self] in
+            guard let self else { return }
+            self.focusIfWanted()
+            // Closing or leaving the pane lands the dictation rather than leaving the mic on.
+            // SwiftUI can remount the editor in passing, so only a lasting absence counts.
+            if self.editor.textView.window == nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    guard let self, self.editor.textView.window == nil else { return }
+                    MainActor.assumeIsolated { PCodeDictation.shared.composerLeftWindow(self) }
+                }
+            }
+        }
         editor.textView.isInputCovered = { [weak self] in self?.isInputCovered ?? false }
         wireInput(editor.textView)
         return editor
@@ -566,6 +577,8 @@ final class PCodeComposerSession: ObservableObject {
 
     /// The pane closed. The workspace stops the host (`PCodeWorkspace.stopHost`).
     func stop() {
+        // Dictation lives on the main thread; headless tests stop sessions elsewhere.
+        if Thread.isMainThread { MainActor.assumeIsolated { PCodeDictation.shared.cancel(for: self) } }
         saveDrafts()
         draftTimer?.invalidate()
         draftTimer = nil

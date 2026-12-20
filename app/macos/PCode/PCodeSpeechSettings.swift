@@ -45,17 +45,12 @@ final class PCodeSpeechPreferences: ObservableObject {
         customTerms.removeAll { $0 == term }
     }
 
-    /// The names cleanup may spell: the user's first, then the project's folder name, then
-    /// the built-in list, without duplicates.
-    func terms(projectDirectory: String?) -> [String] {
-        var all = customTerms
-        if let projectDirectory {
-            let name = (projectDirectory as NSString).lastPathComponent
-            if name.count > 2 { all.append(name) }
-        }
-        if useBuiltInTerms { all += PCodeSpeechCleanup.builtInTerms }
+    /// The names cleanup may spell: the user's first, then the built-in list, without duplicates.
+    /// (Project folder names stay out: "server" or "docs" would let common words be replaced.)
+    func terms() -> [String] {
         var seen = Set<String>()
-        return all.filter { seen.insert($0.lowercased()).inserted }
+        return (customTerms + (useBuiltInTerms ? PCodeSpeechCleanup.builtInTerms : []))
+            .filter { seen.insert($0.lowercased()).inserted }
     }
 }
 
@@ -126,7 +121,7 @@ struct PCodeSpeechSettingsPane: View {
                 Text("Custom terms")
             } footer: {
                 Text("Product names, tools and people the recogniser tends to mishear, such as \"chezmoi\" or "
-                    + "\"Tango Dark\". The project's folder name is always included.")
+                    + "\"Tango Dark\".")
                     .settingsFooter()
             }
             .disabled(!prefs.enabled || !PCodeDictation.isSupported)

@@ -11,6 +11,10 @@ extension PCodeComposerSession {
         textView.onTextChange = { [weak self, weak textView] text, caret in
             guard let self else { return }
             self.updateDraftIndicators(for: text)
+            // An edit dictation didn't make (a paste, a drop, a draft move) ends it.
+            if !self.settingText, Thread.isMainThread {
+                MainActor.assumeIsolated { PCodeDictation.shared.draftEdited(in: self) }
+            }
             // Vi normal-mode edits (`x`, `p`, `u`) never open the menu.
             guard !self.settingText, textView?.viInserting ?? true else { return }
             self.completion.update(text: text, caret: caret.location)
@@ -22,7 +26,7 @@ extension PCodeComposerSession {
         }
         textView.onPasteImage = { [weak self] board in self?.pasteImage(from: board) ?? false }
         textView.onDictationKey = { [weak self] event, keyEquivalent in
-            guard let self else { return false }
+            guard let self, Thread.isMainThread else { return false }
             return MainActor.assumeIsolated {
                 PCodeDictation.shared.handleKey(event, in: self, keyEquivalent: keyEquivalent)
             }

@@ -53,6 +53,11 @@ final class PCodeDictation: ObservableObject {
     private var startTask: Task<Void, Never>?
     private var generation = 0
     private var holdMonitor: Any?
+    /// What the recogniser has shown so far, finalized plus volatile: the fallback when its
+    /// final answer fails, comes back empty or takes too long.
+    private var heard = ""
+    /// How long to wait for the recogniser's last words before landing what was shown.
+    static let finishDeadline: TimeInterval = 3
 
     func isActive(for session: PCodeComposerSession) -> Bool {
         phase != .idle && targetID == ObjectIdentifier(session)
@@ -99,6 +104,7 @@ final class PCodeDictation: ObservableObject {
             Self.explainMicrophoneAccess(session)
             return
         }
+        guard #available(macOS 26.0, *) else { return }
         session.focus()
         // The pane may not have mounted its editor yet.
         guard let textView = session.textView else { return }
@@ -111,17 +117,24 @@ final class PCodeDictation: ObservableObject {
         meter.reset()
         startedAt = Date()
         phase = .preparing
+        heard = ""
         if let pressed { watchForRelease(of: pressed) }
 
-        guard #available(macOS 26.0, *) else { return }
         let meter = meter
         let engine = PCodeSpeechEngine(
             onText: { [weak self] finalized, volatile in
                 guard let self, self.generation == generation, self.phase != .idle else { return }
+                self.heard = PCodeDictationTransaction.joined(finalized, volatile)
                 self.transaction?.show(finalized: finalized, volatile: volatile)
             },
             onLevel: { level in
                 DispatchQueue.main.async { meter.push(level) }
+            },
+            onInterrupted: { [weak self] in
+                // The microphone changed (a headset plugged in): land what was heard.
+                guard let self, self.generation == generation else { return }
+                session.showToast("The microphone changed, so dictation stopped.")
+                self.finish()
             })
         self.engine = engine
         startTask = Task { [weak self] in
@@ -130,8 +143,9 @@ final class PCodeDictation: ObservableObject {
                 guard let self, self.generation == generation else { return await engine.cancel() }
                 if self.phase == .preparing { self.phase = .listening }
             } catch {
-                guard let self, self.generation == generation else { return }
+                // Always release the microphone and analyzer, even after a cancel.
                 await engine.cancel()
+                guard let self, self.generation == generation else { return }
                 self.end(restoring: true)
                 session.showToast("Dictation failed: \(error.localizedDescription)", seconds: 5)
             }
@@ -155,16 +169,20 @@ final class PCodeDictation: ObservableObject {
         phase = .finishing
         let generation = generation
         let session = session
-        let projectDirectory = session.map { $0.projectPath ?? $0.directory }
+        let shown = heard.trimmingCharacters(in: .whitespacesAndNewlines)
         Task { [weak self] in
-            let raw = await engine.finish().trimmingCharacters(in: .whitespacesAndNewlines)
+            let final = await PCodeDeadline.run(seconds: Self.finishDeadline) { await engine.finish() }
+            // An empty or late answer never discards words the user watched appear.
+            var raw = (final ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.isEmpty { raw = shown }
+            if final == nil { await engine.cancel() }
             guard let self, self.generation == generation else { return }
             self.transaction?.show(finalized: raw, volatile: "")
             var text = raw
             let prefs = PCodeSpeechPreferences.shared
             if !raw.isEmpty, prefs.cleanup, PCodeSpeechCleanup.isAvailable {
                 self.phase = .polishing
-                let terms = prefs.terms(projectDirectory: projectDirectory)
+                let terms = prefs.terms()
                 if let cleaned = await PCodeSpeechCleanup.clean(raw, terms: terms) { text = cleaned }
                 guard self.generation == generation else { return }
             }
@@ -176,6 +194,11 @@ final class PCodeDictation: ObservableObject {
                 session?.submitCurrentDraft()
             }
         }
+    }
+
+    /// Cancel only if `session` is the one dictating (its pane is closing).
+    func cancel(for session: PCodeComposerSession) {
+        if isActive(for: session) { cancel() }
     }
 
     /// Stop and put the draft back as it was.
@@ -196,6 +219,7 @@ final class PCodeDictation: ObservableObject {
         transaction?.close()
         transaction = nil
         engine = nil
+        heard = ""
         phase = .idle
         startedAt = nil
         targetID = nil
@@ -226,9 +250,36 @@ final class PCodeDictation: ObservableObject {
             finish(send: mods == .command)
             return true
         default:
-            // Other ⌘ chords (⌘W, ⌘K) keep working; typing waits until the text lands.
-            return !keyEquivalent
+            // Typing waits until the text lands, and so do chords that edit the draft (undo,
+            // paste, cut, Insert File): the draft is mid-transaction with undo off. Other ⌘
+            // chords (⌘W, ⌘K) keep working.
+            return !keyEquivalent || Self.editsDraft(event)
         }
+    }
+
+    /// ⌘Z, ⇧⌘Z, ⌘V (with any extra modifiers), ⌘X and the Insert File shortcut.
+    static func editsDraft(_ event: NSEvent) -> Bool {
+        if PCodeShortcutStore.shared.matches(.insertFile, event) { return true }
+        let mods = event.modifierFlags.intersection([.shift, .control, .option, .command])
+        guard mods.contains(.command), let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
+        return ["z", "v", "x"].contains(key)
+    }
+
+    /// The user (or code such as a draft move) changed the draft while dictating: stop
+    /// listening and leave their text alone.
+    func draftEdited(in session: PCodeComposerSession) {
+        guard isActive(for: session) else { return }
+        if #available(macOS 26.0, *), let engine = engine as? PCodeSpeechEngine {
+            Task { await engine.cancel() }
+        }
+        transaction?.abandon()
+        end(restoring: false)
+    }
+
+    /// The composer left its window (pane closed or switched away): land what was heard.
+    func composerLeftWindow(_ session: PCodeComposerSession) {
+        guard isActive(for: session) else { return }
+        finish()
     }
 
     private static func shortcutPress() -> UInt16? {
@@ -242,8 +293,13 @@ final class PCodeDictation: ObservableObject {
     private func watchForRelease(of keyCode: UInt16) {
         stopWatchingForRelease()
         let pressedAt = Date()
-        holdMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyUp) { [weak self] event in
-            guard event.keyCode == keyCode else { return event }
+        let modifiers = PCodeShortcutStore.shared.shortcut(for: .dictate)?.modifierFlags ?? []
+        holdMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyUp, .flagsChanged]) { [weak self] event in
+            // The key itself, or (in case a ⌘-held keyUp never arrives) letting go of a modifier.
+            let released = event.type == .keyUp
+                ? event.keyCode == keyCode
+                : !event.modifierFlags.intersection([.shift, .control, .option, .command]).isSuperset(of: modifiers)
+            guard released else { return event }
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.stopWatchingForRelease()
@@ -320,7 +376,7 @@ final class PCodeDictationTransaction {
     /// Replace the live text with `finalized` + `volatile`, the volatile tail muted.
     func show(finalized: String, volatile: String) {
         guard let textView, intact else { return }
-        let parts = Self.spaced(finalized + volatile, in: textView.string as NSString, replacing: liveRange)
+        let parts = Self.spaced(Self.joined(finalized, volatile), in: textView.string as NSString, replacing: liveRange)
         let committedLength = (Self.trimLeading(finalized) as NSString).length
         replace(liveRange, with: parts.text)
         liveRange = NSRange(location: originalRange.location, length: (parts.text as NSString).length)
@@ -362,6 +418,31 @@ final class PCodeDictationTransaction {
         textView.textStorage?.addAttribute(.foregroundColor, value: textView.textColor ?? .textColor, range: inserted)
         textView.setSelectedRange(NSRange(location: originalRange.location + parts.prefixLength + parts.bodyLength, length: 0))
         return true
+    }
+
+    /// Someone else edited the draft: keep the text as it is, undim any volatile words, and
+    /// drop the undo history, whose ranges no longer match the text (the live edits were
+    /// never registered). The undo manager is the window's, so this clears it window-wide;
+    /// that only happens on this rare path.
+    func abandon() {
+        guard let textView else { return }
+        let length = (textView.string as NSString).length
+        if length > 0 {
+            textView.textStorage?.addAttribute(
+                .foregroundColor, value: textView.textColor ?? .textColor, range: NSRange(location: 0, length: length))
+        }
+        textView.typingAttributes = typingAttributes
+        enableUndo()
+        undoManager?.removeAllActions()
+    }
+
+    /// Finalized text and the volatile tail, with a space between if neither brings one.
+    nonisolated static func joined(_ finalized: String, _ volatile: String) -> String {
+        guard let last = finalized.last, let first = volatile.first,
+              !last.isWhitespace, !first.isWhitespace,
+              !",.;:!?".contains(first)
+        else { return finalized + volatile }
+        return finalized + " " + volatile
     }
 
     /// Put the draft and selection back as they were.

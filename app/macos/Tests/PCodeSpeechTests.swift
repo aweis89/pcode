@@ -64,6 +64,52 @@ struct PCodeSpeechTests {
             == "Run pytest -n0 against the tests.")
     }
 
+    /// Rewrites that change meaning while looking like a term fix, symbol or repeat.
+    @Test(arguments: [
+        ("set the timeout to 30 set the timeout to 60", "set the timeout to 30"),
+        ("make sure it does not crash make sure it does crash", "make sure it does not crash"),
+        ("delete the branch now", "delete the PR now"),
+        ("did he re-review it yet", "did he re-review the PR yet"),
+        ("close the old branch first", "open a PR first"),
+        ("plus remove the cache", "and delete the cache"),
+        ("add a star to it", "add a favorite to it"),
+        ("use version 1.5 here", "use version 15 here"),
+        ("ship it at 5", "ship it at -5"),
+        ("it works.", "it works?"),
+        ("is it done?", "is it done."),
+    ])
+    func refusesMeaningChanges(raw: String, clean: String) {
+        #expect(merge(raw, clean) == raw)
+    }
+
+    @Test func keepsHyphensAndCaseFromTheRewrite() {
+        #expect(merge("I have anti-gravity $100 to $200 for P code", "I have Antigravity $100 to $200 for pcode")
+            == "I have Antigravity $100 to $200 for pcode")
+        #expect(merge("Dirt envy is not expected.", "direnv is not expected.") == "direnv is not expected.")
+    }
+
+    @Test func joinsVolatileTextWithASpaceWhenNeeded() {
+        #expect(PCodeDictationTransaction.joined("Look at", "the composer") == "Look at the composer")
+        #expect(PCodeDictationTransaction.joined("Look at ", "the composer") == "Look at the composer")
+        #expect(PCodeDictationTransaction.joined("Look at", " the composer") == "Look at the composer")
+        #expect(PCodeDictationTransaction.joined("Done", ", thanks") == "Done, thanks")
+        #expect(PCodeDictationTransaction.joined("", "hello") == "hello")
+    }
+
+    @Test @MainActor func draftEditingChordsWaitForTheDictation() throws {
+        func key(_ chars: String, _ mods: NSEvent.ModifierFlags) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0, windowNumber: 0, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: 0))
+        }
+        #expect(PCodeDictation.editsDraft(try key("z", .command)))
+        #expect(PCodeDictation.editsDraft(try key("z", [.command, .shift])))
+        #expect(PCodeDictation.editsDraft(try key("v", .command)))
+        #expect(PCodeDictation.editsDraft(try key("x", .command)))
+        #expect(!PCodeDictation.editsDraft(try key("w", .command)))
+        #expect(!PCodeDictation.editsDraft(try key("k", .command)))
+    }
+
     @Test func termsMatchWholeWordsOnly() {
         #expect(PCodeSpeechGuard.terms(in: ["prompt"], ["pr"]).isEmpty)
         #expect(PCodeSpeechGuard.terms(in: ["the", "i", "term", "2"], ["iterm2"]) == ["iterm2"])
@@ -98,9 +144,9 @@ struct PCodeSpeechTests {
         #expect(PCodeSpeechPreferences(defaults: defaults).customTerms == ["Tango Dark"])
 
         prefs.useBuiltInTerms = false
-        #expect(prefs.terms(projectDirectory: "/Users/me/p/widgets") == ["Tango Dark", "widgets"])
+        #expect(prefs.terms() == ["Tango Dark"])
         prefs.useBuiltInTerms = true
-        let all = prefs.terms(projectDirectory: nil)
+        let all = prefs.terms()
         #expect(all.first == "Tango Dark")
         #expect(all.contains("GitHub"))
         #expect(Set(all.map { $0.lowercased() }).count == all.count)
@@ -189,6 +235,23 @@ struct PCodeSpeechTests {
         #expect(!transaction.commit("world again"))
         transaction.close()
         #expect(textView.string == "Something else entirely")
+    }
+
+    @Test @MainActor func abandonUndimsTextAndDropsStaleUndo() throws {
+        let (session, window) = composer("Note", selection: NSRange(location: 4, length: 0), id: "test-dictation-abandon")
+        defer { session.stop(); window.contentView = nil }
+        let textView = session.editor.textView
+        textView.insertText(" typed", replacementRange: textView.selectedRange())
+        let undoManager = try #require(textView.undoManager)
+        #expect(undoManager.canUndo)
+
+        let transaction = PCodeDictationTransaction(textView: textView, session: session)
+        transaction.show(finalized: "", volatile: "still guessing")
+        transaction.abandon()
+        transaction.close()
+        let color = textView.textStorage?.attribute(.foregroundColor, at: textView.string.count - 1, effectiveRange: nil) as? NSColor
+        #expect(color == (textView.textColor ?? .textColor))
+        #expect(!undoManager.canUndo)
     }
 
     @Test func elapsedTimeFormats() {

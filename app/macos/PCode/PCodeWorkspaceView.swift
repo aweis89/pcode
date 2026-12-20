@@ -217,6 +217,7 @@ private struct PCodeWorkspaceShortcutKeys: View {
         .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .conversationTree,
         .inspectorBrowser, .findBrowserTab, .toggleGlobalBrowser, .toggleConductor, .quickOpenFile,
         .expandInspector, .modelPicker, .effortUp, .effortDown, .togglePlan, .usage, .toggleUnread,
+        .dictate,
     ]
 
     var body: some View {
