@@ -442,11 +442,23 @@ final class PCodeBlockActionButton: NSButton {
             color: contentTintColor ?? .secondaryLabelColor)
     }
 
+    /// Every settled transcript block gets copy buttons, and looking a symbol up in the
+    /// asset catalog was most of the cost of a new row while an answer streams. The
+    /// images are immutable and tinted when drawn, so buttons can share them.
+    @MainActor private static var symbolImages: [String: NSImage] = [:]
+
+    static func symbolImage(_ symbol: String, pointSize: CGFloat, accessibilityTitle: String) -> NSImage? {
+        let key = "\(symbol)\u{1F}\(pointSize)\u{1F}\(accessibilityTitle)"
+        if let cached = symbolImages[key] { return cached }
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: accessibilityTitle)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium))
+        if let image { symbolImages[key] = image }
+        return image
+    }
+
     private func setTitle(_ text: String, symbol: String, accessibilityTitle: String, color: NSColor) {
-        let cfg = NSImage.SymbolConfiguration(pointSize: symbolPointSize, weight: .medium)
         imagePosition = text.isEmpty ? .imageOnly : .imageLeading
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: accessibilityTitle)?
-            .withSymbolConfiguration(cfg)
+        image = Self.symbolImage(symbol, pointSize: symbolPointSize, accessibilityTitle: accessibilityTitle)
         attributedTitle = NSAttributedString(
             string: text.isEmpty ? "" : " " + text,
             attributes: [

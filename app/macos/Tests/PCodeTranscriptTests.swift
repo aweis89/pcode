@@ -7618,6 +7618,22 @@ struct PCodeTranscriptTests {
         #expect(long.button.maxY <= PCodeCodeBlockView.headerHeight)
     }
 
+    /// New rows share symbol images instead of asking the asset catalog per button,
+    /// and the copied flash still swaps in its own symbol and back.
+    @Test @MainActor func actionButtonsShareSymbolImages() {
+        let first = PCodeBlockActionButton(title: "Copy", symbol: "doc.on.doc")
+        let second = PCodeBlockActionButton(title: "Copy", symbol: "doc.on.doc")
+        #expect(first.image != nil)
+        #expect(first.image === second.image)
+        let idle = first.image
+        first.flashCopied()
+        #expect(first.image !== idle)
+        #expect(first.image === PCodeBlockActionButton.symbolImage("checkmark", pointSize: 10, accessibilityTitle: "Copied"))
+        first.cancelCopiedFlash()
+        #expect(first.image === idle)
+        #expect(second.image === idle)
+    }
+
     @Test func promptStyleSlashCommandRoutesAndListsInCatalog() {
         #expect(PCodeNativeCommands.route(for: "/prompt-style") == .promptStyle(nil))
         #expect(PCodeNativeCommands.route(for: "/prompt-style band") == .promptStyle(.band))
