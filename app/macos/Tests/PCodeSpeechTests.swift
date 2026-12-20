@@ -369,4 +369,94 @@ struct PCodeSpeechTests {
         #expect(PCodeDictationBar.elapsed(0) == "0:00")
         #expect(PCodeDictationBar.elapsed(65.4) == "1:05")
     }
+
+    // MARK: Waveform
+
+    @Test func envelopeRisesFastAndFallsSlowly() {
+        let rise = PCodeDictationMeter.envelope(previous: 0, input: 1)
+        let fall = 1 - PCodeDictationMeter.envelope(previous: 1, input: 0)
+        #expect(rise > 0.5 && rise < 1)
+        #expect(fall > 0 && fall < rise / 2)
+        #expect(PCodeDictationMeter.envelope(previous: 0.4, input: 0.4) == 0.4)
+        #expect(PCodeDictationMeter.envelope(previous: 0, input: 7) <= 1)  // input clamped
+        // Silence decays to (nearly) flat within about a second of samples.
+        var level: Float = 1
+        for _ in 0..<40 { level = PCodeDictationMeter.envelope(previous: level, input: 0) }
+        #expect(level < 0.001)
+    }
+
+    @Test @MainActor func meterSmoothsAndTracksInterval() {
+        let meter = PCodeDictationMeter()
+        meter.push(1, at: 10)
+        #expect(meter.levels.count == PCodeDictationMeter.sampleCount)
+        #expect(meter.levels.last == PCodeDictationMeter.attack)
+        meter.push(0, at: 10.05)
+        #expect(meter.levels.last! > 0.5)  // released slowly
+        #expect(meter.interval > 1.0 / 40)  // eased toward the measured 50 ms
+        #expect(meter.lastPushAt == 10.05)
+        meter.reset()
+        #expect(meter.levels.allSatisfy { $0 == 0 })
+        #expect(meter.lastPushAt == 0)
+    }
+
+    @Test func intervalIgnoresGapsAndBursts() {
+        let current: CFTimeInterval = 0.025
+        #expect(PCodeDictationMeter.updatedInterval(current, measured: 5) <= current + (0.1 - current) * 0.2 + 1e-9)
+        #expect(PCodeDictationMeter.updatedInterval(current, measured: 0) >= current + (1.0 / 120 - current) * 0.2 - 1e-9)
+        #expect(PCodeDictationMeter.updatedInterval(current, measured: current) == current)
+    }
+
+    @Test func gainLiftsSpeechAndGatesNoise() {
+        #expect(PCodeDictationWaveform.gain(0) == 0)
+        #expect(PCodeDictationWaveform.gain(0.1) == 0)  // below the noise floor
+        #expect(abs(PCodeDictationWaveform.gain(1) - 1) < 1e-6)
+        #expect(PCodeDictationWaveform.gain(5) <= 1.000_001)
+        for level: Float in [0.42, 0.5] {
+            let height = PCodeDictationWaveform.gain(level)
+            #expect(height >= 0.6 && height <= 0.8, "speech at \(level) drew \(height)")
+        }
+        #expect(PCodeDictationWaveform.gain(0.3) < PCodeDictationWaveform.gain(0.5))
+    }
+
+    @Test func edgeTaperIsAWindow() {
+        #expect(PCodeDictationWaveform.edgeTaper(0.5) == 1)
+        #expect(PCodeDictationWaveform.edgeTaper(0.25) == 1)
+        #expect(abs(PCodeDictationWaveform.edgeTaper(0) - 0.3) < 1e-9)
+        #expect(abs(PCodeDictationWaveform.edgeTaper(1) - 0.3) < 1e-9)
+        #expect(abs(PCodeDictationWaveform.edgeTaper(0.1) - PCodeDictationWaveform.edgeTaper(0.9)) < 1e-9)
+        #expect(PCodeDictationWaveform.edgeTaper(0.05) < PCodeDictationWaveform.edgeTaper(0.1))
+        #expect(PCodeDictationWaveform.edgeTaper(-1) == PCodeDictationWaveform.edgeTaper(0))
+        #expect(PCodeDictationWaveform.waveAttenuation(0.5) == 1)
+        #expect(PCodeDictationWaveform.waveAttenuation(0) < 0.01)
+        #expect(PCodeDictationWaveform.waveAttenuation(1) < 0.01)
+    }
+
+    @Test func scrollGlidesBetweenSamples() {
+        #expect(PCodeDictationWaveform.scrollPhase(elapsed: 0, interval: 0.025) == 0)
+        #expect(abs(PCodeDictationWaveform.scrollPhase(elapsed: 0.0125, interval: 0.025) - 0.5) < 1e-9)
+        #expect(PCodeDictationWaveform.scrollPhase(elapsed: 3, interval: 0.025) == 1)
+        #expect(PCodeDictationWaveform.scrollPhase(elapsed: -1, interval: 0.025) == 0)
+        #expect(PCodeDictationWaveform.scrollPhase(elapsed: 1, interval: 0) == 1)
+        // The end of one scroll is the start of the next: bar i+1 at phase 1 sits where bar i
+        // lands at phase 0 after the push shifts everything down one index.
+        let pitch: CGFloat = 5.5
+        for index in 0..<10 {
+            #expect(PCodeDictationWaveform.barCenter(index: index + 1, phase: 1, pitch: pitch)
+                == PCodeDictationWaveform.barCenter(index: index, phase: 0, pitch: pitch))
+        }
+        #expect(PCodeDictationWaveform.barCenter(index: 0, phase: 1, pitch: pitch) < 0)
+        #expect(abs(PCodeDictationWaveform.interpolate(from: 0.2, to: 0.6, phase: 0.5) - 0.4) < 1e-6)
+        #expect(PCodeDictationWaveform.interpolate(from: 0.2, to: 0.6, phase: 2) == 0.6)
+    }
+
+    @Test func waveformStylePersists() {
+        let suite = "PCodeSpeechTests.waveformStyle.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(PCodeSpeechPreferences(defaults: defaults).waveformStyle == .bars)
+        PCodeSpeechPreferences(defaults: defaults).waveformStyle = .wave
+        #expect(PCodeSpeechPreferences(defaults: defaults).waveformStyle == .wave)
+        defaults.set("bogus", forKey: PCodeSpeechPreferences.Key.waveformStyle)
+        #expect(PCodeSpeechPreferences(defaults: defaults).waveformStyle == .bars)
+    }
 }

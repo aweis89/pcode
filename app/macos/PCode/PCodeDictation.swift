@@ -17,6 +17,28 @@ import Speech
 /// | Return | finish |
 /// | ⌘Return | finish and send |
 /// | Esc | cancel, restoring the draft |
+///
+/// The target is usually a composer; the global dictation panel (`PCodeDictationPanel`) is
+/// the other one.
+@MainActor
+protocol PCodeDictationTarget: AnyObject {
+    /// The text view dictation types into, once mounted.
+    var dictationTextView: NSTextView? { get }
+    /// True while dictation itself edits the text, so the target's edit hook can tell a
+    /// dictation edit from the user's (which ends the dictation: `draftEdited`).
+    var settingText: Bool { get set }
+    /// Give the text view the keyboard.
+    func focus()
+    func dictationToast(_ text: String, seconds: TimeInterval)
+    /// Send what is in the text view (⌘Return).
+    func submitCurrentDraft()
+}
+
+extension PCodeComposerSession: PCodeDictationTarget {
+    var dictationTextView: NSTextView? { textView }
+    func dictationToast(_ text: String, seconds: TimeInterval) { showToast(text, seconds: seconds) }
+}
+
 @MainActor
 final class PCodeDictation: ObservableObject {
     static let shared = PCodeDictation()
@@ -47,7 +69,7 @@ final class PCodeDictation: ObservableObject {
         return false
     }()
 
-    private weak var session: PCodeComposerSession?
+    private weak var session: (any PCodeDictationTarget)?
     private var transaction: PCodeDictationTransaction?
     private var engine: AnyObject?
     private var startTask: Task<Void, Never>?
@@ -74,14 +96,14 @@ final class PCodeDictation: ObservableObject {
     /// How long to wait for the recogniser's last words before landing what was shown.
     static let finishDeadline: TimeInterval = 3
 
-    func isActive(for session: PCodeComposerSession) -> Bool {
+    func isActive(for session: any PCodeDictationTarget) -> Bool {
         phase != .idle && targetID == ObjectIdentifier(session)
     }
 
     // MARK: Control
 
     /// The shortcut, menu and microphone button: start, or finish the running dictation.
-    func toggle(_ session: PCodeComposerSession) {
+    func toggle(_ session: any PCodeDictationTarget) {
         // A held shortcut repeats; only the first press counts.
         if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
         if isActive(for: session) {
@@ -94,14 +116,14 @@ final class PCodeDictation: ObservableObject {
         }
     }
 
-    func start(_ session: PCodeComposerSession) {
+    func start(_ session: any PCodeDictationTarget) {
         guard phase == .idle else { return }
         guard Self.isSupported else {
-            session.showToast("Dictation needs macOS 26 or later.")
+            session.dictationToast("Dictation needs macOS 26 or later.", seconds: 3)
             return
         }
         guard PCodeSpeechPreferences.shared.enabled else {
-            session.showToast("Dictation is off in Settings › Speech.")
+            session.dictationToast("Dictation is off in Settings › Speech.", seconds: 3)
             return
         }
         let pressed = Self.shortcutPress()
@@ -122,7 +144,7 @@ final class PCodeDictation: ObservableObject {
         guard #available(macOS 26.0, *) else { return }
         session.focus()
         // The pane may not have mounted its editor yet.
-        guard let textView = session.textView else { return }
+        guard let textView = session.dictationTextView else { return }
 
         stopWatching()
         generation += 1
@@ -149,7 +171,7 @@ final class PCodeDictation: ObservableObject {
             onInterrupted: { [weak self] in
                 // The microphone changed (a headset plugged in): land what was heard.
                 guard let self, self.generation == generation else { return }
-                session.showToast("The microphone changed, so dictation stopped.")
+                session.dictationToast("The microphone changed, so dictation stopped.", seconds: 3)
                 self.finish()
             })
         self.engine = engine
@@ -163,7 +185,7 @@ final class PCodeDictation: ObservableObject {
                 await engine.cancel()
                 guard let self, self.generation == generation else { return }
                 self.end(restoring: true)
-                session.showToast("Dictation failed: \(error.localizedDescription)", seconds: 5)
+                session.dictationToast("Dictation failed: \(error.localizedDescription)", seconds: 5)
             }
         }
     }
@@ -211,7 +233,7 @@ final class PCodeDictation: ObservableObject {
             self.end(restoring: false)
             if landed, !send, let body, let session { self.watchForCorrections(in: session, dictated: body) }
             if text.isEmpty {
-                session?.showToast("Didn't catch anything.")
+                session?.dictationToast("Didn't catch anything.", seconds: 3)
             } else if send, landed {
                 session?.submitCurrentDraft()
             }
@@ -219,7 +241,7 @@ final class PCodeDictation: ObservableObject {
     }
 
     /// Cancel only if `session` is the one dictating (its pane is closing).
-    func cancel(for session: PCodeComposerSession) {
+    func cancel(for session: any PCodeDictationTarget) {
         if isActive(for: session) { cancel() }
     }
 
@@ -252,7 +274,7 @@ final class PCodeDictation: ObservableObject {
     // MARK: Keys
 
     /// The composer's keys while it is dictating, and the Dictate shortcut. True when taken.
-    func handleKey(_ event: NSEvent, in session: PCodeComposerSession, keyEquivalent: Bool) -> Bool {
+    func handleKey(_ event: NSEvent, in session: any PCodeDictationTarget, keyEquivalent: Bool) -> Bool {
         let isShortcut = PCodeShortcutStore.shared.matches(.dictate, event)
         guard isActive(for: session) else {
             guard isShortcut else { return false }
@@ -375,7 +397,7 @@ final class PCodeDictation: ObservableObject {
 
     /// The user (or code such as a draft move) changed the draft while dictating: stop
     /// listening and leave their text alone.
-    func draftEdited(in session: PCodeComposerSession) {
+    func draftEdited(in session: any PCodeDictationTarget) {
         guard isActive(for: session) else { return }
         if #available(macOS 26.0, *), let engine = engine as? PCodeSpeechEngine {
             Task { await engine.cancel() }
@@ -385,7 +407,7 @@ final class PCodeDictation: ObservableObject {
     }
 
     /// The composer left its window (pane closed or switched away): land what was heard.
-    func composerLeftWindow(_ session: PCodeComposerSession) {
+    func composerLeftWindow(_ session: any PCodeDictationTarget) {
         guard isActive(for: session) else { return }
         finish()
     }
@@ -422,8 +444,9 @@ final class PCodeDictation: ObservableObject {
         holdMonitor = nil
     }
 
-    private static func explainMicrophoneAccess(_ session: PCodeComposerSession) {
-        session.showToast("Dictation needs microphone access: System Settings › Privacy & Security › Microphone.", seconds: 6)
+    private static func explainMicrophoneAccess(_ session: any PCodeDictationTarget) {
+        session.dictationToast(
+            "Dictation needs microphone access: System Settings › Privacy & Security › Microphone.", seconds: 6)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
             NSWorkspace.shared.open(url)
         }
@@ -431,27 +454,56 @@ final class PCodeDictation: ObservableObject {
 }
 
 /// The recent input levels the waveform draws, kept apart from `PCodeDictation` so ~40
-/// updates a second redraw only the waveform, not the composer.
+/// updates a second redraw only the waveform, not the composer. Levels are envelope-smoothed
+/// (fast rise, slow fall) so speech reads as shapes rather than per-buffer jitter.
 @MainActor
 final class PCodeDictationMeter: ObservableObject {
     static let sampleCount = 40
+    /// Envelope coefficients per sample: how far toward a louder / quieter input to move.
+    nonisolated static let attack: Float = 0.65
+    nonisolated static let release: Float = 0.18
     @Published private(set) var levels = Array(repeating: Float(0), count: sampleCount)
+    /// When the newest level arrived (`CACurrentMediaTime`), so the waveform can glide between samples.
+    private(set) var lastPushAt: CFTimeInterval = 0
+    /// Smoothed time between pushes; the waveform scrolls one bar over this long.
+    private(set) var interval: CFTimeInterval = 1.0 / 40
 
-    func push(_ level: Float) {
+    func push(_ level: Float, at now: CFTimeInterval = CACurrentMediaTime()) {
+        if lastPushAt > 0 { interval = Self.updatedInterval(interval, measured: now - lastPushAt) }
+        lastPushAt = now
+        let smoothed = Self.envelope(previous: levels.last ?? 0, input: level)
         levels.removeFirst()
-        levels.append(level)
+        levels.append(smoothed)
     }
 
     func reset() {
+        lastPushAt = 0
         if levels.contains(where: { $0 != 0 }) { levels = Array(repeating: 0, count: Self.sampleCount) }
+    }
+
+    /// One attack/release step from `previous` toward `input`, both 0...1.
+    nonisolated static func envelope(
+        previous: Float, input: Float,
+        attack: Float = PCodeDictationMeter.attack, release: Float = PCodeDictationMeter.release
+    ) -> Float {
+        let target = min(1, max(0, input))
+        let coefficient = target > previous ? attack : release
+        return previous + (target - previous) * coefficient
+    }
+
+    /// Eases the push-interval estimate toward a new measurement, ignoring gaps (a paused
+    /// engine) and bursts so one odd buffer can't make the scroll lurch.
+    nonisolated static func updatedInterval(_ current: CFTimeInterval, measured: CFTimeInterval) -> CFTimeInterval {
+        let clamped = min(0.1, max(1.0 / 120, measured))
+        return current + (clamped - current) * 0.2
     }
 }
 
 /// One dictation's edit to a composer (see `PCodeDictation`).
 @MainActor
 final class PCodeDictationTransaction {
-    private weak var textView: PCodeComposerTextView?
-    private weak var session: PCodeComposerSession?
+    private weak var textView: NSTextView?
+    private weak var session: (any PCodeDictationTarget)?
     private weak var undoManager: UndoManager?
     private var undoDisabled = false
     /// What the dictation replaces: the selection when it started.
@@ -465,7 +517,7 @@ final class PCodeDictationTransaction {
     /// The whole draft as the last update left it; anything else means the user edited it.
     private var expected: String
 
-    init(textView: PCodeComposerTextView, session: PCodeComposerSession) {
+    init(textView: NSTextView, session: any PCodeDictationTarget) {
         self.textView = textView
         self.session = session
         let range = textView.selectedRange()

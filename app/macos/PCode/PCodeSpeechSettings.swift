@@ -12,6 +12,7 @@ final class PCodeSpeechPreferences: ObservableObject {
         static let builtInTerms = "PCodeSpeechBuiltInTerms"
         static let customTerms = "PCodeSpeechCustomTerms"
         static let corrections = "PCodeSpeechCorrections"
+        static let waveformStyle = "PCodeSpeechWaveformStyle"
     }
 
     private let defaults: UserDefaults
@@ -24,6 +25,10 @@ final class PCodeSpeechPreferences: ObservableObject {
     @Published var useBuiltInTerms: Bool { didSet { defaults.set(useBuiltInTerms, forKey: Key.builtInTerms) } }
     /// Names the user wants spelled their way ("Tango Dark", a teammate, an internal tool).
     @Published private(set) var customTerms: [String] { didSet { defaults.set(customTerms, forKey: Key.customTerms) } }
+    /// How the dictation bar draws input levels.
+    @Published var waveformStyle: PCodeDictationWaveformStyle {
+        didSet { defaults.set(waveformStyle.rawValue, forKey: Key.waveformStyle) }
+    }
 
     /// Fixes learned from the user correcting dictated text (`PCodeSpeechCorrection`).
     @Published private(set) var corrections: [PCodeSpeechCorrection] {
@@ -36,6 +41,7 @@ final class PCodeSpeechPreferences: ObservableObject {
         cleanup = defaults.object(forKey: Key.cleanup) as? Bool ?? true
         useBuiltInTerms = defaults.object(forKey: Key.builtInTerms) as? Bool ?? true
         customTerms = defaults.stringArray(forKey: Key.customTerms) ?? []
+        waveformStyle = defaults.string(forKey: Key.waveformStyle).flatMap(PCodeDictationWaveformStyle.init) ?? .bars
         corrections = defaults.data(forKey: Key.corrections)
             .flatMap { try? JSONDecoder().decode([PCodeSpeechCorrection].self, from: $0) } ?? []
     }
@@ -113,6 +119,13 @@ struct PCodeSpeechSettingsPane: View {
                 }
                 .disabled(!prefs.enabled || !PCodeDictation.isSupported)
                 .settingsAnchor("speech.cleanup")
+                Picker(selection: $prefs.waveformStyle) {
+                    ForEach(PCodeDictationWaveformStyle.allCases) { Text($0.title).tag($0) }
+                } label: {
+                    PCodeSettingLabel("Level display", detail: "How the dictation bar shows your voice.")
+                }
+                .disabled(!prefs.enabled || !PCodeDictation.isSupported)
+                .settingsAnchor("speech.waveformStyle")
             } header: {
                 Text("Dictation")
             } footer: {
@@ -120,6 +133,13 @@ struct PCodeSpeechSettingsPane: View {
                     + "your model as usual.")
                     .settingsFooter()
             }
+
+            Section {
+                PCodeDictationHoldKeySettings()
+            } header: {
+                Text("Hold to talk")
+            }
+            .disabled(!prefs.enabled || !PCodeDictation.isSupported)
 
             Section {
                 ForEach(prefs.customTerms, id: \.self) { term in
@@ -201,8 +221,8 @@ struct PCodeSpeechSettingsPane: View {
         guard PCodeDictation.isSupported else { return "Needs macOS 26 or later on a Mac with on-device speech." }
         let chord = shortcuts.label(.dictate)
         let start = chord.isEmpty ? "Click the microphone in the composer" : "Press \(chord) or click the microphone"
-        return "\(start) to dictate. Hold the shortcut to talk, release to stop; Esc cancels, Return finishes, "
-            + "⌘Return finishes and sends."
+        return "\(start) to dictate while a composer has the keyboard. Hold the shortcut to talk, release to stop; "
+            + "Esc cancels, Return finishes, ⌘Return finishes and sends."
     }
 
     private func addTerm() {

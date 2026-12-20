@@ -1,0 +1,162 @@
+import AppKit
+import Foundation
+import Testing
+@testable import Ghostty
+
+/// The dictation hold key's press logic and the dictation panel's target rows.
+struct PCodeDictationHoldKeyTests {
+    private static let rightOptionDown: UInt = NSEvent.ModifierFlags.option.rawValue | 0x40
+    private static let released: UInt = 0x100
+
+    // MARK: Hold key
+
+    @Test func holdingAloneEngagesAndReleaseFinishes() {
+        var tracker = PCodeHoldKeyTracker(key: .rightOption)
+        #expect(tracker.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0) == .arm)
+        #expect(tracker.tick(at: 0.1, threshold: 0.25) == .none)
+        #expect(tracker.tick(at: 0.25, threshold: 0.25) == .engage)
+        // Typing while talking doesn't spoil it.
+        tracker.keyDown()
+        #expect(tracker.flagsChanged(keyCode: 61, rawFlags: Self.released, at: 2) == .release)
+        #expect(tracker.pressedAt == nil)
+    }
+
+    @Test func quickTapDoesNothing() {
+        var tracker = PCodeHoldKeyTracker(key: .rightOption)
+        #expect(tracker.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0) == .arm)
+        #expect(tracker.flagsChanged(keyCode: 61, rawFlags: Self.released, at: 0.1) == .none)
+        // A late timer for the old press finds nothing to engage.
+        #expect(tracker.tick(at: 0.3, threshold: 0.25) == .none)
+    }
+
+    @Test func chordsNeverEngage() {
+        // ⌥E: a key typed while held.
+        var typed = PCodeHoldKeyTracker(key: .rightOption)
+        _ = typed.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0)
+        typed.keyDown()
+        #expect(typed.tick(at: 1, threshold: 0.25) == .none)
+        #expect(typed.flagsChanged(keyCode: 61, rawFlags: Self.released, at: 1.1) == .none)
+
+        // ⇧ already down when Right ⌥ goes down.
+        var shifted = PCodeHoldKeyTracker(key: .rightOption)
+        let withShift = Self.rightOptionDown | NSEvent.ModifierFlags.shift.rawValue
+        #expect(shifted.flagsChanged(keyCode: 61, rawFlags: withShift, at: 0) == .none)
+        #expect(shifted.tick(at: 1, threshold: 0.25) == .none)
+
+        // Another modifier added while held.
+        var added = PCodeHoldKeyTracker(key: .rightOption)
+        _ = added.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0)
+        _ = added.flagsChanged(keyCode: 55, rawFlags: Self.rightOptionDown | 0x08, at: 0.1)
+        #expect(added.tick(at: 1, threshold: 0.25) == .none)
+    }
+
+    @Test func leftKeyIsIgnored() {
+        var tracker = PCodeHoldKeyTracker(key: .rightOption)
+        // Left ⌥ is key code 58 with device bit 0x20.
+        #expect(tracker.flagsChanged(keyCode: 58, rawFlags: NSEvent.ModifierFlags.option.rawValue | 0x20, at: 0) == .none)
+        #expect(tracker.tick(at: 1, threshold: 0.25) == .none)
+        // Right ⌥ while left ⌥ is held is a chord too.
+        let both = NSEvent.ModifierFlags.option.rawValue | 0x20 | 0x40
+        #expect(tracker.flagsChanged(keyCode: 61, rawFlags: both, at: 1) == .none)
+    }
+
+    @Test func rightCommandAndFunction() {
+        var command = PCodeHoldKeyTracker(key: .rightCommand)
+        #expect(command.flagsChanged(keyCode: 54, rawFlags: NSEvent.ModifierFlags.command.rawValue | 0x10, at: 0) == .arm)
+        #expect(command.tick(at: 0.3, threshold: 0.25) == .engage)
+
+        var fn = PCodeHoldKeyTracker(key: .function)
+        #expect(fn.flagsChanged(keyCode: 63, rawFlags: NSEvent.ModifierFlags.function.rawValue, at: 0) == .arm)
+        #expect(fn.tick(at: 0.3, threshold: 0.25) == .engage)
+        #expect(fn.flagsChanged(keyCode: 63, rawFlags: 0, at: 1) == .release)
+
+        var off = PCodeHoldKeyTracker(key: .off)
+        #expect(off.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0) == .none)
+    }
+
+    @MainActor @Test func holdKeyPreferencePersists() {
+        let defaults = UserDefaults(suiteName: "PCodeDictationHoldKeyTests-\(UUID().uuidString)")!
+        let prefs = PCodeDictationHoldKeyPreferences(defaults: defaults)
+        #expect(prefs.holdKey == .rightOption)
+        #expect(prefs.everywhere == false)
+        prefs.holdKey = .function
+        prefs.everywhere = true
+        let reloaded = PCodeDictationHoldKeyPreferences(defaults: defaults)
+        #expect(reloaded.holdKey == .function)
+        #expect(reloaded.everywhere == true)
+    }
+
+    // MARK: Panel targets
+
+    private typealias Model = PCodeDictationPanelModel
+
+    private static let now = Date(timeIntervalSince1970: 1_000_000)
+    private static let sessionA = Model.Session(id: UUID(), title: "Fix waveform")
+    private static let sessionB = Model.Session(id: UUID(), title: "Hold key")
+
+    private static func project(_ name: String, minutesAgo: Double, sessions: [Model.Session] = []) -> Model.Project {
+        Model.Project(
+            path: "/p/\(name)", name: name, lastActive: now.addingTimeInterval(-minutesAgo * 60), sessions: sessions)
+    }
+
+    @Test func rowsListConductorLastSessionThenRecentProjects() {
+        let projects = [
+            Self.project("old", minutesAgo: 600),
+            Self.project("pcode", minutesAgo: 1, sessions: [Self.sessionA, Self.sessionB]),
+            Self.project("dotfiles", minutesAgo: 30),
+        ]
+        let rows = Model.rows(
+            projects: projects, lastSession: (Self.sessionA, "pcode", "/p/pcode"), expanded: nil)
+        #expect(rows.map(\.target) == [
+            .conductor(projectPath: nil),
+            .session(Self.sessionA.id),
+            .conductor(projectPath: "/p/pcode"),
+            .conductor(projectPath: "/p/dotfiles"),
+            .conductor(projectPath: "/p/old"),
+        ])
+        #expect(rows[1].projectPath == "/p/pcode")
+        #expect(rows[2].expandable)
+        #expect(!rows[3].expandable)
+    }
+
+    @Test func expandedProjectListsItsOtherSessions() {
+        let projects = [Self.project("pcode", minutesAgo: 1, sessions: [Self.sessionA, Self.sessionB])]
+        let rows = Model.rows(projects: projects, lastSession: (Self.sessionA, "pcode", "/p/pcode"), expanded: "/p/pcode")
+        // The last session already has its own row.
+        #expect(rows.map(\.target) == [
+            .conductor(projectPath: nil), .session(Self.sessionA.id), .conductor(projectPath: "/p/pcode"),
+            .session(Self.sessionB.id),
+        ])
+        #expect(rows[3].indented)
+    }
+
+    @Test func projectsAreCapped() {
+        let projects = (0..<10).map { Self.project("p\($0)", minutesAgo: Double($0)) }
+        let rows = Model.rows(projects: projects, lastSession: nil, expanded: nil)
+        #expect(rows.count == 1 + Model.projectLimit)
+        #expect(rows[1].detail == "p0")
+    }
+
+    @Test func rememberedTargetExpires() {
+        let rows = Model.rows(projects: [Self.project("pcode", minutesAgo: 1)], lastSession: nil, expanded: nil)
+        let target = Model.Target.conductor(projectPath: "/p/pcode")
+        #expect(Model.initialTarget(remembered: target, sentAt: Self.now, now: Self.now.addingTimeInterval(60), rows: rows)
+            == target)
+        #expect(Model.initialTarget(
+            remembered: target, sentAt: Self.now, now: Self.now.addingTimeInterval(Model.rememberFor + 1), rows: rows)
+            == .conductor(projectPath: nil))
+        // A target that's no longer listed falls back too.
+        #expect(Model.initialTarget(
+            remembered: .session(UUID()), sentAt: Self.now, now: Self.now.addingTimeInterval(1), rows: rows)
+            == .conductor(projectPath: nil))
+    }
+
+    @Test func movingClampsAtTheEnds() {
+        let rows = Model.rows(projects: [Self.project("pcode", minutesAgo: 1)], lastSession: nil, expanded: nil)
+        let first = Model.Target.conductor(projectPath: nil)
+        let second = Model.Target.conductor(projectPath: "/p/pcode")
+        #expect(Model.move(first, by: -1, in: rows) == first)
+        #expect(Model.move(first, by: 1, in: rows) == second)
+        #expect(Model.move(second, by: 1, in: rows) == second)
+    }
+}
