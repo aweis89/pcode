@@ -4612,8 +4612,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if !followsLiveOutput { completeUnseenReveals() }
         stickyBottom.pinToBottom(isPaneActive: byReader || isPaneActive)
         setHasUnreadStreamingContent(false)
-        // Asked for the bottom: the answer on screen now must not stop the jump.
+        // Asked for the bottom: the answer on screen, or the result's top, must not stop the jump.
         heldAnswerID = nil
+        holdsAtResultTop = false
         answerRevealPending = false
         answerHoldDoneID = PCodeNarration.latestAnswerStart(in: items)?.messageID
         settlingAtTrueBottom {
@@ -4974,13 +4975,46 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func setResultFooterHeight(_ height: CGFloat) {
         let height = layoutEngine.roundToPixel(max(0, height))
         guard abs(height - resultFooterHeight) > 0.5 else { return }
+        // A result arriving is read from its top: following stops there (`holdAtResultTop`).
+        if resultFooterHeight == 0 && height > 0 { holdsAtResultTop = true }
+        if height == 0 { holdsAtResultTop = false }
         resultFooterHeight = height
         layoutEngine.setBottomPadding(
             Self.baseBottomPadding + (height > 0 ? height + Self.resultFooterGap : 0))
         applyDocumentHeight(
             layoutEngine.totalHeight, scrollOriginDelta: 0,
-            pinIfNeeded: stickyBottom.shouldProgrammaticallyPin, allowSmoothGlide: smoothGlide.isActive)
+            pinIfNeeded: stickyBottom.shouldProgrammaticallyPin, allowSmoothGlide: false)
+        holdAtResultTopIfNeeded()
         positionResultFooter()
+    }
+
+    /// The result that just landed has not yet been read past its top.
+    private var holdsAtResultTop = false
+
+    /// Where the result's top edge sits in the document.
+    private var resultFooterTopY: CGFloat {
+        layoutEngine.totalHeight - Self.baseBottomPadding - resultFooterHeight
+    }
+
+    /// A reader following the bottom when the result lands stops with the result's top near
+    /// the top of the viewport, as at an answer, instead of being carried to its end. A
+    /// result that fits below what is on screen shows whole and nothing stops.
+    private func holdAtResultTopIfNeeded() {
+        guard holdsAtResultTop, resultFooterHeight > 0, let scrollView = enclosingScrollView else { return }
+        guard stickyBottom.shouldProgrammaticallyPin else {
+            // The reader took over (scrolled, or the answer hold stopped short): theirs now.
+            holdsAtResultTop = false
+            return
+        }
+        let limit = resultFooterTopY - scrollView.contentInsets.top - Self.answerHoldTopMargin
+        guard scrollView.contentView.bounds.origin.y > limit + 0.5 else { return }
+        holdsAtResultTop = false
+        cancelResumingDwellTimer()
+        resetSmoothGlide()
+        stickyBottom.unpinForUserAction()
+        scrollClip(toY: limit, in: scrollView)
+        mountViews(in: pcodeClipViewportRect)
+        refreshJumpToBottomVisibility()
     }
 
     private func positionResultFooter() {

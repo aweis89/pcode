@@ -21,7 +21,7 @@ Commands don't appear in a result on their own. One shows only when the agent at
 
 The result never repeats what is already on screen. Anything waiting on you keeps its usual place: the banner above the transcript, the approval card above the composer, and the badge in the status strip when a sub-agent has a question.
 
-If you have scrolled up when a turn finishes, the view stays where you are; **Jump to bottom** takes you to the result. A long answer still opens at its first line, with the result below it. The result goes away when the next turn starts and returns when it ends.
+If you have scrolled up when a turn finishes, the view stays where you are; **Jump to bottom** takes you to the result. A long answer still opens at its first line, with the result below it, and a long result opens at its top rather than its end. The result goes away when the next turn starts and returns when it ends.
 
 ## Native rendering, smooth reveal, and layout stability
 
