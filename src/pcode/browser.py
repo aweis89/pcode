@@ -427,14 +427,19 @@ _MAX_REDIRECTS = 10
 # Bitwarden can fill these without the agent asking.
 _CREDENTIAL_VALUES = """() => {
   const out = [];
+  // Inputs seen as password fields, so a "show password" toggle to type=text still counts.
+  // Only remembered from one call to the next: a toggle before the first call is missed.
+  const key = Symbol.for('pcode.credentialInputs');
+  if (!window[key]) Object.defineProperty(window, key, { value: new WeakSet() });
+  const seen = window[key];
   const visit = (root) => {
     for (const el of root.querySelectorAll('*')) {
       if (el.shadowRoot) visit(el.shadowRoot);
       if (el.localName !== 'input') continue;
       const type = (el.getAttribute('type') || '').toLowerCase();
       const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-      const secret = type === 'password' ||
-        /current-password|new-password|one-time-code|cc-number|cc-csc/.test(ac);
+      if (type === 'password') seen.add(el);
+      const secret = seen.has(el) || /current-password|new-password|one-time-code/.test(ac);
       // A value from the page's own markup (a masked placeholder) isn't a secret.
       if (secret && el.value.length >= 3 && el.value !== el.defaultValue) out.push(el.value);
     }
@@ -447,6 +452,7 @@ _CREDENTIAL_VALUES = """() => {
 _CREDENTIAL_GATED = frozenset(
     {"click", "type_text", "press_key", "select_option", "hover", "execute_js", "upload_file"}
 )
+# `save_file` is gated separately, only when it clicks a selector.
 _PENDING_CREDENTIAL = (
     "Error: this page holds a password or code that the user or their password manager "
     "filled. Clicking, typing, pressing keys and running scripts are refused until the "
@@ -455,22 +461,23 @@ _PENDING_CREDENTIAL = (
 
 
 async def _credential_values(page, budget_s: float = 1.0) -> list[str]:
-    """Credential field values across `page`'s frames; frames that fail are skipped."""
+    """Credential field values across `page`'s frames, probed in parallel.
+
+    A frame that fails or doesn't answer within `budget_s` is skipped: this fails
+    open for a hung frame, rather than blocking every click on a page with a
+    stalled ad frame. A loaded login frame answers in milliseconds.
+    """
     values: list[str] = []
 
-    async def sweep() -> None:
-        for frame in page.frames:
-            try:
-                found = await frame.evaluate(_CREDENTIAL_VALUES)
-            except Exception:
-                continue
-            if isinstance(found, list):
-                values.extend(v for v in found if isinstance(v, str) and v not in values)
+    async def probe(frame) -> list:
+        try:
+            found = await asyncio.wait_for(frame.evaluate(_CREDENTIAL_VALUES), budget_s)
+        except Exception:
+            return []
+        return found if isinstance(found, list) else []
 
-    try:
-        await asyncio.wait_for(sweep(), budget_s)
-    except TimeoutError:
-        pass
+    for found in await asyncio.gather(*(probe(frame) for frame in page.frames)):
+        values.extend(v for v in found if isinstance(v, str) and v not in values)
     # Longest first, so a value containing a shorter one is replaced whole.
     return sorted(values, key=len, reverse=True)
 
@@ -521,12 +528,7 @@ def _toolset_class():
             reach the browser some other way.
             """
 
-            # What the agent typed itself (a test login it was given) is not a secret
-            # from it, and must not block it submitting its own form.
-            typed = self.__dict__.setdefault("_pcode_typed", set())
-
-            async def secrets_in(page) -> list[str]:
-                return [v for v in await _credential_values(page) if v not in typed]
+            secrets_in = self._pcode_secrets
 
             async def guarded(page, deadlines):
                 if action in _CREDENTIAL_GATED and await secrets_in(page):
@@ -544,6 +546,12 @@ def _toolset_class():
                 return result
 
             return await super()._in_operation(action, timeout_ms, guarded, **kwargs)
+
+        async def _pcode_secrets(self, page) -> list[str]:
+            # What the agent typed itself (a test login it was given) is not a secret
+            # from it, and must not block it submitting its own form.
+            typed = self.__dict__.setdefault("_pcode_typed", set())
+            return [v for v in await _credential_values(page) if v not in typed]
 
         async def type_text(
             self,
@@ -714,6 +722,9 @@ def _toolset_class():
             async def _download(page, deadlines):
                 source = urljoin(page.url, url) if url else page.url
                 if selector is not None:
+                    # Clicking can submit a form just as `click` can.
+                    if await self._pcode_secrets(page):
+                        return _PENDING_CREDENTIAL
                     async with page.expect_download(timeout=deadlines.action) as started:
                         await page.click(selector, timeout=deadlines.action)
                     download = await started.value

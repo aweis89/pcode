@@ -105,8 +105,9 @@ proof of safety on arbitrary sites or against programs with local OS access.
 - [x] Refuse agent click, type, key, hover, drag, select and fill actions while a page
   (or any registered frame) holds a password, one-time code or Fill value the agent
   didn't type (`hasPendingCredential`, gated in `performAgentAction`). The Playwright
-  tools (`/browser launch|attach`) do the same, also refusing `execute_js`, and scrub
-  those values from every result. This covers *use*; whether agent navigation or
+  tools (`/browser launch|attach`) do the same, also refusing `execute_js` and
+  `save_file(selector=)`, and scrub those values from text results (not screenshots).
+  Their frame sweep fails open for a frame that doesn't answer within 1 s. This covers *use*; whether agent navigation or
   focus can *trigger* an extension fill still needs testing with real extensions.
 - [x] Deny sandboxed shells the Bitwarden/1Password app and CLI data, Pcode Browser
   extension storage and history, and Chromium logins, cookies and extension

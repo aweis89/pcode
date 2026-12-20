@@ -719,7 +719,13 @@ extension PCodeInspectorBrowserStore {
         // the user finishes signing in or the page navigates. Cross-origin frames answer for
         // themselves when Swift asks each registered frame.
         hasPendingCredential: function() {
-          if (ownFilledValues().length) return { ok: true, pending: true };
+          // Only fields still on the page: a single-page app can drop the login form after
+          // sign-in while keeping a reference to it.
+          var filledLive = filledRefs.some(function(ref) {
+            var el = ref.deref();
+            return el && el.isConnected && String(el.value || '').length >= 3;
+          });
+          if (filledLive) return { ok: true, pending: true };
           var inputs = queryAllDeep(document, 'input');
           for (var i = 0; i < inputs.length; i++) {
             var el = inputs[i];

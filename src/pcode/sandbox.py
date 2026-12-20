@@ -244,7 +244,15 @@ DEFAULT_DENY_READ = (
             "~/.config/google-chrome",
             "~/.config/chromium",
         )
-        for name in ("Cookies", "Login Data", "Web Data", "Local Extension Settings")
+        # `*` also covers SQLite's `-journal` siblings and `Login Data For Account`;
+        # Chrome 96+ moved cookies under `Network/`.
+        for name in (
+            "Cookies*",
+            "Network/Cookies*",
+            "Login Data*",
+            "Web Data*",
+            "Local Extension Settings",
+        )
     ),
 )
 # Reading or writing the clipboard. A password copied from a vault would otherwise be one

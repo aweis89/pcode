@@ -904,6 +904,9 @@ def test_a_filled_password_is_scrubbed_and_blocks_acting_on_the_page(fresh_state
         assert await toolset.execute_js("read()") == browser_state._PENDING_CREDENTIAL
         assert await toolset.click("#submit") == browser_state._PENDING_CREDENTIAL
         page.click.assert_not_awaited()
+        saved = await toolset.download(Path("x.bin"), selector="#submit")
+        assert saved == browser_state._PENDING_CREDENTIAL
+        page.click.assert_not_awaited()
         # A value the agent typed itself (a test login it was given) is its own.
         await toolset.type_text("#pass", "hunter2")
         assert await toolset.execute_js("read()") == "the field says hunter2"
