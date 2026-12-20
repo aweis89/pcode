@@ -437,6 +437,33 @@ struct PCodeSidebarTests {
         #expect(load() == ["b": "B renamed"])
     }
 
+    @Test func sessionIndexKeepsOneSnapshotAndReplacesDeletedRowsAtEqualCount() throws {
+        let root = try SessionRoot("index-replacement")
+        defer { root.remove() }
+        let index = root.url.appendingPathComponent("session-index.json")
+        try root.write("a")
+        try root.write("b")
+        let cache = PCodeSessionInfo.LoadCache(indexURL: index, persistingFor: root.url)
+        let first = cache.infos(root: root.url)
+        let a = try #require(first.first { $0.id == "a" })
+        try root.fm.removeItem(at: root.url.appendingPathComponent("b"))
+        try root.write("c")
+        let next = cache.infos(root: root.url)
+        #expect(next.map(\.id) == ["a", "c"])
+        #expect(next.first === a)
+        #expect(cache.decodes == 3)
+        cache.flush()
+
+        // v8 readers expect the summary fields directly under `summary`, not a wrapper.
+        struct DiskIndex: Decodable {
+            struct Row: Decodable { let summary: PCodeSessionInfo.LoadCache.Summary }
+            let rows: [Row]
+        }
+        let disk = try JSONDecoder().decode(DiskIndex.self, from: Data(contentsOf: index))
+        #expect(disk.rows.map(\.summary.id).sorted() == ["a", "c"])
+        #expect(MemoryLayout<PCodeSessionInfo.LoadCache.Row>.stride < MemoryLayout<PCodeSessionInfo.LoadCache.Summary>.stride)
+    }
+
     @Test func persistedSessionIndexRoundTripsAndParsesOnlyChangedFiles() throws {
         let root = try SessionRoot("index-test")
         defer { root.remove() }

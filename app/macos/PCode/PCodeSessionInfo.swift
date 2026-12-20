@@ -525,15 +525,34 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
             }
         }
 
-        /// One session directory: its `session.json`'s stamp and summary, or no
-        /// summary when the file didn't parse or names another id (so it isn't
-        /// reread until it changes).
-        struct Row: Codable, Equatable {
+        /// The index stores derived fields too, unlike `session.json`. Materialize
+        /// that representation only during I/O, not alongside every live snapshot.
+        struct IndexedInfo: Codable {
+            let info: PCodeSessionInfo
+
+            init(_ info: PCodeSessionInfo) { self.info = info }
+
+            init(from decoder: Decoder) throws {
+                info = PCodeSessionInfo(try Summary(from: decoder))
+            }
+
+            func encode(to encoder: Encoder) throws {
+                try Summary(info).encode(to: encoder)
+            }
+        }
+
+        /// A nil summary caches a file that didn't parse or named another id.
+        struct Row: Codable {
             let dir: String
             let sec: Int
             let nsec: Int
             let size: Int64
-            let summary: Summary?
+            let summary: IndexedInfo?
+
+            func matches(_ stat: Darwin.stat) -> Bool {
+                size == Int64(stat.st_size) && sec == Int(stat.st_mtimespec.tv_sec)
+                    && nsec == Int(stat.st_mtimespec.tv_nsec)
+            }
         }
 
         private struct IndexFile: Codable {
@@ -542,16 +561,11 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
             let rows: [Row]
         }
 
-        private struct Entry {
-            let row: Row
-            let info: PCodeSessionInfo?
-        }
-
         let indexURL: URL?
         private let persistRoot: String?
         private let lock = NSLock()
         private var root: String?
-        private var entries: [String: Entry] = [:]
+        private var entries: [String: Row] = [:]
         /// What the last load returned, reused while nothing changed.
         private var sorted: [PCodeSessionInfo] = []
         private var indexRead = false
@@ -595,67 +609,56 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
                 indexRead = true
                 if persisting, let rows = readIndex(root: rootPath) {
                     entries.reserveCapacity(rows.count)
-                    for row in rows {
-                        entries[row.dir] = Entry(row: row, info: row.summary.map(PCodeSessionInfo.init))
-                    }
+                    for row in rows { entries[row.dir] = row }
                     sorted = Self.sortedInfos(entries.values)
                     persisted = true
                 }
             }
 
-            // List and stat every session; keep entries whose stamp still matches.
-            var slots: [(dir: String, path: String, stat: Darwin.stat, entry: Entry?)] = []
-            slots.reserveCapacity(entries.count + 16)
-            for (dir, st) in Self.sessionFiles(rootPath) {
-                let path = rootPath + "/" + dir + "/session.json"
-                var cached: Entry?
-                if let old = entries[dir], old.row.size == Int64(st.st_size),
-                   old.row.sec == Int(st.st_mtimespec.tv_sec), old.row.nsec == Int(st.st_mtimespec.tv_nsec) {
-                    cached = old
-                }
-                slots.append((dir, path, st, cached))
-            }
-            // Parse the rest in parallel: with no index (first launch) that's
-            // every saved session.
-            let misses = slots.indices.filter { slots[$0].entry == nil }
+            // Most refreshes have no misses. Don't build full paths or copy all
+            // the cached rows just to check their stamps.
+            let files = Self.sessionFiles(rootPath)
+            let misses = files.filter { entries[$0.dir]?.matches($0.stat) != true }
             decodeCount += misses.count
             if !misses.isEmpty {
+                // On first launch the entire history can need decoding.
                 var parsed = [PCodeSessionInfo?](repeating: nil, count: misses.count)
                 let chunk = 32
                 parsed.withUnsafeMutableBufferPointer { out in
                     DispatchQueue.concurrentPerform(iterations: (misses.count + chunk - 1) / chunk) { c in
                         let decoder = JSONDecoder()
                         for k in (c * chunk)..<min(misses.count, (c + 1) * chunk) {
-                            let slot = slots[misses[k]]
-                            out[k] = (try? Data(contentsOf: URL(fileURLWithPath: slot.path)))
+                            let dir = misses[k].dir
+                            let path = rootPath + "/" + dir + "/session.json"
+                            out[k] = (try? Data(contentsOf: URL(fileURLWithPath: path)))
                                 .flatMap { try? decoder.decode(PCodeSessionInfo.self, from: $0) }
-                                .flatMap { $0.id == slot.dir ? $0 : nil }
+                                .flatMap { $0.id == dir ? $0 : nil }
                         }
                     }
                 }
-                for (k, index) in misses.enumerated() {
-                    let st = slots[index].stat
-                    let row = Row(
-                        dir: slots[index].dir,
+                entries.reserveCapacity(files.count)
+                for (k, file) in misses.enumerated() {
+                    let st = file.stat
+                    entries[file.dir] = Row(
+                        dir: file.dir,
                         sec: Int(st.st_mtimespec.tv_sec), nsec: Int(st.st_mtimespec.tv_nsec),
-                        size: Int64(st.st_size), summary: parsed[k].map(Summary.init))
-                    slots[index].entry = Entry(row: row, info: parsed[k])
+                        size: Int64(st.st_size), summary: parsed[k].map(IndexedInfo.init))
                 }
             }
-            let changed = !misses.isEmpty || slots.count != entries.count
-            if changed {
-                var fresh: [String: Entry] = [:]
-                fresh.reserveCapacity(slots.count)
-                for slot in slots {
-                    if let entry = slot.entry { fresh[slot.dir] = entry }
-                }
-                entries = fresh  // Drops deleted sessions.
+            // Check after inserting new rows: a deletion and an addition can
+            // leave the directory count unchanged between scans.
+            let removed = entries.count != files.count
+            if removed {
+                let present = Set(files.map(\.dir))
+                entries = entries.filter { present.contains($0.key) }
+            }
+            if removed || !misses.isEmpty {
                 sorted = Self.sortedInfos(entries.values)
                 persisted = false
             }
             if persisting && !persisted {
                 persisted = true
-                write(IndexFile(version: Self.indexVersion, root: rootPath, rows: entries.values.map(\.row)))
+                write(IndexFile(version: Self.indexVersion, root: rootPath, rows: Array(entries.values)))
             }
             return sorted
         }
@@ -663,8 +666,9 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
         /// Wait for a pending index write (tests).
         func flush() { writer.sync {} }
 
-        private static func sortedInfos(_ entries: Dictionary<String, Entry>.Values) -> [PCodeSessionInfo] {
-            entries.compactMap(\.info).sorted { $0.updated != $1.updated ? $0.updated > $1.updated : $0.id < $1.id }
+        private static func sortedInfos(_ entries: Dictionary<String, Row>.Values) -> [PCodeSessionInfo] {
+            entries.compactMap { $0.summary?.info }
+                .sorted { $0.updated != $1.updated ? $0.updated > $1.updated : $0.id < $1.id }
         }
 
         /// Each real directory in `root` (not a symlink to one) holding a
