@@ -189,7 +189,8 @@ struct PCodeNativeSessionPaneContent: View {
                 || session.btwDrawer.isOpen)
         return status.busy
             || status.starting
-            || (!hasTitleControls && session.mcpState.shouldShowIndicator)
+            || PCodeMCPState.stripShowsIndicator(
+                session.mcpState, hasTitleControls: hasTitleControls, isConductor: session.isConductor)
             || planPopoverShown
             || !status.cacheNote.isEmpty
             || status.steeringPending > 0
@@ -749,9 +750,9 @@ struct PCodeNativeSessionPaneContent: View {
         return VStack(spacing: 0) {
             if destination.showsTag {
                 PCodeComposerDestinationTag(destination: destination, focused: isFocused, accent: theme.accent)
-                .padding(.horizontal, 14)
-                .padding(.top, 7)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 0) {
                 if interactive && !dictation.isActive(for: session) {

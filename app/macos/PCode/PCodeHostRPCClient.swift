@@ -442,6 +442,12 @@ struct PCodeMCPState: Equatable {
         !servers.isEmpty || !configError.isEmpty
     }
 
+    /// Whether the composer strip shows the MCP pill.
+    static func stripShowsIndicator(_ state: PCodeMCPState, hasTitleControls: Bool, isConductor: Bool) -> Bool {
+        guard !hasTitleControls else { return false }
+        return isConductor ? !state.configError.isEmpty : state.shouldShowIndicator
+    }
+
     var enabledServers: [PCodeMCPServerState] {
         servers.filter(\.enabled)
     }

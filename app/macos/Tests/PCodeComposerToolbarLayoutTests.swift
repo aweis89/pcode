@@ -194,6 +194,17 @@ struct PCodeComposerToolbarLayoutTests {
         #expect(conductor.accessibilityLabel == "Conductor composer")
     }
 
+    @Test func conductorStripShowsMCPOnlyForABrokenConfig() {
+        let servers = PCodeMCPState(servers: [PCodeMCPServerState(name: "docs")])
+        let broken = PCodeMCPState(configError: "mcp.json: bad JSON")
+        let show = PCodeMCPState.stripShowsIndicator
+        #expect(show(servers, false, false))
+        #expect(!show(servers, true, false))
+        #expect(!show(servers, false, true))
+        #expect(show(broken, false, true))
+        #expect(!show(PCodeMCPState(), false, false))
+    }
+
     @Test(arguments: [false, true])
     func focusedComposerStandsOut(isDark: Bool) {
         let focused = PCodeComposerFocusCue.make(focused: true, interactive: true, isDark: isDark, increasedContrast: false)

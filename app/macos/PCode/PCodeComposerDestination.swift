@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import SwiftUI
 
 /// Where a native composer sends. Peek's composer sits over the main session's, so it names

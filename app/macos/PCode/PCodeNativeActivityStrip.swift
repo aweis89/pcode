@@ -78,10 +78,10 @@ struct PCodeNativeActivityStrip: View {
                 || session.btwThreadCount > 0 || btwDrawer.isOpen)
     }
 
-    /// Where the title bar has no MCP control. Conductor's panel leaves it out, like the
-    /// main session's composer, whose MCP control lives in the title bar.
+    /// Whether the strip offers MCP: not where the title bar has it, and in Conductor's
+    /// panel (which keeps to the main composer's controls) only to flag a broken config.
     private var mcpIndicatorShown: Bool {
-        !hasTitleControls && !session.isConductor
+        PCodeMCPState.stripShowsIndicator(mcp, hasTitleControls: hasTitleControls, isConductor: session.isConductor)
     }
 
     private var showsJobsPill: Bool {
@@ -138,7 +138,7 @@ struct PCodeNativeActivityStrip: View {
 
             Spacer(minLength: 8)
 
-            if !activityBadges.isEmpty || showsJobsPill || !tasks.isEmpty || (mcpIndicatorShown && mcp.shouldShowIndicator) {
+            if !activityBadges.isEmpty || showsJobsPill || !tasks.isEmpty || mcpIndicatorShown {
                 HStack(spacing: 6) {
                     ForEach(Array(activityBadges.enumerated()), id: \.offset) { _, badge in
                         Text(badge)
@@ -171,7 +171,7 @@ struct PCodeNativeActivityStrip: View {
                             }
                     }
 
-                    if mcpIndicatorShown && mcp.shouldShowIndicator {
+                    if mcpIndicatorShown {
                         PCodeMCPStripPill(
                             mcp: mcp,
                             interactive: interactive,
