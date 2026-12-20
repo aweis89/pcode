@@ -179,6 +179,25 @@ struct PCodeCompletionSettings: View {
 /// Per-presentation search. Typing only filters the board, not the workspace.
 final class PCodeBoardFilter: ObservableObject {
     @Published var search = ""
+
+    func filteredColumns(_ raw: [PCodeTaskColumn: [PCodeBoardCard]]) -> [PCodeTaskColumn: [PCodeBoardCard]] {
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return raw }
+        return raw.mapValues { cards in
+            cards.filter { card in
+                card.title.lowercased().contains(q)
+                    || (card.task?.id.lowercased().contains(q) ?? false)
+                    || (card.worktreeName?.lowercased().contains(q) ?? false)
+                    || (card.task?.body.lowercased().contains(q) ?? false)
+                    || (card.task?.jira?.description.lowercased().contains(q) ?? false)
+                    || (card.task?.jira?.key.lowercased().contains(q) ?? false)
+                    || card.trackedWork.contains { $0.matches(q) }
+                    // A phrase can span Markdown markers. Format previews only for
+                    // search and Backlog display, never for background Inbox checks.
+                    || (card.task?.bodyPreview?.lowercased().contains(q) ?? false)
+            }
+        }
+    }
 }
 
 /// Full Kanban board view mode inside the main Pcode.app window (`⌥⌘B`).
@@ -241,7 +260,7 @@ struct PCodeBoardView: View {
 
     var body: some View {
         let allColumns = workspace.boardColumns(for: activeProjectPath)
-        let columns = filteredColumns(allColumns)
+        let columns = filter.filteredColumns(allColumns)
 
         VStack(spacing: 0) {
             // Running/needs-you counts describe the board, not just the cards the filter shows.
@@ -284,26 +303,6 @@ struct PCodeBoardView: View {
     private func refreshCompletion() {
         guard !activeProjectPath.isEmpty else { return }
         workspace.refreshBoardCompletion(project: activeProjectPath)
-    }
-
-    private func filteredColumns(_ raw: [PCodeTaskColumn: [PCodeBoardCard]]) -> [PCodeTaskColumn: [PCodeBoardCard]] {
-        let q = filter.search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return raw }
-        var out: [PCodeTaskColumn: [PCodeBoardCard]] = [:]
-        for col in PCodeTaskColumn.allCases {
-            out[col] = (raw[col] ?? []).filter { card in
-                card.title.lowercased().contains(q)
-                    || (card.bodyPreview?.lowercased().contains(q) ?? false)
-                    // The raw notes too: the preview drops Markdown (link URLs, `code` ticks).
-                    || (card.task?.body.lowercased().contains(q) ?? false)
-                    || (card.task?.jira?.description.lowercased().contains(q) ?? false)
-                    || (card.task?.id.lowercased().contains(q) ?? false)
-                    || (card.task?.jira?.key.lowercased().contains(q) ?? false)
-                    || (card.worktreeName?.lowercased().contains(q) ?? false)
-                    || card.trackedWork.contains { $0.matches(q) }
-            }
-        }
-        return out
     }
 
     private var compactActionLabels: Bool {
@@ -917,7 +916,7 @@ private struct PCodeBoardCardView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .help(reason)
-            } else if let preview = card.bodyPreview, card.column == .backlog {
+            } else if card.column == .backlog, let preview = card.task?.bodyPreview {
                 Text(preview)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)

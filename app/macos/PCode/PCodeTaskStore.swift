@@ -111,21 +111,16 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
 
     /// First non-empty line of the body, as plain text, for compact card previews.
     var bodyPreview: String? {
-        let preview = body.isEmpty ? (jira?.description ?? "") : body
-        for raw in preview.components(separatedBy: .newlines) {
-            if let line = Self.plainPreviewLine(raw) {
-                return line
-            }
+        var remaining = (body.isEmpty ? (jira?.description ?? "") : body)[...]
+        while !remaining.isEmpty {
+            let end = remaining.firstIndex(where: \.isNewline) ?? remaining.endIndex
+            if let line = Self.plainPreviewLine(String(remaining[..<end])) { return line }
+            remaining = remaining[end...].dropFirst()
         }
         return nil
     }
 
-    /// One Markdown line reduced to plain text: block markers (`## `, `> `, `- `, `1. `,
-    /// `[ ] `) and inline syntax (`**`, `` ` ``, `[text](url)`) removed. Nil for lines with
-    /// nothing readable left, such as fences and horizontal rules.
-    static func plainPreviewLine(_ raw: String) -> String? {
-        var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if line.hasPrefix("```") || line.hasPrefix("~~~") { return nil }
+    private static let previewRules: [(NSRegularExpression, String)] = {
         let rules: [(String, String)] = [
             (#"^(?:[-*_]\s*){3,}$"#, ""),             // horizontal rule
             (#"^(?:>\s*)+"#, ""),                     // blockquote
@@ -142,8 +137,18 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
             (#"(?<![\w*])\*(?!\s)([^*]+?)\*(?![\w*])"#, "$1"), // *italic*
             (#"`+([^`]*)`+"#, "$1"),                  // inline code
         ]
-        for (pattern, template) in rules {
-            line = line.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+        return rules.map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
+    }()
+
+    /// One Markdown line reduced to plain text: block markers (`## `, `> `, `- `, `1. `,
+    /// `[ ] `) and inline syntax (`**`, `` ` ``, `[text](url)`) removed. Nil for lines with
+    /// nothing readable left, such as fences and horizontal rules.
+    static func plainPreviewLine(_ raw: String) -> String? {
+        var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if line.isEmpty || line.hasPrefix("```") || line.hasPrefix("~~~") { return nil }
+        for (regex, template) in previewRules {
+            let range = NSRange(location: 0, length: line.utf16.count)
+            line = regex.stringByReplacingMatches(in: line, range: range, withTemplate: template)
         }
         line = line.trimmingCharacters(in: .whitespacesAndNewlines)
         return line.isEmpty ? nil : line
@@ -1166,7 +1171,6 @@ struct PCodeBoardCard: Identifiable, Equatable, Sendable {
     let session: PCodeBoardSessionSnapshot?
     var column: PCodeTaskColumn
     let title: String
-    let bodyPreview: String?
     let blockerIDs: [String]
     let blockerTitles: [String]
     var needsYouReason: PCodeNeedsYouReason?
@@ -1459,7 +1463,6 @@ enum PCodeTaskBoard {
                 session: linkedSession,
                 column: column,
                 title: task.title,
-                bodyPreview: task.bodyPreview,
                 blockerIDs: blockers.map(\.id),
                 blockerTitles: blockers.map(\.title),
                 needsYouReason: reason,
@@ -1482,7 +1485,6 @@ enum PCodeTaskBoard {
                     session: session,
                     column: .running,
                     title: session.title,
-                    bodyPreview: nil,
                     blockerIDs: [],
                     blockerTitles: [],
                     needsYouReason: nil,
@@ -1503,7 +1505,6 @@ enum PCodeTaskBoard {
                     session: session,
                     column: done ? .done : (checking ? .running : .needsYou),
                     title: session.title,
-                    bodyPreview: nil,
                     blockerIDs: [],
                     blockerTitles: [],
                     needsYouReason: done || checking ? nil : needsYouReason(for: session),

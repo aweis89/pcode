@@ -1097,6 +1097,21 @@ extension PCodeTaskStoreTests {
         #expect(PCodeTask(id: "t", title: "Fix", body: "```\ncode\n```").bodyPreview == "code")
     }
 
+    @Test @MainActor func boardSearchMatchesRawNotesAndPlainPreviewsOutsideBacklog() {
+        let body = "\r\n---\u{2028}```swift\r## 🚀 Check [the docs](https://example.com) **today**\nAppendix"
+        let task = PCodeTask(id: "t", title: "Fix", body: body, done: true)
+        let columns = PCodeTaskBoard.buildColumns(tasks: [task], sessions: [])
+        #expect(task.bodyPreview == "🚀 Check the docs today")
+        let filter = PCodeBoardFilter()
+        #expect(filter.filteredColumns(columns) == columns)
+        for query in [" CHECK the docs TODAY ", "example.com", "appendix"] {
+            filter.search = query
+            #expect(filter.filteredColumns(columns)[.done]?.first?.task == task)
+        }
+        filter.search = "absent"
+        #expect(filter.filteredColumns(columns)[.done]?.isEmpty == true)
+    }
+
     @Test @MainActor func filteredOutLanesSayNoMatchInsteadOfTheEmptyLaneHint() {
         for column in PCodeTaskColumn.allCases {
             #expect(PCodeBoardView.emptyColumnHint(column, filtering: true) == "No matching cards.")
@@ -1474,7 +1489,7 @@ extension PCodeTaskStoreTests {
 
         let inboxCard = PCodeBoardCard(
             id: "task:\(activeTask.id)", task: activeTask, session: failedSnap, column: .needsYou,
-            title: activeTask.title, bodyPreview: "", blockerIDs: [], blockerTitles: [],
+            title: activeTask.title, blockerIDs: [], blockerTitles: [],
             needsYouReason: .failed("boom"), worktreeName: nil, planLabel: nil,
             planHeadline: nil, updatedDate: Date()
         )
@@ -1487,7 +1502,7 @@ extension PCodeTaskStoreTests {
 
         let doneColumnCard = PCodeBoardCard(
             id: "task:\(doneTask.id)", task: doneTask, session: failedSnap, column: .done,
-            title: doneTask.title, bodyPreview: "", blockerIDs: [], blockerTitles: [],
+            title: doneTask.title, blockerIDs: [], blockerTitles: [],
             needsYouReason: nil, worktreeName: nil, planLabel: nil,
             planHeadline: nil, updatedDate: Date()
         )
@@ -1496,7 +1511,7 @@ extension PCodeTaskStoreTests {
         // Ad-hoc Done session card also disallows Retry even if its pane connection failed.
         let doneSessionCard = PCodeBoardCard(
             id: "session:sess-1", task: nil, session: failedSnap, column: .done,
-            title: "Finished session", bodyPreview: "", blockerIDs: [], blockerTitles: [],
+            title: "Finished session", blockerIDs: [], blockerTitles: [],
             needsYouReason: nil, worktreeName: nil, planLabel: nil,
             planHeadline: nil, updatedDate: Date()
         )
@@ -1505,7 +1520,7 @@ extension PCodeTaskStoreTests {
         // Defensive: a card whose task is marked done disallows Retry regardless of column.
         let mismatchedDoneTaskCard = PCodeBoardCard(
             id: "task:\(doneTask.id)", task: doneTask, session: failedSnap, column: .needsYou,
-            title: doneTask.title, bodyPreview: "", blockerIDs: [], blockerTitles: [],
+            title: doneTask.title, blockerIDs: [], blockerTitles: [],
             needsYouReason: .failed("boom"), worktreeName: nil, planLabel: nil,
             planHeadline: nil, updatedDate: Date()
         )
