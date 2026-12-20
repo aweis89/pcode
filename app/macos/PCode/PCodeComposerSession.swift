@@ -383,6 +383,8 @@ final class PCodeComposerSession: ObservableObject {
     /// The composer card is folded to one line (`PCodeComposerCompaction`). Kept here,
     /// not in the pane's view, so it survives switching panes.
     @Published var composerCollapsed = false
+    /// Bumped each time a prompt goes out (`send`): a sent steer folds the card again.
+    @Published private(set) var promptSentToken = 0
     /// Bumped by Cmd+Shift+K: the pane shows or hides the checklist as a click on the
     /// strip's plan meter does (only the pane knows whether the card fits).
     @Published var planToggleToken = 0
@@ -1575,6 +1577,7 @@ final class PCodeComposerSession: ObservableObject {
     private func send(_ item: Outgoing) {
         // Even a command with no transcript row can have side effects in this checkout.
         if item.marksSent && !checkoutLocked { checkoutLocked = true }
+        if case .submit = item { promptSentToken &+= 1 }
         let attached = client != nil && connection == .attached
         if item.marksSent, !hasSentInput {
             switch item {
@@ -1876,6 +1879,8 @@ final class PCodeComposerSession: ObservableObject {
     /// Step thinking effort up (`+1`) or down (`-1`), matching the terminal's Ctrl+N / Ctrl+P.
     func adjustEffort(_ direction: Int) {
         guard direction != 0 else { return }
+        // Its pill is on the toolbar: show the card the change lands on.
+        composerCollapsed = false
         let step = direction > 0 ? 1 : -1
         if let client, connection == .attached, !state.startupPending {
             client.notify("adjust_effort", [step])

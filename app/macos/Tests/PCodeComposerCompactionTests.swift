@@ -20,9 +20,10 @@ struct PCodeComposerCompactionTests {
         #expect(Compaction.collapsesOnBusy(enabled: true, hasDraft: false))
         #expect(!Compaction.collapsesOnBusy(enabled: true, hasDraft: true))
         #expect(!Compaction.collapsesOnBusy(enabled: false, hasDraft: false))
-        #expect(Compaction.collapsesOnDraftCleared(enabled: true, busy: true))
-        // Clearing a draft between turns leaves the card open.
-        #expect(!Compaction.collapsesOnDraftCleared(enabled: true, busy: false))
+        #expect(Compaction.collapsesOnSend(enabled: true, busy: true))
+        #expect(!Compaction.collapsesOnSend(enabled: false, busy: true))
+        // A command sent between turns leaves the card open.
+        #expect(!Compaction.collapsesOnSend(enabled: true, busy: false))
     }
 
     @Test func placeholderSaysWhatEnterDoesWhileBusy() {

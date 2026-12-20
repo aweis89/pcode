@@ -125,11 +125,13 @@ struct PCodeComposerModelPillLabel: View {
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.secondary.opacity(0.75))
             } else if let provider = display.provider {
+                // Never truncated: the model name gives way first, since the provider
+                // is what tells `claude` from `anthropic` for the same model.
                 Text(provider)
                     .font(.system(size: 10.5, weight: .regular))
                     .foregroundStyle(.secondary.opacity(0.65))
                     .lineLimit(1)
-                    .truncationMode(.tail)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             Text(display.model)
                 .font(.system(size: 11, weight: .medium))

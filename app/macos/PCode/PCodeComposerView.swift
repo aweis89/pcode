@@ -289,8 +289,10 @@ struct PCodeNativeSessionPaneContent: View {
         let parts = PCodeSessionMetadataDisplay.splitModel(model)
         guard !parts.name.isEmpty else { return nil }
         if team == nil, let worker {
+            // The lead keeps its provider (`claude` and `anthropic` serve the same model);
+            // the toolbar's tiers drop it only when tight.
             return PCodeComposerModelPillDisplay(
-                provider: nil,
+                provider: parts.provider,
                 model: PCodeSessionAgents.shortModelName(model),
                 isTeam: false,
                 worker: PCodeSessionAgents.shortModelName(worker.spec)
@@ -625,8 +627,7 @@ struct PCodeNativeSessionPaneContent: View {
             .onChange(of: isFocused) { _, focused in
                 if focused { onInteract?() }
             }
-            .modifier(PCodeComposerCompactionTriggers(
-                session: session, enabled: compactWhileResponding, focused: isFocused))
+            .modifier(PCodeComposerCompactionTriggers(session: session, enabled: compactWhileResponding))
             .onChange(of: effortPopoverShown) { _, shown in
                 syncPopoverCount()
                 if shown { onInteract?() }
@@ -796,7 +797,8 @@ struct PCodeNativeSessionPaneContent: View {
                             accent: theme.accent,
                             contentHeight: $contentHeight,
                             isFocused: $isFocused,
-                            placeholder: editorPlaceholder)
+                            placeholder: editorPlaceholder,
+                            onClick: { [weak session] in session?.composerCollapsed = false })
                     } else {
                         let draft = session.textView?.string ?? ""
                         Text(draft.isEmpty ? editorPlaceholder : draft)
@@ -864,6 +866,7 @@ struct PCodeNativeSessionPaneContent: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(destination.accessibilityLabel)
+        .accessibilityAction(named: "Show Composer Controls") { session.composerCollapsed = false }
     }
 
     /// Composer controls follow a large reading font up a little (`controlScale`).

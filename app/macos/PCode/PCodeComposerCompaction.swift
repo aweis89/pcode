@@ -5,24 +5,21 @@ import SwiftUI
 struct PCodeComposerCompactionTriggers: ViewModifier {
     @ObservedObject var session: PCodeComposerSession
     let enabled: Bool
-    let focused: Bool
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: focused) { _, focused in
-                // Focusing an idle composer is a move to write: open it out. While a turn
-                // runs focus alone changes nothing, so the card doesn't twitch.
-                if focused, !session.isBusy { session.composerCollapsed = false }
-            }
             .onChange(of: session.isBusy) { _, busy in
                 if busy, PCodeComposerCompaction.collapsesOnBusy(enabled: enabled, hasDraft: session.hasDraft) {
                     session.composerCollapsed = true
                 }
             }
             .onChange(of: session.hasDraft) { _, draft in
-                if draft {
-                    session.composerCollapsed = false
-                } else if PCodeComposerCompaction.collapsesOnDraftCleared(enabled: enabled, busy: session.isBusy) {
+                if draft { session.composerCollapsed = false }
+            }
+            // Folds on a send, not on the draft emptying: backspacing a steer to nothing
+            // mid-thought keeps the card open.
+            .onChange(of: session.promptSentToken) { _, _ in
+                if PCodeComposerCompaction.collapsesOnSend(enabled: enabled, busy: session.isBusy) {
                     session.composerCollapsed = true
                 }
             }
@@ -39,7 +36,8 @@ struct PCodeComposerCompactionTriggers: ViewModifier {
 /// The card folds when a turn starts or a steering message is sent with nothing typed,
 /// never on losing focus, so clicking around the transcript doesn't make it twitch. It
 /// stays folded after the reply ends, and opens on the reader's own move instead (typing,
-/// a click on the card, focusing it while idle, a shortcut that needs a toolbar card):
+/// a click on the card or its text, a shortcut that needs a toolbar card), never on
+/// focus alone, which also arrives from code (switching panes):
 /// opening on its own at the end of a turn would push the answer up by the toolbar's
 /// height while the reader is on it.
 enum PCodeComposerCompaction {
@@ -60,8 +58,9 @@ enum PCodeComposerCompaction {
         enabled && !hasDraft
     }
 
-    /// The draft emptied: a sent steering message folds the card again while the turn runs.
-    static func collapsesOnDraftCleared(enabled: Bool, busy: Bool) -> Bool {
+    /// A prompt went out: a steer sent while the turn runs folds the card again. (A
+    /// prompt that starts a turn folds it through `collapsesOnBusy`.)
+    static func collapsesOnSend(enabled: Bool, busy: Bool) -> Bool {
         enabled && busy
     }
 
