@@ -641,7 +641,7 @@ private struct PCodeBrowserListRow: View {
     let open: () -> Void
     var pin: (() -> Void)?
     var close: (() -> Void)?
-    /// Double-clicking the title edits it in place; an empty name goes back to the page's.
+    /// Double-clicking the row edits the title in place; an empty name goes back to the page's.
     var rename: ((String?) -> Void)?
 
     private struct TabButtonStyle: ButtonStyle {
@@ -660,7 +660,7 @@ private struct PCodeBrowserListRow: View {
     var body: some View {
         let subtitle = detail
         HStack(spacing: 5) {
-            Button(action: open) {
+            Button(action: click) {
                 HStack(spacing: 7) {
                     PCodeBrowserSiteIcon(url: entry.url, foreignProfile: foreignProfile)
                         .overlay {
@@ -728,13 +728,18 @@ private struct PCodeBrowserListRow: View {
                 .onAppear { fieldFocused = true }
         } else {
             Text(entry.title).font(.system(size: 12, weight: selected ? .semibold : .regular))
-                // Let the first click open immediately rather than waiting for a second tap.
-                .simultaneousGesture(TapGesture().onEnded {
-                    guard rename != nil, let event = NSApp.currentEvent,
-                          event.type == .leftMouseUp, event.clickCount == 2 else { return }
-                    draft = entry.customTitle ?? entry.title
-                    editing = true
-                })
+        }
+    }
+
+    /// Every click goes through the row's button, so one click anywhere on the row opens the tab.
+    /// A gesture on the title competed with the button's click tracking and swallowed clicks;
+    /// the second click of a double-click edits the title instead (the first already opened it).
+    private func click() {
+        if rename != nil, let event = NSApp.currentEvent, event.type == .leftMouseUp, event.clickCount == 2 {
+            draft = entry.customTitle ?? entry.title
+            editing = true
+        } else {
+            open()
         }
     }
 
