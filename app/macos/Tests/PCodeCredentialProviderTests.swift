@@ -622,6 +622,18 @@ struct PCodeCredentialProviderTests {
         #expect(press["pending_credential"] as? Bool == true)
         #expect(try await store.webView.evaluateJavaScript("document.title") as? String != "submitted")
 
+        // A single-page app that drops the login form after sign-in lifts the block, even
+        // while it still holds a reference to the filled fields.
+        _ = try await store.webView.evaluateJavaScript(
+            "window.kept = document.querySelector('form'); window.kept.remove(); "
+                + "document.body.insertAdjacentHTML('beforeend', '<button>Next</button>')"
+        )
+        let after = await store.performRPCAction("snapshot", params: [:])
+        let nextRef = try #require(((after["elements"] as? String) ?? "").split(separator: "\n")
+            .first { $0.contains("\"Next\"") }.flatMap { $0.split(separator: " ").first }.map(String.init))
+        let next = await store.performRPCAction("click", params: ["ref": nextRef])
+        #expect(next["pending_credential"] == nil, "\(next)")
+
         // A password the user typed themselves (no fill involved) blocks just the same.
         let typedStore = try await loadPage("""
         <form><input id="pass" type="password"><button>Sign in</button></form>
