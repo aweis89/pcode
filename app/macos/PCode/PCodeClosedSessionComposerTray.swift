@@ -53,7 +53,7 @@ struct PCodeClosedSessionComposerTray: View {
     }
 
     private var cardBorderColor: Color {
-        ghostty.config.foregroundColor.opacity(theme.isDark ? 0.10 : 0.11)
+        ghostty.config.foregroundColor.opacity(theme.isDark ? 0.12 : 0.13)
     }
 
     /// What the live toolbar would show for this seed, so the tray picks the tier the

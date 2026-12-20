@@ -94,7 +94,7 @@ struct PCodeContextUsageIndicator: View {
         .help(help)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Context window usage")
-        .accessibilityValue(help)
+        .accessibilityValue(ratio == nil ? help : "\(PCodeNativeSessionPaneContent.contextUsageText(raw)), \(help)")
     }
 }
 

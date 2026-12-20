@@ -160,7 +160,7 @@ struct PCodeNativeSessionPaneContent: View {
 
     private var editorPlaceholder: String {
         if session.isConductor { return PCodeConductor.composerPlaceholder }
-        return PCodeComposerCompaction.placeholder(busy: session.isBusy, sendMode: session.nextSendMode)
+        return PCodeComposerCompaction.placeholder(busy: session.isTurnRunning, sendMode: session.nextSendMode)
     }
 
     /// A folded card's controls, on the editor's line: the model (provider kept), context
@@ -1310,11 +1310,11 @@ struct PCodeNativeSessionPaneContent: View {
             }
             .buttonStyle(.plain)
             .disabled(!interactive)
-            .help(PCodeComposerCompaction.sendHelp(busy: session.isBusy, sendMode: session.nextSendMode))
+            .help(PCodeComposerCompaction.sendHelp(busy: session.isTurnRunning, sendMode: session.nextSendMode))
             .accessibilityLabel("Send")
             // The default send mode has no toolbar pill: a right click picks another.
             .contextMenu {
-                if session.isBusy, interactive {
+                if session.isTurnRunning, interactive {
                     Picker("Send Mode (Ctrl+S)", selection: Binding(
                         get: { session.nextSendMode },
                         set: { selectSendMode($0) }

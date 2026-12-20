@@ -8,7 +8,7 @@ struct PCodeComposerCompactionTriggers: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: session.isBusy) { _, busy in
+            .onChange(of: session.isTurnRunning) { _, busy in
                 if busy, PCodeComposerCompaction.collapsesOnBusy(enabled: enabled, hasDraft: session.hasDraft) {
                     session.composerCollapsed = true
                 }
@@ -19,7 +19,7 @@ struct PCodeComposerCompactionTriggers: ViewModifier {
             // Folds on a send, not on the draft emptying: backspacing a steer to nothing
             // mid-thought keeps the card open.
             .onChange(of: session.promptSentToken) { _, _ in
-                if PCodeComposerCompaction.collapsesOnSend(enabled: enabled, busy: session.isBusy) {
+                if PCodeComposerCompaction.collapsesOnSend(enabled: enabled, busy: session.isTurnRunning) {
                     session.composerCollapsed = true
                 }
             }
