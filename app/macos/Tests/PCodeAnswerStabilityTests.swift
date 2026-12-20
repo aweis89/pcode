@@ -384,13 +384,22 @@ extension PCodeTranscriptTests {
         let row = try #require(doc.mountedRow(forItemID: "host-thinking-1")?.primaryTextView)
         func text() -> String? { row.textContentStorage.attributedString?.string }
         #expect(text() == "First")
+        let first = doc.currentSearchIndex().entries[idx]
+        doc.selectedRanges = [NSValue(range: NSRange(location: first.utf16Location, length: 5))]
+        let initialLength = doc.stringLength()
         for _ in 0..<10 { reducer.apply(.thinkingDelta(" word"), reveal: true) }
         let thought = "First" + String(repeating: " word", count: 10)
         #expect(doc.items[idx].plainText == thought)
+        // Find and Copy must see the latest model even before the delayed paint.
+        #expect(doc.stringLength() == initialLength + 50)
+        #expect(doc.plainTextForCopy(at: idx) == thought)
+        #expect(doc.selectedPlainText() == "First")
         #expect(text() == "First")
         // A quiet stream still paints its most recent words without waiting for more input.
         for _ in 0..<100 where text() != thought { try await Task.sleep(for: .milliseconds(10)) }
         #expect(text() == thought)
+        #expect(doc.selectedPlainText() == "First")
+        doc.setSelection(nil)
         reducer.apply(.thinkingDelta(" last"), reveal: true)
         #expect(text() == thought)
         monitor.setStateForTesting(.active)
@@ -402,7 +411,14 @@ extension PCodeTranscriptTests {
         reducer.apply(.thinkingDelta(" done"), reveal: true)
         reducer.apply(.message(markdown: "Answer."), reveal: true)
         #expect(text() == thought + " last live done")
-        #expect(doc.items.last?.plainText.contains("Answer.") == true)
+        let answer = try #require(doc.items.last)
+        #expect(answer.plainText.contains("Answer."))
+        doc.scrollToBottomAndPin()
+        let position = try #require(Self.screenY(answer.id, doc, view))
+        // The cancelled paint must not move the answer or unpin it after settlement.
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(abs(try #require(Self.screenY(answer.id, doc, view)) - position) < 0.5)
     }
 
     @Test @MainActor func showingActivityCatchesUpEvenWhenItCannotFollow() throws {
