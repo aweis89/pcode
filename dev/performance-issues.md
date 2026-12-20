@@ -19,7 +19,7 @@ Measured on macOS arm64 (36 GB RAM, 11 logical CPUs) during active multi-session
 
 - [ ] **Trace ColorSync CPU after sandbox use (#11).** `colorsync.displayservices` and `colorsyncd` together used about one core initially and still used ~99.5% of one core after the sandbox display expired. The count of historical Pcode GUI Sandbox ICC profiles stayed at 398. Neither the display nor the profiles are a proven cause.
 - [ ] **Reduce paced host CPU (#5–6).** Five offline hosts at 30 chunks/s each can still use ~24% of one core. Profile event dispatch and journal work separately from the UI. Preserve immediate live delivery, journal visibility, cancellation and retry boundaries.
-- [ ] **Check remaining memory costs (#9–10).** Measure native sidebar allocations separately from host memory. The five-terminal comparison below showed no meaningful footprint drop. Don't switch the sidebar back to lazy stacks without checking sizing and scroll restoration.
+- [ ] **Reduce steady-state host memory (#9–10).** Five warmed native hosts still occupied about 690 MiB with or without extra saved sessions. Profile retained objects after a turn separately from import and replay peaks. Don't switch the sidebar back to lazy stacks without checking sizing and scroll restoration.
 - [ ] **Measure actual discharge.** Repeat the same workload unplugged with fixed brightness, monitor configuration and provider activity. The [five-session benchmarks](profiling.md#native-composer-offline-macos) measure processes, not battery life.
 
 ---
@@ -48,6 +48,8 @@ Measured on macOS arm64 (36 GB RAM, 11 logical CPUs) during active multi-session
 
 - [x] **#9 Narrow sidebar updates and share session snapshots** (`2c49cc64`, `bbb946f3`)
   - **Fix:** Isolate divider drags and board filtering from workspace-wide updates. Reuse project groups across run-loop turns when inputs match. Share immutable session snapshots across history, sidebar groups and indexes.
+  - **Index follow-up** (`347b0d42`): Reuse the immutable snapshot instead of retaining another summary per entry. Build paths only on cache misses. Old and new readers both reused each other's v8 index without re-parsing the session files. In an isolated optimized cache benchmark with 4,096 valid files and one malformed file, a warm scan used 11.8 → 9.8 ms CPU and a one-file change including index rewrite used 35.5 → 29.2 ms. Medians of three runs per revision, 20 warm scans per run, against `9291bb5a`. Path normalization and date parsing were stubbed, so this isn't a cold startup benchmark.
+  - **Memory:** Five idle native hosts, occluded Results, flat Status sidebar, three launches per case. Adding 4,096 synthetic saved sessions in one project (metadata only) increased median app footprint from 66.9 to 99.4 MiB (`3302420b`), 66.1 to 85.3 MiB (`9291bb5a`), and 65.9 to 80.1 MiB (`347b0d42`). These are whole builds, not savings attributable to one change. With 4,101 indexed sessions, `heap` showed 17 sidebar rows and a cache dictionary of 5.58 → 3.08 → 0.52 MiB. Both newer builds held exactly 4,101 session objects.
   - **Scope:** Not a full workspace split or a lazy sidebar rewrite. Collection slots still hold references.
 
 - [x] **#10 Keep the editor out of headless hosts and stream observer replay** (`244bda7b`)
