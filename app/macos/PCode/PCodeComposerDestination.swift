@@ -2,15 +2,19 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Where a native composer sends. The main session's composer needs no label (its pane is
-/// the destination), but Peek's sits over the main session's and Conductor's beside it, so
-/// those two name their target on the card, where it stays visible while a draft fills it.
+/// Where a native composer sends. Peek's composer sits over the main session's, so it names
+/// its target on the card, where it stays visible while a draft fills it. The main session's
+/// needs no label (its pane is the destination), and neither does Conductor's: it only ever
+/// sits under the Conductor header, which already names it and its scope.
 enum PCodeComposerDestination: Equatable {
     case session
     case peek(title: String)
     case conductor
 
-    var showsTag: Bool { self != .session }
+    var showsTag: Bool {
+        if case .peek = self { return true }
+        return false
+    }
 
     /// The tag's lead word.
     var name: String {
@@ -29,32 +33,19 @@ enum PCodeComposerDestination: Equatable {
         }
     }
 
-    /// What the tag shows after the name, `scope` being Conductor's.
-    func detail(scope: String? = nil) -> String? {
-        switch self {
-        case .session: return nil
-        case .peek(let title):
-            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
-        case .conductor: return scope
-        }
+    /// What the tag shows after the name.
+    var detail: String? {
+        guard case .peek(let title) = self else { return nil }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
-    func spokenLabel(scope: String? = nil) -> String {
+    var accessibilityLabel: String {
         switch self {
         case .session: return "Message composer"
-        case .peek: return "Message composer for \(detail() ?? "the previewed session") in Peek"
-        case .conductor: return "Conductor composer, \(scope ?? "All projects")"
+        case .peek: return "Message composer for \(detail ?? "the previewed session") in Peek"
+        case .conductor: return "Conductor composer"
         }
-    }
-
-    var accessibilityLabel: String { spokenLabel() }
-
-    /// Conductor's scope as its header names it: a project only when scoped to one.
-    static func conductorScopeLabel(isProjectScope: Bool, projectName: String?) -> String {
-        guard isProjectScope else { return "All projects" }
-        let name = projectName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? "All projects" : name
     }
 }
 
@@ -90,10 +81,9 @@ struct PCodeComposerCardShadow: ViewModifier {
     }
 }
 
-/// The destination line at the top of a Peek or Conductor composer card.
+/// The destination line at the top of a Peek composer card.
 struct PCodeComposerDestinationTag: View {
     let destination: PCodeComposerDestination
-    var scope: String? = nil
     let focused: Bool
     let accent: NSColor
 
@@ -104,7 +94,7 @@ struct PCodeComposerDestinationTag: View {
             Text(destination.name)
                 .font(.system(size: 10.5, weight: .semibold))
                 .fixedSize(horizontal: true, vertical: false)
-            if let detail = destination.detail(scope: scope) {
+            if let detail = destination.detail {
                 Text("·")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
@@ -116,42 +106,9 @@ struct PCodeComposerDestinationTag: View {
         }
         .foregroundStyle(focused ? Color(nsColor: accent) : Color.secondary)
         .frame(height: 14)
-        .help("Messages here go to \(destination.detail(scope: scope).map { "\(destination.name): \($0)" } ?? destination.name)")
+        .help("Messages here go to \(destination.detail.map { "\(destination.name): \($0)" } ?? destination.name)")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Sending to \(destination.name)")
-        .accessibilityValue(destination.detail(scope: scope) ?? "")
-    }
-}
-
-/// Conductor's destination tag, which follows its scope. It refreshes after the workspace
-/// settles rather than observing it, so this composer doesn't redraw on every change.
-struct PCodeConductorComposerTag: View {
-    let workspace: PCodeWorkspace?
-    let focused: Bool
-    let accent: NSColor
-    @State private var scope = "All projects"
-
-    var body: some View {
-        PCodeComposerDestinationTag(
-            destination: .conductor, scope: workspace == nil ? nil : scope, focused: focused, accent: accent)
-            .onAppear(perform: refresh)
-            .onReceive(changes) { _ in refresh() }
-    }
-
-    private var changes: AnyPublisher<Void, Never> {
-        guard let workspace else { return Empty().eraseToAnyPublisher() }
-        return workspace.objectWillChange
-            .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
-            .map { _ in () }
-            .eraseToAnyPublisher()
-    }
-
-    private func refresh() {
-        guard let workspace else { return }
-        let isProjectScope = workspace.conductorScope == .currentProject
-        let label = PCodeComposerDestination.conductorScopeLabel(
-            isProjectScope: isProjectScope,
-            projectName: isProjectScope ? workspace.conductorFocusedProjectName : nil)
-        if label != scope { scope = label }
+        .accessibilityValue(destination.detail ?? "")
     }
 }

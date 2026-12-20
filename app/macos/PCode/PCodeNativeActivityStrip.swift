@@ -51,7 +51,8 @@ struct PCodeNativeActivityStrip: View {
     /// Whether the transcript shows thinking, for the trailing toggle.
     let showsThinking: Bool
     /// Whether to show the trailing Thinking toggle; defaults to `interactive`, hidden
-    /// over Peek's result, which shows no thinking.
+    /// over Peek's result, which shows no thinking, and in Conductor's panel, which keeps
+    /// to the main composer's controls.
     var showsThinkingToggle: Bool? = nil
     /// Whether Activity's top Active Agents strip is mounted for this pane.
     var activeAgentsStripEnabled = false
@@ -75,6 +76,12 @@ struct PCodeNativeActivityStrip: View {
         !session.isConductor
             && ((!hasTitleControls && interactive) || status.btwRunning > 0 || status.btwReady > 0
                 || session.btwThreadCount > 0 || btwDrawer.isOpen)
+    }
+
+    /// Where the title bar has no MCP control. Conductor's panel leaves it out, like the
+    /// main session's composer, whose MCP control lives in the title bar.
+    private var mcpIndicatorShown: Bool {
+        !hasTitleControls && !session.isConductor
     }
 
     private var showsJobsPill: Bool {
@@ -131,7 +138,7 @@ struct PCodeNativeActivityStrip: View {
 
             Spacer(minLength: 8)
 
-            if !activityBadges.isEmpty || showsJobsPill || !tasks.isEmpty || (!hasTitleControls && mcp.shouldShowIndicator) {
+            if !activityBadges.isEmpty || showsJobsPill || !tasks.isEmpty || (mcpIndicatorShown && mcp.shouldShowIndicator) {
                 HStack(spacing: 6) {
                     ForEach(Array(activityBadges.enumerated()), id: \.offset) { _, badge in
                         Text(badge)
@@ -164,7 +171,7 @@ struct PCodeNativeActivityStrip: View {
                             }
                     }
 
-                    if !hasTitleControls && mcp.shouldShowIndicator {
+                    if mcpIndicatorShown && mcp.shouldShowIndicator {
                         PCodeMCPStripPill(
                             mcp: mcp,
                             interactive: interactive,

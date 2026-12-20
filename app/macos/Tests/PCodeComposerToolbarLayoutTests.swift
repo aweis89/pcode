@@ -179,21 +179,19 @@ struct PCodeComposerToolbarLayoutTests {
 
     // MARK: Destination and focus
 
-    @Test func destinationTagsNamePeekAndConductor() {
+    @Test func onlyPeekNamesItsDestination() {
         #expect(!PCodeComposerDestination.session.showsTag)
         let peek = PCodeComposerDestination.peek(title: "  Add CSV export ")
         #expect(peek.showsTag)
-        #expect(peek.detail() == "Add CSV export")
+        #expect(peek.detail == "Add CSV export")
         #expect(peek.accessibilityLabel == "Message composer for Add CSV export in Peek")
-        #expect(PCodeComposerDestination.peek(title: "").detail() == nil)
+        #expect(PCodeComposerDestination.peek(title: "").detail == nil)
 
+        // The Conductor header already names it and its scope.
         let conductor = PCodeComposerDestination.conductor
-        #expect(conductor.showsTag)
-        #expect(conductor.detail(scope: "acme-api") == "acme-api")
-        #expect(conductor.spokenLabel(scope: "acme-api") == "Conductor composer, acme-api")
-        #expect(PCodeComposerDestination.conductorScopeLabel(isProjectScope: false, projectName: "acme-api") == "All projects")
-        #expect(PCodeComposerDestination.conductorScopeLabel(isProjectScope: true, projectName: "acme-api") == "acme-api")
-        #expect(PCodeComposerDestination.conductorScopeLabel(isProjectScope: true, projectName: " ") == "All projects")
+        #expect(!conductor.showsTag)
+        #expect(conductor.detail == nil)
+        #expect(conductor.accessibilityLabel == "Conductor composer")
     }
 
     @Test(arguments: [false, true])
