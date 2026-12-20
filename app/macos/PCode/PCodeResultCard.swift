@@ -586,6 +586,7 @@ struct PCodeResultCard: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
             PCodePlanStepRows(items: items, lineLimit: 2)
+                .environment(\.pcodePlanTurnRunning, results.pending == .working)
         }
     }
 

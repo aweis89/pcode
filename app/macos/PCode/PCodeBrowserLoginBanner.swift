@@ -9,13 +9,19 @@ struct PCodeBrowserLoginBanner: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Label("Sign in · Browser automation paused", systemImage: "hand.raised.fill")
+            Label(reviewFirst ? "Approve page · Browser automation paused" : "Sign in · Browser automation paused",
+                  systemImage: "hand.raised.fill")
                 .foregroundStyle(.orange).fontWeight(.medium)
             if access.mode != .off || !browser.allowed {
                 Text("Turn off Model Access and close any debug socket to continue securely.")
             } else {
-                Text("Agent requests \(boundary.origin.absoluteString). Open the site in your profile to review one page. Sign in here with Bitwarden to keep this profile’s session.")
-                if browser.profileID == nil {
+                if reviewFirst {
+                    Text("Agent requests \(boundary.origin.absoluteString). Review the page to share it with the agent."
+                         + (browser.profileID == nil ? "" : " If the site has signed you out, sign in with Bitwarden first."))
+                } else {
+                    Text("Agent requests \(boundary.origin.absoluteString). Open the site in your profile to review one page. Sign in here with Bitwarden to keep this profile’s session.")
+                }
+                if browser.profileID == nil, !reviewFirst {
                     Text("To sign in again, cancel this request, set up Bitwarden using the Extensions menu, then retry.")
                 } else if let error = browser.error {
                     Text(error).foregroundStyle(.orange)
@@ -26,23 +32,38 @@ struct PCodeBrowserLoginBanner: View {
                 Spacer()
                 if browser.busy { ProgressView().controlSize(.small) }
                 if boundary.scoped {
-                    Button(boundary.suggestedPage.map { "Review \($0.path)" } ?? "Review site") {
+                    let review = Button(boundary.suggestedPage.map { "Review \($0.path)" } ?? "Review site") {
                         browser.openReview(boundary, url: boundary.suggestedPage ?? boundary.origin)
                     }
                         .lineLimit(1)
                         .disabled(!browser.allowed || browser.busy || browser.reviewBrowser != nil)
+                    if reviewFirst {
+                        signIn.buttonStyle(.bordered)
+                        // No Return shortcut: this banner stays beside the terminal and prompt.
+                        review.buttonStyle(.borderedProminent)
+                    } else {
+                        review
+                        signIn.buttonStyle(.borderedProminent)
+                    }
                 } else {
                     Button("Keep Separate (no shared login)") { browser.openLogin(boundary) }
                         .disabled(!browser.allowed || browser.busy || browser.loginSession != nil)
+                    signIn.buttonStyle(.borderedProminent)
                 }
-                Button("Sign in with Bitwarden", systemImage: "shield.lefthalf.filled") {
-                    browser.openLogin(boundary, share: true)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!browser.allowed || browser.busy || browser.loginSession != nil || browser.profileID == nil)
             }
         }
         .font(.callout).controlSize(.small).padding(10).background(.orange.opacity(0.09))
+    }
+
+    /// A precautionary pause in a shared profile: no login was seen, so the likely next
+    /// step is approving a page the user is already signed in to.
+    private var reviewFirst: Bool { boundary.scoped && !boundary.loginDetected }
+
+    private var signIn: some View {
+        Button("Sign in with Bitwarden", systemImage: "shield.lefthalf.filled") {
+            browser.openLogin(boundary, share: true)
+        }
+        .disabled(!browser.allowed || browser.busy || browser.loginSession != nil || browser.profileID == nil)
     }
 }
 

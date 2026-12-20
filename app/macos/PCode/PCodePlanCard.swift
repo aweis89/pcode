@@ -160,6 +160,20 @@ struct PCodePlanRevealHighlight: View {
     }
 }
 
+private struct PCodePlanTurnRunningKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Whether the plan's session has a turn running. A turn can end with a step still
+    /// `in_progress` (the model stopped to ask the reader), so the step spins only while
+    /// this is true; idle, it shows a still marker. Set it wherever plan steps are shown.
+    var pcodePlanTurnRunning: Bool {
+        get { self[PCodePlanTurnRunningKey.self] }
+        set { self[PCodePlanTurnRunningKey.self] = newValue }
+    }
+}
+
 /// The plan's steps, as tall as they are up to `maxHeight` and scrolling inside past it,
 /// with the step in flight kept in view.
 struct PCodePlanStepList: View {
@@ -218,6 +232,7 @@ struct PCodePlanStepRows: View {
     var lineLimit = 1
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.pcodePlanTurnRunning) private var turnRunning
 
     private var isDark: Bool { colorScheme == .dark }
 
@@ -282,9 +297,15 @@ struct PCodePlanStepRows: View {
             Image(systemName: "circle")
                 .cardFont(.detail, outside: .system(size: 10.5, weight: .regular))
                 .foregroundStyle(.tertiary)
-        case .inProgress:
+        case .inProgress where turnRunning:
             PCodeRunningDot()
                 .frame(width: 13, height: 13)
+        case .inProgress:
+            // Left in progress by a turn that has ended: the current step, not moving.
+            Image(systemName: "circle.inset.filled")
+                .cardFont(.body, outside: .system(size: 11))
+                .foregroundStyle(Color.accentColor.opacity(0.85))
+                .help("Current step (paused until the next turn)")
         case .completed:
             Image(systemName: "checkmark.circle.fill")
                 .cardFont(.body, outside: .system(size: 11))

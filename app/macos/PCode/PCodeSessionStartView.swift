@@ -310,6 +310,7 @@ private struct PCodeSessionStartPlan: View {
                     .accessibilityHidden(true)
                 // Every step, unscrolled: the page scrolls. Padded onto the other rows' edge.
                 PCodePlanStepRows(items: items, lineLimit: 2)
+                    .environment(\.pcodePlanTurnRunning, session.state.hasActiveTurn)
                     .padding(.horizontal, 2)
             }
             .overlay(PCodePlanRevealHighlight(isOn: highlighted, cornerRadius: 9))
