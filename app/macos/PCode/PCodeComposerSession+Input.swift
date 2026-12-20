@@ -28,6 +28,7 @@ extension PCodeComposerSession {
             self.completion.update(text: textView.string, caret: textView.selectedRange().location)
         }
         textView.onPasteImage = { [weak self] board in self?.pasteImage(from: board) ?? false }
+        textView.composerSession = self
         textView.onDictationKey = { [weak self] event, keyEquivalent in
             guard let self, Thread.isMainThread else { return false }
             return MainActor.assumeIsolated {

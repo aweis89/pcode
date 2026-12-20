@@ -59,6 +59,9 @@ final class PCodeComposerTextView: NSTextView {
     var onAction: ((Action) -> Bool)?
     /// Dictation sees every key first (`PCodeDictation.handleKey`); true when it took it.
     var onDictationKey: ((_ event: NSEvent, _ keyEquivalent: Bool) -> Bool)?
+    /// The composer that owns this editor: what the dictation hold key dictates into when
+    /// this view has the keyboard.
+    weak var composerSession: PCodeComposerSession?
     /// Whether the completion menu is open (it takes Tab, arrows, Escape, Ctrl+L/N/P).
     var isMenuOpen: () -> Bool = { false }
     /// Paste or drop of an image or files (`PCodePastedImage`). True when taken.
