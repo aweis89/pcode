@@ -380,6 +380,9 @@ final class PCodeComposerSession: ObservableObject {
     /// The plan's checklist is pinned beside the composer (`PCodePlanCard.swift`). It shows
     /// wherever the pane has room for the card, so it survives a narrow spell.
     @Published var planCardPinned = false
+    /// The composer card is folded to one line (`PCodeComposerCompaction`). Kept here,
+    /// not in the pane's view, so it survives switching panes.
+    @Published var composerCollapsed = false
     /// Bumped by Cmd+Shift+K: the pane shows or hides the checklist as a click on the
     /// strip's plan meter does (only the pane knows whether the card fits).
     @Published var planToggleToken = 0

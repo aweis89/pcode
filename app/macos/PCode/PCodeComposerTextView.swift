@@ -566,6 +566,10 @@ final class PCodeComposerEditorView: NSScrollView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    func applyPlaceholder(_ text: String) {
+        if textView.placeholder != text { textView.placeholder = text }
+    }
+
     func applyColors(foreground: NSColor, accent: NSColor) {
         guard lastForeground != foreground || lastAccent != accent else { return }
         lastForeground = foreground
@@ -708,10 +712,13 @@ struct PCodeComposerEditor: NSViewRepresentable {
     let accent: NSColor
     @Binding var contentHeight: CGFloat
     @Binding var isFocused: Bool
+    /// Replaces the stock placeholder (Conductor's, or what Enter does while a turn runs).
+    var placeholder: String = PCodeComposerEditorView.placeholder
 
     func makeNSView(context: Context) -> PCodeComposerEditorView {
         editor.removeFromSuperview()  // Still in the pane view being torn down.
         editor.applyColors(foreground: foreground, accent: accent)
+        editor.applyPlaceholder(placeholder)
         let heightBinding = _contentHeight
         let focusBinding = _isFocused
         editor.onContentHeightChange = { height in
@@ -731,5 +738,6 @@ struct PCodeComposerEditor: NSViewRepresentable {
 
     func updateNSView(_ nsView: PCodeComposerEditorView, context: Context) {
         nsView.applyColors(foreground: foreground, accent: accent)
+        nsView.applyPlaceholder(placeholder)
     }
 }

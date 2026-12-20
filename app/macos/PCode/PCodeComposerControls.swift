@@ -51,6 +51,53 @@ struct PCodeComposerCommandBadge: View {
     }
 }
 
+/// The toolbar's context window usage: a small ring and percentage, with the token
+/// counts in the tooltip. Without a known window size it reads the token count alone.
+/// Its width matches `PCodeComposerToolbarLayout.requiredWidth`'s context item.
+struct PCodeContextUsageIndicator: View {
+    let raw: String
+    let scale: CGFloat
+    /// The closed-session tray draws its controls a touch fainter than the live ones.
+    var dormant = false
+
+    var body: some View {
+        let ratio = PCodeSessionMetadataDisplay.contextFillRatio(raw)
+        let tint: Color = {
+            guard let ratio else { return .secondary }
+            if ratio >= 0.90 { return .red }
+            if ratio >= 0.75 { return .orange }
+            return .secondary
+        }()
+        let side = PCodeComposerToolbarLayout.contextRingSide * scale
+        let help = PCodeNativeSessionPaneContent.contextUsageHelp(raw)
+        HStack(spacing: 4 * scale) {
+            if let ratio {
+                ZStack {
+                    Circle()
+                        .stroke(Color.primary.opacity(0.14), lineWidth: 2 * scale)
+                    Circle()
+                        .trim(from: 0, to: ratio > 0 ? max(ratio, 0.03) : 0)
+                        .stroke(tint, style: StrokeStyle(lineWidth: 2 * scale, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: side, height: side)
+            }
+            Text(PCodeNativeSessionPaneContent.contextUsageText(raw))
+                .font(.system(size: 10.5 * scale, weight: .medium).monospacedDigit())
+                .foregroundStyle(tint)
+                .lineLimit(1)
+        }
+        .opacity(dormant ? 0.85 : 1)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 4 * scale)
+        .contentShape(Rectangle())
+        .help(help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Context window usage")
+        .accessibilityValue(help)
+    }
+}
+
 /// Display components for the composer toolbar's model pill.
 struct PCodeComposerModelPillDisplay: Equatable {
     let provider: String?

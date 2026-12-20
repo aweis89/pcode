@@ -31,7 +31,7 @@ struct PCodeClosedSessionComposerTray: View {
     @State private var agentsPolicy = PCodeSessionAgentPolicySnapshot.default
 
     private static let cornerRadius: CGFloat = PCodeNativeSessionPaneContent.cornerRadius
-    private static let toolbarHeight: CGFloat = 38
+    private static let toolbarHeight: CGFloat = PCodeNativeSessionPaneContent.toolbarHeight
     private static let editorHeight: CGFloat = 44
 
     private var theme: PCodeTranscriptTheme {
@@ -65,9 +65,10 @@ struct PCodeClosedSessionComposerTray: View {
             model: modelDisplay,
             isRateLimitFallback: !seed.rateLimitFallbackFrom.isEmpty,
             effort: effortLabel,
-            context: seed.context.isEmpty ? "" : PCodeNativeSessionPaneContent.contextLabel(seed.context),
+            context: seed.context.isEmpty ? "" : PCodeNativeSessionPaneContent.contextUsageText(seed.context),
             access: seed.sandbox.enabled ? "Sandbox" : "Full access",
-            sendMode: seed.sendMode)
+            sendMode: seed.sendMode,
+            contextHasRing: PCodeSessionMetadataDisplay.contextFillRatio(seed.context) != nil)
     }
 
     var body: some View {
@@ -78,7 +79,6 @@ struct PCodeClosedSessionComposerTray: View {
         let modelDisplay = PCodeNativeSessionPaneContent.modelPillDisplay(
             model: seed.model, team: seed.team, worker: worker)
         let effortLabel = PCodeSessionMetadataDisplay.normalizedEffort(seed.effort)
-        let contextRatio = PCodeSessionMetadataDisplay.contextFillRatio(seed.context)
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         let scale = PCodeComposerToolbarLayout.controlScale(typographySize: typography.snapshot.size)
         let content = Self.toolbarContent(seed: seed, modelDisplay: modelDisplay, effortLabel: effortLabel)
@@ -151,7 +151,7 @@ struct PCodeClosedSessionComposerTray: View {
                 GeometryReader { proxy in
                     let layout = PCodeComposerToolbarLayout.make(width: proxy.size.width, content: content, scale: scale)
                     toolbar(layout: layout, modelDisplay: modelDisplay, worker: worker, effortLabel: effortLabel,
-                            contextRatio: contextRatio, accessLabel: accessLabel, scale: scale)
+                            accessLabel: accessLabel, scale: scale)
                         .frame(width: proxy.size.width, height: proxy.size.height)
                 }
                 .frame(height: Self.toolbarHeight + (scale - 1) * 24)
@@ -159,11 +159,7 @@ struct PCodeClosedSessionComposerTray: View {
             .background(
                 shape
                     .fill(cardSurfaceColor)
-                    .shadow(
-                        color: .black.opacity(theme.isDark ? 0.28 : 0.08),
-                        radius: theme.isDark ? 12 : 10,
-                        x: 0,
-                        y: theme.isDark ? 3 : 2))
+                    .modifier(PCodeComposerCardShadow(isDark: theme.isDark)))
             .overlay(
                 shape
                     .strokeBorder(cardBorderColor, lineWidth: 1)
@@ -196,7 +192,7 @@ struct PCodeClosedSessionComposerTray: View {
 
     private func toolbar(
         layout: PCodeComposerToolbarLayout, modelDisplay: PCodeComposerModelPillDisplay?,
-        worker: PCodeEffectiveWorker?, effortLabel: String?, contextRatio: Double?, accessLabel: String, scale: CGFloat
+        worker: PCodeEffectiveWorker?, effortLabel: String?, accessLabel: String, scale: CGFloat
     ) -> some View {
         HStack(spacing: PCodeComposerToolbarLayout.spacing) {
             if let modelDisplay {
@@ -257,7 +253,7 @@ struct PCodeClosedSessionComposerTray: View {
             Spacer(minLength: PCodeComposerToolbarLayout.spacerMinLength)
 
             if !seed.context.isEmpty, layout.contextInline {
-                previewContextMeter(text: seed.context, ratio: contextRatio, scale: scale)
+                PCodeContextUsageIndicator(raw: seed.context, scale: scale, dormant: true)
                     .layoutPriority(1)
             }
 
@@ -287,7 +283,7 @@ struct PCodeClosedSessionComposerTray: View {
                 .accessibilityValue(accessLabel)
             }
 
-            if layout.sendModeInline {
+            if layout.sendModeInline, PCodeComposerToolbarLayout.showsSendModePill(seed.sendMode) {
                 Button { onWake(.cycleSendMode) } label: {
                     let isInterrupt = seed.sendMode == "interrupt"
                     let tint: Color = isInterrupt ? .orange : .primary
@@ -323,7 +319,7 @@ struct PCodeClosedSessionComposerTray: View {
                 .layoutPriority(3)
         }
         .padding(.horizontal, PCodeComposerToolbarLayout.horizontalPadding)
-        .padding(.bottom, 8)
+        .padding(.bottom, PCodeNativeSessionPaneContent.toolbarBottomPadding)
     }
 
     private func refreshAgentsPolicy() {
@@ -379,41 +375,5 @@ struct PCodeClosedSessionComposerTray: View {
             PCodeNativeSessionPaneContent.overflowAccessibilityValue(
                 layout: layout, sendMode: seed.sendMode, context: context,
                 effort: effortLabel, access: accessLabel))
-    }
-
-    private func previewContextMeter(text: String, ratio: Double?, scale: CGFloat) -> some View {
-        let tint: Color = {
-            guard let ratio else { return .secondary }
-            if ratio >= 0.90 { return .red.opacity(0.9) }
-            if ratio >= 0.75 { return .orange.opacity(0.9) }
-            return .secondary
-        }()
-        let barHeight: CGFloat = 2.5
-        return Text(PCodeNativeSessionPaneContent.contextLabel(text))
-            .font(.system(size: 10.5 * scale, weight: .medium).monospacedDigit())
-            .foregroundStyle(tint.opacity(0.85))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .overlay(alignment: .bottom) {
-                if let ratio {
-                    GeometryReader { proxy in
-                        let fillWidth: CGFloat = ratio > 0 ? max(2, proxy.size.width * ratio) : 0
-                        ZStack(alignment: .leading) {
-                            Capsule(style: .continuous)
-                                .fill(Color.primary.opacity(0.10))
-                            if fillWidth > 0 {
-                                Capsule(style: .continuous)
-                                    .fill(tint.opacity(0.85))
-                                    .frame(width: fillWidth)
-                            }
-                        }
-                    }
-                    .frame(height: barHeight)
-                    .offset(y: barHeight + 2)
-                }
-            }
-            .padding(.horizontal, 4)
-            .help("Context window usage")
-            .accessibilityLabel("Context window usage \(PCodeNativeSessionPaneContent.contextLabel(text))")
     }
 }

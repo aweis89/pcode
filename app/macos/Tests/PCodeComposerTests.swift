@@ -150,6 +150,18 @@ struct PCodeComposerTests {
         #expect(editor.textView.toolTip?.contains("⇧↩") == true)
         #expect(PCodeNativeSessionPaneContent.modelLabel("gpt-6.3-astra") == "GPT-6.3 Astra")
         #expect(PCodeNativeSessionPaneContent.modelLabel("custom-local") == "custom-local")
+        #expect(PCodeNativeSessionPaneContent.modelLabel("claude-opus-5-5") == "Opus 5.5")
+        #expect(PCodeNativeSessionPaneContent.modelLabel("claude-sonnet-4-5-20250929") == "Sonnet 4.5")
+        #expect(PCodeNativeSessionPaneContent.modelLabel("claude-opus-4-20250514") == "Opus 4")
+        #expect(PCodeNativeSessionPaneContent.modelLabel("claude-3-5-sonnet-20241022") == "claude-3-5-sonnet-20241022")
+        #expect(PCodeNativeSessionPaneContent.modelLabel("gemini-3.1-pro-preview") == "Gemini 3.1 Pro Preview")
+        #expect(PCodeNativeSessionPaneContent.modelLabel("gemini-helium") == "gemini-helium")
+        // The provider stays beside the short name: `claude` and `anthropic` serve the same model.
+        let display = PCodeNativeSessionPaneContent.modelPillDisplay(model: "anthropic:claude-opus-5-5", team: nil)
+        #expect(display?.provider == "anthropic" && display?.model == "Opus 5.5")
+        #expect(PCodeNativeSessionPaneContent.contextUsageText("42k/200k") == "21%")
+        #expect(PCodeNativeSessionPaneContent.contextUsageText("33.9k/?") == "33.9k tokens")
+        #expect(PCodeNativeSessionPaneContent.contextUsageHelp("42k/200k") == "Context window: 42k of 200k tokens used")
         #expect(PCodeNativeSessionPaneContent.contextLabel("33.9k/?") == "33.9k tokens")
         #expect(PCodeNativeSessionPaneContent.contextLabel("~42k/200k") == "~42k/200k")
         let tooltip = PCodeNativeSessionPaneContent.modelPillTooltip(
@@ -162,7 +174,7 @@ struct PCodeComposerTests {
         #expect(
             PCodeNativeSessionPaneContent.modelPillDisplay(model: "anthropic:claude-opus-4-6", team: nil)
                 == PCodeComposerModelPillDisplay(
-                    provider: "anthropic", model: "claude-opus-4-6", isTeam: false, worker: nil)
+                    provider: "anthropic", model: "Opus 4.6", isTeam: false, worker: nil)
         )
         #expect(
             PCodeNativeSessionPaneContent.modelPillDisplay(model: "openai-codex@work:gpt-5.4", team: nil)
@@ -186,7 +198,7 @@ struct PCodeComposerTests {
         #expect(
             PCodeNativeSessionPaneContent.modelPillDisplay(model: team.lead, team: team)
                 == PCodeComposerModelPillDisplay(
-                    provider: nil, model: "claude-opus-4-6", isTeam: true, worker: "gpt-5.4")
+                    provider: nil, model: "Opus 4.6", isTeam: true, worker: "gpt-5.4")
         )
     }
 
