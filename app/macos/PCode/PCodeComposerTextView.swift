@@ -57,6 +57,8 @@ final class PCodeComposerTextView: NSTextView {
     }
 
     var onAction: ((Action) -> Bool)?
+    /// Dictation sees every key first (`PCodeDictation.handleKey`); true when it took it.
+    var onDictationKey: ((_ event: NSEvent, _ keyEquivalent: Bool) -> Bool)?
     /// Whether the completion menu is open (it takes Tab, arrows, Escape, Ctrl+L/N/P).
     var isMenuOpen: () -> Bool = { false }
     /// Paste or drop of an image or files (`PCodePastedImage`). True when taken.
@@ -239,6 +241,7 @@ final class PCodeComposerTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if onDictationKey?(event, false) == true { return }
         if handleVi(event) { return }
         // An input method composing text gets every key, Return included.
         if !hasMarkedText(),
@@ -268,6 +271,7 @@ final class PCodeComposerTextView: NSTextView {
         // Ctrl+key chords (and the Insert File / plan shortcuts) arrive here first when a menu item claims them.
         let mods = event.modifierFlags.intersection([.shift, .control, .option, .command])
         let shortcuts = PCodeShortcutStore.shared
+        if window?.firstResponder === self, onDictationKey?(event, true) == true { return true }
         if window?.firstResponder === self, !hasMarkedText(),
            mods == .control || shortcuts.matches(.insertFile, event) || shortcuts.matches(.togglePlan, event),
            let action = Self.action(

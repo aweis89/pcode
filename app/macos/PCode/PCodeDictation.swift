@@ -1,0 +1,428 @@
+import AppKit
+import AVFoundation
+import Combine
+import Speech
+
+/// Native dictation into a composer. One recording at a time, app-wide.
+///
+/// A dictation is one editing transaction on the composer's text view, not a stream of
+/// keystrokes: live text replaces the selection with undo registration off (the volatile
+/// tail drawn muted), and when it lands the draft goes back to how it was and the final text
+/// goes in as a single `insertText`, so ⌘Z removes the whole dictation and Esc restores the
+/// draft and selection exactly.
+///
+/// | Key while dictating | Does |
+/// | --- | --- |
+/// | Dictate shortcut | finish (a long press finishes on release) |
+/// | Return | finish |
+/// | ⌘Return | finish and send |
+/// | Esc | cancel, restoring the draft |
+@MainActor
+final class PCodeDictation: ObservableObject {
+    static let shared = PCodeDictation()
+
+    enum Phase: Equatable {
+        case idle
+        /// Asking for the microphone, installing the model, starting audio.
+        case preparing
+        case listening
+        /// Waiting for the recogniser's last words.
+        case finishing
+        /// The cleanup model is running.
+        case polishing
+    }
+
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var startedAt: Date?
+    /// The composer being dictated into.
+    @Published private(set) var targetID: ObjectIdentifier?
+    let meter = PCodeDictationMeter()
+
+    /// A press longer than this counts as hold-to-talk: releasing it finishes.
+    static let holdThreshold: TimeInterval = 0.35
+
+    /// macOS 26's on-device recogniser runs on this Mac (asked once; it can't change at runtime).
+    nonisolated static let isSupported: Bool = {
+        if #available(macOS 26.0, *) { return PCodeSpeechEngine.isAvailable }
+        return false
+    }()
+
+    private weak var session: PCodeComposerSession?
+    private var transaction: PCodeDictationTransaction?
+    private var engine: AnyObject?
+    private var startTask: Task<Void, Never>?
+    private var generation = 0
+    private var holdMonitor: Any?
+
+    func isActive(for session: PCodeComposerSession) -> Bool {
+        phase != .idle && targetID == ObjectIdentifier(session)
+    }
+
+    // MARK: Control
+
+    /// The shortcut, menu and microphone button: start, or finish the running dictation.
+    func toggle(_ session: PCodeComposerSession) {
+        // A held shortcut repeats; only the first press counts.
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        if isActive(for: session) {
+            finish()
+        } else if phase != .idle {
+            // Another composer is dictating: land that one first.
+            finish()
+        } else {
+            start(session)
+        }
+    }
+
+    func start(_ session: PCodeComposerSession) {
+        guard phase == .idle else { return }
+        guard Self.isSupported else {
+            session.showToast("Dictation needs macOS 26 or later.")
+            return
+        }
+        guard PCodeSpeechPreferences.shared.enabled else {
+            session.showToast("Dictation is off in Settings › Speech.")
+            return
+        }
+        let pressed = Self.shortcutPress()
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            break
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { granted in
+                Task { @MainActor in
+                    if granted { self.start(session) } else { Self.explainMicrophoneAccess(session) }
+                }
+            }
+            return
+        default:
+            Self.explainMicrophoneAccess(session)
+            return
+        }
+        session.focus()
+        // The pane may not have mounted its editor yet.
+        guard let textView = session.textView else { return }
+
+        generation += 1
+        let generation = generation
+        self.session = session
+        targetID = ObjectIdentifier(session)
+        transaction = PCodeDictationTransaction(textView: textView, session: session)
+        meter.reset()
+        startedAt = Date()
+        phase = .preparing
+        if let pressed { watchForRelease(of: pressed) }
+
+        guard #available(macOS 26.0, *) else { return }
+        let meter = meter
+        let engine = PCodeSpeechEngine(
+            onText: { [weak self] finalized, volatile in
+                guard let self, self.generation == generation, self.phase != .idle else { return }
+                self.transaction?.show(finalized: finalized, volatile: volatile)
+            },
+            onLevel: { level in
+                DispatchQueue.main.async { meter.push(level) }
+            })
+        self.engine = engine
+        startTask = Task { [weak self] in
+            do {
+                try await engine.start()
+                guard let self, self.generation == generation else { return await engine.cancel() }
+                if self.phase == .preparing { self.phase = .listening }
+            } catch {
+                guard let self, self.generation == generation else { return }
+                await engine.cancel()
+                self.end(restoring: true)
+                session.showToast("Dictation failed: \(error.localizedDescription)", seconds: 5)
+            }
+        }
+    }
+
+    /// Stop listening and put the text in the draft; `send` then submits it.
+    func finish(send: Bool = false) {
+        stopWatchingForRelease()
+        switch phase {
+        case .idle, .finishing, .polishing:
+            return
+        case .preparing:
+            // Nothing could have been heard yet.
+            cancel()
+            return
+        case .listening:
+            break
+        }
+        guard #available(macOS 26.0, *), let engine = engine as? PCodeSpeechEngine else { return cancel() }
+        phase = .finishing
+        let generation = generation
+        let session = session
+        let projectDirectory = session.map { $0.projectPath ?? $0.directory }
+        Task { [weak self] in
+            let raw = await engine.finish().trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let self, self.generation == generation else { return }
+            self.transaction?.show(finalized: raw, volatile: "")
+            var text = raw
+            let prefs = PCodeSpeechPreferences.shared
+            if !raw.isEmpty, prefs.cleanup, PCodeSpeechCleanup.isAvailable {
+                self.phase = .polishing
+                let terms = prefs.terms(projectDirectory: projectDirectory)
+                if let cleaned = await PCodeSpeechCleanup.clean(raw, terms: terms) { text = cleaned }
+                guard self.generation == generation else { return }
+            }
+            let landed = self.transaction?.commit(text) ?? false
+            self.end(restoring: false)
+            if text.isEmpty {
+                session?.showToast("Didn't catch anything.")
+            } else if send, landed {
+                session?.submitCurrentDraft()
+            }
+        }
+    }
+
+    /// Stop and put the draft back as it was.
+    func cancel() {
+        guard phase != .idle else { return }
+        if #available(macOS 26.0, *), let engine = engine as? PCodeSpeechEngine {
+            Task { await engine.cancel() }
+        }
+        end(restoring: true)
+    }
+
+    private func end(restoring: Bool) {
+        generation += 1
+        stopWatchingForRelease()
+        startTask?.cancel()
+        startTask = nil
+        if restoring { transaction?.restore() }
+        transaction?.close()
+        transaction = nil
+        engine = nil
+        phase = .idle
+        startedAt = nil
+        targetID = nil
+        session = nil
+        meter.reset()
+    }
+
+    // MARK: Keys
+
+    /// The composer's keys while it is dictating, and the Dictate shortcut. True when taken.
+    func handleKey(_ event: NSEvent, in session: PCodeComposerSession, keyEquivalent: Bool) -> Bool {
+        let isShortcut = PCodeShortcutStore.shared.matches(.dictate, event)
+        guard isActive(for: session) else {
+            guard isShortcut else { return false }
+            toggle(session)
+            return true
+        }
+        if isShortcut {
+            if !event.isARepeat { finish() }
+            return true
+        }
+        let mods = event.modifierFlags.intersection([.shift, .control, .option, .command])
+        switch event.keyCode {
+        case 53:
+            cancel()
+            return true
+        case 36, 76:
+            finish(send: mods == .command)
+            return true
+        default:
+            // Other ⌘ chords (⌘W, ⌘K) keep working; typing waits until the text lands.
+            return !keyEquivalent
+        }
+    }
+
+    private static func shortcutPress() -> UInt16? {
+        guard let event = NSApp.currentEvent, event.type == .keyDown,
+              PCodeShortcutStore.shared.matches(.dictate, event)
+        else { return nil }
+        return event.keyCode
+    }
+
+    /// Hold-to-talk: releasing a shortcut held past `holdThreshold` finishes.
+    private func watchForRelease(of keyCode: UInt16) {
+        stopWatchingForRelease()
+        let pressedAt = Date()
+        holdMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyUp) { [weak self] event in
+            guard event.keyCode == keyCode else { return event }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.stopWatchingForRelease()
+                if Date().timeIntervalSince(pressedAt) >= Self.holdThreshold { self.finish() }
+            }
+            return event
+        }
+    }
+
+    private func stopWatchingForRelease() {
+        if let holdMonitor { NSEvent.removeMonitor(holdMonitor) }
+        holdMonitor = nil
+    }
+
+    private static func explainMicrophoneAccess(_ session: PCodeComposerSession) {
+        session.showToast("Dictation needs microphone access: System Settings › Privacy & Security › Microphone.", seconds: 6)
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}
+
+/// The recent input levels the waveform draws, kept apart from `PCodeDictation` so ~40
+/// updates a second redraw only the waveform, not the composer.
+@MainActor
+final class PCodeDictationMeter: ObservableObject {
+    static let sampleCount = 40
+    @Published private(set) var levels = Array(repeating: Float(0), count: sampleCount)
+
+    func push(_ level: Float) {
+        levels.removeFirst()
+        levels.append(level)
+    }
+
+    func reset() {
+        if levels.contains(where: { $0 != 0 }) { levels = Array(repeating: 0, count: Self.sampleCount) }
+    }
+}
+
+/// One dictation's edit to a composer (see `PCodeDictation`).
+@MainActor
+final class PCodeDictationTransaction {
+    private weak var textView: PCodeComposerTextView?
+    private weak var session: PCodeComposerSession?
+    private weak var undoManager: UndoManager?
+    private var undoDisabled = false
+    /// What the dictation replaces: the selection when it started.
+    private let originalRange: NSRange
+    private let originalText: String
+    private let typingAttributes: [NSAttributedString.Key: Any]
+    /// Where the live text is now.
+    private var liveRange: NSRange
+    /// The whole draft as the last update left it; anything else means the user edited it.
+    private var expected: String
+
+    init(textView: PCodeComposerTextView, session: PCodeComposerSession) {
+        self.textView = textView
+        self.session = session
+        let range = textView.selectedRange()
+        originalRange = range
+        originalText = (textView.string as NSString).substring(with: range)
+        typingAttributes = textView.typingAttributes
+        liveRange = range
+        expected = textView.string
+        textView.breakUndoCoalescing()
+        undoManager = textView.undoManager
+        undoManager?.disableUndoRegistration()
+        undoDisabled = true
+    }
+
+    /// Whether the draft is still as the dictation left it.
+    private var intact: Bool { textView?.string == expected }
+
+    /// Replace the live text with `finalized` + `volatile`, the volatile tail muted.
+    func show(finalized: String, volatile: String) {
+        guard let textView, intact else { return }
+        let parts = Self.spaced(finalized + volatile, in: textView.string as NSString, replacing: liveRange)
+        let committedLength = (Self.trimLeading(finalized) as NSString).length
+        replace(liveRange, with: parts.text)
+        liveRange = NSRange(location: originalRange.location, length: (parts.text as NSString).length)
+        let color = textView.textColor ?? .textColor
+        textView.textStorage?.addAttribute(.foregroundColor, value: color, range: liveRange)
+        let bodyStart = liveRange.location + parts.prefixLength
+        let volatileStart = bodyStart + min(committedLength, parts.bodyLength)
+        let volatileLength = bodyStart + parts.bodyLength - volatileStart
+        if volatileLength > 0 {
+            textView.textStorage?.addAttribute(
+                .foregroundColor, value: color.withAlphaComponent(0.45),
+                range: NSRange(location: volatileStart, length: volatileLength))
+        }
+        textView.typingAttributes = typingAttributes
+        let caret = NSRange(location: bodyStart + parts.bodyLength, length: 0)
+        textView.setSelectedRange(caret)
+        textView.scrollRangeToVisible(caret)
+        expected = textView.string
+    }
+
+    /// Land `text` as one undoable edit. False when the user changed the draft meanwhile
+    /// (their edit wins and the live text stays as it was).
+    @discardableResult
+    func commit(_ text: String) -> Bool {
+        guard let textView, intact else { return false }
+        replace(liveRange, with: originalText)
+        enableUndo()
+        guard !text.isEmpty else {
+            textView.setSelectedRange(originalRange)
+            return true
+        }
+        let parts = Self.spaced(text, in: textView.string as NSString, replacing: originalRange)
+        textView.typingAttributes = typingAttributes
+        session?.settingText = true
+        textView.insertText(parts.text, replacementRange: originalRange)
+        session?.settingText = false
+        textView.breakUndoCoalescing()
+        let inserted = NSRange(location: originalRange.location, length: (parts.text as NSString).length)
+        textView.textStorage?.addAttribute(.foregroundColor, value: textView.textColor ?? .textColor, range: inserted)
+        textView.setSelectedRange(NSRange(location: originalRange.location + parts.prefixLength + parts.bodyLength, length: 0))
+        return true
+    }
+
+    /// Put the draft and selection back as they were.
+    func restore() {
+        guard let textView, intact else { return }
+        replace(liveRange, with: originalText)
+        let color = textView.textColor ?? .textColor
+        textView.textStorage?.addAttribute(
+            .foregroundColor, value: color, range: NSRange(location: originalRange.location, length: originalRange.length))
+        textView.typingAttributes = typingAttributes
+        textView.setSelectedRange(originalRange)
+        liveRange = originalRange
+    }
+
+    func close() {
+        enableUndo()
+    }
+
+    private func enableUndo() {
+        guard undoDisabled else { return }
+        undoDisabled = false
+        undoManager?.enableUndoRegistration()
+    }
+
+    private func replace(_ range: NSRange, with text: String) {
+        guard let textView, NSMaxRange(range) <= (textView.string as NSString).length else { return }
+        session?.settingText = true
+        if textView.shouldChangeText(in: range, replacementString: text) {
+            textView.textStorage?.replaceCharacters(in: range, with: text)
+            textView.didChangeText()
+        }
+        session?.settingText = false
+        expected = textView.string
+    }
+
+    nonisolated struct Spaced: Equatable {
+        let text: String
+        let prefixLength: Int
+        let bodyLength: Int
+    }
+
+    /// `body` with a space before and after where it would otherwise touch the text around
+    /// `range` (the span it replaces in `draft`).
+    nonisolated static func spaced(_ body: String, in draft: NSString, replacing range: NSRange) -> Spaced {
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return Spaced(text: "", prefixLength: 0, bodyLength: 0) }
+        func touches(_ index: Int) -> Bool {
+            guard index >= 0, index < draft.length,
+                  let scalar = UnicodeScalar(draft.character(at: index))
+            else { return false }
+            return !CharacterSet.whitespacesAndNewlines.contains(scalar)
+        }
+        let prefix = touches(range.location - 1) ? " " : ""
+        let suffix = touches(NSMaxRange(range)) ? " " : ""
+        return Spaced(
+            text: prefix + trimmed + suffix,
+            prefixLength: (prefix as NSString).length,
+            bodyLength: (trimmed as NSString).length)
+    }
+
+    nonisolated static func trimLeading(_ text: String) -> String {
+        String(text.drop(while: \.isWhitespace))
+    }
+}

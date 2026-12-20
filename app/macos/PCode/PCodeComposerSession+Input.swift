@@ -21,6 +21,12 @@ extension PCodeComposerSession {
             self.completion.update(text: textView.string, caret: textView.selectedRange().location)
         }
         textView.onPasteImage = { [weak self] board in self?.pasteImage(from: board) ?? false }
+        textView.onDictationKey = { [weak self] event, keyEquivalent in
+            guard let self else { return false }
+            return MainActor.assumeIsolated {
+                PCodeDictation.shared.handleKey(event, in: self, keyEquivalent: keyEquivalent)
+            }
+        }
         textView.onViLeaderPending = { [weak self] in
             self?.showToast("Leader: " + PCodeViLeaderBindings.hint(PCodeViLeaderBindings.load()))
         }

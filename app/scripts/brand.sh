@@ -85,11 +85,13 @@ if ! plutil -p "$plist" | grep -q '"public.html"'; then
 fi
 
 # macOS shows these in its camera/microphone consent prompt. Upstream's text blames
-# "a program running within Ghostty"; in Pcode the usual asker is a Browser page (Meet, Zoom).
+# "a program running within Ghostty"; in Pcode the askers are dictation and Browser pages (Meet, Zoom).
 camera_usage="$name or a page in its browser would like to use your camera."
-mic_usage="$name or a page in its browser would like to use your microphone."
+mic_usage="$name uses your microphone for dictation, and pages in its browser may ask to use it too."
 pb "Set :NSCameraUsageDescription $camera_usage" 2>/dev/null || pb "Add :NSCameraUsageDescription string $camera_usage"
 pb "Set :NSMicrophoneUsageDescription $mic_usage" 2>/dev/null || pb "Add :NSMicrophoneUsageDescription string $mic_usage"
+speech_usage="$name transcribes your dictation on this Mac."
+pb "Set :NSSpeechRecognitionUsageDescription $speech_usage" 2>/dev/null || pb "Add :NSSpeechRecognitionUsageDescription string $speech_usage"
 # A page's navigator.geolocation needs Pcode's own Location Services access too.
 location_usage="$name or a page in its browser would like to use your location."
 pb "Set :NSLocationUsageDescription $location_usage" 2>/dev/null || pb "Add :NSLocationUsageDescription string $location_usage"

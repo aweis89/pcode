@@ -1,0 +1,198 @@
+import AppKit
+import Foundation
+import Testing
+@testable import Ghostty
+
+/// Dictation's cleanup guard, draft spacing and preferences. The guard cases are real
+/// recogniser and cleanup-model output from read prompts.
+struct PCodeSpeechTests {
+    private static let terms = [
+        "Datadog", "Antigravity", "Claude Opus", "Fable", "pcode", "SSH", "gcloud", "chezmoi", "iTerm2",
+        "Tango Dark", "direnv", "GitHub", "Bugbot", "Copilot", "Cursor", "Slack", "PR", "pytest",
+    ]
+
+    private func merge(_ raw: String, _ clean: String) -> String {
+        PCodeSpeechGuard.merge(raw: raw, clean: clean, terms: Self.terms)
+    }
+
+    @Test func keepsTermFixes() {
+        #expect(merge(
+            "Antigravity is used up. It needs to run on clot opus 55, which still has credits available.",
+            "Antigravity is used up. It needs to run on Claude Opus 55, which still has credits available.")
+            == "Antigravity is used up. It needs to run on Claude Opus 55, which still has credits available.")
+        #expect(merge(
+            "Like if I make a change to I term too? Can we import that to Chesmoe?",
+            "Like if I make a change to iTerm2 too? Can we import that to chezmoi?")
+            == "Like if I make a change to iTerm2 too? Can we import that to chezmoi?")
+        #expect(merge(
+            "Tell the main thread to build out the SSH one and also the G cloud one.",
+            "Tell the main thread to build out the SSH one and also the gcloud one.")
+            == "Tell the main thread to build out the SSH one and also the gcloud one.")
+    }
+
+    @Test func dropsInventedWords() {
+        #expect(merge("Did he re-review yet? If not, yes, market ready.",
+                      "Did he re-review Datadog yet? If not, yes, market ready.")
+            == "Did he re-review yet? If not, yes, market ready.")
+    }
+
+    @Test func dropsRewordingThatIsNotATermFix() {
+        #expect(merge(
+            "is the needs of someone to investigate because it was missing the data dog tool at the time.",
+            "Is the need of someone to investigate because it was missing the Datadog tool at the time.")
+            == "Is the needs of someone to investigate because it was missing the Datadog tool at the time.")
+        #expect(merge("Look at the composer and figure out why it isn't submitting.",
+                      "Examine the composer and determine why it fails to submit.")
+            == "Look at the composer and figure out why it isn't submitting.")
+    }
+
+    @Test func neverChangesNegationsOrNumbers() {
+        #expect(merge("Don't change the implementation yet.", "Change the implementation yet.")
+            == "Don't change the implementation yet.")
+        #expect(merge("For those 43 tickets, how many were unclear?", "For those 34 tickets, how many were unclear?")
+            == "For those 43 tickets, how many were unclear?")
+    }
+
+    @Test func removesFillersRepeatsAndSpokenSymbols() {
+        #expect(merge("Um, so I only, I only want a plan.", "So I only want a plan.") == "So I only want a plan.")
+        #expect(merge(
+            "Actually changed my dark mode to use Tango Dark, so that's probably intentional. I actually changed "
+                + "my dark mode to use Tango Dark, so that's probably intentional. Perhaps store the name.",
+            "Actually changed my dark mode to use Tango Dark, so that's probably intentional. Perhaps store the name.")
+            == "Actually changed my dark mode to use Tango Dark, so that's probably intentional. Perhaps store the name.")
+        #expect(merge("Run Pi test dash end 0 against the tests.", "Run pytest -n0 against the tests.")
+            == "Run pytest -n0 against the tests.")
+    }
+
+    @Test func termsMatchWholeWordsOnly() {
+        #expect(PCodeSpeechGuard.terms(in: ["prompt"], ["pr"]).isEmpty)
+        #expect(PCodeSpeechGuard.terms(in: ["the", "i", "term", "2"], ["iterm2"]) == ["iterm2"])
+        // A raw span that already spells the term gains nothing from the rewrite.
+        #expect(merge("Open the PR list", "Open the PR page") == "Open the PR list")
+    }
+
+    @Test func fallsBackToRawForAnUnrelatedReply() {
+        let raw = "Can you deal with the review comments for the active PR here?"
+        #expect(merge(raw, "Sure! I'll address the review comments now.") == raw)
+        #expect(merge(raw, "Dictated text: Can you deal with the review comments for the active PR here?") == raw)
+    }
+
+    @Test func spacesDictationAgainstNeighbouringWords() {
+        let draft = "Investigate thefailure" as NSString
+        let mid = PCodeDictationTransaction.spaced(" and check it", in: draft, replacing: NSRange(location: 15, length: 0))
+        #expect(mid.text == " and check it ")
+        #expect(mid.prefixLength == 1)
+        #expect(mid.bodyLength == ("and check it" as NSString).length)
+
+        let afterSpace = PCodeDictationTransaction.spaced("hello", in: "Say " as NSString, replacing: NSRange(location: 4, length: 0))
+        #expect(afterSpace.text == "hello")
+        #expect(PCodeDictationTransaction.spaced("   ", in: "x" as NSString, replacing: NSRange(location: 1, length: 0)).text == "")
+    }
+
+    @Test func customTermsPersistWithoutDuplicates() {
+        let defaults = UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!
+        let prefs = PCodeSpeechPreferences(defaults: defaults)
+        #expect(prefs.addTerm("  Tango Dark "))
+        #expect(!prefs.addTerm("tango dark"))
+        #expect(!prefs.addTerm("   "))
+        #expect(PCodeSpeechPreferences(defaults: defaults).customTerms == ["Tango Dark"])
+
+        prefs.useBuiltInTerms = false
+        #expect(prefs.terms(projectDirectory: "/Users/me/p/widgets") == ["Tango Dark", "widgets"])
+        prefs.useBuiltInTerms = true
+        let all = prefs.terms(projectDirectory: nil)
+        #expect(all.first == "Tango Dark")
+        #expect(all.contains("GitHub"))
+        #expect(Set(all.map { $0.lowercased() }).count == all.count)
+
+        prefs.removeTerm("Tango Dark")
+        #expect(PCodeSpeechPreferences(defaults: defaults).customTerms.isEmpty)
+    }
+
+    @Test func toolbarReservesRoomForTheMicrophone() {
+        let without = PCodeComposerToolbarLayout.Content(sendMode: "steering")
+        var with = without
+        with.showsMic = true
+        let layout = PCodeComposerToolbarLayout.make(width: 900, content: without, scale: 1)
+        let base = PCodeComposerToolbarLayout.requiredWidth(without, layout: layout, scale: 1)
+        let mic = PCodeComposerToolbarLayout.requiredWidth(with, layout: layout, scale: 1)
+        #expect(mic == base + PCodeComposerToolbarLayout.buttonSide + PCodeComposerToolbarLayout.spacing)
+    }
+
+    /// A composer in a window, so its text view has an undo manager, with `draft` typed and
+    /// `selection` selected.
+    @MainActor
+    private func composer(_ draft: String, selection: NSRange, id: String) -> (PCodeComposerSession, NSWindow) {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil, launchHostID: id, existingHostID: id)
+        let editor = session.editor
+        editor.frame = NSRect(x: 0, y: 0, width: 420, height: 120)
+        let window = NSWindow(contentRect: editor.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = editor
+        editor.textView.string = draft
+        editor.textView.didChangeText()
+        editor.textView.setSelectedRange(selection)
+        editor.textView.undoManager?.removeAllActions()
+        return (session, window)
+    }
+
+    @Test @MainActor func dictationLandsAsOneUndoStep() throws {
+        let (session, window) = composer("Investigate the failure", selection: NSRange(location: 23, length: 0), id: "test-dictation-undo")
+        defer { session.stop(); window.contentView = nil }
+        let textView = session.editor.textView
+        let undoManager = try #require(textView.undoManager)
+
+        let transaction = PCodeDictationTransaction(textView: textView, session: session)
+        transaction.show(finalized: "", volatile: " and check")
+        #expect(textView.string == "Investigate the failure and check")
+        transaction.show(finalized: " and check the last", volatile: " three commits")
+        #expect(textView.string == "Investigate the failure and check the last three commits")
+        #expect(!undoManager.canUndo)  // live text leaves no undo trail
+
+        #expect(transaction.commit("and check the last 3 commits."))
+        transaction.close()
+        #expect(textView.string == "Investigate the failure and check the last 3 commits.")
+        #expect(textView.selectedRange() == NSRange(location: (textView.string as NSString).length, length: 0))
+
+        undoManager.undo()
+        #expect(textView.string == "Investigate the failure")
+        #expect(!undoManager.canUndo)
+    }
+
+    @Test @MainActor func cancelRestoresDraftAndSelection() throws {
+        let draft = "Fix the flaky test please"
+        let selected = NSRange(location: 8, length: 10)  // "flaky test"
+        let (session, window) = composer(draft, selection: selected, id: "test-dictation-cancel")
+        defer { session.stop(); window.contentView = nil }
+        let textView = session.editor.textView
+
+        let transaction = PCodeDictationTransaction(textView: textView, session: session)
+        transaction.show(finalized: "login", volatile: " redirect")
+        #expect(textView.string == "Fix the login redirect please")
+        transaction.restore()
+        transaction.close()
+        #expect(textView.string == draft)
+        #expect(textView.selectedRange() == selected)
+        #expect(textView.undoManager?.canUndo == false)
+    }
+
+    @Test @MainActor func userEditDuringDictationWins() {
+        let (session, window) = composer("Hello", selection: NSRange(location: 5, length: 0), id: "test-dictation-edit")
+        defer { session.stop(); window.contentView = nil }
+        let textView = session.editor.textView
+
+        let transaction = PCodeDictationTransaction(textView: textView, session: session)
+        transaction.show(finalized: "world", volatile: "")
+        textView.string = "Something else entirely"
+        transaction.show(finalized: "world again", volatile: "")
+        #expect(!transaction.commit("world again"))
+        transaction.close()
+        #expect(textView.string == "Something else entirely")
+    }
+
+    @Test func elapsedTimeFormats() {
+        #expect(PCodeDictationBar.elapsed(0) == "0:00")
+        #expect(PCodeDictationBar.elapsed(65.4) == "1:05")
+    }
+}

@@ -92,6 +92,16 @@ Type `@` after whitespace anywhere in a prompt (or press `⇧⌘A` for the Inser
 
 *Typing @ anywhere in a prompt fuzzy-matches repository files without leaving the keyboard.*
 
+## Dictation
+
+On macOS 26 or later, click the microphone beside Send or press `⌥⌘V` to dictate into the composer. Tap the shortcut to start and again to stop, or hold it and release when you're done. Words appear as you speak, dimmed until the recogniser is sure of them, and a live waveform replaces the toolbar so you can see the microphone is picking you up.
+
+While dictating, Return finishes, `⌘Return` finishes and sends, and Esc cancels and puts your draft back exactly as it was. Dictation replaces any selected text and goes in at the caret, so you can type part of a prompt, insert a file, then speak the rest. `⌘Z` removes a whole dictation in one step.
+
+Speech is transcribed on your Mac and audio is never saved. With Apple Intelligence on, Pcode tidies each dictation on-device: it respells product names it misheard ("clot opus" becomes "Claude Opus"), turns spoken symbols like "dash n zero" into `-n0`, and drops filler words and repeated phrases. It won't add words you didn't say or change numbers, questions or negations, and anything it can't justify stays as you said it.
+
+To teach it the names you use, open **Settings → Speech** and add them under **Custom terms**, spelled the way you want them. The project's folder name and a list of common developer terms are included automatically. You can also turn dictation or cleanup off there, and rebind the shortcut under **Settings → Keyboard Shortcuts**.
+
 ## Drafts, images, status strip, and editing modes
 
 Unsent drafts autosave under `~/.local/state/pcode/drafts/`, shared with the terminal `pcode` CLI, so recent drafts appear in `↑` history across both app panes and terminal sessions. Forking a session while its turn is still running pre-populates the fork's composer with that turn's prompt so you can tweak it, switch models, and send.

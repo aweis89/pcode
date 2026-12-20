@@ -196,6 +196,17 @@ enum PCodeSettingsSearch {
                 Entry(.editor, "editor.wrappedRows", "j and k move by wrapped row", in: "Vi Mode",
                       ["vi", "vim", "gj", "gk", "wrap", "soft wrap"]),
             ]
+        case .speech:
+            let words = ["speech", "dictation", "voice", "microphone", "mic", "transcribe", "talk"]
+            return [
+                Entry(.speech, "speech.enabled", "Dictation", in: "Dictation", words + ["push to talk", "hold to talk"]),
+                Entry(.speech, "speech.cleanup", "Fix names and filler words", in: "Dictation",
+                      words + ["apple intelligence", "cleanup", "filler", "punctuation"]),
+                Entry(.speech, "speech.customTerms", "Custom terms", in: "Custom terms",
+                      words + ["vocabulary", "words", "names", "spelling", "dictionary"]),
+                Entry(.speech, "speech.builtInTerms", "Include common developer terms", in: "Custom terms",
+                      words + ["vocabulary", "built-in"]),
+            ]
         case .shortcuts:
             let shortcutWords = ["shortcut", "keyboard", "hotkey", "key binding", "rebind", "chord"]
             // “Show Terminal” and the other spaces have identical local and global titles.
@@ -327,6 +338,7 @@ extension PCodeSettingsPane {
         case .appearance: ["fonts", "theme", "colors", "colours", "typography", "dark mode"]
         case .transcript: ["tool calls", "streaming", "layout", "reveal"]
         case .editor: ["vi", "vim", "emacs", "key bindings", "composer"]
+        case .speech: ["dictation", "voice", "microphone", "transcription", "vocabulary"]
         case .shortcuts: ["keyboard", "hotkeys", "key bindings", "rebind"]
         case .profiles: ["accounts", "logins", "mcp", "environment", "secrets", "folders"]
         case .agents: ["workers", "sub-agents", "subagents", "delegation", "worker models", "limits", "quota",

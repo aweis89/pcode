@@ -117,6 +117,7 @@ enum PCodeSettingsPane: String, CaseIterable, Identifiable {
     case appearance
     case transcript
     case editor
+    case speech
     case shortcuts
     case profiles
     case agents
@@ -128,7 +129,7 @@ enum PCodeSettingsPane: String, CaseIterable, Identifiable {
 
     /// Sidebar groups, separated by a gap: the app, who answers, what's around it.
     static let groups: [[PCodeSettingsPane]] = [
-        [.general, .appearance, .transcript, .editor, .shortcuts],
+        [.general, .appearance, .transcript, .editor, .speech, .shortcuts],
         [.profiles, .agents],
         [.browser, .notifications, .languageServers],
     ]
@@ -150,6 +151,7 @@ enum PCodeSettingsPane: String, CaseIterable, Identifiable {
         case .appearance: "Appearance"
         case .transcript: "Transcript"
         case .editor: "Editor"
+        case .speech: "Speech"
         case .shortcuts: "Keyboard Shortcuts"
         case .profiles: "Profiles"
         case .agents: "Agents"
@@ -165,6 +167,7 @@ enum PCodeSettingsPane: String, CaseIterable, Identifiable {
         case .appearance: "textformat"
         case .transcript: "text.bubble"
         case .editor: "keyboard"
+        case .speech: "mic"
         case .shortcuts: "command"
         case .profiles: "person.crop.circle"
         case .agents: "person.2"
@@ -181,6 +184,7 @@ enum PCodeSettingsPane: String, CaseIterable, Identifiable {
         case .appearance: .blue
         case .transcript: .indigo
         case .editor: .teal
+        case .speech: .pink
         case .shortcuts: .mint
         case .profiles: .orange
         case .agents: .purple
@@ -329,6 +333,7 @@ struct PCodeSettingsView: View {
         case .appearance: PCodeAppearanceSettingsPane()
         case .transcript: PCodeTranscriptSettingsPane()
         case .editor: PCodeEditorSettingsPane()
+        case .speech: PCodeSpeechSettingsPane()
         case .shortcuts: PCodeShortcutsSettingsPane()
         case .profiles: PCodeProfilesSettingsPane()
         case .agents: PCodeAgentsSettingsPane()

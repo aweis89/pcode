@@ -116,6 +116,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
     case effortDown
     case togglePlan
     case insertFile
+    case dictate
     // Panels
     case commandPalette
     case toggleShell
@@ -163,7 +164,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .openProject, .findSession, .forkSession, .quickAddTask, .reviewChanges, .openInEditor, .quickOpenFile,
              .navigateBack, .navigateForward:
             .sessions
-        case .modelPicker, .effortUp, .effortDown, .togglePlan, .insertFile:
+        case .modelPicker, .effortUp, .effortDown, .togglePlan, .insertFile, .dictate:
             .composer
         case .commandPalette, .toggleShell, .toggleSidebarAutoHide, .toggleInspector, .expandInspector, .inspectorFiles,
              .inspectorActivity, .conversationTree, .inspectorBrowser, .toggleBoard, .toggleGlobalBrowser,
@@ -193,6 +194,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .effortDown: "Less thinking effort"
         case .togglePlan: "Show or hide plan"
         case .insertFile: "Insert file"
+        case .dictate: "Dictate (hold to talk)"
         case .commandPalette: "Command palette"
         case .toggleShell: "Toggle shell"
         case .toggleSidebarAutoHide: "Auto-hide sidebar"
@@ -241,6 +243,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .effortDown: PCodeShortcut("p", [.command, .option])
         case .togglePlan: PCodeShortcut("k", [.command, .shift])
         case .insertFile: PCodeShortcut("a", [.command, .shift])
+        case .dictate: PCodeShortcut("v", [.command, .option])
         case .commandPalette: PCodeShortcut("k", .command)
         case .toggleShell: PCodeShortcut("j", .command)
         case .toggleSidebarAutoHide: PCodeShortcut("s", [.command, .option])

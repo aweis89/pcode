@@ -62,6 +62,8 @@ struct PCodeComposerToolbarLayout: Equatable {
         /// Conductor's Clear button.
         var showsClear = false
         var sendMode = "steering"
+        /// The dictation microphone beside Send.
+        var showsMic = false
     }
 
     let tier: PCodeComposerToolbarTier
@@ -183,6 +185,7 @@ struct PCodeComposerToolbarLayout: Equatable {
             items.append(14 * scale + textWidth(content.sendMode, size: 10.5 * scale))
         }
         if layout.showsOverflow { items.append(buttonSide * scale) }
+        if content.showsMic { items.append(buttonSide * scale) }
         items.append(buttonSide * scale)  // Send/Stop
         return items.reduce(0, +) + CGFloat(items.count - 1) * spacing
     }

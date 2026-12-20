@@ -85,6 +85,7 @@ live Peek card when focused.
 | `⌘L` | Open the model picker |
 | `⌥⌘N` / `⌥⌘P` | Increase / decrease reasoning effort |
 | `⇧⌘A` | Open the `@` file picker |
+| `⌥⌘V` | Dictate: tap to start and stop, or hold to talk ([dictation](composer.md#dictation)) |
 | `⇧⌘K` | Show or hide the plan checklist beside the composer |
 | `Ctrl+S` | Cycle send mode (`steering`, `queue`, `interrupt`) |
 | `Ctrl+Return` | Interrupt the running turn and send immediately |

@@ -90,6 +90,7 @@ struct PCodeCommandPalette: Equatable {
                 case .effortDown: return "brain"
                 case .togglePlan: return "checklist"
                 case .insertFile: return "at"
+                case .dictate: return "mic"
                 case .commandPalette: return "command"
                 case .toggleShell, .showTerminal: return "terminal"
                 case .toggleSidebarAutoHide: return "sidebar.left"
@@ -413,7 +414,7 @@ extension PCodeWorkspace {
         case .conversationTree, .quickOpenFile:
             return selectedPane != nil && !showingDirectoryPicker && !isGlobalBrowserFullWidth
         case .forkSession, .openInEditor, .modelPicker, .effortUp, .effortDown, .togglePlan,
-             .insertFile, .toggleShell, .toggleInspector, .expandInspector, .inspectorFiles, .inspectorActivity,
+             .insertFile, .dictate, .toggleShell, .toggleInspector, .expandInspector, .inspectorFiles, .inspectorActivity,
              .toggleUnread:
             return selectedPane != nil
         default: return true
@@ -449,6 +450,7 @@ extension PCodeWorkspace {
         case .effortDown: adjustEffortForActiveOrPeek(-1)
         case .togglePlan: togglePlanForActiveOrPeek()
         case .insertFile: selectedPane?.composer?.openFilePicker()
+        case .dictate: if let composer = selectedPane?.composer { PCodeDictation.shared.toggle(composer) }
         case .commandPalette: toggleCommandPalette()
         case .toggleShell: toggleShell()
         case .toggleSidebarAutoHide: sidebar.toggleAutoHide()

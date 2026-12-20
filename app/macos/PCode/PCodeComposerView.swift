@@ -83,6 +83,9 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var composerCardMounted = false
     /// The reading column follows the font, and the plan card sits beside that column.
     @ObservedObject private var typography = PCodeTypography.shared
+    /// The toolbar gives way to the recording bar while this composer dictates.
+    @ObservedObject private var dictation = PCodeDictation.shared
+    @ObservedObject private var speechPrefs = PCodeSpeechPreferences.shared
 
     /// A `700pt` text column (`14pt` inset each side), centered like the transcript's
     /// prose column, which sits inside it at its narrower reading measure.
@@ -814,10 +817,27 @@ struct PCodeNativeSessionPaneContent: View {
             context: activeContext.isEmpty ? "" : Self.contextLabel(activeContext),
             access: session.isConductor ? nil : (session.sandboxState.enabled ? "Sandbox" : "Full access"),
             showsClear: session.isConductor && interactive && workspace != nil,
-            sendMode: status.sendModeOnce ? "\(status.sendMode) (once)" : status.sendMode)
+            sendMode: status.sendModeOnce ? "\(status.sendMode) (once)" : status.sendMode,
+            showsMic: showsMic)
     }
 
+    private var showsMic: Bool {
+        interactive && speechPrefs.enabled && PCodeDictation.isSupported
+    }
+
+    @ViewBuilder
     private func composerToolbar(width: CGFloat, worker: PCodeEffectiveWorker?, activeAgentCount: Int) -> some View {
+        if dictation.isActive(for: session) {
+            PCodeDictationBar(dictation: dictation, accent: theme.accent, scale: controlScale)
+                .padding(.horizontal, PCodeComposerToolbarLayout.horizontalPadding)
+                .padding(.bottom, 8)
+                .frame(height: Self.toolbarHeight + (controlScale - 1) * 24)
+        } else {
+            sessionToolbar(width: width, worker: worker, activeAgentCount: activeAgentCount)
+        }
+    }
+
+    private func sessionToolbar(width: CGFloat, worker: PCodeEffectiveWorker?, activeAgentCount: Int) -> some View {
         let status = session.composerStatus
         let team = activeTeam
         let modelDisplay = Self.modelPillDisplay(model: activeModel, team: team, worker: worker)
@@ -899,6 +919,12 @@ struct PCodeNativeSessionPaneContent: View {
             if layout.showsOverflow {
                 overflowMenu(layout: layout, status: status, effortLabel: effortLabel)
                     .layoutPriority(2)
+            }
+
+            if showsMic {
+                PCodeDictationMicButton(session: session, scale: scale, interactive: interactive)
+                    .fixedSize()
+                    .layoutPriority(3)
             }
 
             // Last and highest priority: whatever the row gives up, Send/Stop stays.
