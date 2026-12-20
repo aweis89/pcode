@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Ghostty
 
@@ -159,6 +160,60 @@ struct PCodeConversationTreeTests {
         reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
         reducer.apply(.turnStarted(prompt: "Next", isSide: false, runID: "next"), reveal: false)
         #expect(observed.last == "next")
+    }
+
+    @Test @MainActor func showingActivityPublishesOnlyTheLatestTurnAfterLayout() async throws {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,
+                                           launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: nil)
+        let controller = PCodeLiveTranscriptController(retryInterval: 60)
+        defer { controller.detach() }
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let host = NSHostingView(rootView: PCodeLiveTranscriptRepresentable(
+            sessionID: nil, theme: theme, typography: .shared, controller: controller, nativePane: pane))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        window.layoutIfNeeded()
+        func drainMainQueue() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+        await drainMainQueue() // The representable attaches asynchronously.
+        let view = try #require(pane.shownTranscript)
+        let doc = view.transcriptDocumentView
+        doc.showThinking = true
+        view.paneActivityProvider = { .init(isActive: true, isOnScreen: true, isCovered: false) }
+        view.refreshPaneActiveState()
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.loadHistory([
+            .turnStarted(prompt: "First", isSide: false, runID: "first"),
+            .message(markdown: "Short answer"), .turnEnded(status: .complete),
+        ])
+        // A live turn dwells on return. A turn replayed as history would snap to bottom.
+        reducer.apply(.turnStarted(prompt: "Second", isSide: false, runID: "second"), reveal: true)
+        reducer.apply(.thinkingDelta("Start"), reveal: true)
+        await drainMainQueue()
+        #expect(pane.treeStore.visibleTurnID == "second")
+        view.isContentVisible = false
+        view.refreshPaneActiveState()
+        reducer.apply(.thinkingDelta(String(repeating: "\nMore", count: 40)), reveal: true)
+        view.isContentVisible = true
+        view.refreshPaneActiveState()
+        #expect(doc.stickyBottom.mode == .resumingDwell)
+        #expect(doc.currentVisibleTurnID() == "first")
+        #expect(pane.treeStore.visibleTurnID == "second")
+        await drainMainQueue()
+        #expect(pane.treeStore.visibleTurnID == "first")
+        #expect(doc.scrollToTurn("second"))
+        pane.transcriptScrollView = nil
+        await drainMainQueue()
+        #expect(pane.treeStore.visibleTurnID == "first")
     }
 
     @Test @MainActor func transcriptScrollToTurnAndVisibleTurnSpy() {

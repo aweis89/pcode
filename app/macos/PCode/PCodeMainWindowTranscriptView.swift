@@ -410,12 +410,15 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 }
             }
         }
-        scrollView.transcriptDocumentView.onVisibleTurnChanged = { turnID in
+        scrollView.transcriptDocumentView.onVisibleTurnChanged = { [weak scrollView] turnID in
             guard let pane = paneFor() else { return }
-            MainActor.assumeIsolated {
-                if pane.treeStore.visibleTurnID != turnID {
-                    pane.treeStore.visibleTurnID = turnID
-                }
+            // Catch-up layout can run inside updateNSView. Publish after SwiftUI's
+            // update, and only for the latest turn of the still-mounted transcript.
+            DispatchQueue.main.async { [weak pane, weak scrollView] in
+                guard let pane, let scrollView, pane.shownTranscript === scrollView,
+                      scrollView.transcriptDocumentView.lastNotifiedVisibleTurnID == turnID,
+                      pane.treeStore.visibleTurnID != turnID else { return }
+                pane.treeStore.visibleTurnID = turnID
             }
         }
         let navigateFromTranscript: (_ nodeID: String, _ edit: Bool, _ focusComposer: Bool) -> Void = { nodeID, edit, focusComposer in

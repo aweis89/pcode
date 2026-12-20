@@ -316,6 +316,12 @@ extension PCodeTranscriptTests {
         doc.showThinking = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "run"), reveal: true)
+        reducer.apply(.toolStarted(callID: "bg", parentCallID: "", name: "shell", detail: "build",
+                                   command: "make", purpose: "build"), reveal: false, isLive: true)
+        reducer.apply(.toolSummary(callID: "bg", parentCallID: "", name: "shell",
+                                   detail: "build · make → j1 · still running", command: "make",
+                                   failed: false, elapsedSeconds: 0.01, error: "",
+                                   result: "[j1 · running · pid 10 · 1ms]", isBackgroundJob: true), reveal: false)
         reducer.apply(.thinkingDelta("First"), reveal: true)
         let idx = try #require(doc.indexOfItem(id: "host-thinking-1"))
         let row = try #require(doc.mountedRow(forItemID: "host-thinking-1")?.primaryTextView)
@@ -324,7 +330,19 @@ extension PCodeTranscriptTests {
         let oldHeight = doc.layoutEngine.entries[idx].height
         onScreen = false
         view.refreshPaneActiveState()
-        for i in 1...30 { reducer.apply(.thinkingDelta(" new line \(i)\n"), reveal: true) }
+        for i in 1...30 {
+            reducer.apply(.thinkingDelta(" new line \(i)\n"), reveal: true)
+            doc.coalescingProjection {
+                reducer.apply(.commandOutput(callID: "job:j1", command: "make", output: "step \(i)"),
+                              reveal: true, isLive: true)
+            }
+        }
+        let job = try #require(doc.indexOfItem(id: "call-bg"))
+        guard case .tool(let call, _) = doc.items[job].payload else {
+            Issue.record("Expected the watched job to stay mounted")
+            return
+        }
+        #expect(call.output == "step 30")
         #expect(doc.items[idx].plainText.contains("line 30"))
         #expect(row.textContentStorage.attributedString?.string == before)
         #expect(doc.layoutEngine.entries[idx].height == oldHeight)

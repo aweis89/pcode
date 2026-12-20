@@ -159,6 +159,11 @@ struct PCodeTranscriptItem: Identifiable {
         }
     }
 
+    var isStreamingThought: Bool {
+        if case .thinking(let thinking) = payload { return thinking.isStreaming }
+        return false
+    }
+
     var isProjectionOnly: Bool {
         switch payload {
         case .toolGroup, .narration: return true

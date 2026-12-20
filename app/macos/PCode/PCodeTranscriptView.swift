@@ -781,7 +781,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var onShowTurnInTree: ((String) -> Void)?
     /// Latest conversation-tree snapshot (active head, sibling switchers, busy flag).
     private(set) var treeSnapshot = PCodeTranscriptTreeSnapshot()
-    private var lastNotifiedVisibleTurnID: String?
+    private(set) var lastNotifiedVisibleTurnID: String?
     /// Compact index of prompt items carrying a `turnID`, rebuilt with `itemIndexByID` for O(turns) scroll-spy.
     private var taggedTurnIndices: [(index: Int, turnID: String)] = []
     /// Number of items currently queued in the visual reveal queue.
@@ -2828,8 +2828,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             // Keep the model, search and revision current, but don't lay out a growing
             // thought in TextKit for every token behind Results. A settle still mounts
             // immediately, before anything below it can be read.
-            if !isPaneOnScreen, case .thinking(let thought) = item.payload, thought.isStreaming,
-               case .thinking(let previous) = existing.payload, previous.isStreaming {
+            if !isPaneOnScreen, item.isStreamingThought, existing.isStreamingThought {
                 deferredThinkingID = item.id
                 return existingIdx
             }
@@ -5196,7 +5195,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if itemIndexByID[id] != nil {
                 mountViews(in: pcodeClipViewportRect)
                 markUnreadIfOverflowedWhilePaused()
-                updateVisibleTurnIfNeeded()
             }
         }
         scheduleOffscreenMeasuring()
@@ -5869,9 +5867,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 width: effectiveWidth,
                 appearanceGeneration: appearanceGeneration)
 
+            // A watched job can remount the viewport between hidden thinking deltas.
+            // Keep the old revision dirty until reveal, but still honor geometry changes.
+            let applied = appliedStates[item.id]
+            let defersRevision = !isPaneOnScreen && deferredThinkingID == item.id
+                && applied?.width == effectiveWidth && applied?.appearanceGeneration == appearanceGeneration
+                && item.isStreamingThought
             let needsConfigure = isFreshMount
-                || appliedStates[item.id] != targetState
                 || !layoutEngine.entries[idx].isMeasured
+                || (applied != targetState && !defersRevision)
 
             if needsConfigure {
                 let measured = applyRowView(

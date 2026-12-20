@@ -691,6 +691,11 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         transcriptDocumentView.setPaneActive(
             activity.isActive,
             forcePause: lostVisibility || becameCovered)
+        // Resuming may snap to the bottom after the catch-up measurement. Report the
+        // final viewport, not the one between mounting and that scroll.
+        if previous?.isOnScreen == false && activity.isOnScreen {
+            transcriptDocumentView.updateVisibleTurnIfNeeded()
+        }
     }
 
     private func scheduleRefreshPaneActiveState() {
