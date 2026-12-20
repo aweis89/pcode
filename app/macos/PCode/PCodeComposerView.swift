@@ -843,11 +843,18 @@ struct PCodeNativeSessionPaneContent: View {
     @ViewBuilder
     private func paneControls(width: CGFloat) -> some View {
         let status = session.composerStatus
-        if placement.showsAboveEditor(hasTitleControls: hasTitleControls) {
+        let localModel = placement.showsAboveEditor(hasTitleControls: hasTitleControls)
+        if let draftProject {
+            // Yield the checkout label before truncating the model name.
+            draftProject
+            if localModel && (!session.state.model.isEmpty || !pane.modelName.isEmpty) {
+                Divider().frame(height: 14)
+            }
+        }
+        if localModel {
             PCodeModelEffortControls(pane: pane, session: session, interactive: interactive, aboveEditor: true)
                 .layoutPriority(1)
         }
-        if let draftProject { draftProject }
         if !session.isConductor {
             PCodeComposerAgentsButton(
                 pane: pane, session: session, agentsStore: pane.agentsStore, interactive: interactive,
@@ -1162,7 +1169,7 @@ struct PCodeNativeSessionPaneContent: View {
     }
 }
 
-/// Shares the activity strip's leading slot with the session title, never a second row.
+/// New sessions lead with where the prompt runs, followed by the model and effort.
 struct PCodeDraftProjectControls: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var pane: PCodeSessionPane
@@ -1175,11 +1182,11 @@ struct PCodeDraftProjectControls: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 0) {
             Button { workspace.openDirectoryPicker() } label: {
                 Self.pillLabel(workspace.projectName(for: pane), systemImage: "folder")
             }
-            .buttonStyle(.plain)
+            .modifier(PCodeComposerControl())
             .help("\(workspace.projectPath(for: pane))\n" + PCodeShortcutAction.openProject.help("Choose project"))
             .layoutPriority(1)
             if session.canChooseWorktree {
@@ -1191,19 +1198,22 @@ struct PCodeDraftProjectControls: View {
                     }
                     .pickerStyle(.inline)
                 } label: {
-                    // Drawn like the project button beside it: a borderless menu would draw
-                    // its own brighter title and an up/down indicator instead.
-                    Self.pillLabel(choiceLabel, systemImage: "arrow.triangle.branch")
+                    ViewThatFits(in: .horizontal) {
+                        Self.pillLabel(choiceLabel, systemImage: "arrow.triangle.branch")
+                        Self.pillLabel(nil, systemImage: "arrow.triangle.branch")
+                    }
                 }
                 .pcodeTitleBarLabelMenuStyle()
-                .frame(maxWidth: 200, alignment: .leading)
-                .help(checkout.isEmpty ? "Choose where this session will run" : "Last reported branch: \(checkout)")
+                .modifier(PCodeComposerControl())
+                .accessibilityLabel("Checkout")
+                .accessibilityValue(choiceLabel)
+                .help(choiceLabel + (checkout.isEmpty ? "" : "\nLast reported branch: \(checkout)"))
             } else if !checkout.isEmpty {
                 Label(checkout, systemImage: "arrow.triangle.branch")
                     .help(workspace.info(for: pane)?.workspace ?? pane.directory)
             }
         }
-        .font(.system(size: 11.5))
+        .font(.system(size: 12, weight: .medium))
         .controlSize(.small)
         .foregroundStyle(.secondary)
         .lineLimit(1)
@@ -1211,13 +1221,14 @@ struct PCodeDraftProjectControls: View {
     }
 
     /// The look both pickers share: icon, medium-weight title and a down chevron.
-    static func pillLabel(_ title: String, systemImage: String) -> some View {
-        HStack(spacing: 4) {
+    private static func pillLabel(_ title: String?, systemImage: String) -> some View {
+        HStack(spacing: 5) {
             Image(systemName: systemImage)
-            Text(title).fontWeight(.medium)
-            Image(systemName: "chevron.down").font(.system(size: 9))
+            if let title { Text(title).frame(minWidth: 28) }
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).opacity(0.5)
         }
-        .contentShape(Rectangle())
+        .padding(.horizontal, 8).padding(.vertical, 3.5)
+        .contentShape(Capsule())
     }
 
     private var choiceLabel: String {
