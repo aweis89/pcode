@@ -148,11 +148,54 @@ extension PCodeComposerSession {
     /// Interactive macOS screenshot, named at the caret like a pasted image.
     /// Cancelling (Esc) inserts nothing.
     func takeScreenshot() {
+        guard Self.screenRecordingReady() else { return }
         PCodePastedImage.takeScreenshot { [weak self] pasted in
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let pasted { self.insertPasted([pasted]) } else { self.focus() }
             }
+        }
+    }
+
+    static let screenRecordingAskedKey = "PCodeScreenshotAskedScreenRecording"
+    static let screenRecordingNoticeOffKey = "PCodeScreenshotScreenRecordingNoticeOff"
+
+    /// Whether to capture now. Without Screen Recording, `screencapture` gets only
+    /// the desktop and Pcode's own windows, so ask: the system prompt the first
+    /// time (macOS shows it once per app), then an alert that opens the Screen
+    /// Recording pane, which the user can silence. macOS caches the answer per
+    /// process, so a fresh grant reads as off until relaunch; "Capture Anyway"
+    /// still works then, since `screencapture` checks for itself.
+    static func screenRecordingReady(defaults: UserDefaults = .standard) -> Bool {
+        if CGPreflightScreenCaptureAccess() || defaults.bool(forKey: screenRecordingNoticeOffKey) { return true }
+        if !defaults.bool(forKey: screenRecordingAskedKey) {
+            defaults.set(true, forKey: screenRecordingAskedKey)
+            // Shows the system prompt (asynchronously) and lists Pcode in the pane.
+            if CGRequestScreenCaptureAccess() { return true }
+            return false
+        }
+        let alert = NSAlert()
+        alert.messageText = "Allow Pcode to capture other apps?"
+        alert.informativeText = "Without Screen Recording access, screenshots show only the desktop and Pcode's "
+            + "own windows. Turn on Pcode in System Settings › Privacy & Security › Screen Recording; "
+            + "macOS may ask you to reopen Pcode afterwards."
+        alert.addButton(withTitle: "Open System Settings")
+        alert.addButton(withTitle: "Capture Anyway")
+        alert.addButton(withTitle: "Cancel")
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Don't ask again"
+        let response = alert.runModal()
+        if alert.suppressionButton?.state == .on { defaults.set(true, forKey: screenRecordingNoticeOffKey) }
+        switch response {
+        case .alertFirstButtonReturn:
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                NSWorkspace.shared.open(url)
+            }
+            return false
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
         }
     }
 
