@@ -2303,7 +2303,6 @@ struct PCodeTranscriptTests {
     // MARK: - Prompt Height, Tool Card Line Count / Bottom Collapse & Phase 5 (Find + Accessibility)
 
     @Test @MainActor func promptHeightStaysTightAfterReuseAndTrailingNewlines() {
-        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let textView = PCodeTextKit2BlockView()
         let snap = PCodeTypography.shared.snapshot
         let para = NSMutableParagraphStyle()
@@ -9227,10 +9226,11 @@ extension PCodeTranscriptTests {
         let fdLock = NSLock()
         defer {
             Darwin.close(listenFD)
-            fdLock.lock()
-            let fds = clientFDs
-            clientFDs.removeAll()
-            fdLock.unlock()
+            let fds = fdLock.withLock {
+                let fds = clientFDs
+                clientFDs.removeAll()
+                return fds
+            }
             for fd in fds { Darwin.close(fd) }
             unlink(sockPath)
         }

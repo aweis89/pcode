@@ -381,7 +381,7 @@ struct PCodeBtwDrawerTests {
         streamer.sync([a, b], docked: false, into: doc)
 
         let ids = doc.rawItems.map(\.id)
-        let bPrompt = try? #require(ids.firstIndex(of: "btw-b-prompt"))
+        let bPrompt = ids.firstIndex(of: "btw-b-prompt")
         let lastA = ids.lastIndex { $0.hasPrefix("btw-stream-a-") }
         #expect(lastA != nil && bPrompt != nil && lastA! < bPrompt!)
         // B streams right away, its status below its first block.

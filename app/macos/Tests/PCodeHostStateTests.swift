@@ -362,15 +362,15 @@ struct PCodeHostStateTests {
             ttl: 180,
             syncCooldown: 60,
             failureBackoff: 120,
-            cacheDefaults: nil
-        ) { provider, _, done in
-            fetches.append(provider)
-            if holdNext {
-                pendingCompletion = done
-            } else {
-                done(nextResult)
-            }
-        }
+            cacheDefaults: nil,
+            fetcher: { provider, _, done in
+                fetches.append(provider)
+                if holdNext {
+                    pendingCompletion = done
+                } else {
+                    done(nextResult)
+                }
+            })
         let t0 = Date(timeIntervalSince1970: 1_000)
         // Unsupported provider does not fetch.
         store.refreshIfNeeded(forModel: "anthropic:claude-sonnet", directory: "/tmp", now: t0)
@@ -416,26 +416,26 @@ struct PCodeHostStateTests {
             ttl: 180,
             recentWindowDays: 7,
             cacheDefaults: defaults,
-            cacheKey: "usage-cache"
-        ) { provider, _, done in
-            switch provider {
-            case "claude":
-                done(.success(PCodeProviderUsage(
-                    provider: "claude",
-                    windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 42)],
-                    groups: nil)))
-            case "antigravity":
-                done(.success(PCodeProviderUsage(
-                    provider: "antigravity",
-                    windows: [],
-                    groups: [
-                        PCodeUsageGroup(name: "Gemini", windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 10)]),
-                        PCodeUsageGroup(name: "Claude / GPT", windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 55)]),
-                    ])))
-            default:
-                done(.failure("Not logged in"))
-            }
-        }
+            cacheKey: "usage-cache",
+            fetcher: { provider, _, done in
+                switch provider {
+                case "claude":
+                    done(.success(PCodeProviderUsage(
+                        provider: "claude",
+                        windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 42)],
+                        groups: nil)))
+                case "antigravity":
+                    done(.success(PCodeProviderUsage(
+                        provider: "antigravity",
+                        windows: [],
+                        groups: [
+                            PCodeUsageGroup(name: "Gemini", windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 10)]),
+                            PCodeUsageGroup(name: "Claude / GPT", windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 55)]),
+                        ])))
+                default:
+                    done(.failure("Not logged in"))
+                }
+            })
 
         store1.refreshIfNeeded(forModel: "antigravity:claude-opus", directory: "/tmp", now: t0)
         store1.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(120))
@@ -447,11 +447,11 @@ struct PCodeHostStateTests {
             ttl: 180,
             recentWindowDays: 7,
             cacheDefaults: defaults,
-            cacheKey: "usage-cache"
-        ) { provider, _, done in
-            fetches.append(provider)
-            done(.failure("unexpected"))
-        }
+            cacheKey: "usage-cache",
+            fetcher: { provider, _, done in
+                fetches.append(provider)
+                done(.failure("unexpected"))
+            })
         #expect(fetches.isEmpty)
         #expect(store2.windows(forProvider: "claude").map(\.usedPercent) == [42])
         // Remembers the last Antigravity model (Claude / GPT group = 55%) even when another provider is active.
@@ -468,18 +468,18 @@ struct PCodeHostStateTests {
         let store = PCodeUsageStore(
             ttl: 180,
             failureBackoff: 120,
-            cacheDefaults: nil
-        ) { provider, _, done in
-            fetches.append(provider)
-            if provider == "claude", failClaude {
-                done(.failure("Not logged in"))
-            } else {
-                done(.success(PCodeProviderUsage(
-                    provider: provider,
-                    windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 20)],
-                    groups: nil)))
-            }
-        }
+            cacheDefaults: nil,
+            fetcher: { provider, _, done in
+                fetches.append(provider)
+                if provider == "claude", failClaude {
+                    done(.failure("Not logged in"))
+                } else {
+                    done(.success(PCodeProviderUsage(
+                        provider: provider,
+                        windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 20)],
+                        groups: nil)))
+                }
+            })
         let t0 = Date(timeIntervalSince1970: 5_000)
         store.refreshAll(directory: "/tmp", force: false, now: t0)
         #expect(fetches == ["claude", "openai-codex", "antigravity"])
@@ -581,18 +581,18 @@ struct PCodeHostStateTests {
             ttl: 180,
             failureBackoff: 120,
             cacheDefaults: defaults,
-            cacheKey: "usage-cache"
-        ) { provider, _, done in
-            fetches.append(provider)
-            if provider == "openai-codex", let codexError {
-                done(.failure(codexError))
-                return
-            }
-            done(.success(PCodeProviderUsage(
-                provider: provider,
-                windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 25)],
-                groups: nil)))
-        }
+            cacheKey: "usage-cache",
+            fetcher: { provider, _, done in
+                fetches.append(provider)
+                if provider == "openai-codex", let codexError {
+                    done(.failure(codexError))
+                    return
+                }
+                done(.success(PCodeProviderUsage(
+                    provider: provider,
+                    windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 25)],
+                    groups: nil)))
+            })
         let t0 = Date(timeIntervalSince1970: 10_000)
         store.refreshIfNeeded(forModel: "openai-codex:gpt-5.4", directory: "/tmp", now: t0)
         store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0)
@@ -623,16 +623,16 @@ struct PCodeHostStateTests {
         store.refreshRecentIfNeeded(activeModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(700))
         #expect(fetches.count == fetchCountBefore)
 
-        let reloaded = PCodeUsageStore(cacheDefaults: defaults, cacheKey: "usage-cache") { _, _, done in
+        let reloaded = PCodeUsageStore(cacheDefaults: defaults, cacheKey: "usage-cache", fetcher: { _, _, done in
             done(.failure("unexpected"))
-        }
+        })
         #expect(reloaded.isHidden("claude"))
         #expect(reloaded.windows(forProvider: "openai-codex").isEmpty)
 
         // Empty-limits success (e.g. Claude without a subscription login) also evicts cached usage.
-        let emptyStore = PCodeUsageStore(ttl: 180, cacheDefaults: nil) { provider, _, done in
+        let emptyStore = PCodeUsageStore(ttl: 180, cacheDefaults: nil, fetcher: { provider, _, done in
             done(.success(PCodeProviderUsage(provider: provider, windows: [], groups: nil)))
-        }
+        })
         emptyStore.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0)
         #expect(emptyStore.windows(forProvider: "claude").isEmpty)
         #expect(emptyStore.errorByProvider["claude"] == "No Claude Code subscription login.")
@@ -665,15 +665,15 @@ struct PCodeHostStateTests {
         let store = PCodeUsageStore(
             ttl: 180,
             cacheDefaults: defaults,
-            cacheKey: "usage-cache"
-        ) { provider, _, done in
-            let email = provider == "claude" ? "claude@example.com" : nil
-            done(.success(PCodeProviderUsage(
-                provider: provider,
-                windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 15)],
-                groups: nil,
-                email: email)))
-        }
+            cacheKey: "usage-cache",
+            fetcher: { provider, _, done in
+                let email = provider == "claude" ? "claude@example.com" : nil
+                done(.success(PCodeProviderUsage(
+                    provider: provider,
+                    windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 15)],
+                    groups: nil,
+                    email: email)))
+            })
 
         // Default canonical order when nothing is hidden.
         #expect(store.popoverProviders == ["claude", "openai-codex", "antigravity"])
@@ -701,9 +701,9 @@ struct PCodeHostStateTests {
         #expect(store.usageByProvider["claude"]?.displayEmail == "claude@example.com")
         #expect(store.usageByProvider["openai-codex"]?.displayEmail == nil)
 
-        let reloaded = PCodeUsageStore(cacheDefaults: defaults, cacheKey: "usage-cache") { _, _, done in
+        let reloaded = PCodeUsageStore(cacheDefaults: defaults, cacheKey: "usage-cache", fetcher: { _, _, done in
             done(.failure("unexpected"))
-        }
+        })
         #expect(reloaded.usageByProvider["claude"]?.displayEmail == "claude@example.com")
         #expect(reloaded.usageByProvider["openai-codex"]?.displayEmail == nil)
 
@@ -712,26 +712,26 @@ struct PCodeHostStateTests {
         let logoutStore = PCodeUsageStore(
             ttl: 180,
             cacheDefaults: defaults,
-            cacheKey: "usage-cache"
-        ) { provider, _, done in
-            if provider == "claude", failClaudeLoggedOut {
-                done(.failure("Not logged in"))
-            } else {
-                done(.success(PCodeProviderUsage(
-                    provider: provider,
-                    windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 15)],
-                    groups: nil,
-                    email: provider == "claude" ? "claude@example.com" : nil)))
-            }
-        }
+            cacheKey: "usage-cache",
+            fetcher: { provider, _, done in
+                if provider == "claude", failClaudeLoggedOut {
+                    done(.failure("Not logged in"))
+                } else {
+                    done(.success(PCodeProviderUsage(
+                        provider: provider,
+                        windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 15)],
+                        groups: nil,
+                        email: provider == "claude" ? "claude@example.com" : nil)))
+                }
+            })
         #expect(logoutStore.usageByProvider["claude"]?.displayEmail == "claude@example.com")
         failClaudeLoggedOut = true
         logoutStore.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(300))
         #expect(logoutStore.usageByProvider["claude"] == nil)
         #expect(logoutStore.email(forProvider: "claude") == nil)
-        let afterLogout = PCodeUsageStore(cacheDefaults: defaults, cacheKey: "usage-cache") { _, _, done in
+        let afterLogout = PCodeUsageStore(cacheDefaults: defaults, cacheKey: "usage-cache", fetcher: { _, _, done in
             done(.failure("unexpected"))
-        }
+        })
         #expect(afterLogout.usageByProvider["claude"] == nil)
         #expect(afterLogout.email(forProvider: "claude") == nil)
 
@@ -745,14 +745,14 @@ struct PCodeHostStateTests {
         let enterpriseStore = PCodeUsageStore(
             ttl: 180,
             cacheDefaults: defaults,
-            cacheKey: "usage-cache-enterprise"
-        ) { provider, _, done in
-            if provider == "claude" {
-                done(claudeResult)
-            } else {
-                done(.failure("Not logged in"))
-            }
-        }
+            cacheKey: "usage-cache-enterprise",
+            fetcher: { provider, _, done in
+                if provider == "claude" {
+                    done(claudeResult)
+                } else {
+                    done(.failure("Not logged in"))
+                }
+            })
         enterpriseStore.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0)
         #expect(enterpriseStore.windows(forProvider: "claude").isEmpty)
         #expect(enterpriseStore.email(forProvider: "claude") == "enterprise@company.com")
@@ -760,10 +760,10 @@ struct PCodeHostStateTests {
 
         let reloadedEnterprise = PCodeUsageStore(
             cacheDefaults: defaults,
-            cacheKey: "usage-cache-enterprise"
-        ) { _, _, done in
-            done(.failure("unexpected"))
-        }
+            cacheKey: "usage-cache-enterprise",
+            fetcher: { _, _, done in
+                done(.failure("unexpected"))
+            })
         #expect(reloadedEnterprise.email(forProvider: "claude") == "enterprise@company.com")
 
         // Non-logged-out failure carrying an active email (e.g. plan error) also retains email.
@@ -777,10 +777,10 @@ struct PCodeHostStateTests {
 
         let reloadedAfterError = PCodeUsageStore(
             cacheDefaults: defaults,
-            cacheKey: "usage-cache-enterprise"
-        ) { _, _, done in
-            done(.failure("unexpected"))
-        }
+            cacheKey: "usage-cache-enterprise",
+            fetcher: { _, _, done in
+                done(.failure("unexpected"))
+            })
         #expect(reloadedAfterError.email(forProvider: "claude") == "org-user@company.com")
 
         // Switching to a logged-out empty-limits response clears the stored email and persists removal.
@@ -790,10 +790,10 @@ struct PCodeHostStateTests {
         #expect(enterpriseStore.errorByProvider["claude"] == "No Claude Code subscription login.")
         let reloadedCleared = PCodeUsageStore(
             cacheDefaults: defaults,
-            cacheKey: "usage-cache-enterprise"
-        ) { _, _, done in
-            done(.failure("unexpected"))
-        }
+            cacheKey: "usage-cache-enterprise",
+            fetcher: { _, _, done in
+                done(.failure("unexpected"))
+            })
         #expect(reloadedCleared.email(forProvider: "claude") == nil)
 
         // Switching from a Pro login (cached limits) to an Enterprise login (plan error with new email)
@@ -816,10 +816,10 @@ struct PCodeHostStateTests {
         #expect(enterpriseStore.email(forProvider: "claude") == "enterprise@company.com")
         let reloadedSwitched = PCodeUsageStore(
             cacheDefaults: defaults,
-            cacheKey: "usage-cache-enterprise"
-        ) { _, _, done in
-            done(.failure("unexpected"))
-        }
+            cacheKey: "usage-cache-enterprise",
+            fetcher: { _, _, done in
+                done(.failure("unexpected"))
+            })
         #expect(reloadedSwitched.windows(forProvider: "claude").isEmpty)
         #expect(reloadedSwitched.email(forProvider: "claude") == "enterprise@company.com")
 

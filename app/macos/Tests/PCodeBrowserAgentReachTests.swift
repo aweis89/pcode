@@ -842,7 +842,7 @@ struct PCodeBrowserAgentReachTests {
 
         #expect(PCodeBrowserFocusGuard.shared.isGuarding(webView))
         #expect(PCodeBrowserFocusGuard.shared.savedResponder(for: webView) == nil)
-        #expect(PCodeBrowserFocusGuard.shared.actionTarget(for: Selector(("paste:")), sender: nil, from: webView) == nil)
+        #expect(PCodeBrowserFocusGuard.shared.actionTarget(for: #selector(NSText.paste(_:)), sender: nil, from: webView) == nil)
     }
 
     @Test func blockedCrossOriginFrameShowsPlaceholderAndRefusesActions() async throws {
