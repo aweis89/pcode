@@ -677,6 +677,21 @@ def test_default_deny_read_targeted_entries_and_safe_exclusions(repo):
         / "Google"
         / "Chrome"
         / "Default"
+        / "Network"
+        / "Cookies-journal",
+        home
+        / "Library"
+        / "Application Support"
+        / "Google"
+        / "Chrome"
+        / "Default"
+        / "Login Data For Account",
+        home
+        / "Library"
+        / "Application Support"
+        / "Google"
+        / "Chrome"
+        / "Default"
         / "Local Extension Settings"
         / "nngceckbapebfimnlniiiahkandclblb"
         / "000003.log",

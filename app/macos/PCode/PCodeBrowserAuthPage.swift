@@ -73,9 +73,14 @@ extension PCodeBrowserTab {
             let result = await evalBridge(body, arguments: [:], in: frame, timeoutSeconds: 2)
             return result["pending"] as? Bool == true
         }
-        if await probe(nil) { return true }
-        for frame in Array(registeredFrames.values) {
-            if await probe(frame.frameInfo) { return true }
+        // In parallel, so the wait is one probe timeout however many frames there are.
+        let probes = [Task { @MainActor in await probe(nil) }]
+            + registeredFrames.values.filter { !$0.unresponsive }.map { frame in
+                Task { @MainActor in await probe(frame.frameInfo) }
+            }
+        for task in probes where await task.value {
+            probes.forEach { $0.cancel() }
+            return true
         }
         return false
     }
