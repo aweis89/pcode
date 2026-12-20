@@ -15,8 +15,8 @@ struct PCodeDictationHoldKeyTests {
         #expect(tracker.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0) == .arm)
         #expect(tracker.tick(at: 0.1, threshold: 0.25) == .none)
         #expect(tracker.tick(at: 0.25, threshold: 0.25) == .engage)
-        // Typing while talking doesn't spoil it.
-        tracker.keyDown()
+        // Typing while talking, after the chord grace, doesn't stop it.
+        #expect(tracker.otherInput(at: 1) == .none)
         #expect(tracker.flagsChanged(keyCode: 61, rawFlags: Self.released, at: 2) == .release)
         #expect(tracker.pressedAt == nil)
     }
@@ -33,7 +33,7 @@ struct PCodeDictationHoldKeyTests {
         // ⌥E: a key typed while held.
         var typed = PCodeHoldKeyTracker(key: .rightOption)
         _ = typed.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0)
-        typed.keyDown()
+        _ = typed.otherInput(at: 0.1)
         #expect(typed.tick(at: 1, threshold: 0.25) == .none)
         #expect(typed.flagsChanged(keyCode: 61, rawFlags: Self.released, at: 1.1) == .none)
 
@@ -48,6 +48,22 @@ struct PCodeDictationHoldKeyTests {
         _ = added.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0)
         _ = added.flagsChanged(keyCode: 55, rawFlags: Self.rightOptionDown | 0x08, at: 0.1)
         #expect(added.tick(at: 1, threshold: 0.25) == .none)
+    }
+
+    @Test func slowChordCancels() {
+        // Right ⌘ held past the threshold, then C: a slow ⌘C, not dictation.
+        var tracker = PCodeHoldKeyTracker(key: .rightCommand)
+        _ = tracker.flagsChanged(keyCode: 54, rawFlags: NSEvent.ModifierFlags.command.rawValue | 0x10, at: 0)
+        #expect(tracker.tick(at: 0.25, threshold: 0.25) == .engage)
+        #expect(tracker.otherInput(at: 0.4) == .cancel)
+        // Letting go afterwards finishes nothing.
+        #expect(tracker.flagsChanged(keyCode: 54, rawFlags: 0, at: 0.6) == .none)
+
+        // Another modifier just after engaging cancels too.
+        var shifted = PCodeHoldKeyTracker(key: .rightOption)
+        _ = shifted.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0)
+        _ = shifted.tick(at: 0.25, threshold: 0.25)
+        #expect(shifted.flagsChanged(keyCode: 56, rawFlags: Self.rightOptionDown | 0x2, at: 0.3) == .cancel)
     }
 
     @Test func leftKeyIsIgnored() {

@@ -145,6 +145,9 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
     private var remembered: Model.Target?
     private var sentAt: Date?
     private var toastWork: DispatchWorkItem?
+    /// Return pressed while dictating: how to send once the text lands.
+    private var pendingSend: (newSession: Bool, reveal: Bool)?
+    private var phaseWatch: AnyCancellable?
     private var projects: [Model.Project] = []
     private var lastSession: (session: Model.Session, projectName: String, projectPath: String)?
 
@@ -173,14 +176,31 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
             guard let self, Thread.isMainThread else { return false }
             return MainActor.assumeIsolated { self.handleKey(event, keyEquivalent: keyEquivalent) }
         }
+        // Clicking into another app while talking keeps the panel up; once the dictation
+        // ends, put it away (the text stays for next time).
+        phaseWatch = PCodeDictation.shared.$phase
+            .filter { $0 == .idle }
+            .sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self, let panel = self.panel, panel.isVisible, !panel.isKeyWindow else { return }
+                    panel.orderOut(nil)
+                }
+            }
     }
 
     // MARK: Showing
 
     /// Bring the panel up over the current app, optionally dictating at once.
     func present(dictate: Bool = false) {
+        let wasVisible = isVisible
+        let current = selected
         reloadTargets()
-        selected = Model.initialTarget(remembered: remembered, sentAt: sentAt, now: Date(), rows: rows)
+        if wasVisible, rows.contains(where: { $0.target == current }) {
+            selected = current
+        } else {
+            selected = Model.initialTarget(remembered: remembered, sentAt: sentAt, now: Date(), rows: rows)
+        }
+        pendingSend = nil
         let panel = panel ?? makePanel()
         self.panel = panel
         position(panel)
@@ -259,7 +279,9 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
     }
 
     func submitCurrentDraft() {
-        send(newSession: false, reveal: false)
+        let how = pendingSend ?? (newSession: false, reveal: false)
+        pendingSend = nil
+        send(newSession: how.newSession, reveal: how.reveal)
     }
 
     func textDidChange(_ notification: Notification) {
@@ -270,10 +292,19 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
     // MARK: Keys
 
     private func handleKey(_ event: NSEvent, keyEquivalent: Bool) -> Bool {
-        if PCodeDictation.shared.handleKey(event, in: self, keyEquivalent: keyEquivalent) { return true }
         let mods = event.modifierFlags.intersection([.shift, .control, .option, .command])
         // Each key arrives once: ⌘ chords as key equivalents, the rest as keyDown.
-        guard keyEquivalent == mods.contains(.command) else { return false }
+        let ownPass = keyEquivalent == mods.contains(.command)
+        // Picking a target works while talking too.
+        if ownPass, handleNavigation(event, mods: mods) { return true }
+        let isReturn = event.keyCode == 36 || event.keyCode == 76
+        if ownPass, isReturn, mods.subtracting([.command, .shift]).isEmpty, PCodeDictation.shared.isActive(for: self) {
+            pendingSend = (mods.contains(.command), mods.contains(.shift))
+            PCodeDictation.shared.finish(send: true)
+            return true
+        }
+        if PCodeDictation.shared.handleKey(event, in: self, keyEquivalent: keyEquivalent) { return true }
+        guard ownPass else { return false }
         switch event.keyCode {
         case 53:  // Esc
             dismiss()
@@ -282,6 +313,14 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
             guard mods.subtracting([.command, .shift]).isEmpty else { return false }
             send(newSession: mods.contains(.command), reveal: mods.contains(.shift))
             return true
+        default:
+            return false
+        }
+    }
+
+    /// Up/Down, Tab and ⌃1–9.
+    private func handleNavigation(_ event: NSEvent, mods: NSEvent.ModifierFlags) -> Bool {
+        switch event.keyCode {
         case 125, 126:  // Down, Up
             guard mods.isEmpty else { return false }
             selected = Model.move(selected, by: event.keyCode == 125 ? 1 : -1, in: rows)
@@ -367,25 +406,32 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
                 dictationToast("Couldn't start a session there.", seconds: 3)
                 return
             }
-            guard composer.submit(text) else { return }
+            guard composer.submit(text) else { return couldNotSend() }
+            if reveal { workspace.select(pane) }
         } else {
             switch row.target {
             case .conductor(let path):
-                if let path { workspace.openConductor(forProject: path) } else {
-                    workspace.selectConductorProject(nil)
-                    workspace.showConductor()
+                Self.routeConductor(to: path, in: workspace, reveal: reveal)
+                // The text stays in the panel until Conductor takes it.
+                Self.submitToConductor(text, in: workspace) { [weak self] sent in
+                    guard let self else { return }
+                    if sent { self.sent(row, reveal: reveal, workspace: workspace) } else { self.couldNotSend() }
                 }
-                Self.submitToConductor(text, in: workspace)
+                return
             case .session(let id):
                 guard let pane = workspace.panes.first(where: { $0.id == id }), let composer = pane.composer else {
                     dictationToast("That session closed.", seconds: 3)
                     reloadTargets()
                     return
                 }
-                guard composer.submit(text) else { return }
+                guard composer.submit(text) else { return couldNotSend() }
                 if reveal { workspace.select(pane) }
             }
         }
+        sent(row, reveal: reveal, workspace: workspace)
+    }
+
+    private func sent(_ row: Model.Row, reveal: Bool, workspace: PCodeWorkspace) {
         remembered = row.target
         sentAt = Date()
         clearText()
@@ -396,16 +442,48 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
         }
     }
 
+    private func couldNotSend() {
+        if !isVisible { present() }
+        dictationToast("Couldn't send yet: it may be busy or starting. Your text is still here.", seconds: 4)
+    }
+
+    /// Scope Conductor like `openConductor(forProject:)`, but only show it when revealing, so a
+    /// send from another app doesn't rearrange the main window behind the user.
+    private static func routeConductor(to path: String?, in workspace: PCodeWorkspace, reveal: Bool) {
+        let hadPane = workspace.conductorPane != nil
+        var switchedProfile = false
+        if let path {
+            let normalized = PCodeWorkspace.normalizePath(path)
+            PCodeProfileStore.shared.reload()
+            let profileID = PCodeProfileStore.shared.profile(forProject: normalized).id
+            if profileID != workspace.conductorProfileID {
+                workspace.setConductorProfile(profileID)
+                switchedProfile = true
+            }
+            workspace.selectConductorProject(normalized, recordHistory: reveal)
+        } else {
+            workspace.selectConductorProject(nil, recordHistory: reveal)
+        }
+        if reveal {
+            workspace.showConductor()
+        } else if !(switchedProfile && hadPane) {
+            // A profile switch with a pane open brings up the fresh pane itself.
+            workspace.ensureConductorPane()
+        }
+    }
+
     /// Conductor's pane may be starting (or switching profile): submit once it exists.
-    private static func submitToConductor(_ text: String, in workspace: PCodeWorkspace, attempt: Int = 0) {
+    private static func submitToConductor(
+        _ text: String, in workspace: PCodeWorkspace, attempt: Int = 0, done: @escaping (Bool) -> Void
+    ) {
         if let composer = workspace.conductorPane?.composer {
-            composer.submit(text)
+            done(composer.submit(text))
             return
         }
-        guard attempt < 50 else { return }
+        guard attempt < 50 else { return done(false) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak workspace] in
-            guard let workspace else { return }
-            submitToConductor(text, in: workspace, attempt: attempt + 1)
+            guard let workspace else { return done(false) }
+            submitToConductor(text, in: workspace, attempt: attempt + 1, done: done)
         }
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import CoreGraphics
 import SwiftUI
@@ -77,7 +78,8 @@ enum PCodeDictationHoldKey: String, CaseIterable, Identifiable {
 
 /// Turns one key's presses into hold-to-talk. A press only counts once it has been held
 /// `threshold` seconds with nothing else pressed, so a quick tap, ⌥E or ⌥-click never
-/// starts dictation; releasing after that finishes it.
+/// starts dictation; releasing after that finishes it. Another key, click or modifier soon
+/// after engaging (a slow ⌘C) cancels instead: it was a chord after all.
 struct PCodeHoldKeyTracker: Equatable {
     enum Output: Equatable {
         case none
@@ -87,12 +89,18 @@ struct PCodeHoldKeyTracker: Equatable {
         case engage
         /// Let go after engaging: finish.
         case release
+        /// Something else was pressed just after engaging: cancel the dictation.
+        case cancel
     }
+
+    /// How long after engaging another input still counts as a chord.
+    static let chordGrace: TimeInterval = 0.4
 
     var key: PCodeDictationHoldKey
     private(set) var pressedAt: TimeInterval?
     private(set) var spoiled = false
     private(set) var engaged = false
+    private(set) var engagedAt: TimeInterval?
 
     init(key: PCodeDictationHoldKey) {
         self.key = key
@@ -100,11 +108,7 @@ struct PCodeHoldKeyTracker: Equatable {
 
     mutating func flagsChanged(keyCode: UInt16, rawFlags: UInt, at time: TimeInterval) -> Output {
         guard let code = key.keyCode else { return .none }
-        guard keyCode == code else {
-            // Another modifier while ours is down makes it a chord, unless already talking.
-            if pressedAt != nil, !engaged { spoiled = true }
-            return .none
-        }
+        guard keyCode == code else { return otherInput(at: time) }
         if rawFlags & key.deviceMask != 0 {
             guard pressedAt == nil else { return .none }
             pressedAt = time
@@ -117,14 +121,25 @@ struct PCodeHoldKeyTracker: Equatable {
         return wasEngaged ? .release : .none
     }
 
-    /// Any key typed while ours is down: a chord such as ⌥E, unless already talking.
-    mutating func keyDown() {
-        if pressedAt != nil, !engaged { spoiled = true }
+    /// Any other key, modifier or click while ours is down: a chord such as ⌥E. Once talking
+    /// it only counts within `chordGrace` of engaging, so typing while dictating is fine.
+    mutating func otherInput(at time: TimeInterval) -> Output {
+        guard pressedAt != nil else { return .none }
+        guard engaged else {
+            spoiled = true
+            return .none
+        }
+        guard let engagedAt, time - engagedAt < Self.chordGrace else { return .none }
+        engaged = false
+        spoiled = true
+        self.engagedAt = nil
+        return .cancel
     }
 
     mutating func tick(at time: TimeInterval, threshold: TimeInterval) -> Output {
         guard let pressedAt, !spoiled, !engaged, time - pressedAt >= threshold - 0.001 else { return .none }
         engaged = true
+        engagedAt = time
         return .engage
     }
 
@@ -132,6 +147,7 @@ struct PCodeHoldKeyTracker: Equatable {
         pressedAt = nil
         spoiled = false
         engaged = false
+        engagedAt = nil
     }
 }
 
@@ -194,18 +210,38 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in self?.apply() }
             .store(in: &cancellables)
+        // Without the tap, a release in another app is never seen: let go of the hold now.
+        NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.lostKeyboard() }
+            }
+            .store(in: &cancellables)
     }
 
-    /// Show macOS's Input Monitoring prompt (only the first time; after a refusal, open the
-    /// pane in System Settings instead).
+    private func lostKeyboard() {
+        guard tap == nil else { return }
+        tracker.reset()
+        if startedByHold {
+            startedByHold = false
+            PCodeDictation.shared.finish()
+        }
+    }
+
+    /// Show macOS's Input Monitoring prompt. macOS only prompts once, so later requests open
+    /// the pane in System Settings instead.
     func requestAccess() {
         if CGPreflightListenEventAccess() {
             apply()
             return
         }
-        if !CGRequestListenEventAccess() { Self.openInputMonitoringSettings() }
+        let defaults = UserDefaults.standard
+        let askedBefore = defaults.bool(forKey: Self.askedKey)
+        defaults.set(true, forKey: Self.askedKey)
+        if !CGRequestListenEventAccess(), askedBefore { Self.openInputMonitoringSettings() }
         apply()
     }
+
+    private static let askedKey = "PCodeSpeechHoldKeyAskedListenAccess"
 
     static func openInputMonitoringSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
@@ -220,7 +256,10 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
         if key == .off {
             removeLocalMonitor()
         } else if localMonitor == nil {
-            localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { event in
+            let events: NSEvent.EventTypeMask = [
+                .flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .systemDefined,
+            ]
+            localMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { event in
                 MainActor.assumeIsolated {
                     // The tap handles events while another app (or the panel) is in front.
                     guard NSApp.isActive else { return }
@@ -245,7 +284,12 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
 
     private func installTap() {
         guard tap == nil else { return }
-        let mask = (1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.keyDown.rawValue)
+        // 14 is NSEvent's system-defined type (media and brightness keys), which CGEventType lacks.
+        let types: [UInt32] = [
+            CGEventType.flagsChanged.rawValue, CGEventType.keyDown.rawValue, CGEventType.leftMouseDown.rawValue,
+            CGEventType.rightMouseDown.rawValue, CGEventType.otherMouseDown.rawValue, CGEventType.scrollWheel.rawValue, 14,
+        ]
+        let mask = types.reduce(UInt64(0)) { $0 | (1 << UInt64($1)) }
         guard let port = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
             eventsOfInterest: CGEventMask(mask),
@@ -267,7 +311,10 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
     }
 
     private func removeTap() {
-        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
         if let tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, .commonModes) }
         tap = nil
         tapSource = nil
@@ -278,26 +325,32 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
-        case .flagsChanged, .keyDown:
+        default:
             guard !NSApp.isActive else { return }
             handle(
                 isFlags: type == .flagsChanged,
                 keyCode: UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode)),
                 rawFlags: UInt(event.flags.rawValue), global: true)
-        default:
-            break
         }
     }
 
+    /// `isFlags` false: any other key, click, scroll or media key.
     private func handle(isFlags: Bool, keyCode: UInt16, rawFlags: UInt, global: Bool) {
-        guard isFlags else {
-            tracker.keyDown()
-            return
-        }
-        switch tracker.flagsChanged(keyCode: keyCode, rawFlags: rawFlags, at: ProcessInfo.processInfo.systemUptime) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let output = isFlags
+            ? tracker.flagsChanged(keyCode: keyCode, rawFlags: rawFlags, at: now)
+            : tracker.otherInput(at: now)
+        switch output {
         case .arm:
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.threshold) { [weak self] in
                 guard let self else { return }
+                // A release can go unseen (Pcode lost the keyboard, a stalled main thread):
+                // only engage if the key really is still down.
+                let flags = UInt(CGEventSource.flagsState(.combinedSessionState).rawValue)
+                guard flags & self.tracker.key.deviceMask != 0 else {
+                    self.tracker.reset()
+                    return
+                }
                 if self.tracker.tick(at: ProcessInfo.processInfo.systemUptime, threshold: Self.threshold) == .engage {
                     self.engage(global: global)
                 }
@@ -306,6 +359,10 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
             guard startedByHold else { return }
             startedByHold = false
             PCodeDictation.shared.finish()
+        case .cancel:
+            guard startedByHold else { return }
+            startedByHold = false
+            PCodeDictation.shared.cancel()
         case .none, .engage:
             break
         }
@@ -314,6 +371,11 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
     private func engage(global: Bool) {
         let dictation = PCodeDictation.shared
         guard PCodeSpeechPreferences.shared.enabled, PCodeDictation.isSupported, dictation.phase == .idle else { return }
+        // The microphone prompt would outlast the hold: ask now, dictate on the next hold.
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .audio) { _ in }
+            return
+        }
         startedByHold = true
         if !global, let composer = Self.focusedComposer() {
             dictation.start(composer)
@@ -366,6 +428,10 @@ struct PCodeDictationHoldKeySettings: View {
                 Button("Allow…") { monitor.requestAccess() }
                 Button("Open System Settings") { PCodeDictationHoldKeyMonitor.openInputMonitoringSettings() }
             }
+        } else if prefs.everywhere, prefs.holdKey != .off, !monitor.listeningEverywhere {
+            Text("Input Monitoring is allowed. Quit and reopen Pcode to finish turning this on.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         }
     }
 
