@@ -37,7 +37,8 @@ def executable(bundle: Path, reuse: bool) -> Path:
     bundle = bundle.resolve(strict=True)
     contents = bundle / "Contents"
     binary = contents / "MacOS/ghostty"
-    identifier = plistlib.loads((contents / "Info.plist").read_bytes())["CFBundleIdentifier"]
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    identifier = info["CFBundleIdentifier"]
     if not (
         bundle.suffix == ".app"
         and re.fullmatch(r"com\.pcode\.terminal\.test[A-Za-z0-9.-]+", identifier)
@@ -46,6 +47,8 @@ def executable(bundle: Path, reuse: bool) -> Path:
         and os.access(binary, os.X_OK)
     ):
         raise SystemExit("Expected an isolated --out com.pcode.terminal.test... app")
+    if info.get("SUEnableAutomaticChecks") is not False:
+        raise SystemExit("Use an --out test build with automatic updates disabled")
     if subprocess.check_output(["/usr/bin/lsappinfo", "find", f"bundleID={identifier}"]).strip():
         raise SystemExit(f"{identifier} is already running")
     if not reuse:
@@ -157,12 +160,38 @@ def selected_view(tree: dict) -> str:
     raise SystemExit("Cannot identify the selected session view")
 
 
-def window(socket: Path) -> tuple[str, bool]:
+def window(socket: Path, hosts: dict, *, select_activity: bool = False) -> tuple[str, bool, str]:
     import gdbg
 
-    (window,) = gdbg.call(str(socket), {"cmd": "dump"}, timeout=5)["windows"]
+    windows = gdbg.call(str(socket), {"cmd": "dump"}, timeout=5)["windows"]
+    if len(windows) != 1:
+        titles = [w["title"] for w in windows]
+        raise SystemExit(f"Expected just the benchmark workspace; found windows: {titles}")
+    workspace = windows[0]
+    if workspace["key"]:
+        raise SystemExit("Expected an inactive background workspace")
+    selected = [identity for identity in hosts if identity in workspace["title"]]
+    if len(selected) != 1:
+        raise SystemExit("Cannot identify the selected benchmark host in the workspace title")
     tree = gdbg.call(str(socket), {"cmd": "views", "depth": 80}, timeout=5)["tree"]
-    return selected_view(tree), window["on_screen"]
+    view = selected_view(tree)
+    if select_activity and view == "results":
+        # The switcher is centered directly above the mounted transcript. Send
+        # one in-app click (not an OS event), then verify the view before sampling.
+        def transcripts(node):
+            if node["class"] == "PCodeTranscriptScrollView":
+                yield node["frame"]
+            for child in node.get("children", []):
+                yield from transcripts(child)
+
+        frames = list(transcripts(tree))
+        if len(frames) != 1:
+            raise SystemExit("Cannot locate a unique session view switcher")
+        x, y, width, _ = frames[0]
+        gdbg.call(str(socket), {"cmd": "click", "at": [x + width / 2 - 54, y - 16]}, timeout=5)
+        time.sleep(0.5)
+        return window(socket, hosts)
+    return view, workspace["on_screen"], selected[0]
 
 
 def hosts_ready(root: Path, hosts: dict, entries: dict, active: list[str], phase: str) -> bool:
@@ -241,33 +270,21 @@ def run(root: Path, stack: ExitStack, app: Path, phase: str, view: str, seconds:
     def submit(ids, prompt):
         records = entries()
         for identity in ids:
-            asyncio.run(request_host(records[identity], "submit", prompt, "queue"))
+            asyncio.run(request_host(records[identity], "submit", f"{prompt} {identity}", "queue"))
 
     until(lambda es: es.keys() == hosts.keys() and all(e.socket.exists() for e in es.values()))
     submit(hosts, "Offline performance check")
     until(lambda es: len(es) == 5 and all(e.turns and e.state == "idle" for e in es.values()))
-    selected = entries()[next(iter(hosts))].session_id
-    if not selected or any(e.outcome != "done" for e in entries().values()):
+    if any(e.outcome != "done" or not e.session_id for e in entries().values()):
         raise SystemExit("Offline warmup failed")
-    process = spawn(
-        app,
-        "-PCodeWorkspaceOpenSessions",
-        "()",
-        "-PCodeWorkspaceOpenHosts",
-        "()",
-        "-PCodeWorkspaceSelectedSession",
-        selected,
-        "-PCodeSessionViewModeChoices",
-        f'(("{selected}","{view}"))',
-        "-SUEnableAutomaticChecks",
-        "NO",
-        "-SUHasLaunchedBefore",
-        "YES",
-        GHOSTTY_DEBUG_SOCKET=str(socket),
-    )
+    # Ghostty parses even UserDefaults arguments as config errors and opens a panel.
+    process = spawn(app, GHOSTTY_DEBUG_SOCKET=str(socket))
     until(lambda es: socket.exists() and len(es) == 5 and all(e.attached == 1 for e in es.values()))
     time.sleep(3)
-    active = list(hosts)[: {"idle": 0, "one-writing": 1}.get(phase, 5)]
+    opened, _, selected_host = window(socket, hosts, select_activity=view == "activity")
+    if opened != view:
+        raise SystemExit(f"Requested {view} but the benchmark workspace shows {opened}")
+    active = {"idle": [], "one-writing": [selected_host]}.get(phase, list(hosts))
     submit(active, phase)
 
     def ready(es):
@@ -277,16 +294,16 @@ def run(root: Path, stack: ExitStack, app: Path, phase: str, view: str, seconds:
 
     until(ready)
     time.sleep(1)
-    status = window(socket)
+    status = window(socket, hosts)
     print(
         f"{phase}: view={status[0]}, on_screen={status[1]}, app={process.pid}, "
-        f"hosts={[p.pid for p in hosts.values()]}",
+        f"selected={hosts[selected_host].pid}, hosts={[p.pid for p in hosts.values()]}",
         flush=True,
     )
-    if status[0] != view or not ready(entries()):
+    if status[0] != view or status[2] != selected_host or not ready(entries()):
         raise SystemExit("Unexpected view or host state; not sampling")
     sample({"host": list(hosts.values()), "app": [process]}, lambda: time.sleep(seconds))
-    if not ready(entries()) or window(socket) != status:
+    if not ready(entries()) or window(socket, hosts) != status:
         raise SystemExit("Discard sample: view, occlusion or host state changed")
     until(
         lambda es: (

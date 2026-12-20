@@ -35,6 +35,11 @@ def test_requires_disposable_bundle(bench, tmp_path, monkeypatch):
     running.assert_not_called()
     identifier = "com.pcode.terminal.test123"
     plist.write_bytes(plistlib.dumps({"CFBundleIdentifier": identifier}))
+    with pytest.raises(SystemExit, match="updates disabled"):
+        bench.executable(bundle, reuse=True)
+    plist.write_bytes(
+        plistlib.dumps({"CFBundleIdentifier": identifier, "SUEnableAutomaticChecks": False})
+    )
     with pytest.raises(SystemExit, match="preferences"):
         bench.executable(bundle, reuse=False)
     defaults.assert_called_once_with(["/usr/bin/defaults", "read", identifier], capture_output=True)
@@ -87,6 +92,58 @@ def test_native_view_ignores_covered_transcript(bench):
     tree["children"][1]["hidden"] = True
     with pytest.raises(SystemExit, match="native composer"):
         bench.selected_view(tree)
+
+
+def test_window_rejects_dialogs_or_wrong_selection(bench, tmp_path, monkeypatch):
+    windows = [
+        {"title": "Offline performance check abc", "on_screen": False, "key": False},
+        {"title": "Configuration Errors"},
+    ]
+    call = Mock(return_value={"windows": windows})
+    monkeypatch.setitem(bench.sys.modules, "gdbg", SimpleNamespace(call=call))
+    socket = tmp_path / "app.sock"
+    with pytest.raises(SystemExit, match="Configuration Errors"):
+        bench.window(socket, {"abc": None})
+    windows.pop()
+    with pytest.raises(SystemExit, match="selected benchmark host"):
+        bench.window(socket, {"def": None})
+    call.side_effect = [
+        {"windows": windows},
+        {
+            "tree": {
+                "class": "PCodeComposerTextView",
+                "children": [{"class": "PCodeTranscriptScrollView"}],
+            }
+        },
+    ]
+    assert bench.window(socket, {"abc": None}) == ("activity", False, "abc")
+
+
+def test_select_activity_rechecks_after_private_click(bench, tmp_path, monkeypatch):
+    dump = {
+        "windows": [{"title": "Offline performance check abc", "on_screen": False, "key": False}]
+    }
+    transcript = {"class": "PCodeTranscriptScrollView", "frame": [250, 64, 942, 598]}
+    results = {
+        "tree": {
+            "class": "PCodeComposerTextView",
+            "children": [dict(transcript, alpha=0), {"class": "PCodeSelectableProseView"}],
+        }
+    }
+    activity = {"tree": {"class": "PCodeComposerTextView", "children": [transcript]}}
+    call = Mock(side_effect=[dump, results, {}, dump, activity])
+    monkeypatch.setitem(bench.sys.modules, "gdbg", SimpleNamespace(call=call))
+    monkeypatch.setattr(bench.time, "sleep", Mock())
+    socket = tmp_path / "app.sock"
+    assert bench.window(socket, {"abc": None}, select_activity=True) == ("activity", False, "abc")
+    assert call.call_args_list[2].args == (str(socket), {"cmd": "click", "at": [667, 48]})
+    assert [c.args[1]["cmd"] for c in call.call_args_list] == [
+        "dump",
+        "views",
+        "click",
+        "dump",
+        "views",
+    ]
 
 
 def test_requires_exact_attached_hosts_in_expected_phase(bench, tmp_path):
