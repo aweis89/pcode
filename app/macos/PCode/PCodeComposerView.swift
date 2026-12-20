@@ -41,6 +41,8 @@ struct PCodeNativeSessionPaneContent: View {
     @ObservedObject var session: PCodeComposerSession
     /// Peek: the reader left the result to read the transcript.
     @State private var peekReadsTranscript = false
+    /// Peek: the session has a finished answer to lead with (fed from the tree store).
+    @State private var peekHasAnswer = false
     /// False for a non-interactive snapshot; true for both the active pane and interactive Peek.
     var interactive = true
     /// True where the pane has a Session Inspector to jump into (false in Peek).
@@ -308,7 +310,7 @@ struct PCodeNativeSessionPaneContent: View {
             let peekResult = PCodePeekResultPlacement.applies(
                 inPeek: inPeek, interactive: interactive, isConductor: session.isConductor,
                 isBlank: pane.isBlank, isRunning: pane.isTurnInFlight,
-                hasAnswer: inPeek && PCodeSessionResults.hasAnswer(in: pane.treeStore.tree),
+                hasAnswer: peekHasAnswer,
                 readingTranscript: peekReadsTranscript)
             let showsPlanCard = interactive && PCodePlanPlacement.showsFloatingCard(
                 pinned: session.planCardPinned, cardFits: planCardWidth != nil,
@@ -508,6 +510,7 @@ struct PCodeNativeSessionPaneContent: View {
                 value: session.toast)
             .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: isFocused)
             .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: draftMode)
+            .onReceive(peekHasAnswerUpdates) { peekHasAnswer = $0 }
             .onChange(of: session.mcpState.shouldShowIndicator) { _, visible in
                 if !visible { mcpPopoverShown = false }
             }
@@ -1300,8 +1303,16 @@ struct PCodeNativeSessionPaneContent: View {
     }
 
     /// Startup and turn-error notices above the composer: approval, trust, host/agent failure, or interrupted/failed turn.
-    /// While Results is showing, pending approvals appear in Results' "Needs you" section
-    /// instead of duplicating the card above the composer.
+    /// Whether the peeked session has a finished answer, as its tree loads and changes.
+    /// Nothing outside Peek, where the result is the transcript's footer.
+    private var peekHasAnswerUpdates: AnyPublisher<Bool, Never> {
+        guard onInteract != nil else { return Empty().eraseToAnyPublisher() }
+        return pane.treeStore.$tree
+            .map { PCodeSessionResults.hasAnswer(in: $0) }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    }
+
     @ViewBuilder private func cards(verticalPadding: CGFloat) -> some View {
         if let approval = session.pendingApproval {
             PCodeApprovalCard(approval: approval) { session.resolveApproval($0, id: approval.id) }

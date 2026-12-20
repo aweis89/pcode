@@ -17,7 +17,7 @@ The result holds only what came out of the session:
 - **Changes** shows the session's pull request (`branch → base`, checks, review status, last-checked time, and a **Refresh** button to re-check GitHub without another turn) and an expandable list of changed files that opens in [Files](files.md). This is what Git and GitHub report.
 - **Plan** shows the steps left and the steps done, as the model reported them.
 
-Commands don't appear in a result on their own. One shows only when the agent attached it to a tracked work item as a completion check, and then Pcode adds what it saw that command do: **Passed**, **Failed** with its exit code, **Running**, or **Not observed** if the command never ran in this session.
+Commands don't appear in a result on their own. One shows only when the agent attached it to a tracked work item as a completion check, and then Pcode adds what it saw that command do: **Passed**, **Failed** with its exit code, **Running**, **Ran, result not captured** when its output was piped or its status discarded (`make lint | tail`), or **Not observed** if that exact command never ran in this session.
 
 The result never repeats what is already on screen. Anything waiting on you keeps its usual place: the banner above the transcript, the approval card above the composer, and the badge in the status strip when a sub-agent has a question.
 

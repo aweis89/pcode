@@ -227,10 +227,10 @@ struct PCodeActiveAgentsTests {
         #expect(!PCodeActiveAgents.hasEntries(agents: [oldFinishedWorker], currentTurnIndex: 2))
         #expect(PCodeActiveAgents.hasEntries(agents: [oldFinishedWorker], currentTurnIndex: 1))
 
-        // Hidden in Activity while the top Active Agents strip already shows the team.
+        // Hidden while the top Active Agents strip already shows the team.
         #expect(!PCodeActivityStripDetail.showsWorkerSummary(
             busy: true, hasWorkerActivity: true, activeAgentsStripVisible: true))
-        // Visible in Results (and non-switching panes like Conductor/Peek) where the top strip is absent.
+        // Visible in panes like Conductor/Peek where the top strip is absent.
         #expect(PCodeActivityStripDetail.showsWorkerSummary(
             busy: true, hasWorkerActivity: true, activeAgentsStripVisible: false))
         #expect(!PCodeActivityStripDetail.showsWorkerSummary(

@@ -426,9 +426,9 @@ struct PCodeSessionResultsTests {
         ])
         let commands = [
             Self.command("c1", "make lint", status: .exitedNonZero, exitCode: 2, sequence: 1),
-            // The most recently started run of a command is its result, and it matches
-            // inside a longer pipeline.
-            Self.command("c2", "cd app && make lint | tail -5", status: .succeeded, exitCode: 0, sequence: 3),
+            // The most recently started run of a command is its result, and it matches as
+            // one step of a longer line.
+            Self.command("c2", "cd app && make lint 2>&1", status: .succeeded, exitCode: 0, sequence: 3),
             Self.command("c3", "uv  run pytest -n0 tests/test_x.py", status: .exitedNonZero, exitCode: 1, sequence: 2),
             // A different target is not the named check.
             Self.command("c4", "make docs-serve", status: .succeeded, exitCode: 0, sequence: 4),
@@ -448,6 +448,32 @@ struct PCodeSessionResultsTests {
         #expect(closed.checks.map(\.observed) == [nil, nil, nil])
         #expect(!closed.commandsLoaded)
         #expect(PCodeResultCard.checkStatusText(closed.checks[0], commandsLoaded: false) == "Reported")
+    }
+
+    @Test func aCheckNeverBorrowsAnotherCommandsExitStatus() throws {
+        let item = try Self.workItem([["kind": "check", "value": "make lint", "label": ""]])
+        func observed(_ command: String, failed: Bool = false) -> PCodeSessionResults.Check.Observed? {
+            let run = Self.command(
+                "c", command, status: failed ? .exitedNonZero : .succeeded, exitCode: failed ? 1 : 0, sequence: 1)
+            return PCodeSessionResults.build(
+                tree: PCodeConversationTree(), commands: [run], trackedWork: [item]).checks.first?.observed
+        }
+        #expect(observed("make lint") == .passed)
+        #expect(observed("make lint", failed: true) == .failed(exitCode: 1))
+        #expect(observed("(cd app && make lint && make docs)") == .passed)
+        // Piped onward or followed by `||` or `;`: it ran, but exit 0 is not its own.
+        #expect(observed("make lint | tail -5") == .ran)
+        #expect(observed("make lint || true") == .ran)
+        #expect(observed("make lint; echo done") == .ran)
+        // A failing line only blames its last step.
+        #expect(observed("make lint && make test", failed: true) == .ran)
+        #expect(observed("make format && make lint", failed: true) == .failed(exitCode: 1))
+        // The words inside another command, or a different invocation, are not the check.
+        #expect(observed("echo make lint") == nil)
+        #expect(observed("git commit -m \"make lint\"") == nil)
+        #expect(observed("make lint-all") == nil)
+        #expect(observed("make lint FIX=1") == nil)
+        #expect(PCodeSessionResults.shellSteps("a 'b c' > out.txt 2>&1 | d").map(\.words) == [["a", "b c"], ["d"]])
     }
 
     @Test func thePlanSplitsIntoCompletedAndRemaining() {

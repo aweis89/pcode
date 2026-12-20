@@ -142,10 +142,17 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         let openingPane = paneResolver()()
         let dividerPosition = openingPane?.newDividerPosition
         let completedUnread = openingPane?.unseen == true && openingPane?.activity == .idle
+        // Opened for its result (a review): the end of the transcript, not the unread mark.
+        let landsAtResult = openingPane?.takeLandsAtResultOnMount() ?? false
+        if landsAtResult {
+            DispatchQueue.main.async { [weak doc = scrollView.transcriptDocumentView] in
+                doc?.scrollToBottomAndPin(byReader: true)
+            }
+        }
         if dividerPosition != nil || completedUnread || parked != nil {
             // A parked view may still show a divider from before the pane was read: nil clears it.
             scrollView.transcriptDocumentView.showNewDivider(
-                after: dividerPosition, scroll: dividerPosition != nil || completedUnread,
+                after: dividerPosition, scroll: !landsAtResult && (dividerPosition != nil || completedUnread),
                 preferAnswer: completedUnread, previous: openingPane?.previousReadingPosition)
         }
         scrollView.isContentVisible = context.environment.pcodeWindowOnScreen

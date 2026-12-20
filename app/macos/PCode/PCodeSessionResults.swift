@@ -147,10 +147,14 @@ struct PCodeSessionResults: Equatable {
             case running
             case passed
             case failed(exitCode: Int?)
+            /// It ran, but the shell line's exit status is not this command's own (it was
+            /// piped onward, or followed by `||` or `;`).
+            case ran
 
             var label: String {
                 switch self {
                 case .running: return "Running"
+                case .ran: return "Ran, result not captured"
                 case .passed: return "Passed"
                 case .failed(let exitCode): return exitCode.map { "Failed (exit \($0))" } ?? "Failed"
                 }
@@ -308,58 +312,166 @@ struct PCodeSessionResults: Equatable {
     static let checkArtifactKind = "check"
 
     /// One `Check` per `check` artifact. Its observed state comes from the most recently
-    /// started run of that command; a run of anything else never becomes a check.
+    /// started shell call in which that exact command was one step; a run of anything else
+    /// (a narrower invocation, the words inside another command) never becomes its result.
     static func checks(
         for items: [PCodeTrackedWorkItem], commands: [PCodeInspectorCommandItem]?
     ) -> [Check] {
+        let attached = items.contains { item in item.artifacts.contains { isCheck($0) } }
+        guard attached else { return [] }
         let runs = (commands ?? [])
             .filter { $0.toolKind == .shell }
             .sorted { $0.createdSequence > $1.createdSequence }
-            .map { (words: shellWords($0.command), item: $0) }
+            .map { (steps: shellSteps($0.command), item: $0) }
         var found: [Check] = []
         for item in items {
-            for (index, artifact) in item.artifacts.enumerated()
-            where artifact.kind.trimmingCharacters(in: .whitespaces).lowercased() == checkArtifactKind {
-                let wanted = shellWords(artifact.value)
-                guard !wanted.isEmpty else { continue }
-                let run = runs.first { contains($0.words, wanted) }?.item
+            for (index, artifact) in item.artifacts.enumerated() where isCheck(artifact) {
+                // The attached command is one step: its own words, whatever it was chained with.
+                guard let wanted = shellSteps(artifact.value).first?.words, !wanted.isEmpty else { continue }
+                var observed: Check.Observed?
+                var elapsed: Double?
+                for run in runs {
+                    guard let step = run.steps.first(where: { $0.words == wanted }) else { continue }
+                    observed = Self.observed(run.item, step: step)
+                    elapsed = run.item.elapsedSeconds
+                    break
+                }
                 found.append(Check(
                     id: "\(item.id)-\(index)",
                     workItemID: item.id,
                     label: artifact.label,
                     command: artifact.value,
-                    observed: run.map(observed),
-                    elapsedSeconds: run?.elapsedSeconds))
+                    observed: observed,
+                    elapsedSeconds: elapsed))
             }
         }
         return found
     }
 
-    private static func observed(_ run: PCodeInspectorCommandItem) -> Check.Observed {
+    static func isCheck(_ artifact: PCodeTrackedWorkItem.Artifact) -> Bool {
+        artifact.kind.trimmingCharacters(in: .whitespaces).lowercased() == checkArtifactKind
+            && !artifact.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// One command of a shell line, with what the line's exit status says about it.
+    struct ShellStep: Equatable {
+        var words: [String]
+        /// The line exiting 0 means this step ran and exited 0.
+        var successKnown = true
+        /// The line exiting non-zero means this step failed (it is the last step).
+        var failureKnown = true
+    }
+
+    private static func observed(_ run: PCodeInspectorCommandItem, step: ShellStep) -> Check.Observed {
         switch run.status {
         case .running: return .running
-        case .succeeded: return .passed
-        case .failed, .exitedNonZero: return .failed(exitCode: run.exitCode)
+        case .succeeded: return step.successKnown ? .passed : .ran
+        case .failed, .exitedNonZero: return step.failureKnown ? .failed(exitCode: run.exitCode) : .ran
         }
     }
 
-    /// Whitespace-separated words, with shell separators as their own words, so `make lint`
-    /// matches `cd app && make lint | tail` but never `make lint-all`.
-    private static func shellWords(_ command: String) -> [String] {
-        var spaced = ""
-        for character in command {
-            if ";&|()".contains(character) {
-                spaced += " \(character) "
-            } else {
-                spaced.append(character)
+    /// Split a shell line into its commands. Quotes are removed and redirections dropped,
+    /// so `make lint 2>&1` is the step `make lint`. A step piped onward, or one whose status
+    /// `||` or `;` discards, is marked as not telling its own outcome.
+    static func shellSteps(_ command: String) -> [ShellStep] {
+        var tokens: [(text: String, isOperator: Bool)] = []
+        var word = ""
+        var hasWord = false
+        var quote: Character?
+        func flush() {
+            if hasWord { tokens.append((word, false)) }
+            word = ""
+            hasWord = false
+        }
+        let characters = Array(command)
+        var index = 0
+        while index < characters.count {
+            let character = characters[index]
+            index += 1
+            if let open = quote {
+                if character == open { quote = nil } else { word.append(character) }
+                continue
+            }
+            switch character {
+            case "\"", "'":
+                quote = character
+                hasWord = true
+            case "\\":
+                if index < characters.count {
+                    word.append(characters[index])
+                    hasWord = true
+                    index += 1
+                }
+            case " ", "\t":
+                flush()
+            case "\n", ";":
+                flush()
+                tokens.append((";", true))
+            case "(", ")":
+                flush()
+            case "&", "|":
+                // `2>&1`, `>&2` and `&>file` are redirections, not operators.
+                if character == "&", word.hasSuffix(">") || word.hasSuffix("<")
+                    || (index < characters.count && characters[index] == ">") {
+                    word.append(character)
+                    hasWord = true
+                    continue
+                }
+                flush()
+                if index < characters.count, characters[index] == character {
+                    index += 1
+                    tokens.append((String([character, character]), true))
+                } else {
+                    tokens.append((String(character), true))
+                }
+            default:
+                word.append(character)
+                hasWord = true
             }
         }
-        return spaced.split(whereSeparator: \.isWhitespace).map(String.init)
-    }
+        flush()
 
-    private static func contains(_ words: [String], _ wanted: [String]) -> Bool {
-        guard wanted.count <= words.count else { return false }
-        return (0...(words.count - wanted.count)).contains { Array(words[$0..<($0 + wanted.count)]) == wanted }
+        var steps: [ShellStep] = []
+        var operators: [String] = []  // operators[i] follows steps[i]
+        var current: [String] = []
+        var skipRedirectTarget = false
+        func close(_ op: String?) {
+            if !current.isEmpty {
+                steps.append(ShellStep(words: current))
+                if let op { operators.append(op) }
+            } else if let op, !operators.isEmpty, operators.count == steps.count {
+                operators[operators.count - 1] = op
+            }
+            current = []
+            skipRedirectTarget = false
+        }
+        for token in tokens {
+            if token.isOperator {
+                close(token.text)
+                continue
+            }
+            if skipRedirectTarget {
+                skipRedirectTarget = false
+                continue
+            }
+            if let range = token.text.range(of: #"^[0-9]*(&>|>>|<<|>|<)"#, options: .regularExpression) {
+                // A bare `>` takes the next word as its target; `2>&1` and `>file` carry it.
+                skipRedirectTarget = range.upperBound == token.text.endIndex
+                continue
+            }
+            current.append(token.text)
+        }
+        close(nil)
+
+        for index in steps.indices {
+            let before = index > 0 ? operators[index - 1] : nil
+            let after = Array(operators.dropFirst(index))
+            // Exit 0 speaks for this step only if it surely ran and nothing after it could
+            // have replaced its status.
+            steps[index].successKnown = before != "||" && after.allSatisfy { $0 == "&&" }
+            steps[index].failureKnown = after.isEmpty && before != "|"
+        }
+        return steps
     }
 
     private static func mainTurns(in tree: PCodeConversationTree) -> [PCodeConversationTurnNode] {

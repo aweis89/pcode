@@ -215,8 +215,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// arrival time so live elapsed timers stay accurate if flushed mid-run. Flushed on Inspector
     /// open, item inspection, or live background-job activity.
     private var pendingDeferredInspectorEvents: [(event: PCodeHostEvent, receivedAt: Date)]?
-    /// Fires when `.history` is buffered while the Inspector is closed, so a mounted Results
-    /// view flushes late history/reconnect replays without triggering `pane.objectWillChange`
+    /// Fires when `.history` is buffered while the Inspector is closed, so a mounted result
+    /// flushes late history/reconnect replays without triggering `pane.objectWillChange`
     /// on every deferred tool or command event.
     let deferredInspectorEventsBuffered = PassthroughSubject<Void, Never>()
     /// Set when `openForWorkerQuestion()` fires before a woken session's agents arrive.
@@ -1069,7 +1069,20 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         guard composer != nil else { return }
         pendingWorkerQuestionSelection = false
         activeAgentsUI.select(PCodeActiveAgents.mainID)
-        transcriptScrollView?.transcriptDocumentView.scrollToBottomAndPin(byReader: true)
+        if let view = transcriptScrollView, view.window != nil {
+            view.transcriptDocumentView.scrollToBottomAndPin(byReader: true)
+        } else {
+            // Not on screen yet: the transcript lands there when it mounts.
+            landsAtResultOnMount = true
+        }
+    }
+
+    /// The next mount of the transcript opens at its end, on the result (`openForReview`).
+    private(set) var landsAtResultOnMount = false
+
+    func takeLandsAtResultOnMount() -> Bool {
+        defer { landsAtResultOnMount = false }
+        return landsAtResultOnMount
     }
 
     /// Opened from a worker question: select the waiting worker so the reader can answer

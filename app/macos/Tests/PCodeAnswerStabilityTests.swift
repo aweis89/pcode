@@ -424,8 +424,8 @@ extension PCodeTranscriptTests {
     @Test @MainActor func showingActivityCatchesUpEvenWhenItCannotFollow() throws {
         let (view, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(view) {} }
-        // With a side pane focused or an overlay partly covering it, Activity is still
-        // readable. Results, in contrast, hides the entire transcript without unmounting it.
+        // With a side pane focused or an overlay partly covering it, the transcript is still
+        // readable. Peek's result, in contrast, hides the entire transcript without unmounting it.
         view.paneActivityProvider = { .init(isActive: false, isOnScreen: true, isCovered: true) }
         view.refreshPaneActiveState()
         doc.showThinking = true

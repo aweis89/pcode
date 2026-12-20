@@ -4979,7 +4979,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             Self.baseBottomPadding + (height > 0 ? height + Self.resultFooterGap : 0))
         applyDocumentHeight(
             layoutEngine.totalHeight, scrollOriginDelta: 0,
-            pinIfNeeded: stickyBottom.shouldProgrammaticallyPin, allowSmoothGlide: false)
+            pinIfNeeded: stickyBottom.shouldProgrammaticallyPin, allowSmoothGlide: smoothGlide.isActive)
         positionResultFooter()
     }
 

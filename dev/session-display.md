@@ -45,7 +45,7 @@ What a work type adds to the result is what its agent reports on the work item. 
 
 ### No commands, except named checks
 
-A result shows **zero commands** unless one is a completion criterion. The agent names a criterion by attaching it to a work item as an artifact of kind `check` whose value is the command (`work_attach`). The result then shows that command with what the app observed it do: passed, failed with its exit code, running, or not observed in this session.
+A result shows **zero commands** unless one is a completion criterion. The agent names a criterion by attaching it to a work item as an artifact of kind `check` whose value is the command (`work_attach`). The result then shows that command with what the app observed it do: passed, failed with its exit code, running, ran without its own exit status (piped onward, or followed by `||` or `;`), or not observed in this session.
 
 The agent names the criterion; the app supplies the outcome. A check is never upgraded from a claim to a fact by the agent saying so, and a command the agent did not attach never appears, however test-like it looks. The app does not classify shell commands.
 
@@ -76,7 +76,7 @@ The agent finishing is not the work finishing. A turn can end while checks run; 
 | Turn ends while you are following live | The result appears below the answer and the view follows it |
 | Turn ends with an answer taller than the window | The answer's first line stays on screen; the result is below it |
 | Turn ends while you are reading earlier | Nothing moves; "Jump to bottom" leads to the result |
-| Open an idle session | The end of the transcript: the latest answer and the result |
+| Open an idle session | Where you left it, or the unread mark; otherwise the end of the transcript, on the latest answer and the result |
 | Open a review notification | The end of the transcript |
 | Open a worker question | That worker's stream and its question |
 | Next turn starts | The result goes away; it returns when the turn ends |
@@ -119,15 +119,15 @@ The session is the authoritative place to understand that session. The Inbox is 
 
 The result is in `app/macos/PCode`:
 
-- `PCodeSessionResults.swift`: `PCodeSessionResults`, the value model, with `build(tree:plan:isRunning:review:reviewCheckedAt:reviewable:changes:commands:trackedWork:)`. It reads the existing stores and keeps no state. `checks(for:commands:)` turns `check` artifacts into `Check` values and matches each against the most recently started shell run of that command, by whole shell words (`make lint` matches `cd app && make lint | tail`, never `make lint-all`). `commands` is nil for a closed session, where a check is shown as reported with nothing said about whether it ran.
+- `PCodeSessionResults.swift`: `PCodeSessionResults`, the value model, with `build(tree:plan:isRunning:review:reviewCheckedAt:reviewable:changes:commands:trackedWork:)`. It reads the existing stores and keeps no state. `checks(for:commands:)` turns `check` artifacts into `Check` values and matches each against the most recently started shell call in which that exact command was one step (`shellSteps`: `make lint` matches `cd app && make lint 2>&1`, never `make lint-all`, `make lint FIX=1` or `echo make lint`). A step whose status the line's exit code does not carry is `.ran`, never passed. `commands` is nil for a closed session, where a check is shown as reported with nothing said about whether it ran.
 - `PCodeResultCard.swift`: `PCodeResultCard`, the card itself, drawn from a `PCodeSessionResults` value and a `PCodeResultCardActions` of optional closures (a control is left out where its action is nil). `PCodePaneResultView` builds the value from an open pane's stores. `PCodeTranscriptResultFooter` hosts it under the transcript. `PCodePeekResultView` and `PCodeClosedPeekResultView` are Peek's cards. `PCodeSessionResultPlacement` and `PCodePeekResultPlacement` decide which panes show which.
 - `PCodeConversationTurnNode.finalAnswer` (`PCodeConversationTree.swift`) is the answer source. It applies the transcript's rule for the row that gets the copy button: the last top-level message of a completed turn with no tool call or edit after it.
 - **The footer is not a row.** `PCodeTranscriptDocumentView.installResultFooter` adds the hosting view as a subview and `setResultFooterHeight` reserves room for it in the layout engine's bottom padding (`PCodeTranscriptLayoutEngine.setBottomPadding`). Every pin, answer-hold and height rule therefore sees it as content below the last row. A reader following the bottom follows it, short of the answer hold; anyone else stays put. When it shrinks, the existing bottom slack keeps the origin, so on-screen text does not drop.
 - The footer shows only when no turn is in flight and there is tracked work, a change or a plan. While it shows the plan, the pinned plan card is suppressed (`PCodePlanPlacement.showsFloatingCard(..., resultShowsPlan:)`).
-- `PCodeLiveTranscriptRepresentable.syncResultFooter` installs the footer for the session's own pane and removes it elsewhere. A parked transcript keeps its footer.
+- `PCodeLiveTranscriptRepresentable.syncResultFooter` installs the footer for the session's own pane and removes it elsewhere (a Peek of the pane takes the footer down; returning rebuilds it).
 - `PCodePaneResultView` calls `pane.flushDeferredInspectorEvents()` on appear and on `deferredInspectorEventsBuffered`, so changed files and the command history populate for idle sessions with the Inspector closed.
-- In Peek, `PCodeNativeSessionPaneContent` (`PCodeComposerView.swift`) lays `PCodePeekResultView` over the still-mounted transcript; `PCodeClosedSessionPeekCard` (`PCodePeek.swift`) shows `PCodeClosedPeekResultView`, which reads the conversation tree from disk, the journal's plan, tracked work and the review item.
-- `PCodeSessionPane.openForReview()` scrolls to the end of the transcript; `openForWorkerQuestion(agentID:)` selects that worker in `activeAgentsUI`.
+- In Peek, `PCodeNativeSessionPaneContent` (`PCodeComposerView.swift`) lays `PCodePeekResultView` over the still-mounted transcript; `PCodeClosedSessionPeekCard` (`PCodePeek.swift`) shows `PCodeClosedPeekResultView`, which reads the conversation tree from disk off the main thread, the journal's plan, tracked work and the review item, and falls back to the transcript when the session has no finished answer.
+- `PCodeSessionPane.openForReview()` scrolls to the end of the transcript, or marks a pane not yet on screen to land there when its transcript mounts (`takeLandsAtResultOnMount`); `openForWorkerQuestion(agentID:)` selects that worker in `activeAgentsUI`.
 - The session's own pane draws the attention banner in `PCodeNativeSessionPaneContent`, with the transcript. Other panes keep it in `PCodeSessionPaneView`.
 - Tests: `app/macos/Tests/PCodeSessionResultsTests.swift` (`PCodeSessionResultPlacementTests`, `PCodeSessionResultsTests`), and `resultFooterNeverMovesTextTheReaderIsOn` in `PCodeAnswerStabilityTests.swift`.
 

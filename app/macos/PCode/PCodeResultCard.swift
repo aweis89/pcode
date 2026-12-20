@@ -233,9 +233,7 @@ struct PCodeResultCard: View {
 
     private func workItem(_ item: PCodeTrackedWorkItem) -> some View {
         let checks = results.checks(for: item)
-        let references = item.artifacts.filter {
-            $0.kind.trimmingCharacters(in: .whitespaces).lowercased() != PCodeSessionResults.checkArtifactKind
-        }
+        let references = item.artifacts.filter { !PCodeSessionResults.isCheck($0) }
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(item.title)
@@ -299,9 +297,7 @@ struct PCodeResultCard: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .help(check.observed == nil
-            ? "The agent named this check. Pcode did not see this command run in this session."
-            : "The agent named this check. The result is what Pcode saw the command do.")
+        .help(Self.checkHelp(check.observed))
     }
 
     @ViewBuilder
@@ -313,14 +309,26 @@ struct PCodeResultCard: View {
             Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(.red)
         case .running:
             PCodeRunningDot().frame(width: 11, height: 11)
+        case .ran:
+            Image(systemName: "circle.lefthalf.filled").font(.system(size: 11)).foregroundStyle(.secondary)
         case nil:
             Image(systemName: "circle.dashed").font(.system(size: 11)).foregroundStyle(.tertiary)
         }
     }
 
+    static func checkHelp(_ observed: PCodeSessionResults.Check.Observed?) -> String {
+        switch observed {
+        case nil: return "The agent named this check. Pcode did not see this command run in this session."
+        case .ran:
+            return "The agent named this check. Pcode saw it run, but its output was piped or its "
+                + "status discarded, so the exit code is not this command's own."
+        default: return "The agent named this check. The result is what Pcode saw the command do."
+        }
+    }
+
     static func checkStatusText(_ check: PCodeSessionResults.Check, commandsLoaded: Bool) -> String {
         guard let observed = check.observed else { return commandsLoaded ? "Not observed" : "Reported" }
-        guard observed != .running, let seconds = check.elapsedSeconds, seconds >= 1 else { return observed.label }
+        guard observed != .running, observed != .ran, let seconds = check.elapsedSeconds, seconds >= 1 else { return observed.label }
         return "\(observed.label) · \(Int(seconds.rounded()))s"
     }
 
@@ -752,11 +760,11 @@ struct PCodePaneResultView: View {
     }
 
     var body: some View {
-        let results = results
-        Group {
-            // Under the transcript the result belongs to a finished turn: while one runs,
-            // the plan card and the status strip say what is happening.
-            if showsAnswer || (!pane.isTurnInFlight && results.hasOutcome) {
+        // Under the transcript the result belongs to a finished turn: while one runs, the
+        // plan card and the status strip say what is happening, and nothing is built here.
+        let results = showsAnswer || !pane.isTurnInFlight ? results : nil
+        return Group {
+            if let results, showsAnswer || results.hasOutcome {
                 PCodeResultCard(
                     results: results, showsAnswer: showsAnswer, theme: theme,
                     directory: pane.directory, actions: actions)
@@ -840,18 +848,21 @@ struct PCodePeekResultView: View {
 
 /// Peek of a closed session: its result read from disk (the conversation tree, the journal's
 /// plan, tracked work and the review item), with no host and no transcript rows built.
-struct PCodeClosedPeekResultView: View {
+struct PCodeClosedPeekResultView<Fallback: View>: View {
     let sessionID: String
     let plan: [PCodePlanItem]
     let directory: String
     @ObservedObject var workspace: PCodeWorkspace
     let theme: PCodeTranscriptTheme
     let onShowTranscript: () -> Void
-    @StateObject private var treeStore: PCodeConversationTreeStore
+    /// Shown when the session has no finished answer to lead with: its transcript.
+    let fallback: () -> Fallback
+    @State private var tree: PCodeConversationTree?
 
     init(
         sessionID: String, plan: [PCodePlanItem], directory: String, workspace: PCodeWorkspace,
-        theme: PCodeTranscriptTheme, onShowTranscript: @escaping () -> Void
+        theme: PCodeTranscriptTheme, onShowTranscript: @escaping () -> Void,
+        @ViewBuilder fallback: @escaping () -> Fallback
     ) {
         self.sessionID = sessionID
         self.plan = plan
@@ -859,13 +870,35 @@ struct PCodeClosedPeekResultView: View {
         self.workspace = workspace
         self.theme = theme
         self.onShowTranscript = onShowTranscript
-        _treeStore = StateObject(wrappedValue: PCodeConversationTreeStore(sessionID: sessionID))
+        self.fallback = fallback
     }
 
     var body: some View {
+        Group {
+            if let tree {
+                if PCodeSessionResults.hasAnswer(in: tree) {
+                    result(tree)
+                } else {
+                    fallback()
+                }
+            } else {
+                Color(nsColor: theme.background)
+            }
+        }
+        .task(id: sessionID) {
+            let id = sessionID
+            let loaded = await Task.detached(priority: .userInitiated) {
+                PCodeConversationTree.loadFromDisk(sessionID: id)
+            }.value
+            guard !Task.isCancelled else { return }
+            tree = loaded ?? PCodeConversationTree()
+        }
+    }
+
+    private func result(_ tree: PCodeConversationTree) -> some View {
         let item = workspace.reviewItems[sessionID]
         let results = PCodeSessionResults.build(
-            tree: treeStore.tree,
+            tree: tree,
             plan: plan,
             review: item?.snapshot,
             reviewCheckedAt: item?.checkedAt,
@@ -894,15 +927,18 @@ enum PCodeTranscriptResultFooter {
         let onHeight: (CGFloat) -> Void
 
         var body: some View {
+            // The measured container is always there, so a result that goes away (the next
+            // turn starts) reports a height of zero and gives its room back.
             VStack(spacing: 0) {
                 if let session = pane.composer {
                     PCodePaneResultView(
                         pane: pane, session: session, workspace: workspace,
                         showsAnswer: false, theme: theme)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
                 }
             }
+            .frame(maxWidth: .infinity)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
     }
@@ -910,16 +946,16 @@ enum PCodeTranscriptResultFooter {
     private final class HostingView: NSHostingView<Root> {
         var themeKey: PCodeTranscriptTheme?
         weak var pane: PCodeSessionPane?
+        weak var workspace: PCodeWorkspace?
     }
 
-    /// Install (or bring up to date) the footer of `pane`'s transcript. A parked transcript
-    /// keeps its footer, so showing the pane again costs nothing.
+    /// Install (or bring up to date) the footer of `pane`'s transcript.
     static func install(
         in document: PCodeTranscriptDocumentView, pane: PCodeSessionPane,
         workspace: PCodeWorkspace, theme: PCodeTranscriptTheme
     ) {
         if let existing = document.resultFooterView as? HostingView,
-           existing.pane === pane, existing.themeKey == theme {
+           existing.pane === pane, existing.workspace === workspace, existing.themeKey == theme {
             return
         }
         let root = Root(pane: pane, workspace: workspace, theme: theme) { [weak document] height in
@@ -929,12 +965,14 @@ enum PCodeTranscriptResultFooter {
         if let existing = document.resultFooterView as? HostingView, existing.pane === pane {
             existing.rootView = root
             existing.themeKey = theme
+            existing.workspace = workspace
             return
         }
         let host = HostingView(rootView: root)
         host.sizingOptions = []
         host.themeKey = theme
         host.pane = pane
+        host.workspace = workspace
         document.installResultFooter(host)
     }
 }
