@@ -286,6 +286,19 @@ final class DebugSocket {
     /// The reply to one request line, and whether to keep the connection.
     /// Whether the client on `fd` is still there: a hung-up peer reads as end
     /// of file. Main thread, while that client's thread waits for its reply.
+    /// Runs `block` on the main thread as a run-loop block rather than a main-queue block.
+    /// A modal alert opened from a main-queue block stops the main queue draining until it
+    /// closes, so `press` could never answer it; run-loop blocks keep running inside the modal
+    /// session. Every socket-scheduled action goes through here, so they keep FIFO order among
+    /// themselves. `CFRunLoopPerformBlock` doesn't wake an idle loop, hence the wake-up.
+    /// Limit: an alert opened inside a `click`/`key`/`type` playback step (main-queue timers)
+    /// still blocks later driving commands until it closes.
+    static func onMainRunLoop(_ block: @escaping () -> Void) {
+        let main = CFRunLoopGetMain()
+        CFRunLoopPerformBlock(main, CFRunLoopMode.commonModes.rawValue, block)
+        CFRunLoopWakeUp(main)
+    }
+
     private static func connected(_ fd: Int32) -> Bool {
         var byte: UInt8 = 0
         return recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) != 0
@@ -298,11 +311,7 @@ final class DebugSocket {
            let cmd = request["cmd"] as? String {
             let done = DispatchSemaphore(value: 0)
             var answer: [String: Any] = [:]
-            // A run-loop block, not the main dispatch queue: a command whose action opens a
-            // modal alert (`runModal`) never returns, and the serial main queue would then
-            // hold every later command, `press` included. Run-loop blocks keep running
-            // inside the modal session's nested loop.
-            RunLoop.main.perform(inModes: [.common]) {
+            DebugSocket.onMainRunLoop {
                 if self.closed {
                     open = false
                     answer = ["ok": false, "error": "the debug socket was turned off"]
@@ -394,7 +403,7 @@ enum DebugCommands {
                 // the main thread (a menu action, a button click) runs first.
                 if !waitingToDrive.isEmpty {
                     let next = waitingToDrive.removeFirst()
-                    DispatchQueue.main.async(execute: next)
+                    DebugSocket.onMainRunLoop(next)
                 }
             }
             if !wanted() {
@@ -487,7 +496,7 @@ enum DebugCommands {
         menu.update()
         guard item.isEnabled else { throw Failure("menu item \(item.title) is disabled") }
         // Queued before the reply, so it runs before the next driving command.
-        DispatchQueue.main.async { menu.performActionForItem(at: menu.index(of: item)) }
+        DebugSocket.onMainRunLoop { menu.performActionForItem(at: menu.index(of: item)) }
         finish(["item": item.title])
     }
 
@@ -508,7 +517,7 @@ enum DebugCommands {
         for window in ordered {
             guard let root = window.contentView?.superview ?? window.contentView,
                   let button = find(root) else { continue }
-            DispatchQueue.main.async { button.performClick(nil) }
+            DebugSocket.onMainRunLoop { button.performClick(nil) }
             finish(["button": button.title, "window": window.title])
             return
         }
@@ -537,7 +546,7 @@ enum DebugCommands {
                   let popup = find(root),
                   let item = popup.itemArray.first(where: { sameTitle($0.title, title) })
             else { continue }
-            DispatchQueue.main.async {
+            DebugSocket.onMainRunLoop {
                 popup.select(item)
                 // SwiftUI listens on the item's action; plain pop-ups on the button's.
                 if let action = item.action {
