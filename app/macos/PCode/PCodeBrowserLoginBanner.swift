@@ -16,7 +16,8 @@ struct PCodeBrowserLoginBanner: View {
                 Text("Turn off Model Access and close any debug socket to continue securely.")
             } else {
                 if reviewFirst {
-                    Text("Agent requests \(boundary.origin.absoluteString). Review the page to share it with the agent. If the site has signed you out, sign in with Bitwarden first.")
+                    Text("Agent requests \(boundary.origin.absoluteString). Review the page to share it with the agent."
+                         + (browser.profileID == nil ? "" : " If the site has signed you out, sign in with Bitwarden first."))
                 } else {
                     Text("Agent requests \(boundary.origin.absoluteString). Open the site in your profile to review one page. Sign in here with Bitwarden to keep this profile’s session.")
                 }
@@ -38,7 +39,8 @@ struct PCodeBrowserLoginBanner: View {
                         .disabled(!browser.allowed || browser.busy || browser.reviewBrowser != nil)
                     if reviewFirst {
                         signIn.buttonStyle(.bordered)
-                        review.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                        // No Return shortcut: this banner stays beside the terminal and prompt.
+                        review.buttonStyle(.borderedProminent)
                     } else {
                         review
                         signIn.buttonStyle(.borderedProminent)
