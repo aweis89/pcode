@@ -260,6 +260,8 @@ struct PCodeBrowserFavoritesGrid: View {
                     selected: entry != nil && entry?.id == selectedID, tab: entry?.tab
                 ) { workspace.openBrowserFavorite(favorite.id) }
                     .contextMenu { menu(favorite, entry: entry) }
+                    .draggable(PCodeBrowserFavoriteDrag.payload(favorite.id))
+                    .modifier(FavoriteDrop { items in drop(items, onto: favorite.id) })
             }
         }
         .padding(4)
@@ -269,6 +271,25 @@ struct PCodeBrowserFavoritesGrid: View {
             let profileID = registry.profileID(in: workspace.activeSpaceID) ?? PCodeBrowserProfile.defaultID
             registry.addFavorite(url: url, profileID: profileID, in: workspace.activeSpaceID)
         })
+    }
+
+    /// A favourite dropped on a tile takes its slot. The tile also catches what the grid
+    /// would have (sidebar tabs, page links), so those become favourites in that slot.
+    private func drop(_ items: [String], onto target: UUID) -> Bool {
+        if let id = items.lazy.compactMap(PCodeBrowserFavoriteDrag.id(from:)).first {
+            registry.moveFavorite(id, onto: target)
+            return true
+        }
+        let space = workspace.activeSpaceID
+        var added = PCodeBrowserTabDrag.ids(from: items, among: Set(registry.entries.map(\.id)))
+            .compactMap { registry.addFavorite(from: $0, in: space) }
+        if added.isEmpty {
+            let profileID = registry.profileID(in: space) ?? PCodeBrowserProfile.defaultID
+            added = items.compactMap(PCodeBrowserTabDrag.webLink)
+                .compactMap { registry.addFavorite(url: $0, profileID: profileID, in: space) }
+        }
+        for favorite in added { registry.moveFavorite(favorite.id, onto: target) }
+        return !added.isEmpty
     }
 
     @ViewBuilder
@@ -300,6 +321,35 @@ struct PCodeBrowserFavoritesGrid: View {
         }
         Divider()
         Button("Remove from Favourites") { registry.removeFavorite(favorite.id) }
+    }
+}
+
+/// Favourite tiles drag as plain text so they stay out of the tab-drop paths.
+enum PCodeBrowserFavoriteDrag {
+    static let prefix = "pcode-favorite:"
+
+    static func payload(_ id: UUID) -> String { prefix + id.uuidString }
+
+    static func id(from item: String) -> UUID? {
+        guard item.hasPrefix(prefix) else { return nil }
+        return UUID(uuidString: String(item.dropFirst(prefix.count)))
+    }
+}
+
+/// Lets a favourite tile take a drop, outlining it while targeted.
+private struct FavoriteDrop: ViewModifier {
+    let perform: ([String]) -> Bool
+    @State private var targeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if targeted {
+                    RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .dropDestination(for: String.self) { items, _ in perform(items) } isTargeted: { targeted = $0 }
     }
 }
 
