@@ -73,11 +73,12 @@ final class PCodeMarkdownSettler {
             // and hide its closing fence (and the prose after it) until finish().
             // Check newly completed lines only, including split markers and CRLF.
             let from = bytes.index(bytes.startIndex, offsetBy: previousEnd)
-            guard bytes[from..<stop].split(separator: UInt8(ascii: "\n")).contains(where: { line in
+            let lines = bytes[from..<stop].split { $0 == UInt8(ascii: "\n") || $0 == UInt8(ascii: "\r") }
+            guard lines.contains(where: { line in
                 let content = line.drop { $0 == UInt8(ascii: " ") }
                 return line.count - content.count <= 3 && content.starts(with: fence.utf8)
                     && content.drop { $0 == marker }.allSatisfy {
-                        $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") || $0 == UInt8(ascii: "\r")
+                        $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t")
                     }
             }) else { return [] }
             nextProbe = 0

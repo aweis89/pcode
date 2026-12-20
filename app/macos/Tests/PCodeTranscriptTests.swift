@@ -1647,7 +1647,8 @@ struct PCodeTranscriptTests {
             let code = fence + "text\n" + String(repeating: "x", count: 32768) + "\n"
             #expect(settler.append(code).isEmpty)
             #expect(settler.append("\n").isEmpty)
-            #expect(settler.append("  " + fence.dropLast()).isEmpty)
+            // A bare CR before a split closing fence also starts a CommonMark line.
+            #expect(settler.append("last line\r  " + fence.dropLast()).isEmpty)
             #expect(settler.append(String(fence.suffix(1)) + "\t\r").isEmpty)
             var settled = settler.append("\n")
             settled += settler.append("\n")
