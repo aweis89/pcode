@@ -208,6 +208,29 @@ def _hello_notifications(hello: dict) -> frozenset[str] | None:
     return frozenset(name for name in wanted if isinstance(name, str))
 
 
+def _confirm_args(
+    title: str,
+    message: str,
+    detail: str,
+    allow_label: str,
+    deny_label: str,
+    code: str,
+    *,
+    takes_code: bool,
+) -> tuple[str, ...]:
+    """`confirm` arguments in the shape this client reads.
+
+    A client that predates `code` shows only `message` verbatim, so the command must
+    travel there: never ask an older client to approve a command it cannot show.
+    """
+    if takes_code:
+        return title, message, detail, allow_label, deny_label, code
+    if not code:
+        return title, message, detail, allow_label, deny_label
+    note = "\n".join(part for part in (detail, f"Reason: {message}" if message else "") if part)
+    return title, code, note, allow_label, deny_label
+
+
 def _client_kwargs(method: str, kwargs: dict, *, prompt_source: bool = False) -> dict:
     """Strip observer-only kwargs so older PROTOCOL=2 terminals keep working."""
     drop: set[str] = set()
@@ -492,6 +515,9 @@ class _Client:
         self.unseen_before = False
         # Advertised in `hello` once the terminal's `user`/`turn_started` accept `source`.
         self.prompt_source = False
+        # Advertised in `hello` once the client's `confirm` takes `code` (the command) as
+        # its sixth argument; older clients get the command as the message instead.
+        self.confirm_code = False
         # The view calls this client wants broadcast (`hello`'s `notifications`); None is
         # all of them. Pcode.app's composer draws no transcript (its observer connection
         # does), so it skips the per-delta encode and send of every streamed event.
@@ -1060,7 +1086,16 @@ class HostView:
                 try:
                     return bool(
                         await client.peer.request(
-                            "confirm", title, message, detail, allow_label, deny_label, code
+                            "confirm",
+                            *_confirm_args(
+                                title,
+                                message,
+                                detail,
+                                allow_label,
+                                deny_label,
+                                code,
+                                takes_code=client.confirm_code,
+                            ),
                         )
                     )
                 except ConnectionError, RemoteError:
@@ -1396,6 +1431,7 @@ class SessionHost:
         writer.write(dumps({"type": "ready", "protocol": PROTOCOL}))
         client = _Client(self, next(self._numbers))
         client.prompt_source = bool(hello.get("prompt_source"))
+        client.confirm_code = bool(hello.get("confirm_code"))
         client.notifications = _hello_notifications(hello)
         if hello.get("mirror"):
             client.mirror = MirrorSource()

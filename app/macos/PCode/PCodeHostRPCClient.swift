@@ -143,7 +143,8 @@ final class PCodeHostRPCClient {
     }
 
     static func helloLine(notifications: Set<String>? = nil) -> Data {
-        var hello: [String: Any] = ["type": "hello", "protocol": protocolVersion]
+        // `confirm_code`: `confirm` reads the command as its sixth argument (PCodeHostRequests).
+        var hello: [String: Any] = ["type": "hello", "protocol": protocolVersion, "confirm_code": true]
         if let notifications { hello["notifications"] = notifications.sorted() }
         return encode(hello)!
     }

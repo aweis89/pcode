@@ -5266,3 +5266,21 @@ def test_a_client_can_ask_for_only_the_view_calls_it_draws():
     client.notifications = frozenset({"state"})
     assert client.wants("state")
     assert not client.wants("turn_event")
+
+
+def test_confirm_args_keep_the_command_visible_to_older_clients():
+    from pcode.host import _confirm_args
+
+    args = ("Run?", "needs docker", "Directory: /w", "Run once", "Deny", "docker ps")
+    # A client that reads `code` gets the reason and command separately.
+    assert _confirm_args(*args, takes_code=True) == args
+    # An older client shows only the message verbatim: the command must go there.
+    assert _confirm_args(*args, takes_code=False) == (
+        "Run?",
+        "docker ps",
+        "Directory: /w\nReason: needs docker",
+        "Run once",
+        "Deny",
+    )
+    # Without a command the old five-argument shape is unchanged.
+    assert _confirm_args("T", "m", "d", "A", "D", "", takes_code=False) == ("T", "m", "d", "A", "D")
