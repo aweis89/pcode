@@ -235,6 +235,11 @@ final class PCodeBrowserAuthHandoff: ObservableObject {
         ["ok": false, "blocked": true, "error": "Protected session. Wait for page approval. Only the requesting agent can use reviewed controls."]
     }
 
+    /// The waiting request's result when page approval ends without the page being shared.
+    static var ended: [String: Any] {
+        ["ok": false, "status": "cancelled", "error": "Page approval ended without the user sharing the page (they chose Done or Cancel, or the page didn't pass review). Agent control is still on, but this browser profile shares website sign-ins with Bitwarden, so the user must approve each page (Review & Resume in the browser pane) before you can use it. Ask the user before trying again."]
+    }
+
     private func eligible(_ page: PCodeBrowserTab) async -> Bool {
         if interactive && !permitsInteraction(page) { return false }
         guard store?.settings.manualSignIn == false, current, let destination, destination.activeTab === page,

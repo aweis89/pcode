@@ -22,7 +22,11 @@ extension PCodeInspectorBrowserStore {
             await dispatchBrowserAction(action, params: params)
         }
         if let boundary = settings.loginBoundary, boundary.request == request {
-            guard await boundary.wait(), !Task.isCancelled else { return Self.accessDenied }
+            // Ended unshared (the user chose Done or Cancel, or the page never passed review).
+            // Say so: "Tab unavailable" reads as agent control being off, which it isn't.
+            guard await boundary.wait(), !Task.isCancelled else {
+                return Task.isCancelled ? Self.accessDenied : PCodeBrowserAuthHandoff.ended
+            }
             return await boundary.result(for: self, action: "snapshot", params: [:])
         }
         return epoch == settings.loginEpoch ? response : PCodeBrowserAuthHandoff.blocked

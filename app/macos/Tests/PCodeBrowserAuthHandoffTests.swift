@@ -261,6 +261,34 @@ struct PCodeBrowserAuthHandoffTests {
         #expect(!pane.isAgentAllowed(refused))
     }
 
+    /// Regression: choosing Done (or Cancel) on a page-approval request answered the waiting
+    /// agent with "Tab unavailable for agent control.", which read as agent control being off.
+    @Test func endingPageApprovalUnsharedDoesNotBlameAgentControl() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let settings = PCodeBrowserSettingsStore(defaults: PCodeBrowserExtensionTests.makeDefaults(), approvalDirectory: root)
+        let profile = try #require(settings.addProfile(name: "Fixture"))
+        defer { settings.deleteProfile(profile.id) }
+        let store = PCodeInspectorBrowserStore(settings: settings, history: PCodeBrowserProfileTrustTests.makeHistory())
+        defer { store.teardown() }
+        let tab = store.newTab(profileID: profile.id)
+        #expect(settings.requirePageApproval(for: tab))
+        let request = Task { @MainActor in
+            await store.performRPCAction("navigate", params: ["tab_id": tab.id.uuidString, "url": "https://fixture.invalid/benefits"])
+        }
+        defer { request.cancel(); settings.loginBoundary?.stop() }
+        for _ in 0..<100 where settings.loginBoundary == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let boundary = try #require(settings.loginBoundary)
+        boundary.stop()
+        let result = await request.value
+        #expect(result["ok"] as? Bool == false)
+        let error = result["error"] as? String ?? ""
+        #expect(!error.contains("Tab unavailable"), "\(error)")
+        #expect(error.contains("Agent control is still on"), "\(error)")
+        #expect(store.agentBlockedError(for: tab) == nil)
+        #expect(store.isAgentAllowed(tab))
+    }
+
     @Test func queuedWorkDoesNotSurviveCancellation() async throws {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let store = PCodeInspectorBrowserStore(settings: settings, history: PCodeBrowserProfileTrustTests.makeHistory())

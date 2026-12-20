@@ -65,12 +65,20 @@ extension PCodeBrowserTab {
       const unsafeRoute = /redirect|callback|return[-_]?url|log[-_]?out|sign[-_]?out|consent|approv|confirm|recover|reset|token|secret|session[-_]?id|magic[-_]?link|login|sign[-_]?in|challenge|password|oauth|authenticate|authorize/i;
       const credential = /user[-_ ]?(?:name|id)|(?:^|\W)user(?:$|\W)|password|passwd|passcode|passkey|one[-_ ]?time|(?:^|[^a-z])(?:[th]?otp|mfa|2fa|pin|pwd)(?:code|input|field|digit|$|[^a-z])|two[-_ ]?(?:step|factor)|(?:security|auth(?:entication|enticator)?|verification|verify|sms|backup|recovery)[-_ ]?code|log[-_ ]?in|sign[-_ ]?in|webauthn/i;
       const attr = (el, names) => names.map(name => el.getAttribute(name) || '').join(' ');
+      // A frame the page never renders (signed-in Google pages always carry a hidden cookie-rotation
+      // frame) shows and takes nothing. Anything else framed, or a frame we can't find, blocks a safe read.
+      const unrendered = el => {
+        const box = el.getBoundingClientRect();
+        return !el.getClientRects().length || box.width < 2 || box.height < 2 || getComputedStyle(el).visibility !== 'visible';
+      };
+      const inputs = 'input,textarea,select,form,[contenteditable],iframe,frame,object,embed';
+      let hiddenFrames = 0;
       const docs = [document];
       while (docs.length) {
         const doc = docs.pop();
         const url = new URL(doc.URL);
         const route = url.hostname + decodeURIComponent(url.pathname);
-        if (requireSafe && (window !== top || window.opener || window.length ||
+        if (requireSafe && (window !== top || window.opener ||
             !window.origin || window.origin === 'null' || window.origin !== url.origin ||
             url.protocol !== 'https:' || url.username || url.password || (url.search && !/^\?page=[1-9][0-9]{0,4}$/.test(url.search)) || url.hash ||
             doc.readyState !== 'complete' || doc.contentType !== 'text/html' || !doc.body ||
@@ -81,7 +89,12 @@ extension PCodeBrowserTab {
           for (const el of roots.pop().querySelectorAll('*')) {
             if (el.shadowRoot) roots.push(el.shadowRoot);
             if (el.matches('iframe,frame,object,embed')) {
-              if (requireSafe) return false;
+              if (requireSafe) {
+                const inner = el.contentDocument;
+                if (!el.matches('iframe,frame') || !unrendered(el) || (inner && inner.querySelector(inputs))) return false;
+                hiddenFrames++;
+                continue;
+              }
               if (el.contentDocument) docs.push(el.contentDocument);
               else if (loginRoute.test(attr(el, ['src', 'name', 'title']))) return true;
               continue;
@@ -108,7 +121,8 @@ extension PCodeBrowserTab {
           }
         }
       }
-      return requireSafe;
+      // Every child frame must be one of the hidden ones counted above (not, say, in a closed shadow root).
+      return requireSafe && window.length <= hiddenFrames;
     })()
     """#
 }
