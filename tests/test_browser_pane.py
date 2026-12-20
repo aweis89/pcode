@@ -278,6 +278,15 @@ def test_pane_browser_tab_tools_dispatch_and_format():
     ]
 
 
+def test_pane_browser_tab_awaiting_page_approval_is_not_shown_as_blank():
+    from pcode.browser_pane import format_tab
+
+    # A profile that needs approval for each page sends only the id: the tab isn't at about:blank.
+    hidden = {"id": "A", "active": True, "agent_allowed": True}
+    line = format_tab(hidden, "A")
+    assert line == "A (active) (your tab): (page hidden until the user approves it)"
+
+
 def test_pane_browser_profiles_and_trust_blocks_reach_the_agent():
     blocked_profile = "This tab's profile (Banking) doesn't allow agent control."
     fake_action = AsyncMock(

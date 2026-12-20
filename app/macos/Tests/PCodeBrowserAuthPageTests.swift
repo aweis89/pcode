@@ -85,6 +85,35 @@ struct PCodeBrowserAuthPageTests {
         }
     }
 
+    /// Regression: signed-in Google pages always carry a hidden cookie-rotation iframe, so
+    /// refusing every frame made page approval impossible there.
+    @Test func unrenderedFramesDoNotBlockReviewButVisibleOrInputFramesDo() async throws {
+        let tab = makeTab()
+        defer { tab.teardown() }
+        for html in [
+            "<h1>Benefits</h1><iframe style='display:none' src='about:blank'></iframe>",
+            "<h1>Benefits</h1><iframe width=0 height=0 style='border:0'></iframe>",
+            "<h1>Benefits</h1><iframe style='visibility:hidden'></iframe>",
+            "<h1>Benefits</h1><div hidden><iframe></iframe></div>"
+        ] {
+            try await load(tab, html)
+            #expect(await tab.isSafeForSignedInRead(), "\(html)")
+        }
+        for html in [
+            "<h1>Benefits</h1><iframe></iframe>",
+            "<h1>Benefits</h1><iframe style='display:none' srcdoc='<input type=password>'></iframe>",
+            "<h1>Benefits</h1><object style='display:none' data='about:blank'></object>",
+            """
+            <h1>Benefits</h1><div id=host></div><script>
+            document.getElementById('host').attachShadow({mode:'closed'}).innerHTML='<iframe></iframe>';
+            </script>
+            """
+        ] {
+            try await load(tab, html)
+            #expect(await tab.isSafeForSignedInRead() == false, "\(html)")
+        }
+    }
+
     @Test func returnTargetsOnlyOfferRecognizedPagesAndNumericPagination() async throws {
         let origin = URL(string: "https://fixture.invalid/")!
         let tab = makeTab()
