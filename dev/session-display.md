@@ -30,7 +30,9 @@ The live transcript is deliberately verbose. Verbose means the investigation and
 
 Sub-agents are participants, not something behind a status indicator. A compact list of active agents stays visible with each agent's current operation, elapsed time and state, and a worker's question can be answered from the pane.
 
-What accumulates during a turn shows where it already lives: the plan in the pinned plan card at the bottom right of the transcript, attention in the banner above it, approvals above the composer. There is no result block while a turn runs.
+What accumulates during a turn shows where it already lives: the plan in the pinned plan card at the bottom right of the transcript, attention in the banner above it, approvals above the composer. There is no result block while a turn runs. Instead, a transient footer at the end of the transcript shows the live phase and elapsed time. Scrolling away offers Latest above the editor in place of the ordinary jump button. Stop stays there independently of the draft and dictation.
+
+The native editor grows with its text, not focus or turn state. Model and effort controls default to the row above it. Settings → Editor can move them into the selected session’s title bar. Panes without their own title controls keep them above the editor.
 
 ## The result
 
