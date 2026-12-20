@@ -72,7 +72,7 @@ extension PCodeBrowserTab {
         return !el.getClientRects().length || box.width < 2 || box.height < 2 || getComputedStyle(el).visibility !== 'visible';
       };
       const inputs = 'input,textarea,select,form,[contenteditable],iframe,frame,object,embed';
-      let hiddenFrames = 0;
+      const hiddenFrames = [];
       const docs = [document];
       while (docs.length) {
         const doc = docs.pop();
@@ -92,7 +92,7 @@ extension PCodeBrowserTab {
               if (requireSafe) {
                 const inner = el.contentDocument;
                 if (!el.matches('iframe,frame') || !unrendered(el) || (inner && inner.querySelector(inputs))) return false;
-                hiddenFrames++;
+                if (el.contentWindow) hiddenFrames.push(el.contentWindow);
                 continue;
               }
               if (el.contentDocument) docs.push(el.contentDocument);
@@ -121,8 +121,10 @@ extension PCodeBrowserTab {
           }
         }
       }
-      // Every child frame must be one of the hidden ones counted above (not, say, in a closed shadow root).
-      return requireSafe && window.length <= hiddenFrames;
+      // Every child frame must be one of the hidden ones found above (not, say, in a closed shadow root).
+      if (!requireSafe) return false;
+      for (let i = 0; i < window.length; i++) if (!hiddenFrames.includes(window[i])) return false;
+      return true;
     })()
     """#
 }

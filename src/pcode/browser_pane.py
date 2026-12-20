@@ -102,9 +102,9 @@ def format_tab(tab: dict[str, Any], pinned: str | None = None) -> str:
         # The app withholds the page of a tab the agent may not use.
         tab_id = tab.get("id", "?")
         return f"{tab_id}{marker}: (hidden) [profile: {profile or '?'}; agent control off]"
-    if tab.keys() <= {"id", "active", "agent_allowed"}:
-        # A profile that needs the user's approval for each page withholds what the tab shows.
-        return f"{tab.get('id', '?')}{marker}: (page hidden until the user approves it)"
+    if "id" in tab and tab.keys() <= {"id", "active", "agent_allowed"}:
+        # Protected sign-in profiles withhold what the tab shows; it isn't at about:blank.
+        return f"{tab['id']}{marker}: (page details withheld; snapshot it to see the page)"
     if tab.get("status") in {"waiting_for_human", "paused"}:
         kind = tab.get("handoff_kind")
         marker += f" ({tab['status']}{': ' + kind if kind else ''})"

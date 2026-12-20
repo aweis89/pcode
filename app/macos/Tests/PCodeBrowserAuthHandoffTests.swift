@@ -287,6 +287,17 @@ struct PCodeBrowserAuthHandoffTests {
         #expect(error.contains("Agent control is still on"), "\(error)")
         #expect(store.agentBlockedError(for: tab) == nil)
         #expect(store.isAgentAllowed(tab))
+
+        // A stop that does revoke access (profile switched off) must still say so.
+        let revoked = Task { @MainActor in
+            await store.performRPCAction("navigate", params: ["tab_id": tab.id.uuidString, "url": "https://fixture.invalid/benefits"])
+        }
+        defer { revoked.cancel() }
+        for _ in 0..<100 where settings.loginBoundary == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(settings.loginBoundary != nil)
+        settings.setAllowAgent(false, forProfile: profile.id)
+        let denied = await revoked.value
+        #expect(denied["error"] as? String == "Tab unavailable for agent control.")
     }
 
     @Test func queuedWorkDoesNotSurviveCancellation() async throws {

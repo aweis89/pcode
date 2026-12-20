@@ -284,7 +284,8 @@ def test_pane_browser_tab_awaiting_page_approval_is_not_shown_as_blank():
     # A profile that needs approval for each page sends only the id: the tab isn't at about:blank.
     hidden = {"id": "A", "active": True, "agent_allowed": True}
     line = format_tab(hidden, "A")
-    assert line == "A (active) (your tab): (page hidden until the user approves it)"
+    assert line == "A (active) (your tab): (page details withheld; snapshot it to see the page)"
+    assert "withheld" not in format_tab({})
 
 
 def test_pane_browser_profiles_and_trust_blocks_reach_the_agent():
