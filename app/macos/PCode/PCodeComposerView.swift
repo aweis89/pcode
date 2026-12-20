@@ -189,7 +189,8 @@ struct PCodeNativeSessionPaneContent: View {
                 || session.btwDrawer.isOpen)
         return status.busy
             || status.starting
-            || (!hasTitleControls && session.mcpState.shouldShowIndicator)
+            || PCodeMCPState.stripShowsIndicator(
+                session.mcpState, hasTitleControls: hasTitleControls, isConductor: session.isConductor)
             || planPopoverShown
             || !status.cacheNote.isEmpty
             || status.steeringPending > 0
@@ -465,7 +466,7 @@ struct PCodeNativeSessionPaneContent: View {
                                     commandsStore: pane.commandsStore,
                                     agentsStore: pane.agentsStore,
                                     showsThinking: pane.showsThinking,
-                                    showsThinkingToggle: !hasTitleControls && interactive && !peekResult,
+                                    showsThinkingToggle: !hasTitleControls && interactive && !peekResult && !session.isConductor,
                                     activeAgentsStripEnabled: showsResult,
                                     colorScheme: colorScheme,
                                     showsCompactStop: session.isTurnRunning && interactive,
@@ -748,16 +749,10 @@ struct PCodeNativeSessionPaneContent: View {
         let destination = self.destination
         return VStack(spacing: 0) {
             if destination.showsTag {
-                Group {
-                    if case .conductor = destination {
-                        PCodeConductorComposerTag(workspace: workspace, focused: isFocused, accent: theme.accent)
-                    } else {
-                        PCodeComposerDestinationTag(destination: destination, focused: isFocused, accent: theme.accent)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 7)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                PCodeComposerDestinationTag(destination: destination, focused: isFocused, accent: theme.accent)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 0) {
                 if interactive && !dictation.isActive(for: session) {
