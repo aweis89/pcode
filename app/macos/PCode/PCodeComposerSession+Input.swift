@@ -11,9 +11,12 @@ extension PCodeComposerSession {
         textView.onTextChange = { [weak self, weak textView] text, caret in
             guard let self else { return }
             self.updateDraftIndicators(for: text)
-            // An edit dictation didn't make (a paste, a drop, a draft move) ends it.
-            if !self.settingText, Thread.isMainThread {
-                MainActor.assumeIsolated { PCodeDictation.shared.draftEdited(in: self) }
+            // Dictation ends on an edit it didn't make, and afterwards watches for corrections.
+            if Thread.isMainThread {
+                let programmatic = self.settingText
+                MainActor.assumeIsolated {
+                    PCodeDictation.shared.draftChanged(in: self, text: text, programmatic: programmatic)
+                }
             }
             // Vi normal-mode edits (`x`, `p`, `u`) never open the menu.
             guard !self.settingText, textView?.viInserting ?? true else { return }

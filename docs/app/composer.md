@@ -100,7 +100,9 @@ While dictating, Return finishes, `⌘Return` finishes and sends, and Esc cancel
 
 Speech is transcribed on your Mac and audio is never saved. With Apple Intelligence on, Pcode tidies each dictation on-device: it respells product names it misheard ("clot opus" becomes "Claude Opus"), turns spoken symbols like "dash n zero" into `-n0`, and drops filler words and repeated phrases. It won't add words you didn't say or change numbers, questions or negations, and anything it can't justify stays as you said it.
 
-To teach it the names you use, open **Settings → Speech** and add them under **Custom terms**, spelled the way you want them. A list of common developer terms is included unless you turn it off. You can also turn dictation or cleanup off there, and rebind the shortcut under **Settings → Keyboard Shortcuts**.
+Dictation also learns from your fixes. When you correct a word in text you just dictated, a small prompt above the composer offers to remember it: **Always write "chezmoi" for "Shezmoi"?** Click **Remember** and every later dictation gets it right; ignore it and nothing changes. If the misheard words are ordinary ones ("get up" for "GitHub"), the fix is applied only when the sentence calls for it, which needs Apple Intelligence. Learned corrections are listed in **Settings → Speech**, where you can forget any of them.
+
+To add names ahead of time, open **Settings → Speech** and add them under **Custom terms**, spelled the way you want them. A list of common developer terms is included unless you turn it off. You can also turn dictation or cleanup off there, and rebind the shortcut under **Settings → Keyboard Shortcuts**.
 
 ## Drafts, images, status strip, and editing modes
 

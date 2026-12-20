@@ -147,3 +147,60 @@ struct PCodeDictationWaveform: View {
         .accessibilityHidden(true)
     }
 }
+
+/// Floats above the composer after the user fixes a word in dictated text: one click
+/// remembers the fix. Never modal, and it takes no room in the layout.
+struct PCodeDictationSuggestionChip: View {
+    let offer: PCodeDictationWatch.Offer
+    let foreground: Color
+    let surface: Color
+    let accent: NSColor
+    let isDark: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "mic")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(foreground.opacity(0.55))
+            Text(Self.question(offer))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(foreground.opacity(0.88))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Button("Remember") { PCodeDictation.shared.acceptSuggestion() }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color(nsColor: accent))
+                .help("Use this spelling in every later dictation. Manage in Settings › Speech.")
+            Button {
+                PCodeDictation.shared.dismissSuggestion()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(foreground.opacity(0.5))
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Not now")
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 7)
+        .padding(.vertical, 5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(surface)
+                .shadow(color: .black.opacity(isDark ? 0.30 : 0.10), radius: 8, y: 2))
+        .overlay(Capsule(style: .continuous).strokeBorder(foreground.opacity(0.12), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Dictation correction")
+    }
+
+    nonisolated static func question(_ offer: PCodeDictationWatch.Offer) -> String {
+        switch offer {
+        case .pair(let heard, let meant): "Always write “\(meant)” for “\(heard)”?"
+        case .term(let term): "Always spell it “\(term)”?"
+        }
+    }
+}

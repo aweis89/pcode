@@ -56,6 +56,21 @@ final class PCodeDictation: ObservableObject {
     /// What the recogniser has shown so far, finalized plus volatile: the fallback when its
     /// final answer fails, comes back empty or takes too long.
     private var heard = ""
+    /// A correction the user just made to dictated text, offered for remembering (the chip).
+    struct Suggestion: Equatable {
+        let offer: PCodeDictationWatch.Offer
+        let sessionID: ObjectIdentifier
+    }
+
+    @Published private(set) var suggestion: Suggestion?
+    /// Follows the draft after a dictation lands, looking for the user fixing a word in it.
+    private var watch: PCodeDictationWatch?
+    private weak var watchSession: PCodeComposerSession?
+    private var pendingOffer: DispatchWorkItem?
+    private var suggestionExpiry: DispatchWorkItem?
+    /// The edit must rest this long before it is offered, so a half-typed word never is.
+    static var offerDelay: TimeInterval = 0.9
+    static let suggestionLifetime: TimeInterval = 15
     /// How long to wait for the recogniser's last words before landing what was shown.
     static let finishDeadline: TimeInterval = 3
 
@@ -109,6 +124,7 @@ final class PCodeDictation: ObservableObject {
         // The pane may not have mounted its editor yet.
         guard let textView = session.textView else { return }
 
+        stopWatching()
         generation += 1
         let generation = generation
         self.session = session
@@ -177,17 +193,23 @@ final class PCodeDictation: ObservableObject {
             if raw.isEmpty { raw = shown }
             if final == nil { await engine.cancel() }
             guard let self, self.generation == generation else { return }
+            let prefs = PCodeSpeechPreferences.shared
+            // Fixes the user taught that never need context ("Shezmoi" → "chezmoi").
+            raw = PCodeSpeechCorrections.apply(raw, prefs.corrections)
             self.transaction?.show(finalized: raw, volatile: "")
             var text = raw
-            let prefs = PCodeSpeechPreferences.shared
             if !raw.isEmpty, prefs.cleanup, PCodeSpeechCleanup.isAvailable {
                 self.phase = .polishing
                 let terms = prefs.terms()
-                if let cleaned = await PCodeSpeechCleanup.clean(raw, terms: terms) { text = cleaned }
+                if let cleaned = await PCodeSpeechCleanup.clean(raw, terms: terms, corrections: prefs.corrections) {
+                    text = cleaned
+                }
                 guard self.generation == generation else { return }
             }
             let landed = self.transaction?.commit(text) ?? false
+            let body = self.transaction?.landedBody
             self.end(restoring: false)
+            if landed, !send, let body, let session { self.watchForCorrections(in: session, dictated: body) }
             if text.isEmpty {
                 session?.showToast("Didn't catch anything.")
             } else if send, landed {
@@ -263,6 +285,92 @@ final class PCodeDictation: ObservableObject {
         let mods = event.modifierFlags.intersection([.shift, .control, .option, .command])
         guard mods.contains(.command), let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
         return ["z", "v", "x"].contains(key)
+    }
+
+    // MARK: Learning from corrections
+
+    /// Every change to a composer's draft. While dictating, an edit dictation didn't make
+    /// ends it; afterwards, a fix to the dictated text may become an offer to remember it.
+    func draftChanged(in session: PCodeComposerSession, text: String, programmatic: Bool) {
+        if isActive(for: session) {
+            if !programmatic { draftEdited(in: session) }
+            return
+        }
+        guard watch != nil, watchSession === session else { return }
+        // A send, a history recall or a draft move: the dictated text is gone.
+        if programmatic || text.isEmpty { return stopWatching() }
+        let offer = watch?.update(text)
+        pendingOffer?.cancel()
+        pendingOffer = nil
+        if let suggestion, suggestion.offer != offer { clearSuggestion() }
+        guard let offer, suggestion == nil, Self.isNew(offer) else { return }
+        let work = DispatchWorkItem { [weak self, weak session] in
+            guard let self, let session, self.watchSession === session else { return }
+            self.suggestion = Suggestion(offer: offer, sessionID: ObjectIdentifier(session))
+            let expiry = DispatchWorkItem { [weak self] in self?.dismissSuggestion() }
+            self.suggestionExpiry = expiry
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.suggestionLifetime, execute: expiry)
+        }
+        pendingOffer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.offerDelay, execute: work)
+    }
+
+    /// A dictation just landed at `dictated` in `session`'s draft: watch it for fixes.
+    func watchForCorrections(in session: PCodeComposerSession, dictated: NSRange) {
+        stopWatching()
+        guard let draft = session.textView?.string else { return }
+        watch = PCodeDictationWatch(baseline: draft, dictated: dictated)
+        watchSession = session
+    }
+
+    /// The chip's Remember: save the fix for every later dictation.
+    func acceptSuggestion() {
+        guard let suggestion else { return }
+        let prefs = PCodeSpeechPreferences.shared
+        switch suggestion.offer {
+        case .pair(let heard, let meant):
+            let contextual = PCodeSpeechPreferences.isOrdinary(heard)
+            prefs.addCorrection(heard: heard, meant: meant, contextual: contextual)
+            watchSession?.showToast(contextual
+                ? "Will write “\(meant)” for “\(heard)” when it fits."
+                : "Will write “\(meant)” for “\(heard)”.")
+        case .term(let term):
+            prefs.addTerm(term)
+            watchSession?.showToast("Will spell it “\(term)”.")
+        }
+        dismissSuggestion()
+    }
+
+    /// Drop the offer; the draft as it stands is the new starting point.
+    func dismissSuggestion() {
+        clearSuggestion()
+        if let draft = watchSession?.textView?.string { watch?.rebase(to: draft) }
+    }
+
+    private func clearSuggestion() {
+        suggestionExpiry?.cancel()
+        suggestionExpiry = nil
+        if suggestion != nil { suggestion = nil }
+    }
+
+    private func stopWatching() {
+        pendingOffer?.cancel()
+        pendingOffer = nil
+        clearSuggestion()
+        watch = nil
+        watchSession = nil
+    }
+
+    /// Whether `offer` would teach something not already saved.
+    static func isNew(_ offer: PCodeDictationWatch.Offer) -> Bool {
+        let prefs = PCodeSpeechPreferences.shared
+        switch offer {
+        case .pair(let heard, let meant):
+            let candidate = PCodeSpeechCorrection(heard: heard, meant: meant, contextual: false)
+            return !prefs.corrections.contains { $0.heardKey == candidate.heardKey && $0.meantKey == candidate.meantKey }
+        case .term(let term):
+            return !prefs.terms().contains(term)
+        }
     }
 
     /// The user (or code such as a draft move) changed the draft while dictating: stop
@@ -350,6 +458,8 @@ final class PCodeDictationTransaction {
     private let originalRange: NSRange
     private let originalText: String
     private let typingAttributes: [NSAttributedString.Key: Any]
+    /// Where the committed words sit in the draft (without the spaces added around them).
+    private(set) var landedBody: NSRange?
     /// Where the live text is now.
     private var liveRange: NSRange
     /// The whole draft as the last update left it; anything else means the user edited it.
@@ -417,6 +527,7 @@ final class PCodeDictationTransaction {
         let inserted = NSRange(location: originalRange.location, length: (parts.text as NSString).length)
         textView.textStorage?.addAttribute(.foregroundColor, value: textView.textColor ?? .textColor, range: inserted)
         textView.setSelectedRange(NSRange(location: originalRange.location + parts.prefixLength + parts.bodyLength, length: 0))
+        landedBody = NSRange(location: originalRange.location + parts.prefixLength, length: parts.bodyLength)
         return true
     }
 

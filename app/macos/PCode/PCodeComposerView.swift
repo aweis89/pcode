@@ -527,6 +527,14 @@ struct PCodeNativeSessionPaneContent: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .allowsHitTesting(false)
                                 .transition(PCodeMotion.toastTransition(reduceMotion: reduceMotion))
+                        } else if interactive, let suggestion = dictation.suggestion,
+                                  suggestion.sessionID == ObjectIdentifier(session) {
+                            // The user just fixed a dictated word: offer to remember it.
+                            PCodeDictationSuggestionChip(
+                                offer: suggestion.offer, foreground: ghostty.config.foregroundColor,
+                                surface: cardSurfaceColor, accent: theme.accent, isDark: theme.isDark)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .transition(PCodeMotion.toastTransition(reduceMotion: reduceMotion))
                         }
                     }
                     .alignmentGuide(.top) { $0[.bottom] + 8 }
@@ -551,6 +559,9 @@ struct PCodeNativeSessionPaneContent: View {
             .animation(
                 PCodeMotion.toast(isVisible: session.toast != nil, reduceMotion: reduceMotion),
                 value: session.toast)
+            .animation(
+                PCodeMotion.toast(isVisible: dictation.suggestion != nil, reduceMotion: reduceMotion),
+                value: dictation.suggestion)
             .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: isFocused)
             .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: draftMode)
             .onReceive(peekHasAnswerUpdates) { peekHasAnswer = $0 }

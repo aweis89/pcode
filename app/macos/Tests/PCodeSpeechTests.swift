@@ -254,6 +254,117 @@ struct PCodeSpeechTests {
         #expect(!undoManager.canUndo)
     }
 
+    // MARK: Learning from corrections
+
+    private static let dictatedDraft = "Please update the state in Shezmoi and ask fable first"
+
+    private func watch(_ draft: String = dictatedDraft, from start: Int = 7) -> PCodeDictationWatch {
+        PCodeDictationWatch(baseline: draft, dictated: NSRange(location: start, length: (draft as NSString).length - start))
+    }
+
+    private func type(_ watch: inout PCodeDictationWatch, _ drafts: String...) -> PCodeDictationWatch.Offer? {
+        var offer: PCodeDictationWatch.Offer?
+        for draft in drafts { offer = watch.update(draft) }
+        return offer
+    }
+
+    @Test func fixingADictatedWordIsOffered() {
+        var watch = watch()
+        let offer = type(
+            &watch,
+            "Please update the state in  and ask fable first",
+            "Please update the state in ch and ask fable first",
+            "Please update the state in chezmoi and ask fable first")
+        #expect(offer == .pair(heard: "Shezmoi", meant: "chezmoi"))
+        #expect(PCodeDictationSuggestionChip.question(.pair(heard: "Shezmoi", meant: "chezmoi"))
+            == "Always write “chezmoi” for “Shezmoi”?")
+    }
+
+    @Test func twoFixesInARowAreTwoOffers() {
+        var watch = watch()
+        #expect(type(&watch, "Please update the state in chezmoi and ask fable first")
+            == .pair(heard: "Shezmoi", meant: "chezmoi"))
+        // Typing after the dictation, then fixing capitals, without answering the first offer.
+        #expect(type(&watch, "Please update the state in chezmoi and ask fable first thanks") == nil)
+        #expect(type(&watch, "Please update the state in chezmoi and ask Fable first thanks") == .term("Fable"))
+    }
+
+    @Test func multiWordMishearingsAreOffered() {
+        var watch = watch("The get up token is valid", from: 0)
+        #expect(type(&watch, "The GitHub token is valid") == .pair(heard: "get up", meant: "GitHub"))
+    }
+
+    @Test func rewritesAndEditsElsewhereAreNotOffered() {
+        var rewritten = watch()
+        #expect(type(&rewritten, "Please do something completely different with all of the things here first") == nil)
+        var typedBefore = watch()
+        #expect(type(&typedBefore, "Kindly update the state in Shezmoi and ask fable first") == nil)
+        var changedMind = watch("Set the timeout to 30 and do not retry", from: 0)
+        #expect(type(&changedMind, "Set the timeout to 60 and do not retry") == nil)
+        #expect(type(&changedMind, "Set the timeout to 60 and do retry") == nil)
+        var punctuation = watch("Ship it now", from: 0)
+        #expect(type(&punctuation, "Ship it now.") == nil)
+    }
+
+    @Test func alwaysOnCorrectionsSwapWholeWordsAndKeepPunctuation() {
+        let corrections = [
+            PCodeSpeechCorrection(heard: "Shezmoi", meant: "chezmoi", contextual: false),
+            PCodeSpeechCorrection(heard: "get up", meant: "GitHub", contextual: true),
+        ]
+        #expect(PCodeSpeechCorrections.apply("Update (Shezmoi), then shezmoi. The get up token", corrections)
+            == "Update (chezmoi), then chezmoi. The get up token")
+        #expect(PCodeSpeechCorrections.apply("Shezmoist things", corrections) == "Shezmoist things")
+    }
+
+    @Test func contextualCorrectionsNeedTheRewriteToProposeThem() {
+        let corrections = [PCodeSpeechCorrection(heard: "get up", meant: "GitHub", contextual: true)]
+        let raw = "The get up token is valid. I get up early."
+        #expect(PCodeSpeechGuard.merge(raw: raw, clean: "The GitHub token is valid. I get up early.", terms: [], corrections: corrections)
+            == "The GitHub token is valid. I get up early.")
+        // Without the saved pair the same rewrite is refused: the words are too far apart.
+        #expect(PCodeSpeechGuard.merge(raw: raw, clean: "The GitHub token is valid. I get up early.", terms: ["GitHub"]) == raw)
+    }
+
+    @Test func correctionsPersistAndReplaceByHeardWords() {
+        let defaults = UserDefaults(suiteName: "PCodeSpeechTests-\(UUID().uuidString)")!
+        let prefs = PCodeSpeechPreferences(defaults: defaults)
+        prefs.addCorrection(heard: "Shezmoi", meant: "chezmoy", contextual: false)
+        prefs.addCorrection(heard: "shezmoi", meant: "chezmoi", contextual: false)
+        prefs.addCorrection(heard: "same", meant: "Same", contextual: true)  // nothing to swap
+        let reloaded = PCodeSpeechPreferences(defaults: defaults)
+        #expect(reloaded.corrections == [PCodeSpeechCorrection(heard: "shezmoi", meant: "chezmoi", contextual: false)])
+        #expect(reloaded.terms().contains("chezmoi"))
+        reloaded.removeCorrection(reloaded.corrections[0])
+        #expect(PCodeSpeechPreferences(defaults: defaults).corrections.isEmpty)
+    }
+
+    @Test @MainActor func ordinaryWordsMakeACorrectionContextual() {
+        #expect(PCodeSpeechPreferences.isOrdinary("get up"))
+        #expect(!PCodeSpeechPreferences.isOrdinary("Shezmoi"))
+    }
+
+    @Test @MainActor func fixingADictatedWordInTheComposerShowsTheOffer() async throws {
+        let draft = "Update the state in Zqvmoi now"
+        let (session, window) = composer(draft, selection: NSRange(location: 0, length: 0), id: "test-dictation-offer")
+        defer { session.stop(); window.contentView = nil }
+        let textView = session.editor.textView
+        let dictation = PCodeDictation.shared
+        let delay = PCodeDictation.offerDelay
+        PCodeDictation.offerDelay = 0.05
+        defer { PCodeDictation.offerDelay = delay; dictation.dismissSuggestion() }
+
+        dictation.watchForCorrections(in: session, dictated: NSRange(location: 0, length: (draft as NSString).length))
+        textView.insertText("chezmoi", replacementRange: (draft as NSString).range(of: "Zqvmoi"))
+        #expect(dictation.suggestion == nil)  // not until the edit rests
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(dictation.suggestion?.offer == .pair(heard: "Zqvmoi", meant: "chezmoi"))
+        #expect(dictation.suggestion?.sessionID == ObjectIdentifier(session))
+
+        // Sending (the draft empties) ends the offer.
+        session.clearDraft()
+        #expect(dictation.suggestion == nil)
+    }
+
     @Test func elapsedTimeFormats() {
         #expect(PCodeDictationBar.elapsed(0) == "0:00")
         #expect(PCodeDictationBar.elapsed(65.4) == "1:05")
