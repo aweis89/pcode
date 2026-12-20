@@ -223,7 +223,7 @@ struct PCodeSessionResults: Equatable {
     /// An observed verification command (test, lint, typecheck, build) from `commandsStore`.
     /// Distinct from model-claimed plan steps.
     struct VerificationResult: Identifiable, Equatable {
-        enum Kind: String, Equatable, Sendable {
+        enum Kind: String, CaseIterable, Sendable {
             case test
             case lint
             case typecheck
@@ -263,6 +263,36 @@ struct PCodeSessionResults: Equatable {
         let outputSnippet: String
         let turnID: String?
         let turnTitle: String?
+    }
+
+    struct VerificationSummary {
+        let kind: VerificationResult.Kind
+        let status: VerificationResult.Status
+        let alsoRunning: Bool
+
+        var label: String {
+            "\(kind.label) \(status.label.lowercased())" + (alsoRunning ? ", more running" : "")
+        }
+    }
+
+    /// Runs are newest first. Only an identical retry supersedes a check: a passing
+    /// focused test must not turn a failed full suite green.
+    static func verificationSummaries(from runs: [VerificationResult]) -> [VerificationSummary] {
+        var seen = Set<String>()
+        let latest = runs.filter { seen.insert($0.command).inserted }
+        return VerificationResult.Kind.allCases.compactMap { kind in
+            let checks = latest.filter { $0.kind == kind }
+            guard !checks.isEmpty else { return nil }
+            let running = checks.contains { $0.status == .running }
+            let failed = checks.contains { check in
+                if case .failed = check.status { return true }
+                return false
+            }
+            return VerificationSummary(
+                kind: kind,
+                status: failed ? .failed(exitCode: nil) : (running ? .running : .passed),
+                alsoRunning: failed && running)
+        }
     }
 
     /// A finished sub-agent's outcome, turn attribution, review verdict, and Markdown report.
