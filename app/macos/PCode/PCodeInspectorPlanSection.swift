@@ -36,7 +36,7 @@ struct PCodeInspectorPlanSection: View {
                     PCodePlanStepList(
                         items: items,
                         maxHeight: PCodePlanProgress.listCap(besideHeight: tabHeight))
-                        .environment(\.pcodePlanTurnRunning, session.state.busy)
+                        .environment(\.pcodePlanTurnRunning, session.state.hasActiveTurn)
                         .padding(.horizontal, 6)
                         .padding(.bottom, 6)
                         .transition(.opacity)
