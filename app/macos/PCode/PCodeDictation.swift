@@ -231,7 +231,10 @@ final class PCodeDictation: ObservableObject {
             let landed = self.transaction?.commit(text) ?? false
             let body = self.transaction?.landedBody
             self.end(restoring: false)
-            if landed, !send, let body, let session { self.watchForCorrections(in: session, dictated: body) }
+            // Corrections are learned in composers; the panel's text is sent straight away.
+            if landed, !send, let body, let composer = session as? PCodeComposerSession {
+                self.watchForCorrections(in: composer, dictated: body)
+            }
             if text.isEmpty {
                 session?.dictationToast("Didn't catch anything.", seconds: 3)
             } else if send, landed {
