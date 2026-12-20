@@ -102,6 +102,16 @@ proof of safety on arbitrary sites or against programs with local OS access.
   clipboard tools or Model Access. Test shell authorization separately with a
   synthetic provider and isolated OS account. Environment filtering is not an
   OS security boundary.
+- [x] Refuse agent click, type, key, hover, drag, select and fill actions while a page
+  (or any registered frame) holds a password, one-time code or Fill value the agent
+  didn't type (`hasPendingCredential`, gated in `performAgentAction`). The Playwright
+  tools (`/browser launch|attach`) do the same, also refusing `execute_js`, and scrub
+  those values from every result. This covers *use*; whether agent navigation or
+  focus can *trigger* an extension fill still needs testing with real extensions.
+- [x] Deny sandboxed shells the Bitwarden/1Password app and CLI data, Pcode Browser
+  extension storage and history, and Chromium logins, cookies and extension
+  storage. `"deny_clipboard": true` blocks the pasteboard service (always on in
+  remote profiles); it stays opt-in locally because agents use `pbcopy`.
 - [ ] Treat access to an authenticated site as a separate grant from permission
   to sign in. Require confirmation for consequential actions after login.
 

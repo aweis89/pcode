@@ -51,7 +51,7 @@ You can also pass `--sandbox` / `--no-sandbox` for one launch (or toggle the com
 
 - **Writable:** the workspace, its repo's main checkout (covering `.worktrees/` siblings), temp dirs, `~/.cache`, `~/Library/Caches`, `~/.npm`, Go/Cargo dependency caches (`~/go/pkg/mod`, `~/go/pkg/sumdb`, `~/.cargo/registry`, `~/.cargo/git`), and paths you grant. Executable install dirs (`~/go/bin`, `~/.cargo/bin`, `~/.local/bin`, uv tools/Pythons, Homebrew) stay out unless granted.
 - **Read-only even inside writable roots:** pcode's config directory, any `.pcode/`, and any `.git/hooks/`.
-- **Unreadable:** SSH private keys (`~/.ssh/id_*`), `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.kube/config`, GitHub/Docker/uv/git logins, and pcode's, Codex's, and Claude Code's credential files and session state.
+- **Unreadable:** SSH private keys (`~/.ssh/id_*`), `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.kube/config`, GitHub/Docker/uv/git logins, Bitwarden and 1Password app and CLI data, saved logins, cookies and extension storage in Chrome, Brave, Edge, Arc and Chromium, Pcode Browser's website data, extension storage and history, and pcode's, Codex's, and Claude Code's credential files and session state.
 
 Shell commands run inside macOS `sandbox-exec` (Seatbelt) or Linux `bwrap` (install your distro's `bubblewrap` package; on Ubuntu 24.04+, pcode prefers `/usr/bin/bwrap`). If no OS sandbox is available, `shell` refuses to run rather than running unprotected. Your own `!command` runs are never sandboxed.
 
@@ -66,7 +66,7 @@ Shell commands run inside macOS `sandbox-exec` (Seatbelt) or Linux `bwrap` (inst
 /allow-writes                                   # show current policy
 ```
 
-Persistent grants live in `sandbox.json` beside `preferences.json`, where you can also customize `"write"`, `"projects"`, `"deny_read"` (replaces the default deny list when present), or `"shell_sandbox": false` (keeps file-tool checks only). Invalid JSON blocks writes and shell calls until fixed.
+Persistent grants live in `sandbox.json` beside `preferences.json`, where you can also customize `"write"`, `"projects"`, `"deny_read"` (replaces the default deny list when present), `"deny_clipboard": true` (macOS: shell commands can't read or write the clipboard, so a password you copy from your vault stays out of reach; always on for remote profiles), or `"shell_sandbox": false` (keeps file-tool checks only). Invalid JSON blocks writes and shell calls until fixed.
 
 What the sandbox does not cover:
 
@@ -215,3 +215,5 @@ Browser tools are off until enabled per conversation. Changes take effect after 
 `launch` and `attach` expose Harness's [Playwright tools](https://pydantic.dev/docs/ai/harness/playwright/) plus `browser_open()`, `browser_tabs()`, `save_file()`, `upload_file()`, and a `browser` sub-agent so multi-step browsing stays out of the main context. Because `launch` drives your real Chrome binary (`PCODE_BROWSER_CHROME` to override), standard sign-in pages accept it and logins persist across sessions.
 
 With `/browser attach`, the model works in its own tab and can list open tabs via `browser_tabs()`. The first run opens `chrome://inspect/#remote-debugging` (in Edge, enable `edge://inspect/#remote-debugging` first); override discovery with `PCODE_BROWSER_CDP_URL` or `PCODE_BROWSER_PORT_FILE`. **Attach is the higher-risk mode: the model can act as every account signed in to that browser**, and any page the model reads can try to steer its actions.
+
+In `launch` and `attach`, when a page holds a password or one-time code that you or your password manager filled, pcode replaces those values with `[REDACTED]` in what the model reads, and refuses its clicks, typing, key presses, uploads and `execute_js` until you finish signing in or the page navigates. A value the model typed itself is exempt. This catches the common cases, not a determined agent: a page that copies a password somewhere else under a different form is not caught, and a browser extension can still fill a form the model is about to submit. In the browser you attach to, turn off your password manager's **autofill on page load** setting.

@@ -713,6 +713,35 @@ extension PCodeInspectorBrowserStore {
           }
           return { ok: true, filled: filled };
         },
+        // True while this document (or a same-origin child) holds a credential the agent didn't
+        // type: a password manager fill, or a non-empty password / one-time-code field. Masking
+        // stops the agent reading it, not submitting it, so Swift refuses input actions until
+        // the user finishes signing in or the page navigates. Cross-origin frames answer for
+        // themselves when Swift asks each registered frame.
+        hasPendingCredential: function() {
+          if (ownFilledValues().length) return { ok: true, pending: true };
+          var inputs = queryAllDeep(document, 'input');
+          for (var i = 0; i < inputs.length; i++) {
+            var el = inputs[i];
+            var ac = autocompleteOf(el);
+            var credential = inputType(el) === 'password' || credentialInputs.has(el) ||
+              ac.indexOf('current-password') !== -1 || ac.indexOf('one-time-code') !== -1;
+            // A value from the page's own markup (a masked placeholder) isn't anyone's secret.
+            if (credential && el.value && el.value !== el.defaultValue && agentValues.get(el) !== el.value) {
+              return { ok: true, pending: true };
+            }
+          }
+          var frames = queryAllDeep(document, 'iframe, frame');
+          for (var f = 0; f < frames.length; f++) {
+            try {
+              var child = frames[f].contentWindow && frames[f].contentWindow.__pcodeBrowser;
+              if (child && child.hasPendingCredential && child.hasPendingCredential().pending) {
+                return { ok: true, pending: true };
+              }
+            } catch (_) {}
+          }
+          return { ok: true, pending: false };
+        },
         hasPasswordField: function() {
           var inputs = queryAllDeep(document, 'input[type="password"], input[autocomplete*="password"], input[autocomplete*="one-time-code"]');
           for (var i = 0; i < inputs.length; i++) {

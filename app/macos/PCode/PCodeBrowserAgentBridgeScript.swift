@@ -406,6 +406,9 @@ extension PCodeInspectorBrowserStore {
         return target === el || (el.contains && el.contains(target)) ||
           (el.tagName === 'LABEL' && el.control === target);
       }
+      // Inputs that were ever password fields, so a "show password" toggle to type=text still
+      // counts as holding a credential (`hasPendingCredential`).
+      var credentialInputs = new WeakSet();
       var watchedRoots = new WeakSet();
       function scanTreeForTaintAndShadows(node) {
         if (!node) return;
@@ -447,6 +450,7 @@ extension PCodeInspectorBrowserStore {
                     if ((r.oldValue || '').toLowerCase() === 'password' ||
                         (target.getAttribute('type') || '').toLowerCase() === 'password') {
                       tainted.add(target);
+                      credentialInputs.add(target);
                     }
                   }
                 } else if (r.type === 'childList') {

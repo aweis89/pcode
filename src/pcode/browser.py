@@ -422,6 +422,63 @@ _MAX_WHOLE_CHARS = 1_000_000
 # Files cross the CDP connection whole, and in-page as base64 strings.
 _MAX_TRANSFER_BYTES = 100 * 1024 * 1024
 _MAX_REDIRECTS = 10
+# Values a password manager (or the user) put in credential fields, read from every
+# frame including open shadow roots. In the user's own Chrome an extension such as
+# Bitwarden can fill these without the agent asking.
+_CREDENTIAL_VALUES = """() => {
+  const out = [];
+  const visit = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) visit(el.shadowRoot);
+      if (el.localName !== 'input') continue;
+      const type = (el.getAttribute('type') || '').toLowerCase();
+      const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+      const secret = type === 'password' ||
+        /current-password|new-password|one-time-code|cc-number|cc-csc/.test(ac);
+      // A value from the page's own markup (a masked placeholder) isn't a secret.
+      if (secret && el.value.length >= 3 && el.value !== el.defaultValue) out.push(el.value);
+    }
+  };
+  visit(document);
+  return out;
+}"""
+# Tools that act on the page. Masking a filled password keeps it out of what the agent
+# reads, not out of a form it submits or a script it runs, so these wait for the user.
+_CREDENTIAL_GATED = frozenset(
+    {"click", "type_text", "press_key", "select_option", "hover", "execute_js", "upload_file"}
+)
+_PENDING_CREDENTIAL = (
+    "Error: this page holds a password or code that the user or their password manager "
+    "filled. Clicking, typing, pressing keys and running scripts are refused until the "
+    "user signs in or the page navigates. Ask the user to finish signing in."
+)
+
+
+async def _credential_values(page, budget_s: float = 1.0) -> list[str]:
+    """Credential field values across `page`'s frames; frames that fail are skipped."""
+    values: list[str] = []
+
+    async def sweep() -> None:
+        for frame in page.frames:
+            try:
+                found = await frame.evaluate(_CREDENTIAL_VALUES)
+            except Exception:
+                continue
+            if isinstance(found, list):
+                values.extend(v for v in found if isinstance(v, str) and v not in values)
+
+    try:
+        await asyncio.wait_for(sweep(), budget_s)
+    except TimeoutError:
+        pass
+    # Longest first, so a value containing a shorter one is replaced whole.
+    return sorted(values, key=len, reverse=True)
+
+
+def _scrub(text: str, secrets: list[str]) -> str:
+    for secret in secrets:
+        text = text.replace(secret, "[REDACTED]")
+    return text
 
 
 def _toolset_class():
@@ -455,6 +512,52 @@ def _toolset_class():
     whole = _WHOLE_OUTPUT
 
     class PcodeBrowserToolset(PlaywrightBrowserToolset):
+        async def _in_operation(self, action, timeout_ms, body, **kwargs):
+            """Every tool's page work: refuse acting on a filled credential, scrub reads.
+
+            Scrubbing matches exact values, so a script that encodes a password
+            first would get past it; that is why `execute_js` is refused outright
+            while one is filled. Neither is a boundary against an agent that can
+            reach the browser some other way.
+            """
+
+            # What the agent typed itself (a test login it was given) is not a secret
+            # from it, and must not block it submitting its own form.
+            typed = self.__dict__.setdefault("_pcode_typed", set())
+
+            async def secrets_in(page) -> list[str]:
+                return [v for v in await _credential_values(page) if v not in typed]
+
+            async def guarded(page, deadlines):
+                if action in _CREDENTIAL_GATED and await secrets_in(page):
+                    return _PENDING_CREDENTIAL
+                result = await body(page, deadlines)
+                if isinstance(result, str):
+                    secrets = await secrets_in(page)
+                    return _scrub(result, secrets) if secrets else result
+                if isinstance(result, ToolReturn):
+                    secrets = await secrets_in(page)
+                    if secrets and isinstance(result.return_value, str):
+                        result.return_value = _scrub(result.return_value, secrets)
+                    if secrets and isinstance(result.content, str):
+                        result.content = _scrub(result.content, secrets)
+                return result
+
+            return await super()._in_operation(action, timeout_ms, guarded, **kwargs)
+
+        async def type_text(
+            self,
+            selector: str,
+            text: str,
+            sequential: bool = False,
+            timeout_ms: int | None = None,
+        ) -> str:
+            self.__dict__.setdefault("_pcode_typed", set()).add(text)
+            return await super().type_text(selector, text, sequential, timeout_ms)
+
+        # The tool's description comes from the docstring; keep Harness's.
+        type_text.__doc__ = PlaywrightBrowserToolset.type_text.__doc__
+
         def _truncate_output(self, text: str) -> str:
             if whole.get():
                 return _head(text, _MAX_WHOLE_CHARS)
