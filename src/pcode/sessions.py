@@ -1466,6 +1466,8 @@ class SavedSession(SessionJournal):
     def close(self) -> None:
         try:
             self._close_journal()
-            self._close_dir()
         finally:
-            self.lock.release()
+            try:
+                self._close_dir()
+            finally:
+                self.lock.release()

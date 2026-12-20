@@ -18,13 +18,18 @@ Measured on macOS arm64 (36 GB RAM, 11 logical CPUs) during active multi-session
 ## Ongoing
 
 - [ ] **Trace ColorSync CPU after sandbox use (#11).** `colorsync.displayservices` and `colorsyncd` together used about one core initially and still used ~99.5% of one core after the sandbox display expired. The count of historical Pcode GUI Sandbox ICC profiles stayed at 398. Neither the display nor the profiles are a proven cause.
-- [ ] **Reduce paced host CPU (#5–6).** Five offline hosts at 30 chunks/s each can still use ~24% of one core. Profile event dispatch and journal work separately from the UI. Preserve immediate live delivery, journal visibility, cancellation and retry boundaries.
+- [ ] **Paced host CPU (#5–6), remainder.** After #17, five hosts streaming at 30 chunks/s still use ~14–19% of one core. Of the rest, pcode's own code is under 10% of a host's profile; most is Pydantic AI's stream layers, anyio cancel scopes and locks, and asyncio hops (~7 loop iterations per chunk). The <5% hidden goal needs fewer events per chunk (coalescing deltas while nobody watches) or upstream changes, not more local trimming.
 - [ ] **Reduce steady-state host memory (#9–10).** Five warmed native hosts still occupied about 690 MiB with or without extra saved sessions. Profile retained objects after a turn separately from import and replay peaks. Don't switch the sidebar back to lazy stacks without checking sizing and scroll restoration.
 - [ ] **Measure actual discharge.** Repeat the same workload unplugged with fixed brightness, monitor configuration and provider activity. The [five-session benchmarks](profiling.md#native-composer-offline-macos) measure processes, not battery life.
 
 ---
 
 ## Fixed
+
+- [x] **#17 Cut per-chunk host work while streaming** (`bd2f5065`)
+  - **Fix:** Check the journal's identity by name in the open session directory: `os.stat(name, dir_fd=)` costs ~1 µs on this Mac versus ~20 µs for a full path. Skip upstream's pass-through capability generators in `CombinedCapability.wrap_run_event_stream`, which re-yielded every event ~44 times (`pcode/upstream_patches.py`, guarded by `tests/test_upstream_patches.py`). Poll the host's selector at most once per millisecond while callbacks keep the loop busy, since a `kevent` call costs ~12 µs here (`pcode/event_loop.py`).
+  - **Scope:** Each journal record is still written and flushed, a replaced journal is still followed, and every real stream wrapper still runs. While busy, the loop may notice I/O up to 1 ms later; idle wakeups are unchanged.
+  - **Measurement:** `dev/host_work_bench.py reasoning 3000` (one real host, unpaced, three runs): 185 → 132 µs CPU per chunk. `session_bench.py stream --sessions 5 --deltas 2000`: 0.65 → 0.30 CPU-s (three runs each). Native five-host occluded Results with the same app build, 12 s, three runs each: reasoning hosts 19.97 → 16.09% (median), writing 23.57 → 18.28%. Paced percentages vary a lot between runs because light bursty work lands on slower cores; per-chunk work is the stable comparison.
 
 - [x] **#5 Reduce host streaming and catch-up work** (`fef7436f`, `b7fb5817`, `f5ecc924`)
   - **Fix:** Announce thinking once per part. Join adjacent delta fragments at a boundary or on late attach, not on every append. Broadcast one encoding to peers receiving the same call. Reuse the journal writer, checking file identity and the actual last byte even after same-size rewrites.
