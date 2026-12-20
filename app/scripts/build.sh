@@ -315,9 +315,9 @@ run_xcodebuild() {
 #   more than it sounds: going back to a tree whose file set differs (B added
 #   Swift files) recompiled all ~350 of pcode's files. Measured at -jobs 4: A
 #   after B went from ~90 s to ~18 s once both trees had been built, and a
-#   reverted edit replays instead of recompiling. Explicit modules, which caching requires, are
-#   already on for the project. CI starts with an empty cache every run, so
-#   it would only pay for the writes there.
+#   reverted edit replays instead of recompiling. Explicit modules, which
+#   caching requires, are already on by Xcode's default. CI starts with an
+#   empty cache every run, so it would only pay for the writes there.
 # - COMPILER_INDEX_STORE_ENABLE=NO: nothing reads this checkout's index (no one
 #   opens it in Xcode), and writing it slows every compile.
 debug_xcode_settings="COMPILER_INDEX_STORE_ENABLE=NO"
