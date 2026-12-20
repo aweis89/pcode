@@ -124,14 +124,15 @@ struct PCodeComposerModelPillLabel: View {
                 Image(systemName: "person.2")
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.secondary.opacity(0.75))
-            } else if let provider = display.provider {
-                // Never truncated: the model name gives way first, since the provider
-                // is what tells `claude` from `anthropic` for the same model.
-                Text(provider)
-                    .font(.system(size: 10.5, weight: .regular))
-                    .foregroundStyle(.secondary.opacity(0.65))
+            }
+            if let provider = display.provider {
+                Text(PCodeComposerCompaction.providerLabel(provider))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .truncationMode(.middle)
+                    .layoutPriority(2)
+                Divider().frame(height: 11)
             }
             Text(display.model)
                 .font(.system(size: 11, weight: .medium))
@@ -150,7 +151,7 @@ struct PCodeComposerModelPillLabel: View {
                     .truncationMode(.tail)
             }
             if showsChevron {
-                Image(systemName: "chevron.up.chevron.down")
+                Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(.secondary.opacity(0.5))
             }

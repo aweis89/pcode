@@ -2,28 +2,23 @@ import Foundation
 import Testing
 @testable import Ghostty
 
-/// The composer folds to one line while a reply streams, and only the reader opens it.
 struct PCodeComposerCompactionTests {
     typealias Compaction = PCodeComposerCompaction
 
-    @Test func foldsOnlyWithNothingTypedAndNoToolbarCardOpen() {
-        #expect(Compaction.isCompact(enabled: true, collapsed: true, interactive: true, hasDraft: false, toolbarCardOpen: false))
-        // A draft, an open effort or access card, a snapshot, or the setting off: full card.
-        #expect(!Compaction.isCompact(enabled: true, collapsed: true, interactive: true, hasDraft: true, toolbarCardOpen: false))
-        #expect(!Compaction.isCompact(enabled: true, collapsed: true, interactive: true, hasDraft: false, toolbarCardOpen: true))
-        #expect(!Compaction.isCompact(enabled: true, collapsed: true, interactive: false, hasDraft: false, toolbarCardOpen: false))
-        #expect(!Compaction.isCompact(enabled: false, collapsed: true, interactive: true, hasDraft: false, toolbarCardOpen: false))
-        #expect(!Compaction.isCompact(enabled: true, collapsed: false, interactive: true, hasDraft: false, toolbarCardOpen: false))
+    @Test func placementFallsBackWhenThereIsNoDedicatedTitleBar() {
+        #expect(PCodeModelPlacement.aboveEditor.showsAboveEditor(hasTitleControls: true))
+        #expect(PCodeModelPlacement.aboveEditor.showsAboveEditor(hasTitleControls: false))
+        #expect(PCodeModelPlacement.titleBar.showsAboveEditor(hasTitleControls: false))
+        #expect(!PCodeModelPlacement.titleBar.showsAboveEditor(hasTitleControls: true))
     }
 
-    @Test func foldsWhenATurnStartsOrASteerIsSent() {
-        #expect(Compaction.collapsesOnBusy(enabled: true, hasDraft: false))
-        #expect(!Compaction.collapsesOnBusy(enabled: true, hasDraft: true))
-        #expect(!Compaction.collapsesOnBusy(enabled: false, hasDraft: false))
-        #expect(Compaction.collapsesOnSend(enabled: true, busy: true))
-        #expect(!Compaction.collapsesOnSend(enabled: false, busy: true))
-        // A command sent between turns leaves the card open.
-        #expect(!Compaction.collapsesOnSend(enabled: true, busy: false))
+    @Test func compactLabelsKeepProvidersAndProfilesDistinct() {
+        #expect(Compaction.providerLabel("openai-codex@work") == "Codex@work")
+        #expect(Compaction.providerLabel("claude") == "Claude")
+        #expect(Compaction.providerLabel("anthropic") == "Anthropic")
+        #expect(Compaction.providerLabel("custom-provider") == "custom-provider")
+        let levels = ["default", "low", "medium", "high", "xhigh", "persistent", "other"]
+        #expect(levels.map(Compaction.effortBadge) == ["Auto", "L", "M", "H", "XH", "∞", "other"])
     }
 
     @Test func placeholderSaysWhatEnterDoesWhileBusy() {

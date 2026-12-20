@@ -478,6 +478,56 @@ extension PCodeTranscriptTests {
         #expect(abs(try #require(Self.screenY("after-19", doc, scrollView)) - lastY) < 0.5)
     }
 
+    @Test @MainActor func turnPhaseScrollsWithTheAnswerAndLatestResumesFollowing() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        let items = (0..<30).map { Self.prose("row-\($0)", "Paragraph \($0) in the running transcript.") }
+        doc.setItems(items, pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        let bareHeight = doc.layoutEngine.totalHeight
+        let result = NSView()
+        doc.installResultFooter(result)
+        let phase = NSView()
+        doc.setTurnPhaseView(phase)
+        doc.layoutSubtreeIfNeeded()
+        let liveHeight = doc.layoutEngine.totalHeight
+        #expect(liveHeight > bareHeight)
+        #expect(phase.frame.height == PCodeTranscriptDocumentView.turnPhaseHeight)
+        #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
+        #expect(!scroll.showsLatest)
+        #expect(result.isHidden)
+
+        // A late result measurement cannot push the phase down or move the answer.
+        let answerY = try #require(Self.screenY("row-29", doc, scroll))
+        doc.setResultFooterHeight(140)
+        #expect(doc.layoutEngine.totalHeight == liveHeight)
+        #expect(abs(try #require(Self.screenY("row-29", doc, scroll)) - answerY) < 0.5)
+        doc.setResultFooterHeight(0)
+
+        // Even a short scroll that hides the phase offers Latest, never two controls.
+        doc.unpinFromBottom()
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: scroll.contentView.bounds.minY - 70))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        doc.refreshJumpToBottomVisibility()
+        #expect(scroll.showsLatest)
+        #expect(!scroll.isJumpToBottomVisible)
+        scroll.isContentVisible = false
+        #expect(!scroll.showsLatest)
+        scroll.isContentVisible = true
+        #expect(scroll.showsLatest)
+        scroll.jumpToBottomPressed()
+        #expect(!scroll.showsLatest)
+        #expect(doc.stickyBottom.shouldProgrammaticallyPin)
+        #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
+
+        let beforeFinish = try #require(Self.screenY("row-29", doc, scroll))
+        doc.setTurnPhaseView(nil)
+        doc.layoutSubtreeIfNeeded()
+        #expect(abs(try #require(Self.screenY("row-29", doc, scroll)) - beforeFinish) < 0.5)
+        #expect(phase.superview == nil)
+        #expect(!result.isHidden)
+        #expect(doc.layoutEngine.totalHeight == bareHeight)
+    }
+
     @Test @MainActor func resultFooterNeverMovesTextTheReaderIsOn() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         var items = (0..<30).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }

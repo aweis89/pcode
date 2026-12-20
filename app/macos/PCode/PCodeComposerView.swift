@@ -64,7 +64,6 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var viewerID = UUID()
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
-    @State private var effortPopoverShown = false
     @State private var mcpPopoverShown = false
     /// The plan's checklist as a popover on the strip's meter, where the pane has no room
     /// for the card (`session.planCardPinned`).
@@ -79,13 +78,12 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var transcriptHeight: CGFloat = 0
     /// Measured height of the composer card so its completion menu caps to the room above it.
     @State private var composerCardHeight: CGFloat = 0
-    @AppStorage(PCodeComposerCompaction.defaultsKey)
-    private var compactWhileResponding = PCodeComposerCompaction.defaultEnabled
+    @AppStorage(PCodeModelPlacement.key) private var placement = PCodeModelPlacement.aboveEditor
     /// True while `composerCard` is mounted so deferred composer-anchored popovers wait for their anchor.
     @State private var composerCardMounted = false
     /// The reading column follows the font, and the plan card sits beside that column.
     @ObservedObject private var typography = PCodeTypography.shared
-    /// The toolbar gives way to the recording bar while this composer dictates.
+    /// Recording replaces the input visually, without unmounting its text view.
     @ObservedObject private var dictation = PCodeDictation.shared
     @ObservedObject private var speechPrefs = PCodeSpeechPreferences.shared
 
@@ -101,7 +99,7 @@ struct PCodeNativeSessionPaneContent: View {
         return max(maxCardWidth, PCodeTranscriptDocumentView.readingMeasures(for: typography).prose + 28)
     }
     static let horizontalPadding: CGFloat = 16
-    static let cornerRadius: CGFloat = 12
+    static let cornerRadius: CGFloat = 15
     static let trayBottomPadding: CGFloat = 12
     /// Breathing room kept between the completion menu and the pane's top edge.
     static let completionTopMargin: CGFloat = 8
@@ -149,47 +147,18 @@ struct PCodeNativeSessionPaneContent: View {
     private var cardSurfaceColor: Color {
         let base = baseBackgroundNSColor
         let lifted = theme.isDark
-            ? base.blended(withFraction: 0.065, of: .white)
-            : base.blended(withFraction: 0.035, of: theme.foreground)
+            ? base.blended(withFraction: 0.09, of: .white)
+            : base.blended(withFraction: 0.05, of: theme.foreground)
         return Color(nsColor: lifted ?? theme.promptBackground)
     }
 
-    /// The card is folded to one line while a reply streams (`PCodeComposerCompaction`).
-    private var isCompact: Bool {
-        PCodeComposerCompaction.isCompact(
-            enabled: compactWhileResponding, collapsed: session.composerCollapsed, interactive: interactive,
-            hasDraft: hasDraft, toolbarCardOpen: effortPopoverShown || sandboxPopoverShown)
+    private var hasTitleControls: Bool {
+        interactive && onInteract == nil && PCodeWindowTitleBar.hasSessionControls(pane: pane, workspace: workspace)
     }
 
     private var editorPlaceholder: String {
         if session.isConductor { return PCodeConductor.composerPlaceholder }
         return PCodeComposerCompaction.placeholder(busy: session.isTurnRunning, sendMode: session.nextSendMode)
-    }
-
-    /// A folded card's controls, on the editor's line: the model (provider kept), context
-    /// and Stop. A click anywhere else on the card opens it out.
-    private var compactControls: some View {
-        PCodeComposerToolbarWorkers(pane: pane, session: session, model: activeModel, team: activeTeam) { worker, _ in
-            HStack(spacing: PCodeComposerToolbarLayout.spacing) {
-                PCodeComposerModelPill(
-                    session: session,
-                    model: activeModel,
-                    team: activeTeam,
-                    worker: worker,
-                    display: Self.modelPillDisplay(model: activeModel, team: activeTeam, worker: worker),
-                    rateLimitFallbackFrom: activeRateLimitFallbackFrom,
-                    interactive: interactive,
-                    isDark: theme.isDark,
-                    layout: PCodeComposerToolbarLayout.preset(.compact, badge: .none))
-                if !activeContext.isEmpty {
-                    PCodeContextUsageIndicator(raw: activeContext, scale: controlScale)
-                }
-                actionButton
-                    .fixedSize()
-            }
-            .padding(.trailing, PCodeComposerToolbarLayout.horizontalPadding)
-        }
-        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var draftMode: PCodeComposerDraftMode { session.draftMode }
@@ -209,13 +178,7 @@ struct PCodeNativeSessionPaneContent: View {
         case .command:
             return Color(nsColor: theme.accent).opacity(contrast == .increased ? 0.9 : (isFocused ? 0.50 : 0.28))
         case .normal, .partialCommand:
-            let cue = PCodeComposerFocusCue.make(
-                focused: isFocused, interactive: interactive, isDark: theme.isDark,
-                increasedContrast: contrast == .increased)
-            if isFocused {
-                return Color(nsColor: theme.accent).opacity(cue.borderOpacity)
-            }
-            return ghostty.config.foregroundColor.opacity(cue.borderOpacity)
+            return ghostty.config.foregroundColor.opacity(contrast == .increased ? 0.5 : (isFocused ? 0.12 : 0.04))
         }
     }
 
@@ -226,32 +189,14 @@ struct PCodeNativeSessionPaneContent: View {
                 || session.btwDrawer.isOpen)
         return status.busy
             || status.starting
-            || !session.state.plan.isEmpty
-            || session.mcpState.shouldShowIndicator
+            || (!hasTitleControls && session.mcpState.shouldShowIndicator)
+            || planPopoverShown
             || !status.cacheNote.isEmpty
             || status.steeringPending > 0
             || status.queued > 0
             || status.jobs > 0
             || !pane.commandsStore.postTurnFailedJobIDs.isEmpty
             || hasBtw
-    }
-
-    private var activeModel: String {
-        !session.state.model.isEmpty ? session.state.model : pane.modelName
-    }
-
-    private var activeRateLimitFallbackFrom: String {
-        if !session.state.model.isEmpty {
-            return session.state.rateLimitFallbackFrom
-        }
-        return pane.rateLimitFallbackFrom
-    }
-
-    private var activeTeam: PCodeModelTeamInfo? {
-        if !session.state.model.isEmpty {
-            return session.state.team
-        }
-        return pane.team
     }
 
     /// Style the model families we know (`claude-opus-5-5` → `Opus 5.5`, `gpt-6.3-astra`
@@ -302,7 +247,7 @@ struct PCodeNativeSessionPaneContent: View {
             )
         }
         return PCodeComposerModelPillDisplay(
-            provider: team == nil ? parts.provider : nil,
+            provider: parts.provider,
             model: modelLabel(parts.name),
             isTeam: team != nil,
             worker: team?.shortWorker
@@ -361,10 +306,6 @@ struct PCodeNativeSessionPaneContent: View {
         return interactive ? "Switch model (\(PCodeShortcutAction.modelHint)) — \(model)" : model
     }
 
-    private var activeEffort: String {
-        !session.state.effort.isEmpty ? session.state.effort : pane.modelEffort
-    }
-
     private var activeContext: String {
         !session.state.context.isEmpty ? session.state.context : pane.contextUsage
     }
@@ -380,7 +321,6 @@ struct PCodeNativeSessionPaneContent: View {
             let editorHeight = min(maxEditor, contentHeight)
             let cardWidth = min(max(0, geometry.size.width - 2 * Self.horizontalPadding), Self.cardWidth(for: typography.snapshot))
             let fallbackCardHeight = editorHeight
-                + (isCompact ? 0 : Self.toolbarHeight + (controlScale - 1) * 24)
                 + (destination.showsTag ? 24 : 0)
             let measuredCardHeight = composerCardHeight > 0 ? composerCardHeight : fallbackCardHeight
             let completionMaxHeight: CGFloat? = geometry.size.height > 0
@@ -406,7 +346,9 @@ struct PCodeNativeSessionPaneContent: View {
                 hasPlan: !session.state.plan.isEmpty, inlineVisible: inlinePlan != nil,
                 resultShowsPlan: peekResult || (showsResult && !pane.isTurnInFlight))
             let hideComposer = overviewHidesComposer
-            let showStrip = !hideComposer || showsActivityStrip
+            let showStrip = (!hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls))
+                || showsActivityStrip || draftProject != nil || session.isConductor || !hasTitleControls
+                || draftMode != .normal || session.composerStatus.sendModeOnce || session.nextSendMode != "steering"
             let noticeVerticalPadding: CGFloat = (hideComposer && !showsActivityStrip) ? 6 : 0
             VStack(spacing: 0) {
                 // Upper region: transcript, ending cleanly above the composer tray.
@@ -501,47 +443,47 @@ struct PCodeNativeSessionPaneContent: View {
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
                 VStack(spacing: Self.stripCardSpacing) {
                     cards(verticalPadding: noticeVerticalPadding)
-                    // Always laid out while the composer shows so toggling the row never
-                    // jolts the transcript; tucked away when idle and docked sub-agents hide
-                    // the composer to give the conversation more room.
                     if showStrip {
-                        PCodeNativeActivityStrip(
-                            draftProject: draftProject,
-                            sessionID: pane.sessionID,
-                            status: session.composerStatus,
-                            startedAt: session.phaseStartedAt,
-                            tasks: session.state.plan,
-                            mcp: session.mcpState,
-                            mcpPopoverShown: $mcpPopoverShown,
-                            planPopoverShown: $planPopoverShown,
-                            planShown: showsPlanCard || planPopoverShown || inlinePlan != nil,
-                            interactive: interactive,
-                            session: session,
-                            btwDrawer: session.btwDrawer,
-                            commandsStore: pane.commandsStore,
-                            agentsStore: pane.agentsStore,
-                            showsThinking: pane.showsThinking,
-                            showsThinkingToggle: interactive && !peekResult,
-                            activeAgentsStripEnabled: showsResult,
-                            colorScheme: colorScheme,
-                            showsCompactStop: hideComposer && session.composerStatus.busy && interactive,
-                            onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
-                            onOpenWaitingWorker: (interactive && showsResult) ? { agentID in
-                                pane.showActiveAgent(agentID)
-                            } : nil,
-                            onOpenJobsPill: (interactive && canOpenInspector) ? {
-                                workspace?.dismissDockedConductorIfNeeded()
-                                pane.flushDeferredInspectorEvents()
-                                let targetID = pane.commandsStore.postTurnFailedJobIDs.last
-                                    ?? pane.commandsStore.commands.first(where: { $0.isRunning && $0.isBackgroundJob })?.id
-                                pane.commandsStore.clearPostTurnFailedJobs()
-                                pane.inspectorState.openCommand(callID: targetID)
-                            } : nil)
-                            .padding(.horizontal, 8)
-                            .padding(.top, Self.stripShelfTopPadding)
-                            // The thinking toggle is always there when interactive.
-                            .accessibilityHidden(!showsActivityStrip && !interactive)
-                            .zIndex(1)
+                        HStack(spacing: 4) {
+                            if !hideComposer {
+                                paneControls(width: cardWidth)
+                            }
+                            PCodeNativeActivityStrip(
+                                pane: pane,
+                                hasTitleControls: hasTitleControls,
+                                status: session.composerStatus,
+                                tasks: session.isTurnRunning || planPopoverShown ? session.state.plan : [],
+                                mcp: session.mcpState,
+                                mcpPopoverShown: $mcpPopoverShown,
+                                planPopoverShown: $planPopoverShown,
+                                planShown: showsPlanCard || planPopoverShown || inlinePlan != nil,
+                                interactive: interactive,
+                                session: session,
+                                btwDrawer: session.btwDrawer,
+                                commandsStore: pane.commandsStore,
+                                agentsStore: pane.agentsStore,
+                                showsThinking: pane.showsThinking,
+                                showsThinkingToggle: !hasTitleControls && interactive && !peekResult,
+                                activeAgentsStripEnabled: showsResult,
+                                colorScheme: colorScheme,
+                                showsCompactStop: session.isTurnRunning && interactive,
+                                onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
+                                onOpenWaitingWorker: (interactive && showsResult) ? { agentID in
+                                    pane.showActiveAgent(agentID)
+                                } : nil,
+                                onOpenJobsPill: (interactive && canOpenInspector) ? {
+                                    workspace?.dismissDockedConductorIfNeeded()
+                                    pane.flushDeferredInspectorEvents()
+                                    let targetID = pane.commandsStore.postTurnFailedJobIDs.last
+                                        ?? pane.commandsStore.commands.first(where: { $0.isRunning && $0.isBackgroundJob })?.id
+                                    pane.commandsStore.clearPostTurnFailedJobs()
+                                    pane.inspectorState.openCommand(callID: targetID)
+                                } : nil)
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.top, Self.stripShelfTopPadding)
+                        .accessibilityHidden(!showsActivityStrip && !interactive)
+                        .zIndex(1)
                     }
                     if !hideComposer {
                         composerCard(editorHeight: editorHeight, width: cardWidth)
@@ -599,7 +541,6 @@ struct PCodeNativeSessionPaneContent: View {
                 value: session.toast)
             .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: isFocused)
             .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: draftMode)
-            .animation(PCodeMotion.disclosure(reduceMotion: reduceMotion), value: isCompact)
             .onReceive(peekHasAnswerUpdates) { peekHasAnswer = $0 }
             .onChange(of: session.mcpState.shouldShowIndicator) { _, visible in
                 if !visible { mcpPopoverShown = false }
@@ -630,8 +571,7 @@ struct PCodeNativeSessionPaneContent: View {
             .onChange(of: isFocused) { _, focused in
                 if focused { onInteract?() }
             }
-            .modifier(PCodeComposerCompactionTriggers(session: session, enabled: compactWhileResponding))
-            .onChange(of: effortPopoverShown) { _, shown in
+            .onChange(of: session.effortPopoverShown) { _, shown in
                 syncPopoverCount()
                 if shown { onInteract?() }
             }
@@ -675,7 +615,7 @@ struct PCodeNativeSessionPaneContent: View {
             }
             .onChange(of: overviewHidesComposer) { _, hidden in
                 if hidden {
-                    effortPopoverShown = false
+                    session.effortPopoverShown = false
                     sandboxPopoverShown = false
                     session.dismissModelPopover()
                     session.dismissFilePicker()
@@ -691,7 +631,7 @@ struct PCodeNativeSessionPaneContent: View {
     }
 
     private func syncPopoverCount() {
-        session.uiPopoverOpenCount = (effortPopoverShown ? 1 : 0)
+        session.uiPopoverOpenCount = (session.effortPopoverShown ? 1 : 0)
             + (sandboxPopoverShown ? 1 : 0)
             + (mcpPopoverShown ? 1 : 0)
             + (planPopoverShown ? 1 : 0)
@@ -746,6 +686,7 @@ struct PCodeNativeSessionPaneContent: View {
 
     private func consumePendingPopover() {
         guard interactive, let pending = session.pendingPopover else { return }
+        if hasTitleControls && (pending == .sandbox || pending == .mcp) { return }
         if overviewHidesComposer && pending != .mcp {
             pane.agentsStore.overview.setComposerVisibleWhileDocked(true)
             return
@@ -756,9 +697,8 @@ struct PCodeNativeSessionPaneContent: View {
             switch pending {
             case .model: session.openModelPicker()
             case .file: session.openFilePicker()
-            // Their cards anchor on toolbar pills a folded card doesn't have.
-            case .effort: session.composerCollapsed = false; effortPopoverShown = true
-            case .sandbox: session.composerCollapsed = false; sandboxPopoverShown = true
+            case .effort: session.effortPopoverShown = true
+            case .sandbox: sandboxPopoverShown = true
             case .mcp: mcpPopoverShown = true
             }
         }
@@ -790,9 +730,10 @@ struct PCodeNativeSessionPaneContent: View {
                 .padding(.top, 7)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            // Always an HStack, so folding the card adds the compact controls beside the
-            // editor without remounting it (focus, selection and undo stay put).
             HStack(spacing: 0) {
+                if interactive && !dictation.isActive(for: session) {
+                    messageMenu.padding(.leading, 9)
+                }
                 Group {
                     if interactive {
                         PCodeComposerEditor(
@@ -801,8 +742,7 @@ struct PCodeNativeSessionPaneContent: View {
                             accent: theme.accent,
                             contentHeight: $contentHeight,
                             isFocused: $isFocused,
-                            placeholder: editorPlaceholder,
-                            onClick: { [weak session] in session?.composerCollapsed = false })
+                            placeholder: editorPlaceholder)
                     } else {
                         let draft = session.textView?.string ?? ""
                         Text(draft.isEmpty ? editorPlaceholder : draft)
@@ -817,7 +757,10 @@ struct PCodeNativeSessionPaneContent: View {
                             .padding(.vertical, PCodeComposerEditorView.verticalInset)
                     }
                 }
-                .frame(height: editorHeight)
+                .frame(maxWidth: .infinity)
+                .frame(height: max(44, editorHeight))
+                .opacity(dictation.isActive(for: session) ? 0 : 1)
+                .allowsHitTesting(!dictation.isActive(for: session))
                 .background(alignment: .topLeading) {
                     if interactive, !session.isConductor {
                         // Floating cards consume clicks on their anchor. Keep it out of the text.
@@ -839,25 +782,30 @@ struct PCodeNativeSessionPaneContent: View {
                     }
                 }
 
-                if isCompact {
-                    compactControls
-                        .transition(.opacity)
+                if !dictation.isActive(for: session) {
+                    HStack(spacing: 5) {
+                        if !activeContext.isEmpty, width >= 330 {
+                            PCodeContextUsageIndicator(raw: activeContext, scale: controlScale)
+                        }
+                        if showsMic {
+                            PCodeDictationMicButton(session: session, scale: controlScale, interactive: interactive)
+                        }
+                        actionButton
+                    }
+                    .fixedSize()
+                    .padding(.trailing, 10)
                 }
             }
-
-            if !isCompact {
-                PCodeComposerToolbarWorkers(pane: pane, session: session, model: activeModel, team: activeTeam) { worker, count in
-                    composerToolbar(width: width, worker: worker, activeAgentCount: count)
+            .overlay {
+                if dictation.isActive(for: session) {
+                    PCodeDictationBar(dictation: dictation, accent: theme.accent, scale: controlScale)
+                        .padding(.horizontal, 12)
                 }
-                .transition(.opacity)
             }
         }
         .background(
             shape
-                .fill(cardSurfaceColor)
-                .modifier(PCodeComposerCardShadow(isDark: theme.isDark)))
-        // The composer that has the keyboard takes an accent hairline, so it reads as the
-        // active one beside another session's, Peek's or Conductor's.
+                .fill(cardSurfaceColor))
         .overlay(
             shape
                 .strokeBorder(cardBorderColor, lineWidth: focusCue.borderWidth)
@@ -865,12 +813,10 @@ struct PCodeNativeSessionPaneContent: View {
         .contentShape(shape)
         .onTapGesture {
             guard interactive else { return }
-            session.composerCollapsed = false
             session.focus()
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(destination.accessibilityLabel)
-        .accessibilityAction(named: "Show Composer Controls") { session.composerCollapsed = false }
     }
 
     /// Composer controls follow a large reading font up a little (`controlScale`).
@@ -878,155 +824,54 @@ struct PCodeNativeSessionPaneContent: View {
         PCodeComposerToolbarLayout.controlScale(typographySize: typography.snapshot.size)
     }
 
-    private func toolbarContent(
-        status: PCodeComposerStatus, modelDisplay: PCodeComposerModelPillDisplay?, effortLabel: String?, activeAgentCount: Int
-    ) -> PCodeComposerToolbarLayout.Content {
-        let badge: PCodeComposerToolbarLayout.Badge
-        switch draftMode {
-        case .shell: badge = .shell
-        case .command: badge = .command
-        case .unknownCommand:
-            let word = session.draftCommand.word ?? "/"
-            badge = .unknown(session.completion.catalog.excludedCommands.contains(word)
-                ? "Not available here" : "Unknown command")
-        case .normal, .partialCommand: badge = .none
-        }
-        return PCodeComposerToolbarLayout.Content(
-            model: modelDisplay,
-            isRateLimitFallback: !activeRateLimitFallbackFrom.isEmpty,
-            showsModelChevron: interactive,
-            effort: effortLabel,
-            activeAgentCount: activeAgentCount,
-            badge: badge,
-            context: activeContext.isEmpty ? "" : Self.contextUsageText(activeContext),
-            access: session.isConductor ? nil : (session.sandboxState.enabled ? "Sandbox" : "Full access"),
-            showsClear: session.isConductor && interactive && workspace != nil,
-            sendMode: status.sendModeOnce ? "\(status.sendMode) (once)" : status.sendMode,
-            showsMic: showsMic,
-            contextHasRing: PCodeSessionMetadataDisplay.contextFillRatio(activeContext) != nil)
-    }
-
     private var showsMic: Bool {
         interactive && speechPrefs.enabled && PCodeDictation.isSupported
     }
 
     @ViewBuilder
-    private func composerToolbar(width: CGFloat, worker: PCodeEffectiveWorker?, activeAgentCount: Int) -> some View {
-        if dictation.isActive(for: session) {
-            PCodeDictationBar(dictation: dictation, accent: theme.accent, scale: controlScale)
-                .padding(.horizontal, PCodeComposerToolbarLayout.horizontalPadding)
-                .padding(.bottom, 8)
-                .frame(height: Self.toolbarHeight + (controlScale - 1) * 24)
-        } else {
-            sessionToolbar(width: width, worker: worker, activeAgentCount: activeAgentCount)
+    private func paneControls(width: CGFloat) -> some View {
+        let status = session.composerStatus
+        if placement.showsAboveEditor(hasTitleControls: hasTitleControls) {
+            PCodeModelEffortControls(pane: pane, session: session, interactive: interactive)
+                .layoutPriority(1)
         }
+        if let draftProject { draftProject }
+        if !session.isConductor {
+            PCodeComposerAgentsButton(
+                pane: pane, session: session, agentsStore: pane.agentsStore, interactive: interactive,
+                canOpenInspector: canOpenInspector, accent: theme.accent, isDark: theme.isDark, workspace: workspace)
+            if !hasTitleControls { sandboxButton(iconOnly: true) }
+        } else if interactive, let workspace {
+            conductorNewButton(workspace: workspace, iconOnly: width < 500)
+        }
+        if draftMode == .shell {
+            modeBadge(icon: "terminal", title: "Shell", tint: .orange)
+        } else if draftMode == .command || draftMode == .unknownCommand {
+            PCodeComposerCommandBadge(
+                draft: session.draftCommand, recognized: draftMode == .command,
+                catalog: session.completion.catalog, accent: theme.accent, isDark: theme.isDark)
+        }
+        if status.sendModeOnce || status.sendMode != "steering" { sendModeButton(status: status) }
     }
 
-    private func sessionToolbar(width: CGFloat, worker: PCodeEffectiveWorker?, activeAgentCount: Int) -> some View {
-        let status = session.composerStatus
-        let team = activeTeam
-        let modelDisplay = Self.modelPillDisplay(model: activeModel, team: team, worker: worker)
-        let effortLabel = PCodeSessionMetadataDisplay.normalizedEffort(activeEffort)
-        let scale = controlScale
-        let layout = PCodeComposerToolbarLayout.make(
-            width: width,
-            content: toolbarContent(
-                status: status, modelDisplay: modelDisplay, effortLabel: effortLabel, activeAgentCount: activeAgentCount),
-            scale: scale)
-
-        return HStack(spacing: PCodeComposerToolbarLayout.spacing) {
-            PCodeComposerModelPill(
-                session: session,
-                model: activeModel,
-                team: team,
-                worker: worker,
-                display: modelDisplay,
-                rateLimitFallbackFrom: activeRateLimitFallbackFrom,
-                interactive: interactive,
-                isDark: theme.isDark,
-                layout: layout)
-
-            if let effortLabel, layout.effort != .menu {
-                effortButton(effortLabel, iconOnly: layout.effort == .icon)
-                    .layoutPriority(1)
-            }
-
+    private var messageMenu: some View {
+        Menu {
             if !session.isConductor {
-                PCodeComposerAgentsButton(
-                    pane: pane,
-                    session: session,
-                    agentsStore: pane.agentsStore,
-                    interactive: interactive,
-                    canOpenInspector: canOpenInspector,
-                    accent: theme.accent,
-                    isDark: theme.isDark,
-                    workspace: workspace
-                )
-                .fixedSize(horizontal: true, vertical: false)
-                .layoutPriority(1)
+                Button("Insert File…") { session.openFilePicker() }
             }
-
-            if layout.badgeInline {
-                if draftMode == .shell {
-                    modeBadge(icon: "terminal", title: "Shell", tint: .orange)
-                        .layoutPriority(1)
-                } else if draftMode == .command || draftMode == .unknownCommand {
-                    PCodeComposerCommandBadge(
-                        draft: session.draftCommand, recognized: draftMode == .command,
-                        catalog: session.completion.catalog, accent: theme.accent, isDark: theme.isDark)
-                        .layoutPriority(draftMode == .command ? 0 : 1)
-                }
+            Button("Paste Image") { _ = session.pasteImage(from: .general) }
+            Picker("Send Mode (Ctrl+S)", selection: Binding(
+                get: { session.nextSendMode }, set: { selectSendMode($0) }
+            )) {
+                ForEach(PCodeComposerSession.sendModes, id: \.self) { mode in Text(mode).tag(mode) }
             }
-
-            Spacer(minLength: PCodeComposerToolbarLayout.spacerMinLength)
-
-            if !activeContext.isEmpty, layout.contextInline {
-                PCodeContextUsageIndicator(raw: activeContext, scale: scale)
-                    .layoutPriority(1)
-            }
-
-            if !session.isConductor {
-                if layout.access != .menu {
-                    sandboxButton(iconOnly: layout.access == .icon)
-                        .layoutPriority(1)
-                }
-            } else if interactive, let workspace, layout.clear != .menu {
-                conductorNewButton(workspace: workspace, iconOnly: layout.clear == .icon)
-                    .layoutPriority(1)
-            }
-
-            if layout.sendModeInline,
-               PCodeComposerToolbarLayout.showsSendModePill(
-                   status.sendModeOnce ? "\(status.sendMode) (once)" : status.sendMode)
-            {
-                sendModeButton(status: status)
-                    .layoutPriority(1)
-            }
-
-            if layout.showsOverflow {
-                overflowMenu(layout: layout, status: status, effortLabel: effortLabel)
-                    .layoutPriority(2)
-            }
-
-            if showsMic {
-                PCodeDictationMicButton(session: session, scale: scale, interactive: interactive)
-                    .fixedSize()
-                    .layoutPriority(3)
-            }
-
-            // Last and highest priority: whatever the row gives up, Send/Stop stays.
-            actionButton
-                .fixedSize()
-                .layoutPriority(3)
+            if !activeContext.isEmpty { Text(Self.contextUsageHelp(activeContext)) }
+        } label: {
+            Image(systemName: "plus").font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary).frame(width: 22, height: 24)
         }
-        .padding(.horizontal, PCodeComposerToolbarLayout.horizontalPadding)
-        .padding(.bottom, Self.toolbarBottomPadding)
-        .frame(height: Self.toolbarHeight + (scale - 1) * 24)
-        .onChange(of: activeEffort) {
-            if PCodeSessionMetadataDisplay.normalizedEffort($0) == nil {
-                effortPopoverShown = false
-            }
-        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("Attachments and send mode").accessibilityLabel("Message options")
     }
 
     private func modeBadge(icon: String, title: String, tint: Color) -> some View {
@@ -1044,56 +889,6 @@ struct PCodeNativeSessionPaneContent: View {
         .background(Capsule(style: .continuous).fill(tint.opacity(theme.isDark ? 0.16 : 0.12)))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title) command")
-    }
-
-    @ViewBuilder
-    private func effortButton(_ effortLabel: String, iconOnly: Bool = false) -> some View {
-        let isExplicit = effortLabel.lowercased() != "default"
-        let pillTint: Color = isExplicit ? Color(nsColor: theme.accent) : .primary
-        let scale = controlScale
-        let pill = HStack(spacing: 3.5) {
-            Image(systemName: "brain")
-                .font(.system(size: 10 * scale, weight: .medium))
-            if !iconOnly {
-                Text(effortLabel == "persistent" ? "∞" : effortLabel)
-                    .font(.system(size: 10.5 * scale, weight: .medium))
-                    .lineLimit(1)
-            }
-        }
-        .foregroundStyle(isExplicit ? pillTint : .secondary)
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3.5)
-        .contentShape(Capsule())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Thinking effort")
-        .accessibilityValue(effortLabel)
-
-        if interactive {
-            Button { effortPopoverShown.toggle() } label: { pill }
-                .modifier(PCodeComposerControl())
-                .help("Thinking effort: \(effortLabel) (" + (PCodeShortcutAction.effortHint.map { "\($0) or " } ?? "") + "/effort)")
-                .floatingCard(isPresented: $effortPopoverShown) {
-                    effortPopover(effortLabel)
-                }
-        } else {
-            pill
-        }
-    }
-
-    private func effortPopover(_ effortLabel: String) -> PCodeEffortPopover {
-        PCodeEffortPopover(
-            activeEffort: effortLabel,
-            model: activeModel,
-            reasoningDeadline: session.state.activeReasoningDeadline,
-            onSelect: { level in
-                effortPopoverShown = false
-                if level != effortLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-                    session.setEffort(level)
-                }
-                DispatchQueue.main.async { session.focus() }
-            }
-        )
     }
 
     private var sandboxHelp: String {
@@ -1225,90 +1020,6 @@ struct PCodeNativeSessionPaneContent: View {
         }
     }
 
-    /// The secondary controls a tight toolbar can't show inline. Effort and access keep
-    /// their cards, anchored here while their pills are hidden, so neither loses anything.
-    @ViewBuilder
-    private func overflowMenu(
-        layout: PCodeComposerToolbarLayout, status: PCodeComposerStatus, effortLabel: String?
-    ) -> some View {
-        let sendModeLabel = status.sendModeOnce ? "\(status.sendMode) (once)" : status.sendMode
-        // A send mode other than the default hides here only in a tight row: flag it.
-        let flagsSendMode = !layout.sendModeInline && (status.sendModeOnce || status.sendMode == "interrupt")
-        let scale = controlScale
-        let label = Image(systemName: "ellipsis")
-            .font(.system(size: 11 * scale, weight: .semibold))
-            .foregroundStyle(flagsSendMode ? Color(nsColor: theme.accent) : .secondary)
-            .frame(width: PCodeComposerToolbarLayout.buttonSide * scale,
-                   height: PCodeComposerToolbarLayout.buttonSide * scale)
-            .overlay(alignment: .topTrailing) {
-                if flagsSendMode {
-                    Circle()
-                        .fill(status.sendMode == "interrupt" ? Color.orange : Color(nsColor: theme.accent))
-                        .frame(width: 5, height: 5)
-                        .offset(x: -3, y: 3)
-                }
-            }
-            .contentShape(Circle())
-        let summary = Self.overflowAccessibilityValue(
-            layout: layout, sendMode: sendModeLabel,
-            context: activeContext.isEmpty ? nil : Self.contextLabel(activeContext),
-            effort: effortLabel,
-            access: session.isConductor ? nil : (session.sandboxState.enabled ? "Sandbox" : "Full access"))
-
-        if interactive {
-            Menu {
-                if layout.effort == .menu, let effortLabel {
-                    Button("Thinking Effort: \(effortLabel)…") {
-                        DispatchQueue.main.async { effortPopoverShown = true }
-                    }
-                }
-                if layout.access == .menu, !session.isConductor {
-                    Button(session.sandboxState.enabled ? "Access: Sandbox…" : "Access: Full Access…") {
-                        DispatchQueue.main.async { sandboxPopoverShown = true }
-                    }
-                }
-                if !layout.sendModeInline {
-                    Picker("Send Mode (Ctrl+S)", selection: Binding(
-                        get: { status.sendMode },
-                        set: { selectSendMode($0) }
-                    )) {
-                        ForEach(PCodeComposerSession.sendModes, id: \.self) { mode in
-                            Text(mode).tag(mode)
-                        }
-                    }
-                }
-                if session.isConductor, layout.clear == .menu, let workspace {
-                    Button("Clear Conversation") { workspace.newConductorConversation() }
-                        .disabled(!conductorCanReset)
-                }
-                if !activeContext.isEmpty, !layout.contextInline {
-                    Divider()
-                    Text("Context: \(Self.contextLabel(activeContext))")
-                }
-            } label: {
-                label
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .modifier(PCodeComposerControl())
-            .help("More controls")
-            .accessibilityLabel("More composer controls")
-            .accessibilityValue(summary)
-            // Anchors for the cards whose pills this menu stands in for.
-            .floatingCard(isPresented: layout.effort == .menu ? $effortPopoverShown : .constant(false), alignment: .trailing) {
-                if let effortLabel { effortPopover(effortLabel) }
-            }
-            .floatingCard(isPresented: layout.access == .menu ? $sandboxPopoverShown : .constant(false), alignment: .trailing) {
-                PCodeSandboxPopover(session: session)
-            }
-        } else {
-            label
-                .accessibilityLabel("More composer controls")
-                .accessibilityValue(summary)
-        }
-    }
-
     /// What the overflow menu holds, read out on its button.
     static func overflowAccessibilityValue(
         layout: PCodeComposerToolbarLayout, sendMode: String, context: String?, effort: String?, access: String?
@@ -1352,23 +1063,6 @@ struct PCodeNativeSessionPaneContent: View {
                     }
                 }
             }
-        } else if session.isBusy && !session.state.isOnlyEnablingMCPDefaults {
-            Button {
-                session.cancel()
-                session.focus()
-            } label: {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 9 * controlScale, weight: .bold))
-                    .foregroundStyle(Color.red)
-                    .frame(width: side, height: side)
-                    .background(Circle().fill(Color.red.opacity(theme.isDark ? 0.20 : 0.13)))
-                    .overlay(Circle().strokeBorder(Color.red.opacity(0.45), lineWidth: 1))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!interactive)
-            .help("Stop (Ctrl+C)")
-            .accessibilityLabel("Stop")
         } else {
             Image(systemName: "arrow.up")
                 .font(.system(size: 11.5 * controlScale, weight: .bold))

@@ -4,6 +4,43 @@ import QuartzCore
 import QuickLookUI
 import SwiftUI
 
+/// The live counterpart of Jump to bottom, outside the scrollback so it cannot cover text.
+struct PCodeTranscriptLatestButton: View {
+    let pane: PCodeSessionPane
+    @State private var visible = false
+    // The pane's scroll view is weak and can change without remounting the strip. Read the
+    // current one after the SwiftUI update, never a previous mount's queued visibility.
+    fileprivate static let changed = PassthroughSubject<ObjectIdentifier, Never>()
+
+    private func refresh() {
+        visible = pane.transcriptScrollView?.showsLatest == true
+    }
+
+    var body: some View {
+        ZStack {
+            if visible {
+                Button {
+                    pane.transcriptScrollView?.jumpToBottomPressed()
+                } label: {
+                    HStack(spacing: 5) {
+                        PCodeMinimalArcSpinner(primary: .accentColor, secondary: .purple)
+                            .frame(width: 12, height: 12)
+                        Text("Latest ↓").lineLimit(1)
+                    }
+                    .fixedSize()
+                }
+                .buttonStyle(.plain)
+                .help("Follow the live transcript")
+            }
+        }
+        .onAppear(perform: refresh)
+        .onChange(of: pane.id) { _, _ in refresh() }
+        .onReceive(Self.changed.filter { $0 == ObjectIdentifier(pane) }.receive(on: DispatchQueue.main)) { _ in
+            refresh()
+        }
+    }
+}
+
 /// Shared chrome for the floating transcript navigation controls.
 final class PCodeTranscriptNavigationButton: NSButton {
     override var isFlipped: Bool { true }
@@ -322,7 +359,13 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     private var lastPaneActivity: PCodePaneActivity?
     /// Set by the representable before refreshing activity. SwiftUI keeps the transcript
     /// mounted at zero opacity behind Peek's result or a worker; AppKit still sees a visible view.
-    var isContentVisible = true
+    var isContentVisible = true {
+        didSet {
+            guard oldValue != isContentVisible else { return }
+            transcriptDocumentView.turnPhaseView?.isHidden = !isContentVisible
+            notifyLatestChanged()
+        }
+    }
     /// What pauses this transcript's bottom-following: focus, or only being covered.
     var pausePolicy: PCodeTranscriptPausePolicy = .focus {
         didSet {
@@ -399,8 +442,46 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         if toast == nil { isJumpToBottomSuppressed = false }
     }
 
+    private weak var turnPane: PCodeSessionPane?
+    private var turnSubscription: AnyCancellable?
+
+    /// A parked transcript can be remounted in another presentation of the same pane.
+    /// Bind only the native transcript; unrelated viewers use their ordinary jump pill.
+    func followTurn(in pane: PCodeSessionPane?) {
+        turnPane = pane
+        turnSubscription = pane?.composer?.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.syncTurnPhase() }
+        syncTurnPhase()
+        notifyLatestChanged()
+    }
+
+    private func syncTurnPhase() {
+        let document = transcriptDocumentView
+        if let session = turnPane?.composer, session.isTurnRunning {
+            guard document.turnPhaseView == nil else { return }
+            let host = NSHostingView(rootView: PCodeTurnPhaseView(session: session))
+            host.appearance = NSAppearance(named: document.theme.isDark ? .darkAqua : .aqua)
+            host.sizingOptions = []
+            host.isHidden = !isContentVisible
+            document.setTurnPhaseView(host)
+        } else {
+            guard document.turnPhaseView != nil else { return }
+            document.setTurnPhaseView(nil)
+        }
+        applyJumpToBottomVisibility()
+    }
+
+    var showsLatest: Bool { isContentVisible && jumpToBottomWanted && transcriptDocumentView.turnPhaseView != nil }
+
+    private func notifyLatestChanged() {
+        guard let pane = turnPane, pane.transcriptScrollView === self else { return }
+        PCodeTranscriptLatestButton.changed.send(ObjectIdentifier(pane))
+    }
+
     private func applyJumpToBottomVisibility() {
-        let visible = jumpToBottomWanted && !isJumpToBottomSuppressed
+        notifyLatestChanged()
+        let visible = jumpToBottomWanted && transcriptDocumentView.turnPhaseView == nil && !isJumpToBottomSuppressed
         jumpToBottomButton.isHidden = !visible
         if visible { layoutJumpToBottomButton() }
         if jumpToBottomScrim.isActive != visible { jumpToBottomScrim.setActive(visible) }
@@ -491,6 +572,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         jumpToBottomButton.isHidden = true
         jumpToBottomButton.target = self
         jumpToBottomButton.action = #selector(jumpToBottomPressed)
+        transcriptDocumentView.turnPhaseView?.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         jumpToBottomButton.applyTheme(theme)
         addSubview(jumpToBottomButton)
 
@@ -743,6 +825,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     }
 
     func applyTheme(_ theme: PCodeTranscriptTheme) {
+        transcriptDocumentView.turnPhaseView?.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         jumpToBottomButton.applyTheme(theme)
         returnToPreviousButton.applyTheme(theme)
         bottomDissolveView.applyTheme(theme)
@@ -753,7 +836,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         transcriptDocumentView.returnToPreviousPosition()
     }
 
-    @objc private func jumpToBottomPressed() {
+    @objc func jumpToBottomPressed() {
         transcriptDocumentView.scrollToBottomAndPin(byReader: true)
         transcriptDocumentView.onUserScrolledToEnd?()
     }

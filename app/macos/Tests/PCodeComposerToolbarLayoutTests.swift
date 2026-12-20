@@ -144,7 +144,7 @@ struct PCodeComposerToolbarLayoutTests {
     @Test func pairedLabelsKeepBothHalvesUntilMinimal() {
         let compact = Layout.preset(.compact, badge: .none)
         #expect(compact.modelDisplay(Self.paired)
-            == PCodeComposerModelPillDisplay(provider: nil, model: "Opus 5.5", isTeam: true, worker: Self.paired.worker))
+            == PCodeComposerModelPillDisplay(provider: "antigravity", model: "Opus 5.5", isTeam: true, worker: Self.paired.worker))
         #expect(Layout.preset(.narrow, badge: .none).modelDisplay(Self.paired).worker == Self.paired.worker)
         #expect(Layout.preset(.minimal, badge: .none).modelDisplay(Self.paired).worker == nil)
         // The same model comes from several providers, so the provider stays until minimal.

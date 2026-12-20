@@ -198,7 +198,7 @@ struct PCodeComposerTests {
         #expect(
             PCodeNativeSessionPaneContent.modelPillDisplay(model: team.lead, team: team)
                 == PCodeComposerModelPillDisplay(
-                    provider: nil, model: "Opus 4.6", isTeam: true, worker: "gpt-5.4")
+                    provider: "claude", model: "Opus 4.6", isTeam: true, worker: "gpt-5.4")
         )
     }
 

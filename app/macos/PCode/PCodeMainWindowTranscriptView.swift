@@ -138,6 +138,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         // So a live peek of this pane scrolls this transcript, not another pane's.
         composerSurface?.pcodeTranscriptScrollView = scrollView
         nativePane?.transcriptScrollView = scrollView
+        scrollView.followTurn(in: nativePane)
         // Opened with a response unread: mark where the new part starts once history lands.
         let openingPane = paneResolver()()
         let dividerPosition = openingPane?.newDividerPosition
@@ -583,6 +584,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         let theme = coordinator.lastTheme
         let typography = coordinator.lastTypographySnapshot
         let typographyID = coordinator.lastTypographyObjectID
+        nsView.isContentVisible = false
         if let pane, pane.transcriptScrollView === nsView { pane.transcriptScrollView = nil }
         DispatchQueue.main.async {
             // A native pane's controller outlives its views: a new view (the pane shown

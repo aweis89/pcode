@@ -142,8 +142,10 @@ struct PCodeComposerToolbarLayout: Equatable {
         if isRateLimitFallback { parts.append(9) }
         if display.isTeam {
             parts.append(12)
-        } else if showsProvider, let provider = display.provider {
-            parts.append(textWidth(provider, size: 10.5, weight: .regular))
+        }
+        if showsProvider, let provider = display.provider {
+            parts.append(textWidth(PCodeComposerCompaction.providerLabel(provider), size: 10.5))
+            parts.append(1)
         }
         let name = textWidth(display.model, size: 11)
         parts.append(truncated ? min(name, modelNameMinWidth) : name)

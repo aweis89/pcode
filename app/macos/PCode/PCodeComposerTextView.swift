@@ -78,15 +78,6 @@ final class PCodeComposerTextView: NSTextView {
     var isInputCovered: () -> Bool = { false }
     /// First-responder transitions so the composer card can subtly accent its border.
     var onFocusChange: ((Bool) -> Void)?
-    /// A click in the text: the reader's own move, unlike a focus change, which code
-    /// makes too. Opens a folded composer (`PCodeComposerCompaction`).
-    var onMouseDown: (() -> Void)?
-
-    override func mouseDown(with event: NSEvent) {
-        onMouseDown?()
-        super.mouseDown(with: event)
-    }
-
     /// What `event` does in the composer, or nil for `NSTextView`'s own handling.
     static func action(
         keyCode: UInt16, characters: String?, modifiers: NSEvent.ModifierFlags,
@@ -726,7 +717,6 @@ struct PCodeComposerEditor: NSViewRepresentable {
     @Binding var isFocused: Bool
     /// Replaces the stock placeholder (Conductor's, or what Enter does while a turn runs).
     var placeholder: String = PCodeComposerEditorView.placeholder
-    var onClick: (() -> Void)?
 
     func makeNSView(context: Context) -> PCodeComposerEditorView {
         editor.removeFromSuperview()  // Still in the pane view being torn down.
@@ -741,7 +731,6 @@ struct PCodeComposerEditor: NSViewRepresentable {
         editor.textView.onFocusChange = { focused in
             DispatchQueue.main.async { focusBinding.wrappedValue = focused }
         }
-        editor.textView.onMouseDown = onClick
         DispatchQueue.main.async { [weak editor] in
             guard let editor else { return }
             editor.reportHeight()

@@ -2,16 +2,41 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Quiet, frameless live-activity row above the native composer card. Its height is always
-/// reserved; it holds turn activity on the left and stable trailing pills (plan progress and
-/// MCP status) anchored to the right so spinner and elapsed-clock updates never shift them.
+/// Live phase at the transcript tail. Keep clock ticks local to the elapsed label.
+struct PCodeTurnPhaseView: View {
+    @ObservedObject var session: PCodeComposerSession
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let status = session.composerStatus
+        let startedAt = session.phaseStartedAt
+        HStack(spacing: 6) {
+            PCodeStripActivityIndicator(
+                phase: status.phase, primary: .accentColor, secondary: .purple,
+                isLight: scheme == .light, phaseStabilized: true)
+            if let startedAt {
+                PCodeAppKitElapsedLabel(
+                    startedAt: startedAt, minWidth: 0, alignment: .left,
+                    isLightOverride: scheme == .light
+                ) { elapsed in
+                    guard elapsed >= 1 else { return nil }
+                    return PCodeElapsedLabelStyle(
+                        text: PCodeComposerStatus.formatElapsed(elapsed), fontSize: 11,
+                        weight: .regular, color: .secondaryLabelColor, alpha: 0.75)
+                }
+                .fixedSize()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Pane-local controls remain available even when the transcript tail is off screen.
 struct PCodeNativeActivityStrip: View {
     @EnvironmentObject var ghostty: Ghostty.App
-    @Environment(\.pcodeWorkspace) private var workspace
-    let draftProject: PCodeDraftProjectControls?
-    let sessionID: String?
+    let pane: PCodeSessionPane
+    let hasTitleControls: Bool
     let status: PCodeComposerStatus
-    let startedAt: Date?
     var tasks: [PCodePlanItem] = []
     var mcp: PCodeMCPState = PCodeMCPState()
     @Binding var mcpPopoverShown: Bool
@@ -31,7 +56,7 @@ struct PCodeNativeActivityStrip: View {
     /// Whether Activity's top Active Agents strip is mounted for this pane.
     var activeAgentsStripEnabled = false
     let colorScheme: ColorScheme
-    /// Shows a compact Stop button when the main composer card is tucked away during a busy turn.
+    /// Keep Stop independent of the draft, including during dictation.
     var showsCompactStop = false
     /// Shows or hides the plan's checklist; nil where the strip is only a picture.
     var onTogglePlan: (() -> Void)? = nil
@@ -48,7 +73,7 @@ struct PCodeNativeActivityStrip: View {
     /// shows it only when there is side activity to report.
     private var showsBtwPill: Bool {
         !session.isConductor
-            && (interactive || status.btwRunning > 0 || status.btwReady > 0
+            && ((!hasTitleControls && interactive) || status.btwRunning > 0 || status.btwReady > 0
                 || session.btwThreadCount > 0 || btwDrawer.isOpen)
     }
 
@@ -65,46 +90,10 @@ struct PCodeNativeActivityStrip: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if status.busy || status.starting {
-                let colors = PCodeGyroSpinner.paletteColors(for: ghostty.config)
-                HStack(spacing: 6) {
-                    PCodeStripActivityIndicator(
-                        phase: status.phase,
-                        primary: colors.primary,
-                        secondary: colors.secondary,
-                        isLight: stripColorScheme == .light,
-                        phaseStabilized: true
-                    )
-                    if let startedAt {
-                        PCodeAppKitElapsedLabel(
-                            startedAt: startedAt,
-                            minWidth: 0,
-                            alignment: .left,
-                            isLightOverride: stripColorScheme == .light
-                        ) { elapsed in
-                            guard elapsed >= 1 else { return nil }
-                            return PCodeElapsedLabelStyle(
-                                text: PCodeComposerStatus.formatElapsed(elapsed),
-                                fontSize: 11,
-                                weight: .regular,
-                                color: .secondaryLabelColor,
-                                alpha: 0.75
-                            )
-                        }
-                        .fixedSize()
-                    }
-                }
-                .layoutPriority(1)
-            } else if let draftProject {
-                draftProject
-            } else if let workspace, let sessionID {
-                PCodeSessionIdleLabel(workspace: workspace, sessionID: sessionID,
-                                      idle: session.state.stripIdle, frozen: session.hasDraft)
-            } else {
-                // Idle, the row says what the session is, or what a new one can do.
-                PCodeStripIdleLabel(idle: session.state.stripIdle, frozen: session.hasDraft)
+            if session.isTurnRunning {
+                PCodeTranscriptLatestButton(pane: pane)
+                    .layoutPriority(2)
             }
-
             if status.busy, let agentsStore {
                 PCodeActivityStripDetailView(
                     busy: status.busy,
@@ -140,7 +129,7 @@ struct PCodeNativeActivityStrip: View {
 
             Spacer(minLength: 8)
 
-            if !activityBadges.isEmpty || showsJobsPill || !tasks.isEmpty || mcp.shouldShowIndicator {
+            if !activityBadges.isEmpty || showsJobsPill || !tasks.isEmpty || (!hasTitleControls && mcp.shouldShowIndicator) {
                 HStack(spacing: 6) {
                     ForEach(Array(activityBadges.enumerated()), id: \.offset) { _, badge in
                         Text(badge)
@@ -173,7 +162,7 @@ struct PCodeNativeActivityStrip: View {
                             }
                     }
 
-                    if mcp.shouldShowIndicator {
+                    if !hasTitleControls && mcp.shouldShowIndicator {
                         PCodeMCPStripPill(
                             mcp: mcp,
                             interactive: interactive,
@@ -224,7 +213,8 @@ struct PCodeNativeActivityStrip: View {
                 .buttonStyle(.plain)
                 .help("Stop turn")
                 .accessibilityLabel("Stop")
-                .layoutPriority(1)
+                .fixedSize()
+                .layoutPriority(4)
             }
         }
         .frame(height: PCodeDock.statusStripHeight)
@@ -316,20 +306,6 @@ private struct PCodeActivityStripDetailView: View {
     }
 }
 
-/// Attention can clear without a host update. Observe the workspace only in the idle label.
-private struct PCodeSessionIdleLabel: View {
-    @ObservedObject var workspace: PCodeWorkspace
-    let sessionID: String
-    let idle: PCodeStripIdle
-    let frozen: Bool
-
-    var body: some View {
-        PCodeStripIdleLabel(idle: idle, frozen: frozen, attention: workspace.attention(for: sessionID))
-    }
-}
-
-/// The activity strip's left side while no turn runs: the last turn's outcome and the
-/// session's name, or a new session's capability tips, one at a time.
 struct PCodeStripIdleLabel: View {
     let idle: PCodeStripIdle
     /// Unsent text holds the tip still, so it never changes under someone typing.
@@ -513,7 +489,7 @@ struct PCodeThinkingToggle: View {
 /// Compact MCP indicator pill anchored on the trailing edge of the status strip above the
 /// composer. Shows live server count or connecting/alert state without printing into the
 /// transcript, and opens `PCodeMCPPopover` on click.
-private struct PCodeMCPStripPill: View {
+struct PCodeMCPStripPill: View {
     let mcp: PCodeMCPState
     let interactive: Bool
     @Binding var popoverShown: Bool
@@ -639,7 +615,7 @@ private struct PCodePlanPopover: View {
 
 /// Popover anchored to the status strip's MCP pill: live per-session server toggles,
 /// sign-in/error actions, default-on preferences, and quick access to `mcp.json`.
-private struct PCodeMCPPopover: View {
+struct PCodeMCPPopover: View {
     @ObservedObject var session: PCodeComposerSession
     @Environment(\.pcodeCardStyle) private var cardStyle
 

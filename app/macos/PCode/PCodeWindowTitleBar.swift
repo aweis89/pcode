@@ -103,6 +103,14 @@ struct PCodeWindowTitleBar: View {
     private static let toggleSpacing: CGFloat = PCodeWindowTitleBarMetrics.toggleSpacing
     private static let trailingInset: CGFloat = PCodeWindowTitleBarMetrics.trailingInset
 
+    /// The alongside pane also has a workspace. Only the selected detail pane owns
+    /// this window's controls; Peek and snapshot callers keep their local controls.
+    static func hasSessionControls(pane: PCodeSessionPane, workspace: PCodeWorkspace?) -> Bool {
+        guard let workspace, workspace.spaceLayout.visible.contains(.sessions),
+              workspace.selectedPane === pane, pane.surface == nil, let session = pane.composer else { return false }
+        return !session.isConductor
+    }
+
     private var sessionVisible: Bool {
         workspace.spaceLayout.visible.contains(.sessions)
     }
@@ -486,6 +494,7 @@ enum PCodeTitleBarGeometry {
         trailingIdeal: CGFloat,
         leadingMin: CGFloat = 0,
         trailingMin: CGFloat = 0,
+        trailingReserve: CGFloat = 0,
         spacing: CGFloat = 12
     ) -> Placement {
         let avail = max(0, availableWidth)
@@ -501,7 +510,9 @@ enum PCodeTitleBarGeometry {
         let gapForLeading: CGFloat = (hasLeading && hasCenter) ? spacing : 0
         let gapForTrailing: CGFloat = (hasTrailing && (hasCenter || hasLeading)) ? spacing : 0
 
-        let trailingBudget = max(0, avail - minCenter - reservedLeading - gapForLeading - gapForTrailing)
+        // Interactive session controls take precedence over the project and title
+        // on narrow windows. Read-only clusters retain the original allocation.
+        let trailingBudget = max(min(avail, trailingReserve), avail - minCenter - reservedLeading - gapForLeading - gapForTrailing)
         let trailingWidth: CGFloat
         if !hasTrailing || (effectiveTrailingMin > 0 && trailingBudget < effectiveTrailingMin) {
             trailingWidth = 0
@@ -544,6 +555,7 @@ enum PCodeTitleBarGeometry {
 private struct PCodeTitleBarLayout: Layout {
     let leadingInset: CGFloat
     let trailingInset: CGFloat
+    var trailingReserve: CGFloat = 0
     var spacing: CGFloat = 12
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -578,6 +590,7 @@ private struct PCodeTitleBarLayout: Layout {
             trailingIdeal: trailingSize.width,
             leadingMin: leadingMinWidth,
             trailingMin: trailingMinWidth,
+            trailingReserve: trailingReserve,
             spacing: spacing
         )
 
@@ -773,6 +786,101 @@ private struct PCodeEmptyTitleContent: View {
     }
 }
 
+/// Keep frequent session and side-thread updates local to the controls.
+private struct PCodeSessionTitleControls: View {
+    @ObservedObject var pane: PCodeSessionPane
+    @ObservedObject var session: PCodeComposerSession
+    @ObservedObject var drawer: PCodeDrawer
+    @State private var sandboxShown = false
+    @State private var mcpShown = false
+
+    private var access: String { session.sandboxState.enabled ? "Sandbox" : "Full access" }
+    private var shield: String {
+        if session.sandboxState.locked { return "lock.shield.fill" }
+        return session.sandboxState.enabled ? "checkmark.shield" : "shield.slash"
+    }
+    private var thinking: String { pane.showsThinking ? "Hide thinking" : "Show thinking" }
+    private var side: String { drawer.isOpen ? "Hide side thread" : "Open side thread" }
+    private var mcp: PCodeMCPState { session.mcpState }
+
+    private func icon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(PCodeChromeStyle.titleBarIconFont)
+            .frame(width: PCodeChromeStyle.titleBarIconWidth, height: PCodeChromeStyle.titleBarControlHeight)
+            .contentShape(Rectangle())
+    }
+
+    private var buttons: some View {
+        let status = session.composerStatus
+        let sideStatus = PCodeBtwStripPill.label(
+            running: status.btwRunning, ready: status.btwReady, threadCount: session.btwThreadCount)
+        return HStack(spacing: 0) {
+            Button { sandboxShown.toggle() } label: { icon(shield) }
+                .buttonStyle(PCodeTitleBarButtonStyle(accented: session.sandboxState.enabled, tint: .green))
+                .help("\(access) — change session access (/sandbox)")
+                .accessibilityLabel("Access")
+                .accessibilityValue(access)
+            Button { session.toggleThinking() } label: { icon(pane.showsThinking ? "eye" : "eye.slash") }
+                .buttonStyle(PCodeTitleBarButtonStyle(active: pane.showsThinking))
+                .help("\(thinking) (/show-thinking)")
+                .accessibilityLabel(thinking)
+            Button { session.toggleBtw() } label: { icon("arrow.turn.down.right") }
+                .buttonStyle(PCodeTitleBarButtonStyle(
+                    active: drawer.isOpen, accented: status.btwRunning > 0 || status.btwReady > 0, tint: .orange))
+                .help("\(side) (⌃Q) · \(sideStatus)")
+                .accessibilityLabel(side)
+                .accessibilityValue(sideStatus)
+            if mcp.shouldShowIndicator {
+                Button { mcpShown.toggle() } label: { icon("server.rack") }
+                    .buttonStyle(PCodeTitleBarButtonStyle(
+                        active: mcpShown, accented: mcp.tone == .warning || mcp.tone == .error,
+                        tint: mcp.tone == .error ? .red : .orange))
+                    .help(mcp.tooltipText)
+                    .accessibilityLabel(mcp.accessibilityLabel)
+            }
+        }
+    }
+
+    private var overflow: some View {
+        Menu {
+            Button(access, systemImage: shield) { sandboxShown = true }
+            Button(thinking) { session.toggleThinking() }
+            Button(side) { session.toggleBtw() }
+            if mcp.shouldShowIndicator {
+                Button(mcp.pillLabel) { mcpShown = true }
+            }
+        } label: { icon("ellipsis.circle") }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: PCodeChromeStyle.titleBarIconWidth, height: PCodeChromeStyle.titleBarControlHeight)
+        .accessibilityLabel("Session controls")
+        .help("Session controls")
+    }
+
+    var body: some View {
+        // Keep a single pair of card anchors when the window crosses the menu breakpoint.
+        ViewThatFits(in: .horizontal) {
+            buttons
+            overflow
+        }
+        .floatingCard(isPresented: $sandboxShown, edge: .below, alignment: .trailing) {
+            PCodeSandboxPopover(session: session)
+        }
+        .floatingCard(isPresented: $mcpShown, edge: .below, alignment: .trailing) {
+            PCodeMCPPopover(session: session)
+        }
+        .onChange(of: mcp.shouldShowIndicator) { _, visible in
+            if !visible { mcpShown = false }
+        }
+        .onChange(of: session.pendingPopover, initial: true) { _, pending in
+            guard pending == .sandbox || pending == .mcp else { return }
+            session.pendingPopover = nil
+            sandboxShown = pending == .sandbox
+            mcpShown = pending == .mcp
+        }
+    }
+}
+
 /// Observes the active pane directly so title (`/rename`, auto-title) and activity
 /// changes refresh the title bar without re-rendering the whole workspace.
 private struct PCodeActiveSessionTitleContent: View {
@@ -783,6 +891,7 @@ private struct PCodeActiveSessionTitleContent: View {
     let leadingClearance: CGFloat
     let trailingClearance: CGFloat
 
+    @AppStorage(PCodeModelPlacement.key) private var placement = PCodeModelPlacement.aboveEditor
     @State private var wasRunning = false
     @State private var usageClock = Date()
 
@@ -985,14 +1094,40 @@ private struct PCodeActiveSessionTitleContent: View {
     }
 
     var body: some View {
+        let controls = PCodeWindowTitleBar.hasSessionControls(pane: pane, workspace: workspace)
+        // Allow for the four icons, two gaps and the compact model/effort pair.
+        let reserve = 4 * PCodeWindowTitleBarMetrics.toggleWidth + 6 + (placement == .titleBar ? 116 : 0)
         PCodeTitleBarLayout(
             leadingInset: leadingClearance,
             trailingInset: trailingClearance,
+            trailingReserve: controls ? reserve : 0,
             spacing: 12
         ) {
-            projectPill.clipped()
-            titleCluster.clipped()
-            trailingCluster.clipped()
+            projectPill
+                .frame(minWidth: controls ? 0 : nil, maxWidth: controls ? .infinity : nil, alignment: .leading)
+                .clipped()
+            titleCluster
+                .frame(minWidth: controls ? 0 : nil, maxWidth: controls ? .infinity : nil)
+                .clipped()
+            if controls, let session = pane.composer {
+                HStack(spacing: 6) {
+                    if placement == .titleBar {
+                        PCodeModelEffortControls(pane: pane, session: session)
+                            .layoutPriority(1)
+                    }
+                    PCodeSessionTitleControls(pane: pane, session: session, drawer: session.btwDrawer)
+                        .layoutPriority(1)
+                    ViewThatFits(in: .horizontal) {
+                        trailingCluster
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
+                .clipped()
+                .contentShape(Rectangle())
+            } else {
+                trailingCluster.clipped()
+            }
         }
         .padding(.leading, leadingClearance)
         .padding(.trailing, trailingClearance)

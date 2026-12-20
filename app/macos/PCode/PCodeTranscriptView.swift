@@ -834,8 +834,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             var ancestor: NSView? = hit
             while let current = ancestor, current !== self {
-                // The result footer is its own SwiftUI surface: its controls take their clicks.
-                if current === resultFooterView { return hit }
+                // The SwiftUI footers handle their own controls, including spinner selection.
+                if current === resultFooterView || current === turnPhaseView { return hit }
                 if current is NSButton || current is NSScroller {
                     return current
                 }
@@ -4941,7 +4941,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         CATransaction.commit()
     }
 
-    // MARK: - Result footer
+    // MARK: - Live turn and result footers
 
     /// Space the layout keeps below the last row when there is no footer.
     private static let baseBottomPadding: CGFloat = 16
@@ -4955,10 +4955,28 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private(set) var resultFooterView: NSView?
     private(set) var resultFooterHeight: CGFloat = 0
 
+    /// The phase and elapsed time change in place, never changing the scroll range.
+    static let turnPhaseHeight: CGFloat = 28
+    private(set) var turnPhaseView: NSView?
+    private var footerHeight: CGFloat { turnPhaseView == nil ? resultFooterHeight : Self.turnPhaseHeight }
+
+    func setTurnPhaseView(_ view: NSView?) {
+        guard turnPhaseView !== view else { return }
+        turnPhaseView?.removeFromSuperview()
+        turnPhaseView = view
+        if let view { addSubview(view) }
+        // A result can finish measuring before the turn change reaches us, or vice versa.
+        // Keep measuring it, but only ever show and reserve space for one footer.
+        resultFooterView?.isHidden = view != nil
+        holdsAtResultTop = view == nil && resultFooterHeight > 0
+        updateFooterLayout()
+    }
+
     func installResultFooter(_ view: NSView) {
         guard resultFooterView !== view else { return }
         resultFooterView?.removeFromSuperview()
         resultFooterView = view
+        view.isHidden = turnPhaseView != nil
         addSubview(view)
         positionResultFooter()
     }
@@ -4979,6 +4997,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if resultFooterHeight == 0 && height > 0 { holdsAtResultTop = true }
         if height == 0 { holdsAtResultTop = false }
         resultFooterHeight = height
+        if turnPhaseView == nil { updateFooterLayout() }
+    }
+
+    private func updateFooterLayout() {
+        let height = footerHeight
         layoutEngine.setBottomPadding(
             Self.baseBottomPadding + (height > 0 ? height + Self.resultFooterGap : 0))
         applyDocumentHeight(
@@ -5018,16 +5041,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func positionResultFooter() {
-        guard let footer = resultFooterView else { return }
+        guard turnPhaseView != nil || resultFooterView != nil else { return }
         let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
         let column = columnMetrics(forAvailableWidth: availableWidth)
         // One point tall while empty, so SwiftUI still lays it out and reports a height.
         let frame = CGRect(
             x: column.originX,
-            y: layoutEngine.totalHeight - Self.baseBottomPadding - resultFooterHeight,
+            y: layoutEngine.totalHeight - Self.baseBottomPadding - footerHeight,
             width: column.proseWidth,
-            height: max(resultFooterHeight, 1))
-        if footer.frame != frame { footer.frame = frame }
+            height: max(footerHeight, 1))
+        if let footer = turnPhaseView, footer.frame != frame { footer.frame = frame }
+        if let footer = resultFooterView, footer.frame != frame { footer.frame = frame }
     }
 
     private func positionNewDivider() {
@@ -5548,12 +5572,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         {
             hasUnreadStreamingContent = false
         }
-        let visible = stickyBottom.showsJumpToBottom(
-            hasUnread: hasUnreadStreamingContent,
-            distanceFromBottom: distance,
-            viewportHeight: viewportHeight,
-            currentlyVisible: lastNotifiedJumpToBottomVisible,
-            hasScrollableOverflow: hasScrollableOverflow)
+        // While running, Latest takes over as soon as the phase scrolls out of view.
+        // A glide can also put it below the viewport, but the reader is still following.
+        let visible: Bool
+        if turnPhaseView != nil {
+            visible = stickyBottom.mode != .pinnedToBottom && distance >= Self.baseBottomPadding + Self.turnPhaseHeight
+        } else {
+            visible = stickyBottom.showsJumpToBottom(
+                hasUnread: hasUnreadStreamingContent,
+                distanceFromBottom: distance,
+                viewportHeight: viewportHeight,
+                currentlyVisible: lastNotifiedJumpToBottomVisible,
+                hasScrollableOverflow: hasScrollableOverflow)
+        }
         guard visible != lastNotifiedJumpToBottomVisible else { return }
         lastNotifiedJumpToBottomVisible = visible
         onJumpToBottomVisibilityChanged?(visible)
