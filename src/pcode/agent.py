@@ -54,8 +54,11 @@ from pcode.strict_tools import create_strict_tools, provider_strict_off
 from pcode.tool_args import StringifiedArgs
 from pcode.tool_output_limits import create_tool_output_limits
 from pcode.trust import workspace_authority
+from pcode.upstream_patches import apply as apply_upstream_patches
 from pcode.worker_channel import ChildChannel
 from pcode.workspace import WorkspaceGuard
+
+apply_upstream_patches()
 
 if TYPE_CHECKING:
     from pydantic_ai.models.openai_codex import OpenAICodexModel

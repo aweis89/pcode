@@ -32,6 +32,8 @@ PRIVATE_IMPORTS = {
     ("pydantic_ai._run_context", "dispatch_event_stream"),
     ("pydantic_ai._run_context", "set_current_run_context"),
     ("pydantic_ai._utils", "PeekableAsyncStream"),
+    ("pydantic_ai._utils", "aclose_all"),
+    ("pydantic_ai.capabilities.combined", "_ctx_for_active_cap"),
     ("pydantic_ai_harness._background_completion", "make_background_result"),
     ("pydantic_ai_harness.background_tools._capability", "_Completion"),
     ("pydantic_ai_harness.background_tools._capability", "_format_background_failure"),

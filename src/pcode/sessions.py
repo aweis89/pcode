@@ -1039,6 +1039,9 @@ class SavedSession(SessionJournal):
         self._journal_path = directory / "transcript.jsonl"
         self._journal: BinaryIO | None = None
         self._journal_stat: os.stat_result
+        # Each append re-checks the journal's identity by name. On macOS, looking
+        # up a name in an open directory costs ~1 us; a full path costs ~20 us.
+        self._dir_fd: int | None = None
         # Set by a repair: shown once on resume, which may then skip turns it emptied.
         self.repair_notice: str | None = None
         self._repaired = False
@@ -1050,6 +1053,8 @@ class SavedSession(SessionJournal):
         except Timeout:
             raise SessionBusy("This session is already open in another process.") from None
         try:
+            if os.stat in os.supports_dir_fd:
+                self._dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
             for name in ("steps.sqlite3", "transcript.jsonl", "session.json"):
                 private_file(directory / name)
             self._repair_store_if_damaged()
@@ -1063,6 +1068,7 @@ class SavedSession(SessionJournal):
             for record in self.records():
                 self.tree.consume(record)
         except BaseException:
+            self._close_dir()
             self.lock.release()
             raise
 
@@ -1276,7 +1282,10 @@ class SavedSession(SessionJournal):
         """Reuse the locked owner's writer, but always check the actual last byte."""
         file = self._journal
         try:
-            stat = self._journal_path.stat()
+            if self._dir_fd is None:
+                stat = self._journal_path.stat()
+            else:
+                stat = os.stat(self._journal_path.name, dir_fd=self._dir_fd)
         except FileNotFoundError:
             stat = None  # Recreate it below, just as on first append.
         if file is None or stat is None or not os.path.samestat(stat, self._journal_stat):
@@ -1294,6 +1303,11 @@ class SavedSession(SessionJournal):
         if self._journal is not None:
             file, self._journal = self._journal, None
             file.close()
+
+    def _close_dir(self) -> None:
+        if self._dir_fd is not None:
+            fd, self._dir_fd = self._dir_fd, None
+            os.close(fd)
 
     def record_error(
         self,
@@ -1452,5 +1466,6 @@ class SavedSession(SessionJournal):
     def close(self) -> None:
         try:
             self._close_journal()
+            self._close_dir()
         finally:
             self.lock.release()

@@ -43,6 +43,7 @@ from pcode.activity import NOTICE_SECONDS
 from pcode.activity import ActivityState as Activity
 from pcode.controller import COMMAND_MODE, INTENTS, SESSION_FIELDS, SessionController
 from pcode.error_report import error_message
+from pcode.event_loop import new_event_loop
 from pcode.host_mirror import FLUSH_SECONDS as MIRROR_FLUSH_SECONDS
 from pcode.host_mirror import MAX_DELTAS as MIRROR_MAX_DELTAS
 from pcode.host_mirror import MirrorSource, mirror_first
@@ -2917,7 +2918,7 @@ def main(argv: list[str] | None = None) -> None:
     # handler, not SIG_IGN, which the commands a host runs would inherit.
     signal.signal(signal.SIGUSR2, _ignore_signal)
     try:
-        successor = asyncio.run(_serve(args))
+        successor = asyncio.run(_serve(args), loop_factory=new_event_loop)
     except Exception as error:  # noqa: BLE001 - the log is the only reader.
         print(f"session host failed: {error_message(error)}", file=sys.stderr, flush=True)
         remove_entry(args.id)

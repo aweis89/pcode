@@ -298,6 +298,23 @@ def test_journal_rechecks_a_rewritten_tail_of_the_same_size(tmp_path):
         saved.close()
 
 
+def test_journal_checks_its_name_in_the_open_session_directory(tmp_path):
+    import os
+
+    saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+    try:
+        dir_fd = saved._dir_fd
+        if os.stat in os.supports_dir_fd:
+            assert os.path.samestat(os.fstat(dir_fd), os.stat(saved.directory))
+        saved.event(Message("first"))
+    finally:
+        saved.close()
+    assert saved._dir_fd is None
+    if dir_fd is not None:
+        with pytest.raises(OSError):
+            os.fstat(dir_fd)
+
+
 def test_journal_follows_a_replaced_file_of_the_same_size(tmp_path):
     saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
     try:
