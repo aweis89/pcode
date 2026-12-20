@@ -6,6 +6,26 @@ import Testing
 
 /// The native composer's host protocol: RPC framing, mirrored state, spawn output and keys.
 struct PCodeComposerTests {
+    /// A session counts as viewed while any mounted view of it is on screen: a peek and
+    /// the pane can both show it, and one going away leaves the other's answer.
+    @Test @MainActor func sessionIsViewedWhileAnyViewIsOnScreen() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,
+                                           launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = UUID(), peek = UUID()
+        #expect(!session.isViewed)
+        session.setViewer(pane, visible: false)
+        #expect(!session.isViewed)
+        session.setViewer(peek, visible: true)
+        #expect(session.isViewed)
+        session.setViewer(pane, visible: true)
+        session.setViewer(peek, visible: nil)
+        #expect(session.isViewed)
+        session.setViewer(pane, visible: nil)
+        #expect(!session.isViewed)
+    }
+
     @Test @MainActor func expandedOverviewRejectsImmediateAndDeferredParentFocus() throws {
         let dir = FileManager.default.temporaryDirectory.path
         let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,

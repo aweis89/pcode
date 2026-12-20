@@ -76,6 +76,8 @@ from pcode.runtime import (
     ThinkingDelta,
 )
 from pcode.session_naming import prompt_title
+from pcode.stream_coalesce import WatchState
+from pcode.stream_coalesce import current as current_watch
 
 # Consecutive events of these kinds merge in the catch-up buffer: deltas join,
 # and a newer snapshot of the same call replaces the older one.
@@ -352,6 +354,7 @@ HOST_CALLS = frozenset(
         "manage_worker",
         "navigate_tree",
         "mirror_reset",
+        "viewing",
     }
 )
 
@@ -496,6 +499,9 @@ class _Client:
         # Set when the terminal cannot read this host's disk (`hello`'s `mirror`):
         # what of the journal and job state it has been sent (`pcode.host_mirror`).
         self.mirror: MirrorSource | None = None
+        # Whether this terminal shows the session right now. Pcode.app reports its
+        # pane's visibility (`viewing`); others never do and count as watching.
+        self.visible = True
 
     def wants(self, method: str) -> bool:
         return self.notifications is None or method in self.notifications
@@ -598,6 +604,7 @@ class _Client:
             return
         self.headless = True
         host = self.host
+        host.sync_watched()
         if host._latest is self:
             host._latest = self.displaced
         host.update(
@@ -744,6 +751,12 @@ class _Client:
         return self.host.stop_if_idle(
             require_detached=require_detached, keep_worktree=keep_worktree
         )
+
+    def viewing(self, visible: bool) -> bool:
+        """Pcode.app shows (or stopped showing) this session; see `pcode.stream_coalesce`."""
+        self.visible = bool(visible)
+        self.host.sync_watched()
+        return True
 
     def release(self, cancel: bool = False) -> bool:
         """Pcode.app hibernated this session's pane (see `SessionHost.release`).
@@ -1220,6 +1233,8 @@ class SessionHost:
         # receive settled history + catch-up calls + live data-only view calls
         # without affecting `attached`, `unseen`, `_latest`, or the idle clock.
         self.transcript_observers: set[Peer] = set()
+        # Read by `pcode.stream_coalesce` in everything `_serve` runs.
+        self.watch = WatchState()
         # Journal size behind the history observers got while the host booted.
         self.boot_history_end: int | None = None
         # Side questions changed since observers last heard, sent together
@@ -1397,6 +1412,7 @@ class SessionHost:
                     self._latest = next(reversed(self.clients.values()), None)
                 if self.running_command is client:
                     self.running_command = None
+                self.sync_watched()
                 if not self.stopped.is_set():
                     self.update(attached=len(self.terminals()), touch=False)
 
@@ -1599,6 +1615,7 @@ class SessionHost:
         counted = False
         try:
             self.transcript_observers.add(peer)
+            self.sync_watched()
             self.connections -= 1
             counted = True
             await peer.serve()
@@ -1608,6 +1625,7 @@ class SessionHost:
             if counted:
                 self.connections += 1
             self.transcript_observers.discard(peer)
+            self.sync_watched()
             peer.close()
 
     def flush_observers(self) -> None:
@@ -1632,6 +1650,7 @@ class SessionHost:
         self.clients[client.number] = client
         client.displaced, self._latest = self._latest, client
         client.unseen_before = self.entry.unseen
+        self.sync_watched()
         # Shown now, so whatever finished while nobody watched has been seen.
         self.update(attached=len(self.terminals()), unseen=False, touch=False)
         self._state = self.controller.session_state()
@@ -1801,6 +1820,18 @@ class SessionHost:
     def terminals(self) -> list[_Client]:
         """The attached clients with an editor, in attach order: not headless callers."""
         return [client for client in self.clients.values() if not client.headless]
+
+    def sync_watched(self) -> None:
+        """Stream every delta while a terminal shows the session; merge them otherwise.
+
+        With no terminal at all, a transcript observer still counts as watching.
+        """
+        terminals = self.terminals()
+        if terminals:
+            watched = any(client.visible for client in terminals)
+        else:
+            watched = bool(self.transcript_observers)
+        self.watch.watched = watched
 
     def latest_client(self) -> _Client | None:
         """The terminal last used, for what goes to one terminal; never a headless caller."""
@@ -2744,6 +2775,9 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         write_entry(entry, touch=saved is None)
 
         host = SessionHost(entry)
+        # Every task started from here on (turns, workers) reads this host's state.
+        current_watch.set(host.watch)
+        host.sync_watched()
         host.carried = read_carry(args.carry)
         # An unattended session's worktree is left for its owner to inspect.
         host.keep_worktree = profile is not None or conductor_mode

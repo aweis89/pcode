@@ -998,6 +998,9 @@ final class PCodeComposerSession: ObservableObject {
     private func attached(_ welcome: [String: Any]) {
         connection = .attached
         relaunchAttempts = 0
+        // A new connection starts out counted as watching; say whether it is.
+        sentViewing = nil
+        syncViewing()
         let welcomeSession = welcome["session"] as? [String: Any]
         let welcomeModel = (welcomeSession?["model"] as? String) ?? ""
         let welcomeFallback = (welcomeSession?["rate_limit_fallback_from"] as? String) ?? ""
@@ -1371,6 +1374,28 @@ final class PCodeComposerSession: ObservableObject {
         setState(next)
         let count = Self.threads(asideList).count
         if btwThreadCount != count { btwThreadCount = count }
+    }
+
+    /// Mounted views of this session and whether each is on screen. While none is, the
+    /// host merges streamed deltas (`pcode.stream_coalesce`); a host too old to know
+    /// `viewing` ignores it.
+    private var viewers: [UUID: Bool] = [:]
+    private var sentViewing: Bool?
+
+    var isViewed: Bool { viewers.values.contains(true) }
+
+    /// Report one view's visibility; nil when it goes away.
+    func setViewer(_ id: UUID, visible: Bool?) {
+        if viewers[id] == visible { return }
+        viewers[id] = visible
+        syncViewing()
+    }
+
+    private func syncViewing() {
+        let viewed = isViewed
+        guard connection == .attached, let client, sentViewing != viewed else { return }
+        sentViewing = viewed
+        client.notify("viewing", [viewed])
     }
 
     /// A host intent, sent only while attached (dropped otherwise).

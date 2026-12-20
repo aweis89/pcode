@@ -49,6 +49,7 @@ from pcode.planning import IdentifiedPlanning
 from pcode.preferences import SETTINGS, load_preferences, subagent_models
 from pcode.repo_context import create_repo_context
 from pcode.shell_tools import JobShell
+from pcode.stream_coalesce import StreamCoalescing
 from pcode.stream_timeout import FirstEventTimeout
 from pcode.strict_tools import create_strict_tools, provider_strict_off
 from pcode.tool_args import StringifiedArgs
@@ -507,6 +508,7 @@ def _delegation(
             ClaudeWorkspace(workspace, fallback=True, keep_warm=False),
             ModelOutputLimits(),
             FirstEventTimeout(),
+            StreamCoalescing(),
             ImageGate(),
             StringifiedArgs(),
             *([replace(cache_notices)] if cache_notices else []),
@@ -560,6 +562,7 @@ def create_coder(
         DelegationReporting(),
         ModelOutputLimits(),
         FirstEventTimeout(),
+        StreamCoalescing(),
         ImageGate(),
         StringifiedArgs(),
         PcodeDocs(),
@@ -1142,6 +1145,7 @@ def create_conductor_capabilities(
         DelegationReporting(),
         ModelOutputLimits(),
         FirstEventTimeout(),
+        StreamCoalescing(),
         ImageGate(),
         StringifiedArgs(),
         *turn_limits(),
@@ -1213,6 +1217,7 @@ def _conductor_delegation(
             ClaudeWorkspace(workspace, fallback=True, keep_warm=False),
             ModelOutputLimits(),
             FirstEventTimeout(),
+            StreamCoalescing(),
             ImageGate(),
             StringifiedArgs(),
             *([replace(cache_notices)] if cache_notices else []),

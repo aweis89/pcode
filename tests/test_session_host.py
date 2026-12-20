@@ -4749,6 +4749,7 @@ def test_a_forks_draft_is_read_from_the_resumed_session_only_while_starting():
         clients={},
         _latest=None,
         terminals=lambda: [],
+        sync_watched=lambda: None,
         update=lambda **changes: None,
         activity=SimpleNamespace(session_fields=lambda: {}),
         aside_state=lambda aside: {},

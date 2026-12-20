@@ -57,6 +57,9 @@ struct PCodeNativeSessionPaneContent: View {
     @Environment(\.pcodeOverviewHidesComposer) private var overviewHidesComposer
     @Environment(\.pcodeWindowOnScreen) private var windowOnScreen
     @State private var contentHeight: CGFloat = 40
+    /// This view's entry in the session's viewers, which decide whether its host streams
+    /// every delta or merges them (`PCodeComposerSession.setViewer`).
+    @State private var viewerID = UUID()
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
     @State private var effortPopoverShown = false
@@ -574,6 +577,10 @@ struct PCodeNativeSessionPaneContent: View {
                 syncPopoverCount()
                 consumePendingPopover()
                 btwHidesInspector = session.btwDrawer.isOpen
+                session.setViewer(viewerID, visible: windowOnScreen)
+            }
+            .onChange(of: windowOnScreen) { _, onScreen in
+                session.setViewer(viewerID, visible: onScreen)
             }
             .onChange(of: session.pendingPopover) { _, _ in
                 consumePendingPopover()
@@ -590,6 +597,7 @@ struct PCodeNativeSessionPaneContent: View {
             }
             .onDisappear {
                 session.uiPopoverOpenCount = 0
+                session.setViewer(viewerID, visible: nil)
             }
         }
     }
