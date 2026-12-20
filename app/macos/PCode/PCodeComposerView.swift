@@ -643,6 +643,7 @@ struct PCodeNativeSessionPaneContent: View {
             items: session.state.plan,
             maxListHeight: maxListHeight,
             onClose: { session.planCardPinned = false })
+            .environment(\.pcodePlanTurnRunning, session.state.busy)
             .background(
                 shape
                     .fill(cardSurfaceColor)

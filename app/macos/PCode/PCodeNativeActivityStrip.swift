@@ -624,6 +624,7 @@ private struct PCodePlanPopover: View {
         PCodePlanListPanel(
             items: session.state.plan,
             maxListHeight: 11 * PCodePlanProgress.sectionRowHeight)
+            .environment(\.pcodePlanTurnRunning, session.state.busy)
             .frame(width: PCodePlanCardLayout.popoverWidth)
             .padding(.vertical, 2)
             .background {
