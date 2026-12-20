@@ -303,6 +303,26 @@ run_xcodebuild() {
         xcodebuild "$@"
 }
 
+# Build settings for every Debug xcodebuild (build and test alike: a setting on
+# one but not the other changes the build description, so switching between
+# `make app-build` and `make app-test` would rebuild everything).
+# - COMPILATION_CACHE_ENABLE_CACHING: Xcode's compilation cache. Each Swift and
+#   C compile job is keyed by its exact inputs and replayed from the shared CAS
+#   (DerivedData/CompilationCache.noindex, size-limited by Xcode) when they
+#   match. Worktrees take turns in the one tmp/ghostty checkout, so going back
+#   to a tree built recently (A, B, A) replays A's objects instead of
+#   recompiling everything B's interface changes invalidated. That matters
+#   more than it sounds: going back to a tree whose file set differs (B added
+#   Swift files) recompiled all ~350 of pcode's files. Measured at -jobs 4: A
+#   after B went from ~90 s to ~18 s once both trees had been built, and a
+#   reverted edit replays instead of recompiling. Explicit modules, which
+#   caching requires, are already on by Xcode's default. CI starts with an
+#   empty cache every run, so it would only pay for the writes there.
+# - COMPILER_INDEX_STORE_ENABLE=NO: nothing reads this checkout's index (no one
+#   opens it in Xcode), and writing it slows every compile.
+debug_xcode_settings="COMPILER_INDEX_STORE_ENABLE=NO"
+[ "$is_ci" = 1 ] || debug_xcode_settings="$debug_xcode_settings COMPILATION_CACHE_ENABLE_CACHING=YES"
+
 # Determine effective xcframework target (native arch by default for speed;
 # pass ZIG_FLAGS=-Dxcframework-target=universal if a fat binary is needed).
 has_xcframework_target=0
@@ -738,6 +758,7 @@ if [ "$mode" = "test" ]; then
         -scheme Ghostty \
         -skipPackagePluginValidation \
         ${build_jobs:+-jobs "$build_jobs"} \
+        $debug_xcode_settings \
         "$@")
     exit 0
 fi
@@ -753,6 +774,7 @@ if [ "$config" = "debug" ]; then
         -scheme Ghostty \
         -configuration Debug \
         -skipPackagePluginValidation \
+        $debug_xcode_settings \
         $quiet_flag \
         ${build_jobs:+-jobs "$build_jobs"})
     built_products_dir=$(cd "$real_src/macos" && env \
