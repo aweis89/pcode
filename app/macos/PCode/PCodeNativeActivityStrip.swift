@@ -94,7 +94,9 @@ struct PCodeNativeActivityStrip: View {
                 PCodeTranscriptLatestButton(pane: pane)
                     .layoutPriority(2)
             }
-            if status.busy, let agentsStore {
+            if status.busy && session.state.isOnlyMCPWork {
+                Text(status.phase).lineLimit(1).foregroundStyle(.secondary).help(status.phase)
+            } else if status.busy, let agentsStore {
                 PCodeActivityStripDetailView(
                     busy: status.busy,
                     phase: status.phase,

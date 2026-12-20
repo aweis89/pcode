@@ -1630,7 +1630,7 @@ final class PCodeComposerSession: ObservableObject {
     var isBusy: Bool { state.busy || !outbox.isEmpty || pendingPromptAfterReset != nil }
 
     /// A turn is running: busy, but not just connecting default MCP servers at startup
-    /// (as the Stop button tells them apart). Folds the composer and words its placeholder.
+    /// (as the Stop button tells them apart). Also determines the editor placeholder.
     var isTurnRunning: Bool { isBusy && !state.isOnlyEnablingMCPDefaults }
 
     /// Ctrl+C with nothing typed: stop the turn and clear the queue.

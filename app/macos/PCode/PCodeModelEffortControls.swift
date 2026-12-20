@@ -69,6 +69,10 @@ struct PCodeModelEffortControls: View {
                 }
             }
         }
+        .onDisappear {
+            // Dismantling a floating panel does not reset its presentation binding.
+            if interactive { session.effortPopoverShown = false }
+        }
         .onChange(of: activeEffort) { _, value in
             if PCodeSessionMetadataDisplay.normalizedEffort(value) == nil { session.effortPopoverShown = false }
         }

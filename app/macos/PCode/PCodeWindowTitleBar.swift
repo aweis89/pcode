@@ -820,6 +820,9 @@ private struct PCodeSessionTitleControls: View {
                 .help("\(access) — change session access (/sandbox)")
                 .accessibilityLabel("Access")
                 .accessibilityValue(access)
+                .floatingCard(isPresented: $sandboxShown, edge: .below, alignment: .trailing) {
+                    PCodeSandboxPopover(session: session)
+                }
             Button { session.toggleThinking() } label: { icon(pane.showsThinking ? "eye" : "eye.slash") }
                 .buttonStyle(PCodeTitleBarButtonStyle(active: pane.showsThinking))
                 .help("\(thinking) (/show-thinking)")
@@ -837,6 +840,9 @@ private struct PCodeSessionTitleControls: View {
                         tint: mcp.tone == .error ? .red : .orange))
                     .help(mcp.tooltipText)
                     .accessibilityLabel(mcp.accessibilityLabel)
+                    .floatingCard(isPresented: $mcpShown, edge: .below, alignment: .trailing) {
+                        PCodeMCPPopover(session: session)
+                    }
             }
         }
     }
@@ -858,16 +864,16 @@ private struct PCodeSessionTitleControls: View {
     }
 
     var body: some View {
-        // Keep a single pair of card anchors when the window crosses the menu breakpoint.
+        // A card consumes dismissal clicks inside its anchor. Only overflow shares one.
         ViewThatFits(in: .horizontal) {
             buttons
             overflow
-        }
-        .floatingCard(isPresented: $sandboxShown, edge: .below, alignment: .trailing) {
-            PCodeSandboxPopover(session: session)
-        }
-        .floatingCard(isPresented: $mcpShown, edge: .below, alignment: .trailing) {
-            PCodeMCPPopover(session: session)
+                .floatingCard(isPresented: $sandboxShown, edge: .below, alignment: .trailing) {
+                    PCodeSandboxPopover(session: session)
+                }
+                .floatingCard(isPresented: $mcpShown, edge: .below, alignment: .trailing) {
+                    PCodeMCPPopover(session: session)
+                }
         }
         .onChange(of: mcp.shouldShowIndicator) { _, visible in
             if !visible { mcpShown = false }

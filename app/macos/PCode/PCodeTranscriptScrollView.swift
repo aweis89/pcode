@@ -458,7 +458,8 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
 
     private func syncTurnPhase() {
         let document = transcriptDocumentView
-        if let session = turnPane?.composer, session.isTurnRunning {
+        // Managing MCP servers must not displace a finished result or its scroll range.
+        if let session = turnPane?.composer, session.isTurnRunning, !session.state.isOnlyMCPWork {
             guard document.turnPhaseView == nil else { return }
             let host = NSHostingView(rootView: PCodeTurnPhaseView(session: session))
             host.appearance = NSAppearance(named: document.theme.isDark ? .darkAqua : .aqua)
