@@ -583,14 +583,14 @@ def test_local_vs_remote_policy_blocks_sockets_and_gates_app_ui_and_keychain(
     assert real_hosts in local.deny_connect
     assert real_ghostty in local.deny_connect
     assert real_app in local.deny_connect
-    assert local.deny_services == []
+    assert local.deny_services == list(sandbox.PASTEBOARD_SERVICES)
     assert local.can_read(keychain_dir / "login.keychain-db")
 
     sb = local.seatbelt_profile()
     assert f'(remote unix-socket (subpath "{real_hosts}"))' in sb
     assert f'(remote unix-socket (subpath "{real_ghostty}"))' in sb
     assert f'(remote unix-socket (subpath "{real_app}"))' in sb
-    assert "deny mach-lookup" not in sb
+    assert "com.apple.SecurityServer" not in sb
 
     bwrap = local.bwrap_args()
     assert ["--tmpfs", str(real_hosts)] == bwrap[
@@ -607,14 +607,17 @@ def test_local_vs_remote_policy_blocks_sockets_and_gates_app_ui_and_keychain(
     assert real_hosts in local_custom.deny_connect
     assert real_ghostty in local_custom.deny_connect
     assert not local_custom.can_read(keychain_dir / "login.keychain-db")
-    assert set(local_custom.deny_services) == set(remote_profile.KEYCHAIN_SERVICES)
+    assert set(local_custom.deny_services) == {
+        *remote_profile.KEYCHAIN_SERVICES,
+        *sandbox.PASTEBOARD_SERVICES,
+    }
     assert "(deny mach-lookup" in local_custom.seatbelt_profile()
 
-    # deny_clipboard closes the pasteboard service on its own.
-    clipboard = sandbox.Policy.build([repo], config={"deny_clipboard": True})
+    # The pasteboard is closed by default; deny_clipboard: false reopens it locally.
+    clipboard = sandbox.Policy.build([repo], config={})
     assert set(clipboard.deny_services) == set(sandbox.PASTEBOARD_SERVICES)
     assert '(global-name "com.apple.pasteboard.1")' in clipboard.seatbelt_profile()
-    assert sandbox.Policy.build([repo], config={}).deny_services == []
+    assert sandbox.Policy.build([repo], config={"deny_clipboard": False}).deny_services == []
 
     # Remote profile ignores allow_app_ui and always blocks Keychain.
     remote_profile.activate(remote_profile.RemoteProfile(deny_read=()))

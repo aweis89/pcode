@@ -640,9 +640,10 @@ class Policy:
         if profile is not None or config.get("deny_keychain") is True:
             deny.append("~/Library/Keychains")
             services.extend(remote_profile.KEYCHAIN_SERVICES)
-        # The clipboard likewise: always closed to remote profiles, opt-in locally since
-        # agents and build tools use `pbcopy`.
-        if profile is not None or config.get("deny_clipboard") is True:
+        # The clipboard: closed by default (a password copied from a vault is otherwise
+        # one `pbpaste` away), always closed to remote profiles. `false` reopens it locally
+        # for agents that need `pbcopy`.
+        if profile is not None or config.get("deny_clipboard") is not False:
             services.extend(PASTEBOARD_SERVICES)
         # A remote host's additions apply whatever sandbox.json says.
         if profile is not None:

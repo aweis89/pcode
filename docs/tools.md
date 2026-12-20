@@ -66,7 +66,7 @@ Shell commands run inside macOS `sandbox-exec` (Seatbelt) or Linux `bwrap` (inst
 /allow-writes                                   # show current policy
 ```
 
-Persistent grants live in `sandbox.json` beside `preferences.json`, where you can also customize `"write"`, `"projects"`, `"deny_read"` (replaces the default deny list when present), `"deny_clipboard": true` (macOS: shell commands can't read or write the clipboard, so a password you copy from your vault stays out of reach; always on for remote profiles), or `"shell_sandbox": false` (keeps file-tool checks only). Invalid JSON blocks writes and shell calls until fixed.
+Persistent grants live in `sandbox.json` beside `preferences.json`, where you can also customize `"write"`, `"projects"`, `"deny_read"` (replaces the default deny list when present), `"deny_clipboard": false` (macOS: by default shell commands can't read or write the clipboard, so a password you copy from your vault stays out of reach; `false` lets local commands use `pbcopy`/`pbpaste` again, while remote profiles always block it), or `"shell_sandbox": false` (keeps file-tool checks only). Invalid JSON blocks writes and shell calls until fixed.
 
 What the sandbox does not cover:
 

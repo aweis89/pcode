@@ -111,8 +111,8 @@ proof of safety on arbitrary sites or against programs with local OS access.
   focus can *trigger* an extension fill still needs testing with real extensions.
 - [x] Deny sandboxed shells the Bitwarden/1Password app and CLI data, Pcode Browser
   extension storage and history, and Chromium logins, cookies and extension
-  storage. `"deny_clipboard": true` blocks the pasteboard service (always on in
-  remote profiles); it stays opt-in locally because agents use `pbcopy`.
+  storage. The pasteboard service is blocked by default (`"deny_clipboard": false`
+  reopens it locally; remote profiles always block it).
 - [ ] Treat access to an authenticated site as a separate grant from permission
   to sign in. Require confirmation for consequential actions after login.
 
