@@ -298,7 +298,11 @@ final class DebugSocket {
            let cmd = request["cmd"] as? String {
             let done = DispatchSemaphore(value: 0)
             var answer: [String: Any] = [:]
-            DispatchQueue.main.async {
+            // A run-loop block, not the main dispatch queue: a command whose action opens a
+            // modal alert (`runModal`) never returns, and the serial main queue would then
+            // hold every later command, `press` included. Run-loop blocks keep running
+            // inside the modal session's nested loop.
+            RunLoop.main.perform(inModes: [.common]) {
                 if self.closed {
                     open = false
                     answer = ["ok": false, "error": "the debug socket was turned off"]
