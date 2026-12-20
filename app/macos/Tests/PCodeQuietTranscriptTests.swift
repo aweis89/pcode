@@ -468,7 +468,6 @@ extension PCodeTranscriptTests {
 
     @Test @MainActor func backgroundJobUpdatesInPlaceNeverDimsFinalAnswerAndSurfacesPostTurnFailure() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
-        let snap = PCodeTypography.shared.snapshot
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
         scrollView.layoutSubtreeIfNeeded()

@@ -184,6 +184,26 @@ struct PCodeInspectorFilesStoreTests {
         #expect(PCodeExternalEditor.canOpenInInspectorFiles(atPath: hugeFile.path) == false)
     }
 
+    @Test @MainActor func oversizedLineSuppressesWrappingOnlyForThatFile() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).html")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = PCodeInspectorFilesStore(sessionDirectory: file.deletingLastPathComponent().path)
+        let previous = store.wrapSourceLines
+        defer { store.wrapSourceLines = previous }
+        store.wrapSourceLines = true
+        let long = "<script>\n" + String(repeating: "a", count: 1_527_273) + "\n</script>"
+        try long.write(to: file, atomically: true, encoding: .utf8)
+        _ = store.openFile(path: file.path)
+        #expect(store.activeBuffer?.text == long)
+        #expect(!store.effectiveSourceWrap && store.wrapSourceLines)
+        try String(repeating: "short line\r\n", count: 10000).write(to: file, atomically: true, encoding: .utf8)
+        store.recheckActiveFileOnDisk()
+        #expect(store.effectiveSourceWrap)
+        try long.write(to: file, atomically: true, encoding: .utf8)
+        store.recheckActiveFileOnDisk()
+        #expect(!store.effectiveSourceWrap)
+    }
+
     @Test @MainActor func openEditSaveAndReloadBuffer() throws {
         let fm = FileManager.default
         let tempDir = fm.temporaryDirectory.appendingPathComponent("pcode-files-store-\(UUID().uuidString)", isDirectory: true)

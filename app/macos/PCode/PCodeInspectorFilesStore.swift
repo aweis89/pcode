@@ -116,7 +116,23 @@ struct PCodeOpenFileBuffer: Identifiable, Equatable {
     var displayPath: String
     var basename: String
     var text: String
-    var diskText: String
+    var diskText: String {
+        didSet { hasOversizedLine = Self.hasOversizedLine(in: diskText) }
+    }
+    // CodeEdit mounts a view for every wrapped fragment of a visible line. A single
+    // data URL can create tens of thousands. Scan on load/save, not on every redraw.
+    var hasOversizedLine = false
+
+    static func hasOversizedLine(in text: String) -> Bool {
+        let limit = 64 * 1024
+        guard text.utf8.count > limit else { return false }
+        var length = 0
+        for byte in text.utf8 {
+            length = byte == 10 || byte == 13 ? 0 : length + 1
+            if length > limit { return true }
+        }
+        return false
+    }
     var diskChangedConflict: Bool = false
     var isMissingOnDisk: Bool = false
     var errorMessage: String?
@@ -321,6 +337,10 @@ final class PCodeInspectorFilesStore: ObservableObject {
         fileWatcher?.cancel()
         fileWatcher = nil
         indexTask?.cancel()
+    }
+
+    var effectiveSourceWrap: Bool {
+        wrapSourceLines && activeBuffer?.hasOversizedLine != true
     }
 
     var activeBuffer: PCodeOpenFileBuffer? {
@@ -1021,6 +1041,7 @@ final class PCodeInspectorFilesStore: ObservableObject {
             basename: basename,
             text: text,
             diskText: text,
+            hasOversizedLine: PCodeOpenFileBuffer.hasOversizedLine(in: text),
             fileSize: Int64(data.count),
             lastLoadedAt: Date(),
             highlightedLineRange: highlightedLineRange,

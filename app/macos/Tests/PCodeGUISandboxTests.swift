@@ -145,7 +145,7 @@ struct PCodeGUISandboxGeometryTests {
     @Test func clampingKeepsEveryPointStrictlyOnTheDisplay() {
         let far = PCodeVirtualDisplayGeometry.clamp(CGPoint(x: -5000, y: 99999), to: display)
         #expect(display.contains(far))
-        let edge = try? #require(PCodeVirtualDisplayGeometry.global(fromAgent: CGPoint(x: 1439.99, y: 809.99), display: display))
+        let edge = PCodeVirtualDisplayGeometry.global(fromAgent: CGPoint(x: 1439.99, y: 809.99), display: display)
         #expect(edge.map(display.contains) == true)
     }
 

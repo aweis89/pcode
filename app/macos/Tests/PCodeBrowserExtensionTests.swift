@@ -826,7 +826,8 @@ struct PCodeBrowserExtensionTests {
         let manager = PCodeBitwardenBrowser.shared
         let id = UUID()
         let prompts = PromptCounter(answer: true)
-        let first = try PCodeBitwardenSession(profile: id, sites: #require(PCodeBitwardenSession.Sites(sharing: a)), prompter: prompts.prompter)
+        let sitesA = try #require(PCodeBitwardenSession.Sites(sharing: a))
+        let first = try PCodeBitwardenSession(profile: id, sites: sitesA, prompter: prompts.prompter)
         defer { manager.end(); first.close() }
         try #require(manager.beginSignIn(from: a))
         try await first.load(Data(contentsOf: URL(fileURLWithPath: path)))
@@ -891,7 +892,8 @@ struct PCodeBrowserExtensionTests {
         }
         _ = try await left.webView.evaluateJavaScript("document.cookie='fixture=; Max-Age=0; Secure'")
         let sibling = source.newTab(profileID: profile, activate: false)
-        let third = try PCodeBitwardenSession(profile: id, sites: #require(PCodeBitwardenSession.Sites(sibling)), sharing: first.vault)
+        let siblingSites = try #require(PCodeBitwardenSession.Sites(sibling))
+        let third = try PCodeBitwardenSession(profile: id, sites: siblingSites, sharing: first.vault)
         defer { third.close() }
         try #require(manager.beginSignIn(from: sibling))
         try manager.mount(third)

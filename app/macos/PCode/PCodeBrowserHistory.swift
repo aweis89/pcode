@@ -28,7 +28,7 @@ final class PCodeBrowserHistory {
                 .appendingPathComponent("pcode-browser-history-tests-\(ProcessInfo.processInfo.processIdentifier)")
     )
     /// Entries kept per profile; the least recently visited go first.
-    static let cap = 5_000
+    nonisolated static let cap = 5_000
 
     nonisolated static var defaultDirectory: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first

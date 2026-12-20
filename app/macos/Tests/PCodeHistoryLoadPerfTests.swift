@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import Testing
 @testable import Ghostty
 
@@ -521,11 +522,11 @@ extension PCodeTranscriptTests {
     // MARK: - Deferred changes-store hunk parsing
 
     @Test @MainActor func deferredChangesStoreHunkParsingPreservesStatsAndHydratesOnDemand() {
-        var parseCalls = 0
+        let parseCalls = OSAllocatedUnfairLock(initialState: 0)
         let store = PCodeSessionChangesStore(
             sessionDirectory: "/tmp/project",
             parseHunks: { patch in
-                parseCalls += 1
+                parseCalls.withLock { $0 += 1 }
                 return PCodeDiffParser.parseHunks(patch)
             })
         store.setDefersHunkParsing(true)
@@ -542,7 +543,7 @@ extension PCodeTranscriptTests {
         ]))
 
         // Stats and file list are immediately accurate with zero hunk parsing.
-        #expect(parseCalls == 0)
+        #expect(parseCalls.withLock { $0 } == 0)
         #expect(store.sessionFiles.count == 1)
         #expect(store.sessionStats.added == 2)
         #expect(store.sessionStats.removed == 1)
@@ -551,9 +552,9 @@ extension PCodeTranscriptTests {
         // Hydrating one edit via `singleEdit(for:)` backfills its bucket entry so opening
         // the inspector later does not parse the same patch a second time.
         #expect(!(store.singleEdit(for: "c1")?.hunks.isEmpty ?? true))
-        #expect(parseCalls == 1)
+        #expect(parseCalls.withLock { $0 } == 1)
         store.setDefersHunkParsing(false)
-        #expect(parseCalls == 1)
+        #expect(parseCalls.withLock { $0 } == 1)
         #expect(!store.sessionFiles[0].hunks.isEmpty)
 
         // A 0-hunk patch is still only parsed once while deferred.
@@ -567,11 +568,11 @@ extension PCodeTranscriptTests {
             added: 0,
             removed: 0,
             truncated: false))
-        #expect(parseCalls == 1)
+        #expect(parseCalls.withLock { $0 } == 1)
         #expect(store.singleEdit(for: "c2")?.hunks.isEmpty == true)
-        #expect(parseCalls == 2)
+        #expect(parseCalls.withLock { $0 } == 2)
         #expect(store.singleEdit(for: "c2")?.hunks.isEmpty == true)
-        #expect(parseCalls == 2)
+        #expect(parseCalls.withLock { $0 } == 2)
     }
 
     // MARK: - Direct hostID fast path

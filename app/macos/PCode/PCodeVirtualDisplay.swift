@@ -52,12 +52,12 @@ final class PCodeVirtualDisplay {
     static let shared = PCodeVirtualDisplay(backend: PCodeCGVirtualDisplayBackend(), linger: 30 * 60)
 
     /// Points, the size agents' coordinates are scaled from (`PCodeVirtualDisplayGeometry`).
-    static let size = CGSize(width: 1920, height: 1080)
+    nonisolated static let size = CGSize(width: 1920, height: 1080)
     static let name = "Pcode GUI Sandbox"
-    static let vendorID: UInt32 = 0x5043  // "PC"
-    static let productID: UInt32 = 0x4755  // "GU"
+    nonisolated static let vendorID: UInt32 = 0x5043  // "PC"
+    nonisolated static let productID: UInt32 = 0x4755  // "GU"
     /// Fixed, never the PID: a new serial is a new monitor to macOS.
-    static let serialNumber: UInt32 = 1
+    nonisolated static let serialNumber: UInt32 = 1
 
     enum State: Equatable {
         case idle
@@ -331,7 +331,7 @@ final class PCodeVirtualDisplay {
 /// long as the app rather than one test run.
 @MainActor
 enum PCodeVirtualDisplayProvider {
-    static let requestName = Notification.Name("com.pcode.virtualDisplay.request")
+    nonisolated static let requestName = Notification.Name("com.pcode.virtualDisplay.request")
     private static var observer: NSObjectProtocol?
 
     /// Only the installed production app answers: isolated test apps and test hosts are

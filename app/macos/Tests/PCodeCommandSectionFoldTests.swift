@@ -491,7 +491,7 @@ extension PCodeTranscriptTests {
     }
 
     @Test @MainActor func sectioningWithMoreThanThreeAlreadySettledCommandsHoldsListAboveAnswer() throws {
-        let (window, scrollView, doc) = Self.foldDoc()
+        let (window, _, doc) = Self.foldDoc()
         defer { window.contentView = nil }
         // Only 2 tool chunks (`r0`, `r1`) so the stretch is not yet sectioned despite 4 settled commands.
         let initial = [

@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aaron Weisberg <aaronweisberg@gmail.com>
+Date: Sun, 20 Dec 2026 10:05:25 -0700
+Subject: [PATCH 14/14] pcode: skip the dSYM in Debug builds
+
+The Ghostty target's Debug configuration asked for dwarf-with-dsym, so
+every incremental Debug build and test run ran dsymutil over the whole
+app binary after linking. Debug builds are only compile checks, test
+hosts and local test apps; DWARF in the object files is enough for lldb
+and the dSYM is only wanted for release builds, which keep it.
+---
+ macos/Ghostty.xcodeproj/project.pbxproj | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/macos/Ghostty.xcodeproj/project.pbxproj b/macos/Ghostty.xcodeproj/project.pbxproj
+index 121f0c6c1..3b9cf4251 100644
+--- a/macos/Ghostty.xcodeproj/project.pbxproj
++++ b/macos/Ghostty.xcodeproj/project.pbxproj
+@@ -950,7 +950,7 @@
+ 				COMBINE_HIDPI_IMAGES = YES;
+ 				CURRENT_PROJECT_VERSION = 1;
+ 				DEAD_CODE_STRIPPING = YES;
+-				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
++				DEBUG_INFORMATION_FORMAT = dwarf;
+ 				DEVELOPMENT_TEAM = "";
+ 				ENABLE_HARDENED_RUNTIME = YES;
+ 				ENABLE_PREVIEWS = YES;

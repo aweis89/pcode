@@ -1,7 +1,9 @@
 import Foundation
 import Testing
 
-@testable import Ghostty
+// The test target's concurrency checking sees the module's @MainActor
+// callback types as @Sendable, which the module itself does not.
+@preconcurrency @testable import Ghostty
 
 @MainActor
 struct PCodeKeepAwakeTests {

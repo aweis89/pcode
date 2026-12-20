@@ -45,7 +45,7 @@ struct PCodeBrowserAgentOverlayTests {
         #expect(Overlay.quotedLabel("Sign\n   in") == "'Sign in'")
         #expect(Overlay.quotedLabel("") == nil)
         let long = String(repeating: "word ", count: 20)
-        let quoted = try? #require(Overlay.quotedLabel(long))
+        let quoted = Overlay.quotedLabel(long)
         #expect(quoted?.hasSuffix("…'") == true)
         #expect((quoted?.count ?? 0) <= Overlay.maxLabelLength + 2)
     }

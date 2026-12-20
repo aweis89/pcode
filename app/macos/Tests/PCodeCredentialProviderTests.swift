@@ -454,7 +454,7 @@ struct PCodeCredentialProviderTests {
             store.beginFill(from: .bitwarden)
             for _ in 0..<100 where store.isFetchingCredentials { try await Task.sleep(for: .milliseconds(50)) }
             let choice = try #require(store.credentialChoices.first)
-            weak var service = store.pickerService
+            weak let service = store.pickerService
             #expect(service != nil)
             switch reason {
             case "expired":

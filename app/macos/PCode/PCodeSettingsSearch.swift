@@ -190,6 +190,8 @@ enum PCodeSettingsSearch {
             return [
                 Entry(.editor, "editor.keyBindings", "Key bindings", in: "Editing",
                       ["vi", "vim", "emacs", "keymap", "modal editing", "editing mode", "composer"]),
+                Entry(.editor, "editor.compactComposer", "Compact composer while a reply streams", in: "Composer",
+                      ["collapse", "fold", "hide", "minimize", "auto-hide", "streaming", "composer", "input"]),
                 Entry(.editor, "editor.leader", "Leader key", in: "Vi Mode", ["vi", "vim", "prefix", "bind"]),
                 Entry(.editor, "editor.escape", "Leave insert mode", in: "Vi Mode",
                       ["vi", "vim", "escape sequence", "jj", "jk", "insert mode"]),

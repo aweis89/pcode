@@ -7,14 +7,19 @@ import AppKit
 /// split, a populated draft's command badge, a long `lead → worker` model label). Each
 /// tier trades detail for room, and Send/Stop never leaves the row:
 ///
-/// - `wide`: everything with its label (`claude claude-opus-5-5`, `default`, `Full access`).
-/// - `compact`: the model drops its provider and a long label truncates; effort, access
-///   and Clear go icon-only.
+/// - `wide`: everything with its label (`claude Opus 5.5`, `default`, `Full access`).
+/// - `compact`: a long model label truncates; effort, access and Clear go icon-only.
 /// - `narrow`: the model label may truncate (a paired label's worker first); send mode
 ///   and context move into the overflow menu, and a recognized command's badge hides.
-/// - `minimal`: a paired label shows only its lead; effort and access move into the
-///   overflow menu too (their cards anchor on it), and draft badges hide (the card's
-///   border still shows the draft mode).
+/// - `minimal`: the model drops its provider and a paired label shows only its lead;
+///   effort and access move into the overflow menu too (their cards anchor on it), and
+///   draft badges hide (the card's border still shows the draft mode).
+///
+/// The provider stays until `minimal` because the same model is often offered by
+/// several providers (`claude` and `anthropic` bill differently).
+///
+/// The send mode shows inline only when it isn't the default `steering`, which the
+/// placeholder and Send button already convey while a turn runs.
 enum PCodeComposerToolbarTier: Int, Comparable, CaseIterable {
     case wide
     case compact
@@ -64,6 +69,17 @@ struct PCodeComposerToolbarLayout: Equatable {
         var sendMode = "steering"
         /// The dictation microphone beside Send.
         var showsMic = false
+        /// The context reads as a percentage beside a ring rather than as token counts.
+        var contextHasRing = false
+
+        /// The default send mode needs no pill (`showsSendModePill`).
+        var showsSendMode: Bool { PCodeComposerToolbarLayout.showsSendModePill(sendMode) }
+    }
+
+    /// `label` is the mode as the pill would read (`queue (once)`): only a non-default
+    /// mode earns room in the row.
+    static func showsSendModePill(_ label: String) -> Bool {
+        label != PCodeComposerSession.sendModes[0]
     }
 
     let tier: PCodeComposerToolbarTier
@@ -96,6 +112,8 @@ struct PCodeComposerToolbarLayout: Equatable {
     /// In `compact` a long model label truncates to this rather than costing the row
     /// its send mode and context (`claude-opus-5-5 → gemini…`).
     static let compactModelCap: CGFloat = 150
+    /// The context usage ring's diameter, before scaling.
+    static let contextRingSide: CGFloat = 11
 
     /// Composer controls follow the reading font up, never down, to a fifth larger, so
     /// a large font setting reads in the toolbar without crowding it at the default.
@@ -173,7 +191,8 @@ struct PCodeComposerToolbarLayout: Equatable {
         // The spacer between the leading and trailing groups.
         items.append(spacerMinLength)
         if !content.context.isEmpty, layout.contextInline {
-            items.append(8 * scale + textWidth(content.context, size: 10.5 * scale, monospacedDigits: true))
+            let ring = content.contextHasRing ? (contextRingSide + 4) * scale : 0
+            items.append(8 * scale + ring + textWidth(content.context, size: 10.5 * scale, monospacedDigits: true))
         }
         if let access = content.access, layout.access != .menu {
             items.append(pillWidth(label: layout.access == .full ? access : nil, padding: 8, scale: scale))
@@ -181,7 +200,7 @@ struct PCodeComposerToolbarLayout: Equatable {
         if content.showsClear, layout.clear != .menu {
             items.append(pillWidth(label: layout.clear == .full ? "Clear" : nil, padding: 8, scale: scale))
         }
-        if layout.sendModeInline {
+        if layout.sendModeInline, content.showsSendMode {
             items.append(14 * scale + textWidth(content.sendMode, size: 10.5 * scale))
         }
         if layout.showsOverflow { items.append(buttonSide * scale) }
@@ -196,10 +215,10 @@ struct PCodeComposerToolbarLayout: Equatable {
             return Self(tier: tier, showsProvider: true, showsWorker: true, effort: .full, access: .full,
                         clear: .full, contextInline: true, sendModeInline: true, badgeInline: true)
         case .compact:
-            return Self(tier: tier, showsProvider: false, showsWorker: true, effort: .icon, access: .icon,
+            return Self(tier: tier, showsProvider: true, showsWorker: true, effort: .icon, access: .icon,
                         clear: .icon, contextInline: true, sendModeInline: true, badgeInline: true)
         case .narrow:
-            return Self(tier: tier, showsProvider: false, showsWorker: true, effort: .icon, access: .icon,
+            return Self(tier: tier, showsProvider: true, showsWorker: true, effort: .icon, access: .icon,
                         clear: .icon, contextInline: false, sendModeInline: false, badgeInline: badge != .command)
         case .minimal:
             return Self(tier: tier, showsProvider: false, showsWorker: false, effort: .menu, access: .menu,

@@ -132,7 +132,7 @@ extension PCodeComposerTests {
         #expect(worker == PCodeEffectiveWorker(spec: Self.opus, source: .pairing(lead: Self.fable)))
         #expect(
             PCodeNativeSessionPaneContent.modelPillDisplay(model: Self.fable, team: nil, worker: worker)
-                == PCodeComposerModelPillDisplay(provider: nil, model: "Fable 5.2", isTeam: false, worker: "Opus 5.5"))
+                == PCodeComposerModelPillDisplay(provider: "claude", model: "Fable 5.2", isTeam: false, worker: "Opus 5.5"))
         let tooltip = PCodeNativeSessionPaneContent.modelPillTooltip(
             model: Self.fable, team: nil, rateLimitFallbackFrom: "", interactive: false, worker: worker)
         #expect(tooltip.contains("Workers: \(Self.opus)"))

@@ -239,9 +239,9 @@ struct PCodeBrowserFilterListTests {
             PCodeBrowserFilterList.easyList.url: "[Adblock Plus 2.0]\n||ads.example.com^\n",
             PCodeBrowserFilterList.easyPrivacy.url: "<html>captive portal</html>",
         ])
-        let store = PCodeBrowserFilterListStore(directory: dir, autoRefresh: false) { url in
+        let store = PCodeBrowserFilterListStore(directory: dir, autoRefresh: false, fetch: { url in
             Data((bodies.value[url] ?? "").utf8)
-        }
+        })
 
         #expect(await store.update([.easyList, .easyPrivacy]))
         #expect(FileManager.default.fileExists(atPath: store.fileURL(for: .easyList).path))
@@ -259,10 +259,10 @@ struct PCodeBrowserFilterListTests {
         let dir = try Self.makeTempDirectory("filter-dedup")
         defer { try? FileManager.default.removeItem(at: dir) }
         let calls = Box(0)
-        let store = PCodeBrowserFilterListStore(directory: dir, autoRefresh: false) { _ in
+        let store = PCodeBrowserFilterListStore(directory: dir, autoRefresh: false, fetch: { _ in
             calls.value += 1
             return Data("[Adblock Plus 2.0]\n||ads.example^\n".utf8)
-        }
+        })
         #expect(await store.update([.easyList, .easyList]))
         #expect(calls.value == 1)
     }
@@ -282,10 +282,10 @@ struct PCodeBrowserFilterListTests {
         settings.setFilterList(.easyPrivacy, enabled: false)
 
         let fetched = Box<[URL]>([])
-        let filterLists = PCodeBrowserFilterListStore(directory: listDir, autoRefresh: false) { url in
+        let filterLists = PCodeBrowserFilterListStore(directory: listDir, autoRefresh: false, fetch: { url in
             fetched.value.append(url)
             return Data("[Adblock Plus 2.0]\n||cookie-banner.example^\n".utf8)
-        }
+        })
         let blocker = PCodeBrowserContentBlocker(store: ruleStore, cleanupPrefix: nil) {
             filterLists.ruleSource(for: settings.contentBlocking)
         }
@@ -314,7 +314,7 @@ struct PCodeBrowserFilterListTests {
         let dir = try Self.makeTempDirectory("filter-source")
         defer { try? FileManager.default.removeItem(at: dir) }
         let body = Box("[Adblock Plus 2.0]\n||one.example^\n")
-        let store = PCodeBrowserFilterListStore(directory: dir, autoRefresh: false) { _ in Data(body.value.utf8) }
+        let store = PCodeBrowserFilterListStore(directory: dir, autoRefresh: false, fetch: { _ in Data(body.value.utf8) })
         var policy = PCodeBrowserContentBlocking(enabledFilterLists: ["easylist"])
 
         func identifier() async -> String {
