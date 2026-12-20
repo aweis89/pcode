@@ -108,10 +108,13 @@ struct PCodeComposerToolbarLayoutTests {
     }
 
     @Test func largeFontGivesUpLabelsSooner() {
-        let width = Self.toolbarWidth(paneWidth: 500)
-        let regular = Layout.make(width: width, content: Self.content(model: Self.single), scale: 1)
-        let large = Layout.make(width: width, content: Self.content(model: Self.single), scale: Self.largeFont)
-        #expect(large.tier > regular.tier)
+        let pairs = Self.paneWidths.map { pane in
+            let width = Self.toolbarWidth(paneWidth: pane)
+            return (Layout.make(width: width, content: Self.content(model: Self.single), scale: 1).tier,
+                    Layout.make(width: width, content: Self.content(model: Self.single), scale: Self.largeFont).tier)
+        }
+        #expect(pairs.allSatisfy { regular, large in large >= regular })
+        #expect(pairs.contains { regular, large in large > regular })
         #expect(Self.largeFont == 1.2)
         #expect(Layout.controlScale(typographySize: PCodeTypography.minSize) == 1)
         #expect(Layout.controlScale(typographySize: PCodeTypography.defaultSize) == 1)
@@ -141,10 +144,13 @@ struct PCodeComposerToolbarLayoutTests {
     @Test func pairedLabelsKeepBothHalvesUntilMinimal() {
         let compact = Layout.preset(.compact, badge: .none)
         #expect(compact.modelDisplay(Self.paired)
-            == PCodeComposerModelPillDisplay(provider: nil, model: "claude-opus-5-5", isTeam: true, worker: Self.paired.worker))
+            == PCodeComposerModelPillDisplay(provider: nil, model: "Opus 5.5", isTeam: true, worker: Self.paired.worker))
         #expect(Layout.preset(.narrow, badge: .none).modelDisplay(Self.paired).worker == Self.paired.worker)
         #expect(Layout.preset(.minimal, badge: .none).modelDisplay(Self.paired).worker == nil)
-        #expect(compact.modelDisplay(Self.single).provider == nil)
+        // The same model comes from several providers, so the provider stays until minimal.
+        #expect(compact.modelDisplay(Self.single).provider == "claude")
+        #expect(Layout.preset(.narrow, badge: .none).modelDisplay(Self.single).provider == "claude")
+        #expect(Layout.preset(.minimal, badge: .none).modelDisplay(Self.single).provider == nil)
         #expect(Layout.preset(.wide, badge: .none).modelDisplay(Self.single) == Self.single)
 
         // A long paired label truncates in compact rather than costing send mode and context.
@@ -195,9 +201,9 @@ struct PCodeComposerToolbarLayoutTests {
         let focused = PCodeComposerFocusCue.make(focused: true, interactive: true, isDark: isDark, increasedContrast: false)
         let idle = PCodeComposerFocusCue.make(focused: false, interactive: true, isDark: isDark, increasedContrast: false)
         let snapshot = PCodeComposerFocusCue.make(focused: false, interactive: false, isDark: isDark, increasedContrast: false)
-        #expect(focused.borderOpacity > idle.borderOpacity && idle.borderOpacity > snapshot.borderOpacity)
-        #expect(focused.borderWidth > idle.borderWidth)
-        #expect(focused.glowOpacity > 0 && idle.glowOpacity == 0 && snapshot.glowOpacity == 0)
+        // A hairline either way: the accent and its strength mark focus, not a heavier ring.
+        #expect(focused.borderOpacity > 2 * idle.borderOpacity && idle.borderOpacity > snapshot.borderOpacity)
+        #expect(focused.borderWidth == 1 && idle.borderWidth == 1)
 
         let contrast = PCodeComposerFocusCue.make(focused: false, interactive: true, isDark: isDark, increasedContrast: true)
         #expect(contrast.borderOpacity >= 0.5)

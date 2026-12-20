@@ -76,6 +76,14 @@ final class PCodeComposerTextView: NSTextView {
     var isInputCovered: () -> Bool = { false }
     /// First-responder transitions so the composer card can subtly accent its border.
     var onFocusChange: ((Bool) -> Void)?
+    /// A click in the text: the reader's own move, unlike a focus change, which code
+    /// makes too. Opens a folded composer (`PCodeComposerCompaction`).
+    var onMouseDown: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onMouseDown?()
+        super.mouseDown(with: event)
+    }
 
     /// What `event` does in the composer, or nil for `NSTextView`'s own handling.
     static func action(
@@ -566,6 +574,10 @@ final class PCodeComposerEditorView: NSScrollView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    func applyPlaceholder(_ text: String) {
+        if textView.placeholder != text { textView.placeholder = text }
+    }
+
     func applyColors(foreground: NSColor, accent: NSColor) {
         guard lastForeground != foreground || lastAccent != accent else { return }
         lastForeground = foreground
@@ -708,10 +720,14 @@ struct PCodeComposerEditor: NSViewRepresentable {
     let accent: NSColor
     @Binding var contentHeight: CGFloat
     @Binding var isFocused: Bool
+    /// Replaces the stock placeholder (Conductor's, or what Enter does while a turn runs).
+    var placeholder: String = PCodeComposerEditorView.placeholder
+    var onClick: (() -> Void)?
 
     func makeNSView(context: Context) -> PCodeComposerEditorView {
         editor.removeFromSuperview()  // Still in the pane view being torn down.
         editor.applyColors(foreground: foreground, accent: accent)
+        editor.applyPlaceholder(placeholder)
         let heightBinding = _contentHeight
         let focusBinding = _isFocused
         editor.onContentHeightChange = { height in
@@ -721,6 +737,7 @@ struct PCodeComposerEditor: NSViewRepresentable {
         editor.textView.onFocusChange = { focused in
             DispatchQueue.main.async { focusBinding.wrappedValue = focused }
         }
+        editor.textView.onMouseDown = onClick
         DispatchQueue.main.async { [weak editor] in
             guard let editor else { return }
             editor.reportHeight()
@@ -731,5 +748,6 @@ struct PCodeComposerEditor: NSViewRepresentable {
 
     func updateNSView(_ nsView: PCodeComposerEditorView, context: Context) {
         nsView.applyColors(foreground: foreground, accent: accent)
+        nsView.applyPlaceholder(placeholder)
     }
 }

@@ -25,6 +25,8 @@ struct PCodeEditorSettingsPane: View {
     @State private var useSequence = false
     @State private var sequence = ""
     @State private var wrappedRows = true
+    @AppStorage(PCodeComposerCompaction.defaultsKey)
+    private var compactWhileResponding = PCodeComposerCompaction.defaultEnabled
 
     /// The text fields save on Return or when focus leaves them, never mid-word:
     /// a half-typed `jk` must not leave `j` as the escape sequence.
@@ -52,6 +54,18 @@ struct PCodeEditorSettingsPane: View {
                 Text("Editing")
             } footer: {
                 PCodeSettingsScopeNote(.userWithProjectOverride)
+            }
+
+            Section {
+                Toggle(isOn: $compactWhileResponding) {
+                    PCodeSettingLabel(
+                        "Compact composer while a reply streams",
+                        detail: "Folds the composer to one line when you send, giving the transcript more room. "
+                            + "Typing or clicking it opens it out again.")
+                }
+                .settingsAnchor("editor.compactComposer")
+            } header: {
+                Text("Composer")
             }
 
             Section {
