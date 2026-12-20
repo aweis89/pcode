@@ -748,9 +748,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Whether this pane is currently focused and visible to the user (defaults to `true` for standalone views).
     private(set) var isPaneActive: Bool = true
     /// An unfocused or partially covered pane can still be read. Only an invisible one
-    /// can leave a streaming row's last painted revision in place.
+    /// can leave a streaming row's last painted revision in place indefinitely.
     private var isPaneOnScreen = true
     private var deferredThinkingID: String?
+    private var thinkingLayoutWork: DispatchWorkItem?
     /// Pause duration after returning to a `pausedAway` pane before gently resuming auto-scroll.
     var resumingDwellDuration: TimeInterval = 0.8
     private var resumingDwellTimer: Timer?
@@ -861,6 +862,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             stopDisplayLink()
             stopLiveRunningTimer()
             cancelResumingDwellTimer()
+            cancelThinkingLayout()
             widthSettleWorkItem?.cancel()
             widthSettleWorkItem = nil
             heldFoldToken = 0
@@ -887,6 +889,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 guard let self else { return }
                 self.windowActivity = state
                 self.displayLink?.preferredFrameRateRange = Self.displayLinkFrameRate(for: state)
+                if state.isVisible { self.flushThinkingLayout() }
             }
             layoutEngine.backingScale = window.backingScaleFactor
             if isStreamingAnimationActive {
@@ -1278,6 +1281,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         tickerDwellByRowID.removeAll(keepingCapacity: false)
         tickerRefreshToken &+= 1
         liveOutputShownIDs.removeAll(keepingCapacity: false)
+        cancelThinkingLayout()
         deferredThinkingID = nil
         heldShrinkIDs.removeAll(keepingCapacity: false)
         listedSectionIDs.removeAll(keepingCapacity: false)
@@ -2829,14 +2833,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if existing.turnID != item.turnID { rebuildItemIndexMap() }
             syncStackedToolSpacing(around: existingIdx)
             invalidateSearchIndex()
-            // Keep the model, search and revision current, but don't lay out a growing
-            // thought in TextKit for every token behind Results. A settle still mounts
-            // immediately, before anything below it can be read.
-            if !isPaneOnScreen, item.isStreamingThought, existing.isStreamingThought {
+            // Keep model, search and revision current. Only batch visual updates to
+            // an existing streaming thought; first paint and settlement are immediate.
+            if item.isStreamingThought, existing.isStreamingThought,
+               !isPaneOnScreen || (windowActivity == .inactiveVisible && window != nil && reveal) {
                 deferredThinkingID = item.id
+                if isPaneOnScreen { scheduleThinkingLayout() }
                 return existingIdx
             }
-            if deferredThinkingID == item.id { deferredThinkingID = nil }
+            if deferredThinkingID == item.id {
+                cancelThinkingLayout()
+                deferredThinkingID = nil
+            }
             mountViews(in: pcodeClipViewportRect)
             markUnreadIfOverflowedWhilePaused()
             trackRunningState(for: item)
@@ -5183,6 +5191,34 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         onVisibleTurnChanged?(current)
     }
 
+    /// An inactive window can show live text without laying out a growing TextKit
+    /// paragraph for every token. Don't move the deadline as more tokens arrive.
+    private func scheduleThinkingLayout() {
+        guard thinkingLayoutWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.thinkingLayoutWork = nil
+            self.flushThinkingLayout()
+        }
+        thinkingLayoutWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+    }
+
+    private func cancelThinkingLayout() {
+        thinkingLayoutWork?.cancel()
+        thinkingLayoutWork = nil
+    }
+
+    private func flushThinkingLayout() {
+        guard isPaneOnScreen, let id = deferredThinkingID else { return }
+        cancelThinkingLayout()
+        deferredThinkingID = nil
+        guard itemIndexByID[id] != nil else { return }
+        mountViews(in: pcodeClipViewportRect)
+        markUnreadIfOverflowedWhilePaused()
+        updateVisibleTurnIfNeeded()
+    }
+
     /// Catch up before `setPaneActive` decides whether new content overflowed the viewport,
     /// including when the pane becomes readable without gaining keyboard focus.
     func setPaneOnScreen(_ visible: Bool) {
@@ -5192,15 +5228,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             card.setEnvironmentVisible(visible)
         }
         syncLiveRunningTimer()
-        guard visible else { return }
-        if !runningToolIDs.isEmpty { refreshRunningCards() }
-        if let id = deferredThinkingID {
-            deferredThinkingID = nil
-            if itemIndexByID[id] != nil {
-                mountViews(in: pcodeClipViewportRect)
-                markUnreadIfOverflowedWhilePaused()
-            }
+        guard visible else {
+            cancelThinkingLayout()
+            return
         }
+        if !runningToolIDs.isEmpty { refreshRunningCards() }
+        flushThinkingLayout()
         scheduleOffscreenMeasuring()
     }
 
@@ -5871,10 +5904,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 width: effectiveWidth,
                 appearanceGeneration: appearanceGeneration)
 
-            // A watched job can remount the viewport between hidden thinking deltas.
-            // Keep the old revision dirty until reveal, but still honor geometry changes.
+            // A watched job can remount the viewport between thinking deltas.
+            // Keep the revision dirty until the next paint, but honor geometry changes.
             let applied = appliedStates[item.id]
-            let defersRevision = !isPaneOnScreen && deferredThinkingID == item.id
+            let defersRevision = deferredThinkingID == item.id
                 && applied?.width == effectiveWidth && applied?.appearanceGeneration == appearanceGeneration
                 && item.isStreamingThought
             let needsConfigure = isFreshMount

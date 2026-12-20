@@ -368,6 +368,43 @@ extension PCodeTranscriptTests {
         #expect(doc.items.last?.plainText.contains("Answer.") == true)
     }
 
+    @Test @MainActor func inactiveWindowBatchesOnlyStreamingThoughtLayout() async throws {
+        let (view, doc) = Self.stabilityDoc()
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let monitor = PCodeWindowActivityMonitor.forWindow(window)
+        defer { monitor.setStateForTesting(nil); window.close() }
+        monitor.setStateForTesting(.inactiveVisible)
+        window.contentView = view
+        doc.showThinking = true
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "run"), reveal: true)
+        reducer.apply(.thinkingDelta("First"), reveal: true)
+        let idx = try #require(doc.indexOfItem(id: "host-thinking-1"))
+        let row = try #require(doc.mountedRow(forItemID: "host-thinking-1")?.primaryTextView)
+        func text() -> String? { row.textContentStorage.attributedString?.string }
+        #expect(text() == "First")
+        for _ in 0..<10 { reducer.apply(.thinkingDelta(" word"), reveal: true) }
+        let thought = "First" + String(repeating: " word", count: 10)
+        #expect(doc.items[idx].plainText == thought)
+        #expect(text() == "First")
+        // A quiet stream still paints its most recent words without waiting for more input.
+        for _ in 0..<100 where text() != thought { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(text() == thought)
+        reducer.apply(.thinkingDelta(" last"), reveal: true)
+        #expect(text() == thought)
+        monitor.setStateForTesting(.active)
+        #expect(text() == thought + " last")
+        reducer.apply(.thinkingDelta(" live"), reveal: true)
+        #expect(text() == thought + " last live")
+
+        monitor.setStateForTesting(.inactiveVisible)
+        reducer.apply(.thinkingDelta(" done"), reveal: true)
+        reducer.apply(.message(markdown: "Answer."), reveal: true)
+        #expect(text() == thought + " last live done")
+        #expect(doc.items.last?.plainText.contains("Answer.") == true)
+    }
+
     @Test @MainActor func showingActivityCatchesUpEvenWhenItCannotFollow() throws {
         let (view, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(view) {} }
