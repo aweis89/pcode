@@ -528,14 +528,26 @@ try_reap_and_acquire_stale_lock() {
 # ahead. Each waiter leaves a ticket named <epoch>.<pid> in ghostty.queue and
 # only the oldest live ticket may take the lock; dead waiters' tickets are
 # dropped. A build.sh without the queue still takes the lock by mkdir alone.
+# Ticket names are digits only, so the unquoted expansion below is safe; any
+# other entry in the directory is ignored.
+queue_tickets() {
+    ls "$queue_dir" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+$' | sort -t. -k1,1n -k2,2n
+}
+
 queue_head() {
-    for t in $(ls "$queue_dir" 2>/dev/null | sort -t. -k1,1n -k2,2n); do
-        case "$t" in
-            *.*[!0-9]*|.*|*.) rm -f "$queue_dir/$t"; continue ;;
-        esac
+    for t in $(queue_tickets); do
+        pid=${t##*.}
+        # A stale ticket carrying our own pid (reused after a crash) would
+        # otherwise look live forever and stall everyone behind it.
+        if [ "$pid" = "$$" ] && [ "$queue_dir/$t" != "$ticket" ]; then
+            rm -f "$queue_dir/$t"
+            continue
+        fi
         # A live pid alone isn't enough: after a crash or reboot an old
         # ticket's pid can belong to anything, and it would block the queue.
-        case "$(ps -o command= -p "${t##*.}" 2>/dev/null)" in
+        # A stopped waiter (Ctrl-Z) keeps its place but doesn't block.
+        case "$(ps -o state=,command= -p "$pid" 2>/dev/null)" in
+            T*build.sh*) continue ;;
             *build.sh*)
                 printf '%s\n' "$t"
                 return 0
@@ -561,6 +573,7 @@ acquire_lock() {
 
     if [ "$no_wait" = 0 ]; then
         mkdir -p "$queue_dir"
+        rm -f "$queue_dir"/*."$$"
         ticket="$queue_dir/$(date +%s).$$"
         : > "$ticket"
     fi
@@ -594,12 +607,16 @@ acquire_lock() {
             holder_pid=$(read_lock_pid)
             ahead=0
             if [ -n "$ticket" ]; then
-                for t in $(ls "$queue_dir" 2>/dev/null | sort -t. -k1,1n -k2,2n); do
+                for t in $(queue_tickets); do
                     [ "$t" = "${ticket##*/}" ] && break
                     ahead=$((ahead + 1))
                 done
             fi
-            echo "waiting for tmp/ghostty.building (held by pid ${holder_pid:-?}; $ahead queued ahead)..." >&2
+            if [ -n "$holder_pid" ]; then
+                echo "waiting for tmp/ghostty.building (held by pid $holder_pid; $ahead queued ahead)..." >&2
+            else
+                echo "waiting for tmp/ghostty.building ($ahead queued ahead)..." >&2
+            fi
             announced=1
         fi
         sleep 2
