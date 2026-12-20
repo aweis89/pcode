@@ -87,6 +87,13 @@ def sample(groups: dict[str, list[psutil.Process]], wait) -> None:
                 energy += nj - nj0
             else:
                 native = False
+        # Darwin's physical footprint isn't RSS. If only some processes expose
+        # native counters, use RSS for the whole group rather than mixing units.
+        if has_memory and not native and any(after[p][2] is not None for p in processes):
+            try:
+                memory = sum(p.memory_info().rss for p in processes)
+            except psutil.Error:
+                has_memory = False
         print(f"{name} x{len(processes)}: {100 * used / elapsed:.2f}% CPU", end="")
         if not has_memory:
             print(" (memory and energy unavailable)")
