@@ -146,3 +146,24 @@ def test_host_counts_visible_terminals_then_observers(tmp_path: Path):
     assert not host.watch.watched
     client.viewing(True)
     assert host.watch.watched
+
+
+@pytest.mark.anyio
+async def test_held_text_still_goes_out_before_a_stream_error():
+    class Failing(Inner):
+        async def _gen(self):
+            yield text("a")
+            yield text("b")
+            raise ConnectionError("dropped")
+
+    state = WatchState()
+    state.watched = False
+    token = stream_coalesce.current.set(state)
+    got = []
+    try:
+        with pytest.raises(ConnectionError):
+            async for event in _CoalescingStream(Failing([]), 60):
+                got.append(event)
+    finally:
+        stream_coalesce.current.reset(token)
+    assert [e.delta.content_delta for e in got] == ["ab"]

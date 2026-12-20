@@ -10,7 +10,9 @@ is held, so order and content are unchanged; only the deltas get bigger.
 
 Held text waits for the next event from the model, so a stream that pauses
 mid-part shows its last `UNWATCHED_SECONDS` only when the model sends more or
-ends the part. A watched session passes every event straight through.
+ends the part. Text held when the consumer stops early (a cancelled turn) is in
+the saved response but never becomes an event. A watched session passes every
+event straight through.
 """
 
 from __future__ import annotations
@@ -116,21 +118,27 @@ class _CoalescingStream:
             return
         held: PartDeltaEvent | None = None
         since = 0.0
-        async for event in self._inner:
-            if held is not None:
-                joined = merge(held, event)
-                if joined is not None:
-                    held = joined
-                    if state.watched or time.monotonic() - since >= self._seconds:
-                        yield held
-                        held = None
+        try:
+            async for event in self._inner:
+                if held is not None:
+                    joined = merge(held, event)
+                    if joined is not None:
+                        held = joined
+                        if state.watched or time.monotonic() - since >= self._seconds:
+                            yield held
+                            held = None
+                        continue
+                    yield held
+                    held = None
+                if not state.watched and _mergeable(event):
+                    held, since = event, time.monotonic()
                     continue
+                yield event
+        except Exception:
+            # A failed stream still shows the text it got before failing.
+            if held is not None:
                 yield held
-                held = None
-            if not state.watched and _mergeable(event):
-                held, since = event, time.monotonic()
-                continue
-            yield event
+            raise
         if held is not None:
             yield held
 
