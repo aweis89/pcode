@@ -98,6 +98,32 @@ enum PCodePastedImage {
         }
     }
 
+    /// Run macOS's interactive `screencapture` (drag a region, or Space for a
+    /// window) and save the shot as a paste. `completion` runs on main with nil
+    /// when the user cancelled or nothing was captured. Needs Screen Recording
+    /// permission for anything beyond the desktop and this app's own windows;
+    /// macOS asks on first use.
+    static func takeScreenshot(
+        directory: URL = pastesDirectory, completion: @escaping @Sendable (Pasted?) -> Void
+    ) {
+        let shot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-screenshot-\(UUID().uuidString).png")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        // -i interactive, -x no shutter sound, -t png.
+        process.arguments = ["-i", "-x", "-t", "png", shot.path]
+        process.terminationHandler = { _ in
+            let pasted = (try? Data(contentsOf: shot)).flatMap { save($0, directory: directory) }
+            try? FileManager.default.removeItem(at: shot)
+            DispatchQueue.main.async { completion(pasted) }
+        }
+        do {
+            try process.run()
+        } catch {
+            DispatchQueue.main.async { completion(nil) }
+        }
+    }
+
     private static func fileURLs(_ pasteboard: NSPasteboard) -> [URL] {
         (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
     }

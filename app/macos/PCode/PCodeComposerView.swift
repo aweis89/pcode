@@ -879,6 +879,7 @@ struct PCodeNativeSessionPaneContent: View {
                 Button("Insert File…") { session.openFilePicker() }
             }
             Button("Paste Image") { _ = session.pasteImage(from: .general) }
+            Button("Take Screenshot") { session.takeScreenshot() }
             Picker("Send Mode (Ctrl+S)", selection: Binding(
                 get: { session.nextSendMode }, set: { selectSendMode($0) }
             )) {

@@ -145,6 +145,17 @@ extension PCodeComposerSession {
         return true
     }
 
+    /// Interactive macOS screenshot, named at the caret like a pasted image.
+    /// Cancelling (Esc) inserts nothing.
+    func takeScreenshot() {
+        PCodePastedImage.takeScreenshot { [weak self] pasted in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let pasted { self.insertPasted([pasted]) } else { self.focus() }
+            }
+        }
+    }
+
     func insertPasted(_ pasted: [PCodePastedImage.Pasted]) {
         guard let textView else { return }
         if pasted.isEmpty {
