@@ -13,6 +13,7 @@ struct PCodeSidebarView: View {
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject var folderDrag: PCodeSidebarFolderDragState
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
+    @AppStorage(PCodeSurface.orderKey) private var surfaceOrder = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDropTargeted = false
     @State private var workTarget: PCodeWorkTarget?
@@ -32,7 +33,7 @@ struct PCodeSidebarView: View {
     private var sidebarHeader: some View {
         VStack(spacing: 8) {
             PCodeSpaceSwitcher(workspace: workspace,
-                               spaces: PCodeSurface.available(boardEnabled: taskBoard.enabled),
+                               spaces: PCodeSurface.available(boardEnabled: taskBoard.enabled, order: surfaceOrder),
                                compact: false)
             Divider()
             // Tighter than the header's 8pt so the action rows read as one group between the dividers.

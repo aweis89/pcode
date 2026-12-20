@@ -28,6 +28,15 @@ struct PCodeSidebarSwipe {
         return (0..<count).contains(next) ? amount : amount / (4 + 6 * abs(amount))
     }
 
+    /// The neighbouring tab a released swipe lands on, in display order; nil past either end.
+    static func destination(_ amount: CGFloat, from focused: PCodeSurface, in spaces: [PCodeSurface]) -> PCodeSurface? {
+        guard let index = spaces.firstIndex(of: focused) else { return nil }
+        let offset = preview(amount, index: index, count: spaces.count)
+        guard abs(offset) >= 0.5 else { return nil }
+        let next = index + Int(offset.rounded())
+        return spaces.indices.contains(next) ? spaces[next] : nil
+    }
+
     func finish(open: Bool) -> Outcome {
         guard horizontal == true else { return .unchanged }
         if distance <= -36 { return .reveal }
@@ -165,12 +174,13 @@ struct PCodeSwipeMarker: NSViewRepresentable {
                 workspace.spaceSwipe.amount = 0
                 return
             }
-            let offset = PCodeSidebarSwipe.preview(amount, index: index, count: spaces.count)
             if ended {
                 workspace.spaceSwipe.amount = 0
-                if abs(offset) >= 0.5 { workspace.activateSurface(spaces[index + Int(offset.rounded())]) }
+                if let next = PCodeSidebarSwipe.destination(amount, from: spaces[index], in: spaces) {
+                    workspace.activateSurface(next)
+                }
             } else {
-                workspace.spaceSwipe.amount = offset
+                workspace.spaceSwipe.amount = PCodeSidebarSwipe.preview(amount, index: index, count: spaces.count)
             }
         })
     }

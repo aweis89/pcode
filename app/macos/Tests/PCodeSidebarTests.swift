@@ -112,6 +112,33 @@ struct PCodeSidebarTests {
         }
     }
 
+    @Test func sidebarSwipeStepsOneTabThroughEveryTabInCustomOrder() {
+        let spaces = PCodeSurface.available(boardEnabled: true, order: "terminal,sessions,board,browser")
+        #expect(spaces == [.terminal, .sessions, .board, .browser])
+        var visited = [spaces[0]]
+        while let next = PCodeSidebarSwipe.destination(1, from: visited.last!, in: spaces) { visited.append(next) }
+        #expect(visited == spaces)
+        #expect(PCodeSidebarSwipe.destination(-1, from: .board, in: spaces) == .sessions)
+        #expect(PCodeSidebarSwipe.destination(-1, from: .terminal, in: spaces) == nil)
+        #expect(PCodeSidebarSwipe.destination(0.4, from: .sessions, in: spaces) == nil)
+        #expect(PCodeSidebarSwipe.destination(1, from: .board,
+                                              in: PCodeSurface.available(boardEnabled: false)) == nil)
+        let noBoard = PCodeSurface.available(boardEnabled: false, order: "terminal,board,sessions")
+        #expect(noBoard == [.terminal, .sessions, .browser])
+        #expect(PCodeSidebarSwipe.destination(1, from: .terminal, in: noBoard) == .sessions)
+    }
+
+    @Test func surfaceOrderDropsUnknownIdsAndAppendsNewSurfaces() {
+        #expect(PCodeSurface.ordered("") == PCodeSurface.allCases)
+        #expect(PCodeSurface.ordered("browser,retired,,browser,terminal")
+            == [.browser, .terminal, .sessions, .board])
+        let order = PCodeSurface.ordered("")
+        #expect(PCodeSurface.ordered(PCodeSurface.encode(order)) == order)
+        #expect(PCodeSurface.reordered(order, moving: .sessions, onto: .board) == [.browser, .board, .sessions, .terminal])
+        #expect(PCodeSurface.reordered(order, moving: .terminal, onto: .browser) == [.sessions, .terminal, .browser, .board])
+        #expect(PCodeSurface.reordered(order, moving: .board, onto: .board) == order)
+    }
+
     @Test func clampsWidthWithinBounds() {
         #expect(PCodeSidebarLayout.clampedWidth(100, totalWidth: 1200) == PCodeSidebarLayout.minWidth)
         #expect(PCodeSidebarLayout.clampedWidth(320, totalWidth: 1200) == 320)

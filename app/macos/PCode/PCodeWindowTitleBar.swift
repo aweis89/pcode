@@ -81,10 +81,11 @@ struct PCodeWindowTitleBar: View {
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
     @Environment(\.controlActiveState) private var controlActiveState
     @AppStorage(PCodeNotificationSettings.badgeKey) private var showBadge = true
+    @AppStorage(PCodeSurface.orderKey) private var surfaceOrder = ""
     @State private var titleBarWidth: CGFloat = 0
 
     private var spaces: [PCodeSurface] {
-        PCodeSurface.available(boardEnabled: taskBoard.enabled)
+        PCodeSurface.available(boardEnabled: taskBoard.enabled, order: surfaceOrder)
     }
 
     private var windowInset: CGFloat {
@@ -326,6 +327,8 @@ struct PCodeSpaceSwitcher: View {
     let compact: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var swipe: PCodeSpaceSwipeProgress
+    @AppStorage(PCodeSurface.orderKey) private var order = ""
+    @State private var dragging: PCodeSurface?
 
     init(workspace: PCodeWorkspace, spaces: [PCodeSurface], compact: Bool) {
         self.workspace = workspace
@@ -416,8 +419,11 @@ struct PCodeSpaceSwitcher: View {
         .accessibilityLabel(name)
         .accessibilityValue(focused ? "Focused" : visible ? "Visible" : "Hidden")
         .accessibilityAddTraits(focused ? .isSelected : [])
-        .help(focused ? name : "\(name) · Option-click or drag to split")
+        .help(focused ? name : "\(name) · Option-click or drag to split; drag along the tabs to reorder")
+        .onDrop(of: [PCodeSurface.dragType], delegate: PCodeSpaceReorderDrop(
+            target: space, dragging: $dragging, order: $order, animated: !reduceMotion))
         .onDrag {
+            dragging = space
             let provider = NSItemProvider()
             let data = Data(space.rawValue.utf8)
             provider.registerDataRepresentation(forTypeIdentifier: PCodeSurface.dragType, visibility: .ownProcess) { completion in
@@ -426,6 +432,31 @@ struct PCodeSpaceSwitcher: View {
             }
             return provider
         }
+    }
+}
+
+/// Live reorder while a tab icon is dragged across its neighbours. Drags from another
+/// window's switcher carry no local `dragging` and are ignored here.
+private struct PCodeSpaceReorderDrop: DropDelegate {
+    let target: PCodeSurface
+    @Binding var dragging: PCodeSurface?
+    @Binding var order: String
+    let animated: Bool
+
+    func validateDrop(info: DropInfo) -> Bool { dragging != nil }
+
+    func dropEntered(info: DropInfo) {
+        guard let dragging else { return }
+        let next = PCodeSurface.encode(PCodeSurface.reordered(PCodeSurface.ordered(order), moving: dragging, onto: target))
+        guard next != order else { return }
+        withAnimation(animated ? .easeOut(duration: 0.15) : nil) { order = next }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+    func performDrop(info: DropInfo) -> Bool {
+        dragging = nil
+        return true
     }
 }
 

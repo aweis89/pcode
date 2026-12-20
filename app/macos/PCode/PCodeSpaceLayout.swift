@@ -2,8 +2,35 @@ import SwiftUI
 
 enum PCodeSurface: String, CaseIterable, Codable {
     case sessions, browser, board, terminal
-    static func available(boardEnabled: Bool) -> [Self] {
-        allCases.filter { boardEnabled || $0 != .board }
+
+    /// The user's tab order (drag a tab icon to change it), as comma-separated raw values.
+    static let orderKey = "PCodeSurfaceOrder"
+
+    /// Tabs in display order, which is also the sidebar swipe order.
+    static func available(
+        boardEnabled: Bool, order: String = UserDefaults.standard.string(forKey: orderKey) ?? ""
+    ) -> [Self] {
+        ordered(order).filter { boardEnabled || $0 != .board }
+    }
+
+    /// Saved ids this version doesn't know drop out; surfaces added since append in declaration order.
+    static func ordered(_ saved: String) -> [Self] {
+        var seen = Set<Self>()
+        let known = saved.split(separator: ",").compactMap { Self(rawValue: String($0)) }
+            .filter { seen.insert($0).inserted }
+        return known + allCases.filter { !seen.contains($0) }
+    }
+
+    static func encode(_ order: [Self]) -> String { order.map(\.rawValue).joined(separator: ",") }
+
+    /// Take `target`'s slot: after it when moving right, before it when moving left.
+    static func reordered(_ order: [Self], moving: Self, onto target: Self) -> [Self] {
+        guard moving != target, let from = order.firstIndex(of: moving),
+              let to = order.firstIndex(of: target) else { return order }
+        var result = order
+        result.remove(at: from)
+        result.insert(moving, at: to)
+        return result
     }
 
     static let dragType = "app.pcode.workspace-space"
