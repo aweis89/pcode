@@ -218,7 +218,9 @@ def test_compaction_sees_resolved_limit_and_small_windows_remain_usable(
     )
     turn = TurnContext(run_id="test")
     monkeypatch.setattr("pcode.compaction.effective_window", lambda _: window)
-    monkeypatch.setattr("pcode.compaction.context_estimate", lambda *args: used)
+    monkeypatch.setattr(
+        "pcode.compaction.context_estimate", lambda messages, parameters, *, schema_cache: used
+    )
     summarize = AsyncMock(side_effect=RuntimeError("reached summarizer"))
     monkeypatch.setattr("pcode.compaction.summarize", summarize)
     # Reverse order deliberately: compaction must still run after limit resolution.

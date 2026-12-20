@@ -119,6 +119,7 @@ OWN_HELPERS = {
         "_node",
         "_wait_step",
     },
+    "pcode.claude_sdk.model.ClaudeModel": {"_lineage"},
     "pcode.fallback_chains.FailoverModel": {
         "_candidate_entries",
         "_match_candidate",
