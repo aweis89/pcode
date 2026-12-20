@@ -2,9 +2,9 @@ import AppKit
 import Combine
 import SwiftUI
 
-// The compact Active Agents strip at the top of Activity (`dev/session-display.md`,
+// The compact Active Agents strip at the top of a session (`dev/session-display.md`,
 // "Sub-agents are participants") and the layered worker stream overlay. Selecting a worker
-// covers the still-mounted main transcript (the same way Results does) so switching back to
+// covers the still-mounted main transcript (the same way Peek's result does) so switching back to
 // Main never disturbs its scroll position, pin or answer hold.
 
 /// Wraps the Activity transcript with the Active Agents strip and optional worker overlay.

@@ -45,6 +45,15 @@ struct PCodeTranscriptLayoutEngine {
         self.totalHeight = roundToPixel(topPadding + bottomPadding)
     }
 
+    /// Change the space kept below the last row (the result footer lives there), moving
+    /// `totalHeight` with it. No row moves.
+    mutating func setBottomPadding(_ padding: CGFloat) {
+        let delta = padding - bottomPadding
+        guard abs(delta) > 0.0001 else { return }
+        bottomPadding = padding
+        totalHeight = roundToPixel(max(topPadding + bottomPadding, totalHeight + delta))
+    }
+
     /// Round up to the nearest backing pixel so text baselines never land on fractional pixels.
     func roundToPixel(_ value: CGFloat) -> CGFloat {
         guard value.isFinite else { return 0 }

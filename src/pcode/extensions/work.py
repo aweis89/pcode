@@ -203,7 +203,11 @@ def setup(pcode) -> None:
         return run(ctx, store.update, id, state, summary, next_step).to_dict()
 
     def work_attach(ctx: RunContext, id: str, kind: str, value: str, label: str = "") -> dict:
-        """Attach a reference such as a file path, PR URL, or finding to this outcome."""
+        """Attach a reference such as a file path, PR URL, or finding to this outcome.
+
+        Use kind "check" with the exact command as value for a completion check you ran.
+        The session's result shows only those commands, each with the outcome Pcode observed.
+        """
         return run(ctx, store.attach, id, kind, value, label).to_dict()
 
     def work_wait(ctx: RunContext, id: str, until: str, check_in: str, event: str = "") -> dict:

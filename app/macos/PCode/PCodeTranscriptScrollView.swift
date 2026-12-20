@@ -321,7 +321,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     var paneActivityProvider: (() -> PCodePaneActivity)?
     private var lastPaneActivity: PCodePaneActivity?
     /// Set by the representable before refreshing activity. SwiftUI keeps the transcript
-    /// mounted at zero opacity behind Results or a worker; AppKit still sees a visible view.
+    /// mounted at zero opacity behind Peek's result or a worker; AppKit still sees a visible view.
     var isContentVisible = true
     /// What pauses this transcript's bottom-following: focus, or only being covered.
     var pausePolicy: PCodeTranscriptPausePolicy = .focus {
