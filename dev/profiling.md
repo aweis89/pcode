@@ -221,6 +221,32 @@ for responses, one streaming, all streaming, and all streaming with the window
 hidden. Initial app + host CPU goals for those cases are <1%, <2%, <5%, <10%
 and <5% respectively. Treat these as investigative targets, not CI thresholds.
 
+### Native composer, offline (macOS)
+
+For the app path without terminal clients or paid requests, build a disposable
+ReleaseLocal app and run a single phase against it:
+
+```sh
+D=$(mktemp -d /tmp/pcbench.XXXXXX)
+APP_NAME=PcodeBench BUNDLE_ID=com.pcode.terminal.test${D##*.} \
+  app/scripts/build.sh --release --out "$D/PcodeBench.app"
+uv run --no-sync python dev/native_session_bench.py --app "$D/PcodeBench.app" \
+  --phase reasoning --view results --seconds 30
+```
+
+Use `--reuse-test-defaults` on subsequent launches **only for this test bundle**.
+Each launch warms up five real hosts in temporary state, attaches the native app
+in the background and samples one phase: `idle`, `waiting`, `one-writing` (the
+selected host), `reasoning` or `writing`. The scripted model sends 30 chunks/s
+per streaming host. Compare `--view results` with `--view activity` separately.
+The latter uses the private test socket to switch the view, not a system click.
+
+Only keep successful runs. The tool checks host state, selection, view and
+window occlusion at both ends of the sample and confirms turn completion.
+`on_screen=False` measures an occluded window, not visible drawing; even an
+on-screen background window is not a focused one. Compare like with like.
+The app and host CPU lines exclude ColorSync and other system processes.
+
 ## Reproducible offline streaming benchmark
 
 This runs the real `TerminalOutput` Markdown streaming/rendering path with a dummy
@@ -516,7 +542,7 @@ historical tool execution were needed. Local scripts and raw measurements are in
 
 ### Remaining optimization TODO
 
-1. **Markdown rendering, explicitly deferred.** Coalesce boundary checks and
+1. **Python terminal Markdown.** Coalesce boundary checks and
    investigate fenced-block state so long containers are not reparsed on every
    newline. The end-only comparison remains an experiment, not the implementation:
    preserve streamed visibility, chunk-boundary behavior, and cancellation flushes.
@@ -525,22 +551,22 @@ historical tool execution were needed. Local scripts and raw measurements are in
 2. **Separate persistence cost from rendering.** Use the same synthetic model
    stream with saving on/off, varying delta count and history size. Measure journal
    append count, CPU, event-loop delay, bytes written, and resume time. Candidates:
-   batching ordered delta records, deduplicating unchanged status events, avoiding
-   repeated journal scans. Keep durable tool boundaries and crash/branch recovery.
+   batching ordered delta records and avoiding repeated journal scans. Keep
+   durable tool boundaries and crash/branch recovery.
 3. **Measure retained memory over settled turns.** Compare RSS and Python current
    bytes over increasing turn counts, with and without saving and compaction.
-   Investigate full-history copies in unsaved conversation-tree nodes and retry
-   checkpoints, large coalesced thinking strings, and entry-count-only transcript
-   retention. A byte budget or shared immutable history needs explicit eviction /
+   Investigate full-history copies in unsaved conversation-tree nodes, retained
+   retry snapshots, and entry-count-only transcript retention. A byte budget or
+   shared immutable history needs explicit eviction /
    branching semantics, not a blind cache or truncation fix.
 4. **Profile the responsible process.** If child CPU/RSS dominates, identify its
    PID locally and investigate that command or managed proxy separately. Changing
    pcode's renderer will not fix an expensive external process.
 
-Idle redraw and command-preview layout savings are measured above. Markdown,
-persistence, and history optimizations remain unimplemented. Use a live profile
-of the high-resource workload to distinguish remaining preview/rendering work,
-backend work, and external processes before applying the remaining fixes.
+The [performance log](performance-issues.md) covers the host's reusable journal
+writer, deduplicated thinking status, validated request snapshots and the Mac
+app's incremental Markdown parser. These are separate from the Python terminal
+renderer. Use a live profile to distinguish rendering, backend and child costs.
 
 ## Profiling Pcode.app (Swift)
 

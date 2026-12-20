@@ -11,59 +11,56 @@ Measured on macOS arm64 (36 GB RAM, 11 logical CPUs) during active multi-session
 - **Provider subprocesses:** 3 concurrent bundled `claude` processes under `cb4e5499` totaling 1.18 GB RSS (480 + 373 + 324 MB), plus `agy` at 253 MB.
 - **Background build bursts:** A single agent `make app-test` job (`xcodebuild -jobs 4`, 4x `swift-frontend` at 92–98% CPU + 768 MB `SWBBuildService`) pushed load 3.3 -> 7.4, disk writes to 247 MB/s, compressor 3.5 -> 5.0 GB, and swap 0 -> 992 MB.
 - **State directory:** `~/.local/state/pcode` at 11 GB (10 GB across 12,257 entries under `sessions/`, including a 152 MB history index and several 50–154 MB `steps.sqlite3` files).
-- **External noise noted during baseline (not pcode):** `colorsync.displayservices` + `colorsyncd` burning ~100% of one core (18h+ CPU time); Microsoft Edge at 6.6 GB RSS / 126m CPU across 33 processes.
+- **Other processes during baseline:** `colorsync.displayservices` + `colorsyncd` burning ~100% of one core (18h+ CPU time); Microsoft Edge at 6.6 GB RSS / 126m CPU across 33 processes.
 
 ---
 
 ## Ongoing
 
-### Priority 1 — High-ROI RAM Wins
-
-- All fixed; see below.
-
-### Priority 2 — CPU, Battery & Responsiveness Wins
-
-- [ ] **#5 Fix streaming hot path in `pcode.host`**
-  - **Impact:** Major reduction in active-turn CPU, syscalls, and buffer growth.
-  - **Where:** `src/pcode/stream_events.py` (`on_part_delta`), `src/pcode/sessions.py` (`SavedSession.append`), `src/pcode/host.py` (`emit`, `_buffer`), `src/pcode/rpc.py`.
-  - **Root cause:** `on_part_delta` yields `RunStatus("Thinking...")` after every `ThinkingDelta`, breaking `_buffer()` coalescing; `TextDelta` merging does O(N^2) string concat; `SavedSession.append()` does `open/seek/read/write/flush/close` per token; `emit()` re-encodes JSON per peer instead of using `rpc.broadcast()`.
-
-- [ ] **#6 Eliminate triple O(N^2) per-request history passes in `pcode.host`**
-  - **Impact:** Cuts 50–70% of host CPU in long tool-loop sessions and reduces pymalloc arena fragmentation.
-  - **Where:** `src/pcode/retries.py` (`RequestCheckpoint`), `src/pcode/claude_sdk/messages.py` (`lineage`), `src/pcode/cache_diagnostics.py` (`fingerprint`), `src/pcode/compaction.py` (`schema_tokens`).
-  - **Root cause:** Every model request runs full `deepcopy(messages)`, full message normalization + `json.dumps(..., sort_keys=True)` + SHA-256 over `0..N`, and a second full `prepare_request` + schema JSON + SHA-256 pass in `CacheBustReporting`.
-
-- [ ] **#7 Replace un-gated idle polling loops in `Pcode.app`**
-  - **Impact:** Cuts ~10% steady-state app CPU and idle wakeups.
-  - **Where:** `app/macos/PCode/PCodeSidebarFolders.swift`, `app/macos/PCode/PCodeCoordination.swift`, `app/macos/PCode/PCodeNotifications.swift`, `app/macos/PCode/PCodeWorkspace+Review.swift`, `app/macos/PCode/PCodeHostWatcher.swift`, `app/macos/PCode/PCodeTaskStore.swift`.
-  - **Root cause:** Per-folder 3s SQLite open/query/close loops run even for collapsed folders with no visibility gate; `PCodeNotificationWatcher` re-reads/decodes all `.json` files every 2s despite kqueue; `PCodeWorkMonitor` runs 15s synchronous main-thread JSON loads + 60s `pcode` CLI probes.
-
-- [ ] **#8 Make streaming Markdown settling incremental in `Pcode.app`**
-  - **Impact:** Eliminates O(L^2) main-thread parsing jank during long streamed responses.
-  - **Where:** `app/macos/PCode/PCodeTranscriptStreaming.swift` (`PCodeMarkdownSettler.collectNewlySettled`).
-  - **Root cause:** Every newline copies and re-parses the entire message from index 0 via cmark-gfm on the main thread (twice on `\n\n`).
-
-### Priority 3 — Structural & Baseline Savings
-
-- [ ] **#9 Split `PCodeWorkspace` (`74` `@Published` props) and slim the SwiftUI sidebar**
-  - **Impact:** Cuts 24.4 MB SwiftUI `AttributeGraph` (291k allocs), 16 KB/row view bloat, and per-turn sidebar rebuilds.
-  - **Where:** `app/macos/PCode/PCodeWorkspace.swift`, `app/macos/PCode/PCodeSidebarView.swift`, `app/macos/PCode/PCodeSidebarFolders.swift`, `app/macos/PCode/PCodeProjectGroupsCache.swift`, `app/macos/PCode/PCodeSessionInfo.swift`.
-  - **Root cause:** ~66 views observe one monolithic `ObservableObject`; sidebar uses non-lazy `VStack`s with always-on `matchedGeometryEffect`; `PCodeProjectGroupsCache` expires every run-loop turn; 21-field `PCodeSessionInfo` structs are duplicated across ~27 contiguous arrays.
-
-- [ ] **#10 Trim headless `pcode.host` baseline RSS and monolithic journal reads**
-  - **Impact:** Saves ~60–100 MB baseline RSS per host and avoids 30–100 MB `Malloc Large` spikes on attach/replay.
-  - **Where:** `src/pcode/host.py` (line 72 `pcode.ui` import; `_read_observer_history`), `src/pcode/controller.py` (`start_mcp_defaults`), `src/pcode/agent.py` (4-level `create_coder` tree), `src/pcode/preferences.py` (`load_preferences` uncached), `src/pcode/usage_ledger.py` (per-response `_SCHEMA`).
+- [ ] **Trace ColorSync CPU after sandbox use (#11).** `colorsync.displayservices` and `colorsyncd` together used about one core initially and still used ~99.5% of one core after the sandbox display expired. The count of historical Pcode GUI Sandbox ICC profiles stayed at 398. Neither the display nor the profiles are a proven cause.
+- [ ] **Reduce paced host CPU (#5–6).** Five offline hosts at 30 chunks/s each can still use ~24% of one core. Profile event dispatch and journal work separately from the UI. Preserve immediate live delivery, journal visibility, cancellation and retry boundaries.
+- [ ] **Check remaining memory costs (#9–10).** Measure native sidebar allocations separately from host memory. The five-terminal comparison below showed no meaningful footprint drop. Don't switch the sidebar back to lazy stacks without checking sizing and scroll restoration.
+- [ ] **Measure actual discharge.** Repeat the same workload unplugged with fixed brightness, monitor configuration and provider activity. The [five-session benchmarks](profiling.md#native-composer-offline-macos) measure processes, not battery life.
 
 ---
 
 ## Fixed
+
+- [x] **#5 Reduce host streaming and catch-up work** (`fef7436f`, `b7fb5817`, `f5ecc924`)
+  - **Fix:** Announce thinking once per part. Join adjacent delta fragments at a boundary or on late attach, not on every append. Broadcast one encoding to peers receiving the same call. Reuse the journal writer, checking file identity and the actual last byte even after same-size rewrites.
+  - **Scope:** Live deltas still go out immediately; each journal record still flushes.
+  - **Measurement:** `dev/session_bench.py stream --sessions 5 --deltas 2000`, `5598c272` -> `d9feb8b4`, three-run median: 2.528 -> 0.656 CPU seconds, 20,010 -> 15 catch-up calls, 3,520,590 -> 2,340,590 journal bytes. Interleaved host pipeline, not native rendering or an isolated timing of this fix.
+
+- [x] **#6 Reuse request work across tool steps** (`1cf503ad`, `f5ecc924`)
+  - **Fix:** Reuse validated retry checkpoint copies, Claude message lineage and cache fingerprints. Use the CLI adapter's resolved tools for diagnostics and cache schema token counts.
+  - **Scope:** Validation still walks history. Changed or unsupported payloads take the copy path; recovery and request resets prevent stale reuse.
+  - **Measurement:** `5598c272` → `22d436fe`, three-run median for 100 successive synthetic requests appending one tool call and 2 KiB result each, with 25 unchanged ten-field schemas. Checkpoint, CLI lineage, diagnostics and schema counting together used 182 → 69 ms CPU. Excludes provider, mapping and tool execution time.
+
+- [x] **#7 Skip unchanged watcher and review work** (`c1d2613f`, `0fbedee6`)
+  - **Fix:** Share ledger and WAL checks per profile instead of querying SQLite per folder. Check notification directory changes, reuse unchanged host records in app and terminal watchers, and back off review probes when there's no delivery evidence.
+  - **Scope:** Collapsed folders and the background Inbox still update. Fallback polls and liveness checks remain.
+  - **Measurement:** Same revisions as #5, five idle terminal PTYs, median of three 30 s runs: hosts and clients combined used 1.56% -> 1.09% of one core. Noisy; not a native app or battery discharge measurement.
+
+- [x] **#8 Settle streaming Markdown from the unfinished source** (`4c44e3e0`, `97f7cd8d`, `f2f9c783`; row diff `edcf9cc5`, see #14)
+  - **Fix:** Parse complete lines from the unsettled window, keeping the last block open. Space out parses for large open blocks but check new lines for closing fences, including mixed line endings.
+  - **Scope:** Reference definitions can keep the whole window open. The final parse still reconciles the full message.
+
+- [x] **#9 Narrow sidebar updates and share session snapshots** (`2c49cc64`, `bbb946f3`)
+  - **Fix:** Isolate divider drags and board filtering from workspace-wide updates. Reuse project groups across run-loop turns when inputs match. Share immutable session snapshots across history, sidebar groups and indexes.
+  - **Scope:** Not a full workspace split or a lazy sidebar rewrite. Collection slots still hold references.
+
+- [x] **#10 Keep the editor out of headless hosts and stream observer replay** (`244bda7b`)
+  - **Fix:** Separate shared activity state from terminal rendering and completion. Read journal lines up to the settled byte offset instead of loading and splitting the entire file.
+  - **Scope:** Replay still collects the selected records in memory. This removes a temporary whole-file allocation, not the cost of the history itself.
+  - **Measurement:** `5598c272` → `22d436fe`, three fresh Python processes per revision. Median peak RSS after `import pcode.host` was 82.6 → 49.5 MiB; after replaying 64 MiB of synthetic `TextDelta` lines with 1,024 retained messages, 230 → 51 MiB. These are isolated import and replay peaks, not steady-state savings in a running session.
 
 - [x] **#11 Stop hot-plugging a virtual display per test run and GUI sandbox session** (`397e28e7`, `b47bd6bf` — 2026-12-18)
   - **Impact:** The likely trigger of a machine-wide UI lockup that needed a power-button reset (2026-12-18 22:04). Each `CGVirtualDisplay` create or destroy made ~68 GUI processes time out on `kCGSDisplayDidReconfigure2`; 49 Pcode displays were created between noon and the lockup, and ColorSync's display-info request rate ratcheted up with every cycle (237/min at 20:00, ~750/min by 21:10, 24/min after reboot; `colorsync.displayservices` flagged at 62% CPU).
   - **Where:** `app/macos/PCode/PCodeVirtualDisplay.swift`, `app/macos/Tests/PCodeTestDisplay.swift`, `PCodeAppHooksImpl.swift`; design in `dev/gui-sandbox.md`.
   - **Root cause:** The test bundle made, placed and destroyed its own display in every test process (three reconfigures per run, serial = PID, so a new monitor to macOS each time); the GUI sandbox destroyed its display as soon as the last session left.
   - **Fix:** One display per login with a fixed identity; any process adopts the one online; creation serialised by a bounded `flock`; owned display lingers 30 min; test processes ask the installed Pcode.app (distributed notification) to own it.
-  - **Verification:** `make app-test` `PCodeGUISandboxLifecycleTests`, `PCodeTestDisplayTests`, `PCodeComposerTests`: 139/139. Cross-process handoff to be confirmed after install via `log show` (see `dev/gui-sandbox.md`).
+  - **Follow-up** (`312a85cb`, `1271280b`): Test discovery and headless tests don't acquire a display. The first screen request or window order does; hidden windows can cancel pending orders. Sandbox launches hold the display while starting. Closing a pane or pruning the last exited app releases its holder without releasing a reopened pane's display. The 30-minute linger still applies; quitting the owner destroys the display immediately.
+  - **Original verification:** `make app-test` `PCodeGUISandboxLifecycleTests`, `PCodeTestDisplayTests`, `PCodeComposerTests`: 139/139. See `dev/gui-sandbox.md` for the cross-process handoff check.
 
 - [x] **#12 Drop synchronous `NSScreen.main` lookups from view attach, layout and offscreen measuring** (`6f2a43c1` — 2026-12-18)
   - **Impact:** A 7.1 s hang (21:56) had ~half its main-thread samples in `PCodeRunningSpinnerView.viewDidMoveToWindow → updateBackingScale → NSScreen.main → SLSWindowServerClientSpaceCopyOwners` while the transcript unmounted rows.
@@ -78,8 +75,17 @@ Measured on macOS arm64 (36 GB RAM, 11 logical CPUs) during active multi-session
   - **Impact:** `PCodeRealSessionReplayBenchmark` on a 35 MB session (9,256 events, 3,029 raw rows): live-streaming the biggest turn 73.2 s -> 19.0 s main-thread, worst event 90.3 -> 34.2 ms; coalesced catch-up 979 -> 582 ms. 864/865 projections in the last turn were incremental.
   - **Where:** new `app/macos/PCode/PCodeIncrementalProjection.swift`, `PCodeTranscriptView.swift`.
   - **Fix:** Cache the projection before the latest main-turn prompt (a wall for every grouping pass); announced `rawItems` mutations; full projection on any doubt. `PCODE_VERIFY_INCREMENTAL_PROJECTION=1` checks every result in debug builds.
-  - **Not changed:** `syncProjectedItems`' prefix/suffix diff and display-index rebuild are still history-sized (most of the remaining per-event cost). A command-section hold on the previous turn briefly forces full projections.
+  - **Follow-up** (`edcf9cc5`): `syncProjectedItems` skips leading display rows known to match, rechecking the spacing boundary and held tickers. The suffix scan and display-index rebuild can still span history. A command-section hold on the previous turn can briefly force full projections.
+  - **Replay check:** A different 5.3 MB session had 1,092 projections, 932 incremental, zero mismatches. Not a timing comparison with the 35 MB session.
   - **Verification:** 417 tests (`PCodeIncrementalProjectionTests`, `PCodeTranscriptTests` incl. answer-stability and command-fold extensions, `PCodeInProgressSectionTests`, `PCodeHistoryLoadPerfTests`) with verification on.
+
+- [x] **#15 Stop laying out an invisible reasoning stream on every token** (`fbb66aa4`, `115a1754`, `f089e3d9`)
+  - **Fix:** Behind Results or in an occluded window, keep transcript data and search current without continually measuring the growing thought in TextKit. Stop hidden pulses, elapsed timers and speculative measurements. Catch up before resuming scroll, and settle a thought before appending the answer. Publish the visible turn after layout, including on return from a parked transcript.
+  - **Verification:** `PCodeTranscriptTests` (including answer stability and interleaved watched-job output), `PCodeConversationTreeTests`, `PCodeParkedTranscriptTests`. See the native measurements below.
+
+- [x] **#16 Batch reasoning layout in visible background windows** (`22d436fe`)
+  - **Fix:** Coalesce subsequent live thought paints for 100 ms from the first pending delta, not from the most recent delta. First paint, activation and settlement are immediate. Focused windows retain the original cadence. No history events are delayed.
+  - **Verification:** `PCodeTranscriptTests/inactiveWindowBatchesOnlyStreamingThoughtLayout()` checks model updates, a quiet stream, focus changes and settlement before the answer.
 
 - [x] **#1 Cap and reap parked/worker `claude` subprocesses** (`e9c1b4b4`, `111f68df` — 2026-12-18)
   - **Where:** `src/pcode/claude_sdk/{session_pool,session,model,workspace}.py`, `src/pcode/memory_pressure.py`, `src/pcode/agent.py`, `src/pcode/aside_guard.py`, `src/pcode/compaction.py`, `src/pcode/extensions/workflows.py`.
@@ -102,3 +108,20 @@ Measured on macOS arm64 (36 GB RAM, 11 logical CPUs) during active multi-session
   - **Fix:** Saved workers drop `messages` and read them back on `continue_worker`; `/btw` replies release their history after journaling and restore it for follow-ups and summaries; journaled trees no longer deserialize compaction checkpoints, and `history_at` reads the one it needs off the event loop.
   - **Not changed:** `SessionHost.buffer` (audit was wrong: it resets every `turn_began` and holds unjournaled notes needed for late attach).
   - **Verification:** `make lint`; focused pytest across worker, aside, session, compaction and tree suites (350+ passed).
+
+## Native five-session measurements (2026-12-19)
+
+[Offline native benchmark](profiling.md#native-composer-offline-macos), ReleaseLocal, five hosts with a scripted model at 30 chunks/s per active stream. CPU as a percentage of **one core**. Windows were inactive throughout; the visible ones were on an existing sandbox screen. No terminal clients, provider processes or builds in the measured groups.
+
+The comparisons below are medians of three runs per build. Totals are medians of each run's sum.
+
+| Workload | App | Five hosts | Combined |
+|---|---:|---:|---:|
+| Results, occluded, reasoning (12 s) | 33.48 → 1.03 | 10.62 → 24.20 | 44.24 → 25.23 |
+| Results, occluded, writing (12 s) | 2.87 → 2.99 | 24.89 → 23.57 | 27.76 → 26.79 |
+| Results, visible, reasoning (10 s) | 29.42 → 2.92 | 21.00 → 21.36 | 50.64 → 24.28 |
+| Activity, visible, reasoning (10 s) | 22.25 → 13.61 | 24.77 → 23.59 | 47.02 → 37.20 |
+
+Results compares `f2f9c783` → `fbb66aa4` (#15). That change did not help visible Activity (app 20.64 → 23.05), so the Activity row uses a separate interleaved comparison of `fbb66aa4` → `22d436fe` (#16). Host CPU varied considerably even with the same host code; don't attribute a host improvement or a writing improvement to these app changes. Five hosts still occupied about 690 MiB of physical memory. These are short process samples on AC, not measured battery savings.
+
+With `22d436fe` and Results visible, combined app and host CPU over 15 s was 0.28% idle (median of three), 2.62–2.76% with five turns waiting and 10.09–10.94% with just the selected session writing (two runs each). Exclude occluded windows from these figures: the sandbox display expired during the next run. Only idle met the initial targets.
