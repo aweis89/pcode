@@ -892,6 +892,18 @@ struct PCodeSessionResultsTests {
         #expect(PCodeSessionResults.verificationSummaries(from: history).map(\.label) == ["Tests passed", "Lint running"])
     }
 
+    @Test func verificationRetriesRespectWorkerAndStartOrder() {
+        let failed = PCodeInspectorCommandItem(id: "main", command: "pytest", status: .failed, sequence: 2)
+        let older = PCodeInspectorCommandItem(
+            id: "old", command: "pytest", status: .succeeded, sequence: 3, createdSequence: 1)
+        let worker = PCodeInspectorCommandItem(
+            id: "other", parentCallID: "worker", command: "pytest", status: .succeeded, sequence: 4)
+        for pass in [older, worker] {
+            let runs = PCodeSessionResults.verifications(from: [failed, pass])
+            #expect(PCodeSessionResults.verificationSummaries(from: runs).first?.label == "Tests failed")
+        }
+    }
+
     @Test func verificationResultsCaptureObservedStatusExitCodeSnippetAndTurnAttribution() {
         let cmds = [
             PCodeInspectorCommandItem(

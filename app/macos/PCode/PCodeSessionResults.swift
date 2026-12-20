@@ -257,6 +257,8 @@ struct PCodeSessionResults: Equatable {
 
         let id: String
         let kind: Kind
+        let parentCallID: String
+        let createdSequence: Int
         let command: String
         let status: Status
         let elapsedSeconds: Double?
@@ -278,10 +280,19 @@ struct PCodeSessionResults: Equatable {
     /// Runs are newest first. Only an identical retry supersedes a check: a passing
     /// focused test must not turn a failed full suite green.
     static func verificationSummaries(from runs: [VerificationResult]) -> [VerificationSummary] {
-        var seen = Set<String>()
-        let latest = runs.filter { seen.insert($0.command).inserted }
+        struct Check: Hashable {
+            let parentCallID: String
+            let command: String
+        }
+        // History is ordered by last activity, not when each run started.
+        var latest: [Check: VerificationResult] = [:]
+        for run in runs {
+            let key = Check(parentCallID: run.parentCallID, command: run.command)
+            if let previous = latest[key], previous.createdSequence >= run.createdSequence { continue }
+            latest[key] = run
+        }
         return VerificationResult.Kind.allCases.compactMap { kind in
-            let checks = latest.filter { $0.kind == kind }
+            let checks = latest.values.filter { $0.kind == kind }
             guard !checks.isEmpty else { return nil }
             let running = checks.contains { $0.status == .running }
             let failed = checks.contains { check in
@@ -620,6 +631,8 @@ struct PCodeSessionResults: Equatable {
                 return VerificationResult(
                     id: item.id,
                     kind: kind,
+                    parentCallID: item.parentCallID,
+                    createdSequence: item.createdSequence,
                     command: rawCommand,
                     status: status,
                     elapsedSeconds: item.elapsedSeconds,
