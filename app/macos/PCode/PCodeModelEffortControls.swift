@@ -5,6 +5,7 @@ struct PCodeModelEffortControls: View {
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
     var interactive = true
+    var aboveEditor = false
     @Environment(\.colorScheme) private var scheme
 
     private var activeModel: String {
@@ -52,15 +53,30 @@ struct PCodeModelEffortControls: View {
                     display: PCodeNativeSessionPaneContent.modelPillDisplay(model: activeModel, team: activeTeam, worker: worker),
                     rateLimitFallbackFrom: activeRateLimitFallbackFrom,
                     interactive: interactive, isDark: scheme == .dark,
-                    layout: PCodeComposerToolbarLayout.preset(.wide, badge: .none))
+                    layout: PCodeComposerToolbarLayout.preset(.wide, badge: .none), aboveEditor: aboveEditor)
                 if let effort = PCodeSessionMetadataDisplay.normalizedEffort(activeEffort) {
                     Button { session.effortPopoverShown.toggle() } label: {
-                        Text(PCodeComposerCompaction.effortBadge(effort))
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .padding(.horizontal, 6).frame(minWidth: 23, minHeight: 19)
-                            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                        if aboveEditor {
+                            HStack(spacing: 5) {
+                                Image(systemName: "gauge.with.dots.needle.50percent")
+                                Text(PCodeComposerCompaction.effortName(effort)).lineLimit(1)
+                                if interactive {
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 9, weight: .semibold)).opacity(0.5)
+                                }
+                            }
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8).padding(.vertical, 3.5)
+                            .contentShape(Capsule())
+                        } else {
+                            Text(PCodeComposerCompaction.effortBadge(effort))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .padding(.horizontal, 6).frame(minWidth: 23, minHeight: 19)
+                        }
                     }
-                    .buttonStyle(.plain).fixedSize().disabled(!interactive)
+                    .modifier(PCodeComposerControl()).disabled(!interactive)
+                    .layoutPriority(1)
                     .help("Reasoning effort: \(effort) (/effort)")
                     .accessibilityLabel("Reasoning effort").accessibilityValue(effort)
                     .floatingCard(isPresented: interactive ? $session.effortPopoverShown : .constant(false)) {

@@ -19,6 +19,15 @@ enum PCodeComposerCompaction {
         return alias + id.dropFirst(first.count)
     }
 
+    static func effortName(_ effort: String) -> String {
+        switch effort.lowercased() {
+        case "default": "Auto"
+        case "xhigh": "Extra high"
+        case "low", "medium", "high", "persistent": effort.capitalized
+        default: effort
+        }
+    }
+
     static func effortBadge(_ effort: String) -> String {
         switch effort.lowercased() {
         case "low": "L"
