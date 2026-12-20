@@ -25,7 +25,11 @@ extension PCodeInspectorBrowserStore {
             // Ended unshared (the user chose Done or Cancel, or the page never passed review).
             // Say so: "Tab unavailable" reads as agent control being off, which it isn't.
             guard await boundary.wait(), !Task.isCancelled else {
-                return Task.isCancelled ? Self.accessDenied : PCodeBrowserAuthHandoff.ended
+                // Many stops do revoke access (profile switched off, tab closed, /browser off):
+                // only claim control is still on when it actually is.
+                guard !Task.isCancelled, !retired, let tab = tab(withID: boundary.sourceID),
+                      isAgentAllowed(tab) else { return Self.accessDenied }
+                return PCodeBrowserAuthHandoff.ended
             }
             return await boundary.result(for: self, action: "snapshot", params: [:])
         }
