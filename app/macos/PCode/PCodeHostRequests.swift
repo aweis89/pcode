@@ -14,27 +14,29 @@ import Foundation
 /// Which commands are the session's and which the composer's is the command catalog's
 /// call (`PCodeCommandCatalog.handling(for:)`); this runs the composer's.
 enum PCodeHostRequests {
+    /// Controls and directional overrides as escapes, not invisible formatting, so what an
+    /// approval card shows is what will run.
+    static func visible(_ text: String, multiline: Bool) -> String {
+        var result = ""
+        for scalar in text.unicodeScalars {
+            if multiline && scalar == "\n" {
+                result.append("\n")
+            } else if scalar.properties.isBidiControl || scalar.properties.generalCategory == .control
+                        || CharacterSet.newlines.contains(scalar) {
+                result += "\\u{\(String(scalar.value, radix: 16))}"
+            } else {
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
+    }
+
     static func mcpConfirm(args: [Any], session: PCodeComposerSession, reply: @escaping (String) -> Void) {
         session.resolveApproval(.cancel)
         guard let values = args as? [String], values.count == 3,
               values.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             reply("cancel")
             return
-        }
-        // Show controls and directional overrides as escapes, not invisible formatting.
-        func visible(_ text: String, multiline: Bool) -> String {
-            var result = ""
-            for scalar in text.unicodeScalars {
-                if multiline && scalar == "\n" {
-                    result.append("\n")
-                } else if scalar.properties.isBidiControl || scalar.properties.generalCategory == .control
-                            || CharacterSet.newlines.contains(scalar) {
-                    result += "\\u{\(String(scalar.value, radix: 16))}"
-                } else {
-                    result.unicodeScalars.append(scalar)
-                }
-            }
-            return result
         }
         session.pendingApproval = PCodePendingApproval(
             mcpServer: visible(values[0], multiline: false), mcpToken: values[2],
@@ -102,12 +104,12 @@ enum PCodeHostRequests {
             let code = (args.count > 5 ? args[5] as? String : nil) ?? ""
             session.resolveApproval(.cancel)
             session.pendingApproval = PCodePendingApproval(
-                title: title,
-                message: message,
-                detail: detail,
+                title: visible(title, multiline: false),
+                message: visible(message, multiline: true),
+                detail: visible(detail, multiline: true),
                 allowLabel: allowLabel,
                 denyLabel: denyLabel,
-                code: code
+                code: visible(code, multiline: true)
             ) { choice in
                 client.reply(id: id, result: choice == .accept)
             }

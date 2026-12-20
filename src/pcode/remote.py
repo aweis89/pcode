@@ -366,7 +366,12 @@ class RemoteController:
         channel and they are read from the copy under `mirror.root`.
         """
         where = f" at {label}" if label else ""
-        hello = {"type": "hello", "protocol": PROTOCOL, "prompt_source": True}
+        hello = {
+            "type": "hello",
+            "protocol": PROTOCOL,
+            "prompt_source": True,
+            "confirm_code": True,
+        }
         if mirror is not None:
             hello["mirror"] = True
         try:
@@ -1140,7 +1145,16 @@ async def _host_peer(entry: HostEntry, timeout: float = 5.0):
     async def hello():
         reader, writer = await asyncio.open_unix_connection(str(entry.socket), limit=LINE_LIMIT)
         try:
-            writer.write(dumps({"type": "hello", "protocol": PROTOCOL, "prompt_source": True}))
+            writer.write(
+                dumps(
+                    {
+                        "type": "hello",
+                        "protocol": PROTOCOL,
+                        "prompt_source": True,
+                        "confirm_code": True,
+                    }
+                )
+            )
             await writer.drain()
             reply = await read_message(reader)
             if reply is None or reply.get("type") != "ready":

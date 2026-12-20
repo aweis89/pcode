@@ -1005,7 +1005,7 @@ class PreviewApp:
         from pcode.pick_ui import PickItem
 
         # Reason first, then the exact command, then secondary detail.
-        header = "\n\n".join(part for part in (message, code, detail) if part)
+        header = "\n".join(part for part in (message, code, detail) if part)
         # Put Deny first so an accidental Enter never approves an unsandboxed command.
         items = [
             PickItem(id="deny", label=deny_label),

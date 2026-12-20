@@ -288,6 +288,8 @@ struct PCodeComposerTests {
         let obj = try #require(try JSONSerialization.jsonObject(with: line.dropLast()) as? [String: Any])
         #expect(obj["type"] as? String == "hello")
         #expect(obj["protocol"] as? Int == PCodeHostRPCClient.protocolVersion)
+        // Without it the host puts the command in the message for an older client.
+        #expect(obj["confirm_code"] as? Bool == true)
     }
 
     @Test func composerHelloAsksOnlyForWhatItHandles() throws {

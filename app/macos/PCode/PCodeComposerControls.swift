@@ -157,6 +157,8 @@ struct PCodeApprovalCard: View {
     let approval: PCodePendingApproval
     let choose: (PCodePendingApproval.Choice) -> Void
 
+    @State private var codeOverflows = false
+
     private var foreground: Color { ghostty.config.foregroundColor }
 
     var body: some View {
@@ -180,7 +182,7 @@ struct PCodeApprovalCard: View {
                 }
 
                 if !approval.code.isEmpty {
-                    PCodeFittedScroll(maxHeight: 160) {
+                    PCodeFittedScroll(maxHeight: 160, overflowing: $codeOverflows) {
                         Text(verbatim: approval.code)
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(foreground.opacity(0.92))
@@ -193,6 +195,12 @@ struct PCodeApprovalCard: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+                    // Anything past the fold runs too: say so, so padding can't hide it.
+                    if codeOverflows {
+                        Label("Scroll to read the whole command before allowing it.", systemImage: "arrow.down.circle")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.orange)
+                    }
                 }
 
                 footer
@@ -222,8 +230,9 @@ struct PCodeApprovalCard: View {
                     Text(verbatim: "From \(server)")
                         .font(.system(size: 11))
                         .foregroundStyle(foreground.opacity(0.6))
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.middle)
+                        .help(server)
                 }
             }
             .layoutPriority(1)
@@ -275,18 +284,31 @@ struct PCodeApprovalCard: View {
 /// approval messages in a mostly empty box.
 private struct PCodeFittedScroll<Content: View>: View {
     let maxHeight: CGFloat
+    /// Set to whether the text is taller than `maxHeight`.
+    var overflowing: Binding<Bool>? = nil
     @ViewBuilder let content: Content
+
+    init(maxHeight: CGFloat, overflowing: Binding<Bool>? = nil, @ViewBuilder content: () -> Content) {
+        self.maxHeight = maxHeight
+        self.overflowing = overflowing
+        self.content = content()
+    }
 
     var body: some View {
         // An invisible copy sets the height (its own, capped), and the scroll view fills
         // exactly that. `ViewThatFits` misjudged this under ideal-size layout, clipping
         // one-line text and padding short text with empty space.
         laidOut
+            .onGeometryChange(for: Bool.self) { $0.size.height > maxHeight + 0.5 } action: {
+                overflowing?.wrappedValue = $0
+            }
             .hidden()
+            .accessibilityHidden(true)
             .frame(maxHeight: maxHeight, alignment: .top)
             .overlay(alignment: .top) {
                 ScrollView { laidOut }
                     .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(.visible)
             }
     }
 
