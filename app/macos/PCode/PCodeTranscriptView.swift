@@ -908,6 +908,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 } else {
                     mountViews(in: pcodeClipViewportRect)
                 }
+                // Detaching can discard the last queued tree update. A parked view
+                // resumes without reloading history, so report its viewport again.
+                lastNotifiedVisibleTurnID = nil
+                updateVisibleTurnIfNeeded()
             }
             // A width change that left with the view settles now it can mount the overscan band.
             if isWidthSettling { noteWidthChanged() }

@@ -212,8 +212,21 @@ struct PCodeConversationTreeTests {
         #expect(pane.treeStore.visibleTurnID == "first")
         #expect(doc.scrollToTurn("second"))
         pane.transcriptScrollView = nil
+        window.contentView = nil
         await drainMainQueue()
         #expect(pane.treeStore.visibleTurnID == "first")
+
+        // A parked transcript returns with the same rows and scroll position. The
+        // notification dropped on detach must be delivered even without a new scroll.
+        doc.releaseCachesForParking()
+        #expect(doc.isParkedUnmounted)
+        pane.transcriptScrollView = view
+        window.contentView = host
+        window.layoutIfNeeded()
+        #expect(!doc.isParkedUnmounted)
+        #expect(doc.currentVisibleTurnID() == "second")
+        await drainMainQueue()
+        #expect(pane.treeStore.visibleTurnID == "second")
     }
 
     @Test @MainActor func transcriptScrollToTurnAndVisibleTurnSpy() {
