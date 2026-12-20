@@ -140,6 +140,27 @@ struct PCodeConversationTreeTests {
         #expect(store.tree.nodesByID["live-1"]?.response == "All done")
     }
 
+    @Test @MainActor func streamingUpdatesOnlyPublishChangesOfVisibleTurn() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scroll = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        defer { withExtendedLifetime(scroll) {} }
+        scroll.frame = NSRect(x: 0, y: 0, width: 640, height: 500)
+        scroll.layoutSubtreeIfNeeded()
+        let doc = scroll.transcriptDocumentView
+        doc.showThinking = true
+        var observed: [String?] = []
+        doc.onVisibleTurnChanged = { observed.append($0) }
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.loadHistory([.turnStarted(prompt: "Hello", isSide: false, runID: "first")])
+        #expect(doc.currentVisibleTurnID() == "first")
+        observed.removeAll()
+        for _ in 0..<10 { reducer.apply(.thinkingDelta("word "), reveal: true) }
+        #expect(observed.isEmpty)
+        reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
+        reducer.apply(.turnStarted(prompt: "Next", isSide: false, runID: "next"), reveal: false)
+        #expect(observed.last == "next")
+    }
+
     @Test @MainActor func transcriptScrollToTurnAndVisibleTurnSpy() {
         let typography = PCodeTypography.shared
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)

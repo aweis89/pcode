@@ -747,6 +747,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private(set) var hasUnreadStreamingContent: Bool = false
     /// Whether this pane is currently focused and visible to the user (defaults to `true` for standalone views).
     private(set) var isPaneActive: Bool = true
+    /// An unfocused or partially covered pane can still be read. Only an invisible one
+    /// can leave a streaming row's last painted revision in place.
+    private var isPaneOnScreen = true
+    private var deferredThinkingID: String?
     /// Pause duration after returning to a `pausedAway` pane before gently resuming auto-scroll.
     var resumingDwellDuration: TimeInterval = 0.8
     private var resumingDwellTimer: Timer?
@@ -919,30 +923,30 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             runningToolIDs.remove(item.id)
         }
         syncLiveRunningTimer()
-        lastNotifiedVisibleTurnID = nil
         updateVisibleTurnIfNeeded()
     }
 
     private func syncLiveRunningTimer() {
-        guard !runningToolIDs.isEmpty, window != nil else {
+        guard isPaneOnScreen, !runningToolIDs.isEmpty, window != nil else {
             stopLiveRunningTimer()
             return
         }
         guard liveRunningTimer == nil else { return }
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            let now = Date()
-            for id in self.runningToolIDs {
-                if let card = self.mountedViews[id] as? PCodeToolCardView {
-                    card.updateLiveElapsed(now: now)
-                }
-            }
-            self.showDueLiveOutput(now: now)
+            self?.refreshRunningCards()
         }
         // A seconds counter: let the system batch the wakeups.
         timer.tolerance = 0.1
         RunLoop.main.add(timer, forMode: .common)
         liveRunningTimer = timer
+    }
+
+    private func refreshRunningCards() {
+        let now = Date()
+        for id in runningToolIDs {
+            (mountedViews[id] as? PCodeToolCardView)?.updateLiveElapsed(now: now)
+        }
+        showDueLiveOutput(now: now)
     }
 
     private func stopLiveRunningTimer() {
@@ -1270,6 +1274,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         tickerDwellByRowID.removeAll(keepingCapacity: false)
         tickerRefreshToken &+= 1
         liveOutputShownIDs.removeAll(keepingCapacity: false)
+        deferredThinkingID = nil
         heldShrinkIDs.removeAll(keepingCapacity: false)
         listedSectionIDs.removeAll(keepingCapacity: false)
         tailHeldCommandIDs.removeAll(keepingCapacity: false)
@@ -1435,10 +1440,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         itemIndexByID.removeAll(keepingCapacity: true)
         taggedTurnIndices.removeAll(keepingCapacity: true)
         for (idx, item) in items.enumerated() {
-            itemIndexByID[item.id] = idx
-            if let tid = item.turnID, !tid.isEmpty {
-                taggedTurnIndices.append((idx, tid))
-            }
+            indexDisplayItem(item, at: idx)
+        }
+    }
+
+    private func indexDisplayItem(_ item: PCodeTranscriptItem, at index: Int) {
+        itemIndexByID[item.id] = index
+        if let tid = item.turnID, !tid.isEmpty {
+            taggedTurnIndices.append((index, tid))
         }
     }
 
@@ -2813,8 +2822,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 items[existingIdx] = item
                 layoutEngine.replaceEntry(at: existingIdx, id: item.id, spacingAfter: item.spacingAfter)
             }
+            if existing.turnID != item.turnID { rebuildItemIndexMap() }
             syncStackedToolSpacing(around: existingIdx)
             invalidateSearchIndex()
+            // Keep the model, search and revision current, but don't lay out a growing
+            // thought in TextKit for every token behind Results. A settle still mounts
+            // immediately, before anything below it can be read.
+            if !isPaneOnScreen, case .thinking(let thought) = item.payload, thought.isStreaming,
+               case .thinking(let previous) = existing.payload, previous.isStreaming {
+                deferredThinkingID = item.id
+                return existingIdx
+            }
+            if deferredThinkingID == item.id { deferredThinkingID = nil }
             mountViews(in: pcodeClipViewportRect)
             markUnreadIfOverflowedWhilePaused()
             trackRunningState(for: item)
@@ -2825,7 +2844,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let estHeight = estimatedHeight(for: item)
         if targetIdx == items.count {
             items.append(item)
-            itemIndexByID[item.id] = targetIdx
+            indexDisplayItem(item, at: targetIdx)
             layoutEngine.append(id: item.id, height: estHeight, spacingAfter: item.spacingAfter, measured: false)
         } else {
             items.insert(item, at: targetIdx)
@@ -5161,6 +5180,28 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         onVisibleTurnChanged?(current)
     }
 
+    /// Catch up before `setPaneActive` decides whether new content overflowed the viewport,
+    /// including when the pane becomes readable without gaining keyboard focus.
+    func setPaneOnScreen(_ visible: Bool) {
+        guard visible != isPaneOnScreen else { return }
+        isPaneOnScreen = visible
+        for case let card as PCodeThinkingCardView in mountedViews.values {
+            card.setEnvironmentVisible(visible)
+        }
+        syncLiveRunningTimer()
+        guard visible else { return }
+        if !runningToolIDs.isEmpty { refreshRunningCards() }
+        if let id = deferredThinkingID {
+            deferredThinkingID = nil
+            if itemIndexByID[id] != nil {
+                mountViews(in: pcodeClipViewportRect)
+                markUnreadIfOverflowedWhilePaused()
+                updateVisibleTurnIfNeeded()
+            }
+        }
+        scheduleOffscreenMeasuring()
+    }
+
     /// Update whether this pane is currently focused and visible to the user.
     /// Leaving freezes auto-scrolling in place; returning enters a brief dwell before gently
     /// resuming if unread content accumulated below the fold.
@@ -5963,7 +6004,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// window around the viewport, so scrolling near the reader never lands on a row whose
     /// height is still a guess. Re-arms from `mountViews` whenever the viewport moves.
     private func scheduleOffscreenMeasuring(after delay: TimeInterval = 0.03) {
-        guard offscreenMeasureRadius > 0,
+        guard isPaneOnScreen, offscreenMeasureRadius > 0,
               window != nil, layoutEngine.mayHaveUnmeasured, !isOffscreenMeasuringScheduled
         else { return }
         isOffscreenMeasuringScheduled = true
@@ -5971,7 +6012,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             guard let self else { return }
             self.isOffscreenMeasuringScheduled = false
             // Hidden panes measure once shown (mounting schedules again).
-            guard self.offscreenMeasureRadius > 0,
+            guard self.isPaneOnScreen, self.offscreenMeasureRadius > 0,
                   self.window != nil, !self.isHiddenOrHasHiddenAncestor
             else { return }
             // Stay out of the way of frames that are animating; rows near the viewport are
@@ -6519,6 +6560,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 onInspectFile: inspectFileAction)
 
         case (let view as PCodeThinkingCardView, .thinking(let thinking)):
+            view.setEnvironmentVisible(isPaneOnScreen)
             let attr = cachedThinkingAttributedString(for: item.id, thinking: thinking)
             let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
             return view.configure(

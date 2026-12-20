@@ -320,6 +320,9 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     /// and forwards transitions to `transcriptDocumentView.setPaneActive(_:forcePause:)`.
     var paneActivityProvider: (() -> PCodePaneActivity)?
     private var lastPaneActivity: PCodePaneActivity?
+    /// Set by the representable before refreshing activity. SwiftUI keeps the transcript
+    /// mounted at zero opacity behind Results or a worker; AppKit still sees a visible view.
+    var isContentVisible = true
     /// What pauses this transcript's bottom-following: focus, or only being covered.
     var pausePolicy: PCodeTranscriptPausePolicy = .focus {
         didSet {
@@ -670,7 +673,9 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     func refreshPaneActiveState() {
         pendingPaneActiveRefresh = false
         let activity: PCodePaneActivity
-        if let provider = paneActivityProvider {
+        if !isContentVisible {
+            activity = PCodePaneActivity(isActive: false, isOnScreen: false, isCovered: false)
+        } else if let provider = paneActivityProvider {
             activity = provider()
         } else if let provider = isPaneActiveProvider {
             let active = provider()
@@ -682,6 +687,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         lastPaneActivity = activity
         let lostVisibility = (previous?.isOnScreen ?? true) && !activity.isOnScreen
         let becameCovered = !(previous?.isCovered ?? false) && activity.isCovered
+        transcriptDocumentView.setPaneOnScreen(activity.isOnScreen)
         transcriptDocumentView.setPaneActive(
             activity.isActive,
             forcePause: lostVisibility || becameCovered)

@@ -759,6 +759,10 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
         setPulsing(false)
     }
 
+    func setEnvironmentVisible(_ visible: Bool) {
+        pulseController?.setEnvironmentVisible(visible)
+    }
+
     private func setPulsing(_ pulsing: Bool) {
         pulseController?.setRequested(pulsing)
     }

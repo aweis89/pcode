@@ -305,6 +305,75 @@ extension PCodeTranscriptTests {
         #expect(abs(view.contentView.bounds.minY - start) < 0.5)
     }
 
+    @Test @MainActor func hiddenActivityKeepsThinkingCurrentWithoutDrawingEachDelta() throws {
+        let (view, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(view) {} }
+        var onScreen = true
+        view.paneActivityProvider = {
+            .init(isActive: onScreen, isOnScreen: onScreen, isCovered: false)
+        }
+        view.refreshPaneActiveState()
+        doc.showThinking = true
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "run"), reveal: true)
+        reducer.apply(.thinkingDelta("First"), reveal: true)
+        let idx = try #require(doc.indexOfItem(id: "host-thinking-1"))
+        let row = try #require(doc.mountedRow(forItemID: "host-thinking-1")?.primaryTextView)
+        let before = row.textContentStorage.attributedString?.string
+        #expect(before?.contains("First") == true)
+        let oldHeight = doc.layoutEngine.entries[idx].height
+        onScreen = false
+        view.refreshPaneActiveState()
+        for i in 1...30 { reducer.apply(.thinkingDelta(" new line \(i)\n"), reveal: true) }
+        #expect(doc.items[idx].plainText.contains("line 30"))
+        #expect(row.textContentStorage.attributedString?.string == before)
+        #expect(doc.layoutEngine.entries[idx].height == oldHeight)
+        #expect(!doc.isDisplayLinkRunningForTesting)
+
+        onScreen = true
+        view.refreshPaneActiveState()
+        #expect(row.textContentStorage.attributedString?.string.contains("line 30") == true)
+        #expect(doc.layoutEngine.entries[idx].height > oldHeight)
+        #expect(doc.stickyBottom.mode == .resumingDwell)
+        #expect(!doc.hasActiveReveal)
+
+        // When the turn moves on while hidden, settle the thought before the answer lands.
+        onScreen = false
+        view.refreshPaneActiveState()
+        reducer.apply(.thinkingDelta(" last line"), reveal: true)
+        reducer.apply(.message(markdown: "Answer."), reveal: true)
+        #expect(row.textContentStorage.attributedString?.string.contains("last line") == true)
+        let height = doc.layoutEngine.entries[idx].height
+        onScreen = true
+        view.refreshPaneActiveState()
+        #expect(doc.layoutEngine.entries[idx].height == height)
+        #expect(doc.items.last?.plainText.contains("Answer.") == true)
+    }
+
+    @Test @MainActor func showingActivityCatchesUpEvenWhenItCannotFollow() throws {
+        let (view, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(view) {} }
+        // With a side pane focused or an overlay partly covering it, Activity is still
+        // readable. Results, in contrast, hides the entire transcript without unmounting it.
+        view.paneActivityProvider = { .init(isActive: false, isOnScreen: true, isCovered: true) }
+        view.refreshPaneActiveState()
+        doc.showThinking = true
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "run"), reveal: true)
+        reducer.apply(.thinkingDelta("First"), reveal: true)
+        let row = try #require(doc.mountedRow(forItemID: "host-thinking-1")?.primaryTextView)
+        view.isContentVisible = false
+        view.refreshPaneActiveState()
+        reducer.apply(.thinkingDelta(" second"), reveal: true)
+        #expect(row.textContentStorage.attributedString?.string == "First")
+        view.isContentVisible = true
+        view.refreshPaneActiveState()
+        #expect(!doc.isPaneActive)
+        #expect(row.textContentStorage.attributedString?.string == "First second")
+        reducer.apply(.thinkingDelta(" third"), reveal: true)
+        #expect(row.textContentStorage.attributedString?.string == "First second third")
+    }
+
     @Test @MainActor func answerBelowAShrinkingRowNeverMovesUp() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         var items = (0..<20).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }

@@ -133,6 +133,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 after: dividerPosition, scroll: dividerPosition != nil || completedUnread,
                 preferAnswer: completedUnread, previous: openingPane?.previousReadingPosition)
         }
+        scrollView.isContentVisible = context.environment.pcodeWindowOnScreen
         scrollView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
         wireFocusHandlers(on: scrollView)
         wireWorkspaceRecovery()
@@ -166,6 +167,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
 
         nsView.bottomContentInset = bottomContentInset
         nsView.extraBottomScrollPadding = extraBottomScrollPadding
+        nsView.isContentVisible = context.environment.pcodeWindowOnScreen
         nsView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
         wireFocusHandlers(on: nsView)
         wireWorkspaceRecovery()
@@ -411,7 +413,9 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onVisibleTurnChanged = { turnID in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
-                pane.treeStore.visibleTurnID = turnID
+                if pane.treeStore.visibleTurnID != turnID {
+                    pane.treeStore.visibleTurnID = turnID
+                }
             }
         }
         let navigateFromTranscript: (_ nodeID: String, _ edit: Bool, _ focusComposer: Bool) -> Void = { nodeID, edit, focusComposer in
