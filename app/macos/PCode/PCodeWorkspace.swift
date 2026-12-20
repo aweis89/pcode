@@ -2415,7 +2415,7 @@ final class PCodeWorkspace: ObservableObject {
         return openedPane
     }
 
-    /// Open a session from a review sheet, review notification, or past PR row, landing on Results.
+    /// Open a session from a review sheet, review notification, or past PR row, landing on its result.
     @MainActor
     @discardableResult
     func openSessionForReview(
@@ -6864,7 +6864,6 @@ final class PCodeWorkspace: ObservableObject {
             leaving.newDividerPosition = nil
         }
         if changing {
-            pane.noteOpenedForViewMode()
             // Unread as it is opened: the transcript marks where the new part starts.
             pane.newDividerPosition = pane.unseen
                 ? pane.sessionID.flatMap { resources.lastSeenPositions[$0] }.flatMap(PCodeNewDivider.Position.init(encoded:))

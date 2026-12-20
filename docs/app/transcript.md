@@ -7,20 +7,21 @@ The transcript renders your conversation natively with Swift and AppKit: no Elec
 
 *A finished turn in the native transcript: full-bleed prompt band, inline thinking block, collapsed tool groups, rich Markdown, and syntax-highlighted code with Copy.*
 
-## Activity and Results
+## The result at the end
 
-Use **Activity | Split | Results** at the top of the main session pane. **Activity** is the transcript described on this page: what the session is doing, in the order it happened. **Results** is what came out of it:
+A session has one view. While a turn runs you watch the transcript. When it finishes, the session's **result** appears under the final answer, so the outcome is the first thing you see and the history is a scroll up. Opening an idle session lands in the same place.
 
-- **Needs you** lists anything waiting on you (a question, an approval, a sub-agent's question, work that is ready for review or blocked), each with its action. Answering a sub-agent's question jumps straight to that worker in Activity so you can reply inline without opening the inspector.
-- **Current work** stays compact above the answer, showing the session's active pull request (`branch → base`, checks, review status, last-checked time, and a **Refresh** button to re-check GitHub without starting another turn) and an expandable list of changed files that opens directly in [Files](files.md).
-- **Answer** is the latest final answer in full, exactly as the model wrote it, with **Copy**, **Show in transcript**, **Branch** (on earlier turns), and **Fork**. Earlier answers are listed below it, newest first, each named by the prompt that produced it.
-- **Completed artifacts and evidence** sit below the answer so they never push it down: earlier pull requests opened by the session with live GitHub status, observed verification runs (tests, lint, typecheck, and build commands with pass/fail status, exit codes, and expandable output), finished sub-agent outcomes and review findings with expandable Markdown reports, newly created documents, browser pages and downloads, and model-reported **Plan steps** (kept clearly separate from verified command and GitHub state).
+The result holds only what came out of the session:
 
-Choose **Split** to keep watching Activity above a live tray of work cards. The tray shares space with the sub-agent grid. Click **⅓** or **½** to change its height across sessions, expand it for full Results, or close it to return to Activity. Split stays on for follow-ups in that session until you switch views or open the worker grid.
+- **Work** lists the session's [tracked work](../work-types.md): each item's phase, summary, next step, any question for you, and its attachments. This is the agent's own report.
+- **Changes** shows the session's pull request (`branch → base`, checks, review status, last-checked time, and a **Refresh** button to re-check GitHub without another turn) and an expandable list of changed files that opens in [Files](files.md). This is what Git and GitHub report.
+- **Plan** shows the steps left and the steps done, as the model reported them.
 
-Outside Split, Pcode picks the view for you. Sending a prompt or opening a running session shows Activity. Opening an idle session, a review item, or a past pull request shows Results, and so does a turn finishing while you are following along. Opening a worker question switches straight to Activity with that worker selected. If you have scrolled up to read earlier activity when a turn finishes, the view stays where it is and offers **View results**. When you switch by hand, your choice is kept for that session until the next prompt or the end of the next turn. Each view keeps its own scroll position.
+Commands don't appear in a result on their own. One shows only when the agent attached it to a tracked work item as a completion check, and then Pcode adds what it saw that command do: **Passed**, **Failed** with its exit code, **Running**, **Ran, result not captured** when its output was piped or its status discarded (`make lint | tail`), or **Not observed** if that exact command never ran in this session.
 
-While a turn is running, Results keeps showing the last finished answer and marks the session as working; a half-written reply is never shown as the answer.
+The result never repeats what is already on screen. Anything waiting on you keeps its usual place: the banner above the transcript, the approval card above the composer, and the badge in the status strip when a sub-agent has a question.
+
+If you have scrolled up when a turn finishes, the view stays where you are; **Jump to bottom** takes you to the result. A long answer still opens at its first line, with the result below it. The result goes away when the next turn starts and returns when it ends.
 
 ## Native rendering, smooth reveal, and layout stability
 

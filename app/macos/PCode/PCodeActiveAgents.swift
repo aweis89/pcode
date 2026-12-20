@@ -222,10 +222,9 @@ enum PCodeActivityStripDetail: Equatable {
         return .target(line.count > targetLimit ? String(line.prefix(targetLimit - 1)) + "…" : line)
     }
 
-    /// The bottom composer strip omits its inline worker summary when Activity's Active
-    /// Agents strip is already showing those workers at the top of the pane. In Results
-    /// (and non-switching panes such as Conductor or Peek) the top strip is absent, so the
-    /// summary stays visible.
+    /// The bottom composer strip omits its inline worker summary when the Active
+    /// Agents strip is already showing those workers at the top of the pane. In Conductor
+    /// and Peek the top strip is absent, so the summary stays visible.
     static func showsWorkerSummary(
         busy: Bool,
         hasWorkerActivity: Bool,

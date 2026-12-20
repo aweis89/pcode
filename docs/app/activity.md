@@ -1,6 +1,6 @@
 # Activity and sub-agents
 
-For live work, a compact **Active agents** strip appears at the top of the Activity view whenever the current turn has sub-agents (letting you switch between **Main** and any worker's live stream or answer pending questions right in the pane), and clicking the **Sub-agents** bar below the conversation opens the [Sub-agent Overview](agents.md#sub-agent-overview). Use `/agents` to bring back the most recent team.
+For live work, a compact **Active agents** strip appears at the top of the session whenever the current turn has sub-agents (letting you switch between **Main** and any worker's live stream or answer pending questions right in the pane), and clicking the **Sub-agents** bar below the conversation opens the [Sub-agent Overview](agents.md#sub-agent-overview). Use `/agents` to bring back the most recent team.
 
 For the session's full history, open **Activity** from the toolbar or press `⌥⌘2`. The inspector shows the plan, workers, and commands beside the conversation. Use `/tools` to open the **Tools** filter directly, then **Reference** to bring command output into [the composer](composer.md).
 

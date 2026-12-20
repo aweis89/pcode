@@ -8,4 +8,4 @@ Identify the exact release, target environment, rollout plan, success signals an
 
 Record the current rollout stage and link to its evidence. While waiting, note which health signal to revisit and when. If a guardrail trips, pause further changes, explain the impact and request any decision needed for recovery.
 
-Report the observed release and environment, health checks, remaining exposure and next action. Distinguish a started rollout from a verified healthy deployment.
+Report the observed release and environment, health checks, remaining exposure and next action. Attach each health-check command you ran as a `check`. Distinguish a started rollout from a verified healthy deployment.

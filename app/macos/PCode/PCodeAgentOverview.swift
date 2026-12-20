@@ -175,10 +175,6 @@ struct PCodeAgentOverviewSize {
         docked = min(maximum, max(Self.minimum, (height * fraction).rounded()))
     }
 
-    func resultsHeight(half: Bool, barHeight: CGFloat) -> CGFloat {
-        min(max(0, maximum - barHeight), (height / (half ? 2 : 3)).rounded())
-    }
-
     /// The grid's available height when the tray ceiling is `ceiling`.
     static func gridLimit(_ ceiling: CGFloat) -> CGFloat {
         max(0, ceiling - bar - PCodeOverviewLayout.gap)
@@ -216,11 +212,8 @@ struct PCodeAgentOverviewSize {
 /// The conversation stays mounted at a single structural position even when the grid covers it.
 struct PCodeAgentOverviewSplit<Conversation: View>: View {
     let pane: PCodeSessionPane
-    @ObservedObject var viewMode: PCodeSessionViewModeState
     @ObservedObject var state: PCodeAgentOverviewState
     @ObservedObject var store: PCodeInspectorAgentsStore
-    @AppStorage("PCodeResultsSplitHalf") private var halfHeight = false
-    @Environment(\.pcodeWorkspace) private var workspace
     let actions: PCodeInspectorActions
     let background: Color
     let foreground: Color
@@ -265,27 +258,14 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             let gridCeiling = expanded
                 ? PCodeAgentOverviewSize.gridLimit(size.height)
                 : PCodeAgentOverviewSize.gridLimit(dragHeight ?? size.docked)
-            // Share the lower slot. An open worker grid takes precedence over the preview.
-            let previewHeight = viewMode.mode == .split && collapsed && pane.composer != nil && !pane.isBlank
-                ? size.resultsHeight(half: halfHeight, barHeight: height) : 0
             ZStack(alignment: .bottom) {
                 conversation()
                     .environment(\.pcodeTranscriptPausePolicy, .coverage(covered: covered || expanded))
                     .environment(\.pcodeOverviewHidesComposer, hidesComposer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.bottom, expanded ? dockedHeight : height + previewHeight)
+                    .padding(.bottom, expanded ? dockedHeight : height)
                     .allowsHitTesting(!expanded)
                     .accessibilityHidden(expanded)
-                if previewHeight > 0, let session = pane.composer {
-                    PCodeResultsTray(pane: pane, session: session, workspace: workspace,
-                        theme: .make(background: NSColor(background), foreground: NSColor(foreground)),
-                        width: geometry.size.width, halfHeight: $halfHeight)
-                        .id(pane.id)
-                        .frame(height: previewHeight)
-                        .clipped()
-                        .padding(.bottom, height)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
                 if state.mode != .hidden {
                     tray(cards, collapsed: collapsed, expanded: expanded, docked: docked, gridLimit: gridCeiling)
                         .id(pane.id)
@@ -376,13 +356,7 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                     hasPopover: pane.composer?.hasActivePopoverOrMenu ?? false)
             }
         }
-        .onChange(of: viewMode.mode) { _, mode in
-            if mode == .split, state.mode == .docked { state.collapse() }
-        }
         .onChange(of: state.mode, initial: true) { _, newMode in
-            if newMode == .docked, viewMode.mode == .split {
-                viewMode.select(.activity, sessionID: pane.sessionID)
-            }
             pullHeight = nil
             if newMode == .hidden {
                 fittedContent = nil

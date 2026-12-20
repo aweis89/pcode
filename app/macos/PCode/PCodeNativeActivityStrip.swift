@@ -25,8 +25,8 @@ struct PCodeNativeActivityStrip: View {
     var agentsStore: PCodeInspectorAgentsStore? = nil
     /// Whether the transcript shows thinking, for the trailing toggle.
     let showsThinking: Bool
-    /// Whether to show the trailing Thinking toggle; defaults to `interactive`, hidden in
-    /// Results where thinking is always omitted.
+    /// Whether to show the trailing Thinking toggle; defaults to `interactive`, hidden
+    /// over Peek's result, which shows no thinking.
     var showsThinkingToggle: Bool? = nil
     /// Whether Activity's top Active Agents strip is mounted for this pane.
     var activeAgentsStripEnabled = false

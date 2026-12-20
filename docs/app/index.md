@@ -60,9 +60,9 @@ attaches the window to it.
 - **Sidebar (`⌥⌘S`):** projects, status-grouped sessions, Unread filter
   (`⌃⌘U`), session search (`⇧⌘O`), and floating **Peek** cards. See
   [projects and sessions](sessions.md).
-- **Conversation & composer:** **Activity | Split | Results** at the top of the main
-  session ([transcript](transcript.md): live Activity while a turn runs,
-  artifact-native Results once it settles), [composer](composer.md) with
+- **Conversation & composer:** one [transcript](transcript.md) per session that
+  ends in the session's result (plan, tracked work, changes) once a turn
+  settles, [composer](composer.md) with
   model/effort/sandbox controls and inline `$provider:model` overrides, `/side`
   drawer (`Ctrl+Q`), and conversation tree (`⌥⌘T`).
 - **Inspector (`⌘I`, expand with `⇧⌘F`):**
