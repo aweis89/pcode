@@ -290,9 +290,16 @@ prune_derived_data() {
 
 run_xcodebuild() {
     # External compiler/SDK env vars can confuse xcodebuild.
+    # DISABLE_SWIFTLINT: CodeEditTextView and CodeEditSourceEditor apply the
+    # SwiftLintPlugin build-tool plugin to themselves. Its prebuild command
+    # declares an Output directory it never creates, so Xcode reports
+    # "Running SwiftLint for ..." as a failed command on every build even
+    # though the lint passes. Linting vendored packages is their business, and
+    # the plugin skips itself when this is set. Pcode's own Swift is unaffected.
     run_throttled env \
         -u CC -u CXX -u CFLAGS -u CXXFLAGS -u LDFLAGS \
         -u SDKROOT -u MACOSX_DEPLOYMENT_TARGET -u CONFIGURATION -u ARCHS \
+        DISABLE_SWIFTLINT=1 \
         xcodebuild "$@"
 }
 
@@ -393,6 +400,8 @@ lock_pid_written=0
 reap_dir=""
 reap_held=0
 tmp_real=""
+queue_dir=""
+ticket=""
 
 read_lock_pid() {
     if [ -f "$lock_dir/pid" ]; then
@@ -407,6 +416,10 @@ write_lock_pid() {
 }
 
 release_lock() {
+    if [ -n "$ticket" ]; then
+        rm -f "$ticket"
+        ticket=""
+    fi
     if [ "$reap_held" = 1 ]; then
         rmdir "$reap_dir" 2>/dev/null || true
         reap_held=0
@@ -509,11 +522,35 @@ try_reap_and_acquire_stale_lock() {
     [ "$acquired" = 1 ]
 }
 
+# Waiters take the lock in arrival order. Without this, every waiter retried
+# mkdir every 2s and whoever happened to poll first won, so with several
+# sessions building one could wait 10+ minutes while later arrivals went
+# ahead. Each waiter leaves a ticket named <epoch>.<pid> in ghostty.queue and
+# only the oldest live ticket may take the lock; dead waiters' tickets are
+# dropped. A build.sh without the queue still takes the lock by mkdir alone.
+queue_head() {
+    for t in $(ls "$queue_dir" 2>/dev/null | sort -t. -k1,1n -k2,2n); do
+        case "$t" in
+            *.*[!0-9]*|.*|*.) rm -f "$queue_dir/$t"; continue ;;
+        esac
+        # A live pid alone isn't enough: after a crash or reboot an old
+        # ticket's pid can belong to anything, and it would block the queue.
+        case "$(ps -o command= -p "${t##*.}" 2>/dev/null)" in
+            *build.sh*)
+                printf '%s\n' "$t"
+                return 0
+                ;;
+        esac
+        rm -f "$queue_dir/$t"
+    done
+}
+
 acquire_lock() {
     mkdir -p tmp
     tmp_real=$(cd -P tmp && pwd)
     lock_dir="$tmp_real/ghostty.building"
     reap_dir="${lock_dir}.reaping"
+    queue_dir="$tmp_real/ghostty.queue"
     waited=0
     announced=0
 
@@ -522,14 +559,28 @@ acquire_lock() {
     trap 'exit 143' TERM
     trap 'exit 129' HUP
 
+    if [ "$no_wait" = 0 ]; then
+        mkdir -p "$queue_dir"
+        ticket="$queue_dir/$(date +%s).$$"
+        : > "$ticket"
+    fi
+
     while true; do
-        if mkdir "$lock_dir" 2>/dev/null; then
-            lock_held=1
-            write_lock_pid
-            return 0
+        my_turn=1
+        if [ -n "$ticket" ] && [ -f "$ticket" ] && [ "$(queue_head)" != "${ticket##*/}" ]; then
+            my_turn=0
         fi
-        if try_reap_and_acquire_stale_lock; then
-            return 0
+        if [ "$my_turn" = 1 ]; then
+            if mkdir "$lock_dir" 2>/dev/null; then
+                lock_held=1
+                write_lock_pid
+                if [ -n "$ticket" ]; then rm -f "$ticket"; ticket=""; fi
+                return 0
+            fi
+            if try_reap_and_acquire_stale_lock; then
+                if [ -n "$ticket" ]; then rm -f "$ticket"; ticket=""; fi
+                return 0
+            fi
         fi
         if [ "$no_wait" = 1 ]; then
             echo "error: another build is using $src (remove tmp/ghostty.building if none is)" >&2
@@ -541,11 +592,14 @@ acquire_lock() {
         fi
         if [ "$announced" = 0 ]; then
             holder_pid=$(read_lock_pid)
-            if [ -n "$holder_pid" ]; then
-                echo "waiting for tmp/ghostty.building (held by pid $holder_pid)..." >&2
-            else
-                echo "waiting for tmp/ghostty.building..." >&2
+            ahead=0
+            if [ -n "$ticket" ]; then
+                for t in $(ls "$queue_dir" 2>/dev/null | sort -t. -k1,1n -k2,2n); do
+                    [ "$t" = "${ticket##*/}" ] && break
+                    ahead=$((ahead + 1))
+                done
             fi
+            echo "waiting for tmp/ghostty.building (held by pid ${holder_pid:-?}; $ahead queued ahead)..." >&2
             announced=1
         fi
         sleep 2

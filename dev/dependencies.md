@@ -436,8 +436,22 @@ Traps:
   (`SwiftDriver CodeEditLanguages`) until one more clean rerun.
 - "The following build commands failed: Running SwiftLint for
   CodeEditSourceEditor/CodeEditTextView" is noise from those packages' own
-  lint plugins (`The folder "Output" doesn't exist`). The build still
-  succeeds; look for `BUILD FAILED` or a nonzero exit instead.
+  lint plugins (`The folder "Output" doesn't exist`). `build.sh` sets
+  `DISABLE_SWIFTLINT=1` so the plugin skips itself; an `xcodebuild` you run
+  by hand needs it too, or it prints the noise again (the build still
+  succeeds; look for `BUILD FAILED` or a nonzero exit).
+- Don't turn on Xcode's compilation cache (`COMPILATION_CACHE_ENABLE_CACHING`)
+  for Debug to soften worktrees re-syncing different Swift into the shared
+  tree. Tried on Xcode 27.3: after the first full build, a one-line change
+  to a single test file recompiled all ~190 GhosttyTests files (185s, against
+  32s without the cache).
+- An edit that changes the Ghostty module's interface (a new member, a
+  changed signature) recompiles every GhosttyTests file, whatever `ONLY=`
+  says: about 150s at the local `-jobs 4`. A body-only edit costs about 30s.
+  A ReleaseLocal `make app` builds elsewhere (`macos/build`) and leaves the
+  Debug test build incremental. A long `make app-test` is usually waiting
+  for `tmp/ghostty.building`, or recompiling what another branch's sync
+  changed.
 - `app/macos/Deps/Package.resolved` must be the whole workspace file with
   Xcode's own `originHash`. Merging our pins into upstream's file without a
   matching hash makes Xcode re-resolve and quietly float every unpinned
