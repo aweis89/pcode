@@ -61,14 +61,18 @@ struct PCodeSettingsPreviewTests {
         #expect(split[1] == .note(Model.note, dimmed: false, nested: false))
     }
 
-    /// A group opens only when it holds a tool from an auto-expanded category.
-    @Test func autoExpandOpensOnlyMatchingGroups() {
+    /// Auto-expanded calls get their own rows; the rest of their run stays folded.
+    @Test func autoExpandLiftsOnlyMatchingCalls() {
         let rows = Model.rows(groupTools: true, demoteNotes: false, autoExpand: [.edits])
-        guard case let .group(_, first) = rows[0], case let .group(_, second) = rows[2] else {
-            Issue.record("expected two groups"); return
-        }
+        guard case let .group(_, first) = rows[0] else { Issue.record("expected a group"); return }
         #expect(first.isEmpty)  // read + search
-        #expect(second.count == Model.after.count)  // edit + shell
+        // Edit + shell: lifting the edit leaves one call, too few to fold.
+        #expect(Array(rows.suffix(2)) == Model.after.map { .tool($0, nested: false) })
+
+        let searches = Model.rows(groupTools: true, demoteNotes: false, autoExpand: [.search])
+        #expect(Array(searches.prefix(2)) == Model.before.map { .tool($0, nested: false) })
+        guard case let .group(_, second) = searches.last else { Issue.record("expected a group"); return }
+        #expect(second.isEmpty)  // edit + shell
 
         let folded = Model.rows(groupTools: true, demoteNotes: true, autoExpand: [.reads])
         guard case let .group(_, children) = folded[0] else { Issue.record("expected a group"); return }

@@ -805,6 +805,31 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
             "summary": record.summary,
         }
 
+    def _run_model(self, ctx, sub_agent, *, key, is_self):
+        """Harness's model and settings, with the lead's saved worker effort when one applies.
+
+        Only the built-in `worker` on the lead's paired model (or on the lead, for
+        "same as lead") gets it; see `agent_policy.worker_effort`.
+        """
+        model, settings = super()._run_model(ctx, sub_agent, key=key, is_self=is_self)
+        name = sub_agent.name or getattr(sub_agent.agent, "name", None)
+        if is_self or name != "worker" or model is None:
+            return model, settings
+        from pcode import agent_policy
+        from pcode.agent import with_effort
+
+        try:
+            lead = getattr(ctx, "model", None)
+            effort = agent_policy.worker_effort(lead, key)
+        except Exception:
+            # A worker never fails over an unreadable effort; it runs as it would have.
+            logger.debug("Could not read the worker effort", exc_info=True)
+            return model, settings
+        if effort is None:
+            return model, settings
+        spec = key or agent_policy.resolve_model_spec(lead) or ""
+        return model, with_effort(spec, model, settings, effort)
+
     async def _run_delegation(self, ctx, agent_name, sub_agent, **kwargs):
         from pcode.antigravity import AntigravityModel, unwrap
 

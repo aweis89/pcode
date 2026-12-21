@@ -380,6 +380,78 @@ struct PCodeSessionResultsTests {
         #expect(editsOnly.work?.canReview == false)
     }
 
+    @Test func changesCarryWhetherTheyAreInTheDefaultBranch() {
+        let changes = [PCodeFileDiff(path: "a.swift", added: 1)]
+        let unmerged = PCodeSessionResults.build(
+            tree: PCodeConversationTree(), changes: changes, mergeState: .unmerged(base: "master"))
+        #expect(unmerged.work?.changes?.mergeState == .unmerged(base: "master"))
+        #expect(unmerged.work?.changes?.mergeState?.label == "Not merged into master")
+
+        // GitHub's merged state wins over local ancestry, which misses squash merges.
+        var snapshot = PCodeWorkSnapshot(sessionID: "s", status: .done, reason: "")
+        snapshot.source = .pullRequest
+        snapshot.number = 7
+        snapshot.base = "main"
+        snapshot.prState = "MERGED"
+        let merged = PCodeSessionResults.build(
+            tree: PCodeConversationTree(), review: snapshot, changes: changes,
+            mergeState: .unmerged(base: "main"))
+        #expect(merged.work?.changes?.mergeState == .merged(base: "main", pushed: nil))
+
+        snapshot.prState = "OPEN"
+        let open = PCodeSessionResults.build(
+            tree: PCodeConversationTree(), review: snapshot, changes: changes,
+            mergeState: .unmerged(base: "main"))
+        #expect(open.work?.changes?.mergeState == .unmerged(base: "main"))
+    }
+
+    @Test func mergeStateFollowsTheChangesIntoTheDefaultBranch() async throws {
+        let repo = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-merge-state-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: repo) }
+        func git(_ arguments: String...) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = ["-c", "user.email=test@example.com", "-c", "user.name=Test"] + arguments
+            process.currentDirectoryURL = repo
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            #expect(process.terminationStatus == 0, "git \(arguments.joined(separator: " "))")
+        }
+        let file = repo.appendingPathComponent("a.txt")
+        let ignored = repo.appendingPathComponent("build.log")
+        try git("init", "-q", "-b", "master")
+        try "build.log\n".write(to: repo.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+        try "one\n".write(to: file, atomically: true, encoding: .utf8)
+        try git("add", ".")
+        try git("commit", "-q", "-m", "initial")
+        try git("checkout", "-q", "-b", "feature")
+
+        let provider = PCodeGitDiffProvider()
+        func state(_ paths: [URL] = [file]) async -> PCodeMergeState? {
+            await provider.mergeState(in: repo.path, absolutePaths: paths.map(\.path))
+        }
+
+        try "two\n".write(to: file, atomically: true, encoding: .utf8)
+        #expect(await state() == .uncommitted(base: "master"))
+
+        try git("commit", "-q", "-am", "change")
+        #expect(await state() == .unmerged(base: "master"))
+
+        try git("checkout", "-q", "master")
+        try git("merge", "-q", "--ff-only", "feature")
+        try git("checkout", "-q", "feature")
+        #expect(await state() == .merged(base: "master", pushed: nil))
+
+        // Files Git doesn't track say nothing about merging; files outside the repo neither.
+        try "log\n".write(to: ignored, atomically: true, encoding: .utf8)
+        #expect(await state([ignored]) == nil)
+        #expect(await state([URL(fileURLWithPath: "/tmp/elsewhere.txt")]) == nil)
+    }
+
 
     private static func workItem(_ artifacts: [[String: String]]) throws -> PCodeTrackedWorkItem {
         let object: [String: Any] = [

@@ -221,35 +221,22 @@ struct PCodeTitleBarUsageButton: View {
 enum PCodeUsagePanelLayout {
     struct Placement: Equatable {
         let width: CGFloat
-        let topInset: CGFloat
         let maxBodyHeight: CGFloat
-        /// Hanging straight off the title bar (in its color) rather than floating lower.
-        var attached: Bool { topInset == 0 }
     }
 
     static let idealWidth: CGFloat = 104
-    static let defaultTopInset: CGFloat = 0
-    /// Top inset when a right-side panel with its own top header bar (Inspector,
-    /// Conductor, `/btw`, Global Browser, Task Board) is visible, keeping its header
-    /// actions uncovered and clickable (Conductor and `/btw` headers run to y ≈ 51pt).
-    static let clearPanelHeaderTopInset: CGFloat = 58
     static let bottomInset: CGFloat = 14
     /// The meter list's own vertical padding.
     static let chromeHeight: CGFloat = 14
     static let minBodyHeight: CGFloat = 60
 
-    static func resolve(
-        detailSize: CGSize,
-        hasRightPanelHeader: Bool = false
-    ) -> Placement {
+    static func resolve(detailSize: CGSize) -> Placement {
         let totalWidth = detailSize.width.isFinite && detailSize.width > 0 ? detailSize.width : 0
         let totalHeight = detailSize.height.isFinite && detailSize.height > 0 ? detailSize.height : 0
-        let topInset = hasRightPanelHeader ? clearPanelHeaderTopInset : defaultTopInset
         let width = totalWidth > 0 ? min(totalWidth, idealWidth) : idealWidth
         let effectiveHeight = totalHeight > 0 ? totalHeight : 600
-        let maxBodyHeight = max(minBodyHeight, effectiveHeight - topInset - bottomInset - chromeHeight)
-
-        return Placement(width: width, topInset: topInset, maxBodyHeight: maxBodyHeight)
+        let maxBodyHeight = max(minBodyHeight, effectiveHeight - bottomInset - chromeHeight)
+        return Placement(width: width, maxBodyHeight: maxBodyHeight)
     }
 }
 
@@ -260,13 +247,12 @@ struct PCodeUsageCard: View {
     let directory: String
     var width: CGFloat = PCodeUsagePanelLayout.idealWidth
     var maxBodyHeight: CGFloat? = nil
-    /// Continue the title bar: its color, flush to its bottom and the window's right edge,
-    /// with only the bottom-leading corner rounded. Otherwise a docked card.
-    var attached = false
     let dismiss: () -> Void
 
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
+    /// Continues the title bar: its color, flush to its bottom and the window's right edge,
+    /// with only the bottom-leading corner rounded.
     var body: some View {
         let panel = PCodeUsagePopoverView(
             usageStore: usageStore,
@@ -276,26 +262,22 @@ struct PCodeUsageCard: View {
             maxBodyHeight: maxBodyHeight,
             dismiss: dismiss)
         let style = PCodeCardStyle.current(ghostty.config)
-        if attached {
-            let palette = style.palette
-            let radius = PCodeFloatingCard.cornerRadius
-            let shape = UnevenRoundedRectangle(bottomLeadingRadius: radius)
-            let isDark = palette.colorScheme == .dark
-            panel
-                .environment(\.pcodeCardStyle, style)
-                .foregroundStyle(palette.foreground.color, palette.secondary.color, palette.tertiary.color)
-                .background(PCodeChromeStyle.frameBackground(for: NSColor(surfaceColors.background)))
-                .clipShape(shape)
-                // Hairline only where it meets the content, never against the title bar.
-                .overlay(
-                    PCodeBottomLeadingEdge(radius: radius)
-                        .stroke(PCodeChromeStyle.panelBorderColor(isDark: isDark), lineWidth: 1)
-                        .allowsHitTesting(false))
-                .shadow(color: .black.opacity(isDark ? 0.22 : 0.07), radius: 6, x: -1, y: 2)
-                .environment(\.colorScheme, palette.colorScheme)
-        } else {
-            panel.pcodeCardSurface(style, elevation: .docked, flushTrailing: true)
-        }
+        let palette = style.palette
+        let radius = PCodeFloatingCard.cornerRadius
+        let shape = UnevenRoundedRectangle(bottomLeadingRadius: radius)
+        let isDark = palette.colorScheme == .dark
+        panel
+            .environment(\.pcodeCardStyle, style)
+            .foregroundStyle(palette.foreground.color, palette.secondary.color, palette.tertiary.color)
+            .background(PCodeChromeStyle.frameBackground(for: NSColor(surfaceColors.background)))
+            .clipShape(shape)
+            // Hairline only where it meets the content, never against the title bar.
+            .overlay(
+                PCodeBottomLeadingEdge(radius: radius)
+                    .stroke(PCodeChromeStyle.panelBorderColor(isDark: isDark), lineWidth: 1)
+                    .allowsHitTesting(false))
+            .shadow(color: .black.opacity(isDark ? 0.22 : 0.07), radius: 6, x: -1, y: 2)
+            .environment(\.colorScheme, palette.colorScheme)
     }
 }
 

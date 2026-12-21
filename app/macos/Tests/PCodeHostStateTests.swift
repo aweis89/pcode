@@ -1000,19 +1000,12 @@ struct PCodeHostStateTests {
         #expect(reloaded.popoverProviders == ["claude", "antigravity"])
     }
 
-    @Test func usageDrawerKeepsNarrowWidthAndClearsPanelHeaders() {
+    @Test func usageDrawerKeepsNarrowWidth() {
         for width: CGFloat in [0, -1, 600, 1600] {
             let size = CGSize(width: width, height: 600)
             let drawer = PCodeUsagePanelLayout.resolve(detailSize: size)
             #expect(drawer.width == PCodeUsagePanelLayout.idealWidth)
-            // Hangs straight off the title bar unless a right panel's header needs clearing.
-            #expect(drawer.topInset == 0)
-            #expect(drawer.attached)
-            let overlay = PCodeUsagePanelLayout.resolve(detailSize: size, hasRightPanelHeader: true)
-            #expect(overlay.width == drawer.width)
-            #expect(overlay.topInset == 58)
-            #expect(!overlay.attached)
-            #expect(overlay.maxBodyHeight + overlay.topInset == drawer.maxBodyHeight + drawer.topInset)
+            #expect(drawer.maxBodyHeight == 600 - PCodeUsagePanelLayout.bottomInset - PCodeUsagePanelLayout.chromeHeight)
         }
         let small = PCodeUsagePanelLayout.resolve(detailSize: CGSize(width: 80, height: 70))
         #expect(small.width == 80)

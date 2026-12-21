@@ -53,6 +53,8 @@ struct PCodeSpinFrame {
     let isLight: Bool
     /// Room around the slot that is still drawable, for glows.
     var bleed: Double = 0
+    /// Blend weight (0...1) for sub-agent delegation within the executing state.
+    var delegating: Double = 0
 
     /// The whole drawable area in the frame's coordinates: the slot plus its bleed.
     var bounds: CGRect {
@@ -124,6 +126,7 @@ struct PCodeCanvasMorphSpinner: View {
             draw: draw,
             rawTarget: PCodeActivityState.classify(phase),
             attention: PCodeActivityState.isAttention(phase),
+            delegating: PCodeActivityState.isDelegating(phase),
             baseC1: PCodeGyroSpinner.RGB(primary, isLight: isLight),
             baseC2: PCodeGyroSpinner.RGB(secondary, isLight: isLight),
             isLight: isLight,
@@ -138,6 +141,7 @@ private struct PCodeCanvasMorphSpinnerRepresentable: NSViewRepresentable {
     let draw: PCodeSpinDraw
     let rawTarget: PCodeActivityState
     let attention: Bool
+    let delegating: Bool
     let baseC1: PCodeGyroSpinner.RGB
     let baseC2: PCodeGyroSpinner.RGB
     let isLight: Bool
@@ -150,6 +154,7 @@ private struct PCodeCanvasMorphSpinnerRepresentable: NSViewRepresentable {
             draw: draw,
             rawTarget: rawTarget,
             attention: attention,
+            delegating: delegating,
             baseC1: baseC1,
             baseC2: baseC2,
             isLight: isLight,
@@ -164,6 +169,7 @@ private struct PCodeCanvasMorphSpinnerRepresentable: NSViewRepresentable {
             draw: draw,
             rawTarget: rawTarget,
             attention: attention,
+            delegating: delegating,
             baseC1: baseC1,
             baseC2: baseC2,
             isLight: isLight,
@@ -193,6 +199,7 @@ final class PCodeCanvasSpinnerHostView: NSView {
 
     private var rawTarget: PCodeActivityState = .thinking
     private var attention: Bool = false
+    private var delegating: Bool = false
     private var baseC1 = PCodeGyroSpinner.RGB(r: 0.35, g: 0.65, b: 0.95)
     private var baseC2 = PCodeGyroSpinner.RGB(r: 0.65, g: 0.45, b: 0.95)
     private var isLight: Bool = false
@@ -259,6 +266,7 @@ final class PCodeCanvasSpinnerHostView: NSView {
         draw: @escaping PCodeSpinDraw,
         rawTarget: PCodeActivityState,
         attention: Bool,
+        delegating: Bool = false,
         baseC1: PCodeGyroSpinner.RGB,
         baseC2: PCodeGyroSpinner.RGB,
         isLight: Bool,
@@ -268,6 +276,7 @@ final class PCodeCanvasSpinnerHostView: NSView {
         let visualChanged =
             self.rawTarget != rawTarget
             || self.attention != attention
+            || self.delegating != delegating
             || self.isLight != isLight
             || self.phaseStabilized != phaseStabilized
             || self.baseC1.r != baseC1.r
@@ -280,6 +289,7 @@ final class PCodeCanvasSpinnerHostView: NSView {
         self.draw = draw
         self.rawTarget = rawTarget
         self.attention = attention
+        self.delegating = delegating
         self.baseC1 = baseC1
         self.baseC2 = baseC2
         self.isLight = isLight
@@ -366,6 +376,7 @@ final class PCodeCanvasSpinnerHostView: NSView {
         engine.step(
             rawTarget: rawTarget,
             attention: attention,
+            delegating: delegating,
             at: now,
             paused: paused,
             dwellSeconds: phaseStabilized ? 0 : PCodeActivityMorphEngine.dwellSeconds
@@ -383,7 +394,8 @@ final class PCodeCanvasSpinnerHostView: NSView {
             c1: baseC1.mixed(with: attn.primary, t: k),
             c2: baseC2.mixed(with: attn.secondary, t: k),
             isLight: isLight,
-            bleed: Double(Self.bleed)
+            bleed: Double(Self.bleed),
+            delegating: engine.delegatingWeight
         )
         frameNumber &+= 1
         let canvas = PCodeSpinCanvas(
@@ -973,18 +985,38 @@ enum PCodeGlyphsSpinner {
                 add(k, line(-len * cos(a), -len * sin(a), len * cos(a), len * sin(a)), 1.0, f.w[1])
             }
         }
-        if f.w[2] > 0.001 {
+        let del = M.clamp01(f.delegating)
+        let execCmd = f.w[2] * (1.0 - del)
+        let execSub = f.w[2] * del
+        if execCmd > 0.001 {
             // A shell prompt: the chevron nudges forward, the cursor blinks.
-            let nudge = 0.10 * pow(max(0.0, sin(t * M.tau / 0.9)), 2.0)
+            let nudge = 0.10 * pow(max(0.0, sin(M.fract(t / 0.9) * M.tau)), 2.0)
             let blink = M.fract(t / 0.9) < 0.55 ? 1.0 : 0.22
             let chevron: [(Double, Double)] = [
                 (-0.86 + nudge, -0.50), (-0.58 + nudge, -0.25), (-0.30 + nudge, 0.0),
                 (-0.58 + nudge, 0.25), (-0.86 + nudge, 0.50),
             ]
-            add(0, chevron, 1.0, f.w[2])
+            add(0, chevron, 1.0, execCmd)
             // The prompt needs two strokes; the third hides under the cursor.
-            add(1, line(0.08, 0.50, 0.92, 0.50), blink, f.w[2])
-            add(2, line(0.08, 0.50, 0.92, 0.50), 0.0, f.w[2])
+            add(1, line(0.08, 0.50, 0.92, 0.50), blink, execCmd)
+            add(2, line(0.08, 0.50, 0.92, 0.50), 0.0, execCmd)
+        }
+        if execSub > 0.001 {
+            // A branching fork: the lead trunk splits into two parallel worker tracks
+            // with a pulse flowing from trunk to tips.
+            let wave = M.fract(t / 1.4) * M.tau
+            let p0 = 0.5 + 0.5 * sin(wave)
+            let p1 = 0.5 + 0.5 * sin(wave - 1.2)
+            let p2 = 0.5 + 0.5 * sin(wave - 2.4)
+            let topReach = 0.80 + 0.14 * p1
+            let botReach = 0.80 + 0.14 * p2
+            add(0, line(-0.96, 0.0, -0.22, 0.0), 0.72 + 0.28 * p0, execSub)
+            add(1, [
+                (-0.22, 0.0), (-0.04, -0.26), (0.18, -0.48), (0.48, -0.52), (topReach, -0.52),
+            ], 0.58 + 0.42 * p1, execSub)
+            add(2, [
+                (-0.22, 0.0), (-0.04, 0.26), (0.18, 0.48), (0.48, 0.52), (botReach, 0.52),
+            ], 0.58 + 0.42 * p2, execSub)
         }
         if f.w[3] > 0.001 {
             // Three lines of text written out one after another, then wiped.

@@ -280,11 +280,18 @@ enum PCodeTranscriptPreviewModel {
             // The dimmed note folds into one group with the calls around it.
             return [group(before + after, note: note, autoExpand: autoExpand)]
         }
-        return [
-            group(before, note: nil, autoExpand: autoExpand),
-            .note(note, dimmed: false, nested: false),
-            group(after, note: nil, autoExpand: autoExpand),
-        ]
+        return run(before, autoExpand: autoExpand)
+            + [.note(note, dimmed: false, nested: false)]
+            + run(after, autoExpand: autoExpand)
+    }
+
+    /// A run of calls between notes: auto-expanded calls get their own rows after the
+    /// group holding the rest, and a run with one call or fewer left to fold isn't grouped.
+    private static func run(_ tools: [Tool], autoExpand: Set<PCodeAutoExpand>) -> [Row] {
+        let lifted = tools.filter { $0.category.map(autoExpand.contains) ?? false }
+        let folded = tools.filter { !lifted.contains($0) }
+        guard folded.count > 1 else { return tools.map { .tool($0, nested: false) } }
+        return [group(folded, note: nil, autoExpand: [])] + lifted.map { .tool($0, nested: false) }
     }
 
     private static func group(_ tools: [Tool], note: String?, autoExpand: Set<PCodeAutoExpand>) -> Row {

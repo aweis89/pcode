@@ -346,7 +346,7 @@ struct PCodeAgentsSettingsPane: View {
             }
             .settingsAnchor("agents.workerModels")
 
-            ForEach(store.settings.workers.keys.sorted(), id: \.self) { lead in
+            ForEach(pairingLeads, id: \.self) { lead in
                 // A pairing back to the lead itself is "Same as lead", never `X → X`.
                 let stored = store.settings.workers[lead] ?? lead
                 let worker = stored == lead ? "" : stored
@@ -365,6 +365,9 @@ struct PCodeAgentsSettingsPane: View {
                             set: { store.setPairing(lead: lead, worker: $0.isEmpty ? nil : $0) }),
                         placeholder: "Same as lead",
                         extra: [worker])
+                    if PCodeAgentSettings.takesWorkerEffort(worker.isEmpty ? lead : worker) {
+                        workerEffortMenu(lead: lead)
+                    }
                     Button { store.removePairing(lead: lead) } label: {
                         Image(systemName: "minus.circle")
                     }
@@ -394,9 +397,35 @@ struct PCodeAgentsSettingsPane: View {
             Text(
                 "Pair a lead with the model its sub-agents use, here or from the Workers tab in the "
                     + "\(PCodeShortcutAction.modelHint) model picker. A pairing matches the exact model first, then "
-                    + "the same model from any provider. Override per session with /agents model.")
+                    + "the same model from any provider. Effort sets how hard those workers think; Auto "
+                    + "uses the worker model's own. Override the model per session with /agents model.")
                 .settingsFooter()
         }
+    }
+
+    /// Leads with a pairing or a worker effort of their own (a `"default"` pin alone is neither).
+    private var pairingLeads: [String] {
+        let efforts = store.settings.workerEfforts.filter { $0.value != "default" }.keys
+        return Set(store.settings.workers.keys).union(efforts).sorted()
+    }
+
+    /// The effort `lead`'s workers run at: Auto (the worker model's own) or a level.
+    private func workerEffortMenu(lead: String) -> some View {
+        let stored = store.settings.workerEfforts[lead]
+        let effort = stored == "default" ? nil : stored
+        return Picker("", selection: Binding(
+            get: { effort ?? "" },
+            set: { store.setWorkerEffort(lead: lead, effort: $0.isEmpty ? nil : $0) }
+        )) {
+            Text("Auto").tag("")
+            ForEach(PCodeAgentSettings.workerEffortLevels, id: \.self) { level in
+                Text(PCodeComposerCompaction.effortName(level)).tag(level)
+            }
+        }
+        .labelsHidden()
+        .fixedSize()
+        .help("Thinking effort for workers when \(lead) leads")
+        .accessibilityLabel("Worker effort for \(lead)")
     }
 
     private var advancedSection: some View {

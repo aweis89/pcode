@@ -336,28 +336,36 @@ enum PCodeModelPickerWorkers {
 
     /// The Workers tab's list for `lead`, as `pcode.pick_ui.payload` sends one: "Same as lead",
     /// then the choices labelled and matched as the model list (`base`) has them. The saved
-    /// worker is checked and highlighted, "Same as lead" when there is none; one the catalog no
-    /// longer offers still shows, so the check is never lost.
-    static func list(lead: String, base: PCodePicker.Payload, current: String?) -> [String: Any] {
+    /// worker is checked and highlighted, "Same as lead" when there is none, and says the effort
+    /// workers run at; one the catalog no longer offers still shows, so the check is never lost.
+    /// `query` and `selected` carry a search and row over when the list is rebuilt in place.
+    static func list(
+        lead: String, base: PCodePicker.Payload, current: String?, effort: String?,
+        query: String = "", selected: String? = nil
+    ) -> [String: Any] {
+        let effortNote = effort.map { "\(PCodeComposerCompaction.effortName($0)) effort" }
+        let runsOn = "Runs on \(PCodeSessionAgents.shortModelName(lead))"
         var items: [[String: Any]] = [row(
-            id: sameID, label: "Same as lead", detail: "Runs on \(PCodeSessionAgents.shortModelName(lead))",
+            id: sameID, label: "Same as lead",
+            detail: [runsOn, current == nil ? effortNote : nil].compactMap { $0 }.joined(separator: " · "),
             search: ["same as lead", lead], current: current == nil)]
         let specs = choices(lead: lead, catalog: base.items.map(\.id))
         if let current, !specs.contains(current) {
-            items.append(row(id: current, label: current, detail: "", search: [current], current: true))
+            items.append(row(id: current, label: current, detail: effortNote ?? "", search: [current], current: true))
         }
         let byID = Dictionary(base.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for spec in specs {
             guard let item = byID[spec] else { continue }
-            items.append(row(id: spec, label: item.label, detail: item.detail, search: item.search,
-                             current: spec == current))
+            let chosen = spec == current
+            items.append(row(id: spec, label: item.label, detail: chosen ? effortNote ?? "" : "",
+                             search: item.search, current: chosen))
         }
         return [
             "title": "Workers",
             "header": "",
             "empty": base.empty,
-            "selected": current ?? sameID,
-            "query": "",
+            "selected": selected ?? current ?? sameID,
+            "query": query,
             "match": base.match,
             "custom": base.custom ?? NSNull(),
             "items": items,
@@ -388,18 +396,62 @@ enum PCodeModelPickerWorkers {
         var message: String { "\(spec) can't run workers. Pick a model or a chain." }
     }
 
+    /// The effort `lead`'s workers run at now, nil for the worker model's own.
+    @MainActor
+    static func effort(lead: String, store: PCodeAgentSettingsStore) -> String? {
+        let settings = store.settings
+        return settings.workerEffort(lead: lead, worker: current(lead: lead, workers: settings.workers))
+    }
+
     /// Tab, a tab click or the footer's value: Model → Workers for the lead at hand, or back.
     @MainActor
     static func toggle(picker: PCodePicker, store: PCodeAgentSettingsStore? = nil) {
-        let store = store ?? .shared
         if picker.layerTag != nil {
             picker.endLayer()
             return
         }
         guard let base = picker.payload,
               let lead = lead(highlighted: picker.current?.id, current: base.selected) else { return }
+        show(picker: picker, lead: lead, store: store ?? .shared)
+    }
+
+    /// Set (nil clears) the effort the Workers tab's lead runs its workers at, and redraw the tab
+    /// with its search and row as they were.
+    @MainActor
+    static func setEffort(_ effort: String?, picker: PCodePicker, store: PCodeAgentSettingsStore? = nil) {
+        guard let lead = picker.layerTag else { return }
+        let store = store ?? .shared
+        store.setWorkerEffort(lead: lead, effort: effort)
+        show(picker: picker, lead: lead, store: store, query: picker.query, selected: picker.current?.id)
+    }
+
+    /// Whether `lead`'s workers, as paired now, can run at a set effort (not on a chain).
+    @MainActor
+    static func takesEffort(lead: String, store: PCodeAgentSettingsStore) -> Bool {
+        PCodeAgentSettings.takesWorkerEffort(current(lead: lead, workers: store.settings.workers) ?? lead)
+    }
+
+    /// ⌥⌘N / ⌥⌘P (the effort pill's chords) on the Workers tab: step its lead's worker effort.
+    @MainActor
+    static func stepEffort(up: Bool, picker: PCodePicker, store: PCodeAgentSettingsStore? = nil) {
+        guard let lead = picker.layerTag else { return }
+        let store = store ?? .shared
+        guard takesEffort(lead: lead, store: store) else { return }
+        let next = PCodeAgentSettings.steppedWorkerEffort(effort(lead: lead, store: store), up: up)
+        setEffort(next, picker: picker, store: store)
+    }
+
+    @MainActor
+    private static func show(
+        picker: PCodePicker, lead: String, store: PCodeAgentSettingsStore, query: String = "",
+        selected: String? = nil
+    ) {
+        // The Model tab's list: the layer keeps it while it shows.
+        guard let base = picker.layerBase ?? picker.payload else { return }
         let saved = current(lead: lead, workers: store.settings.workers)
-        picker.showLayer(list(lead: lead, base: base, current: saved), tag: lead) { [weak picker] id in
+        let list = list(lead: lead, base: base, current: saved, effort: effort(lead: lead, store: store),
+                        query: query, selected: selected)
+        picker.showLayer(list, tag: lead) { [weak picker] id in
             MainActor.assumeIsolated {
                 switch worker(picked: id, lead: lead) {
                 case .failure(let error):
@@ -416,7 +468,8 @@ enum PCodeModelPickerWorkers {
 }
 
 /// The ⌘L model picker's tabs: Model lists the lead models, Workers the model sub-agents use
-/// when the highlighted model leads, with the same search. Tab and Shift-Tab switch.
+/// when the highlighted model leads, with the same search. Tab and Shift-Tab switch; on Workers,
+/// the effort chords step the workers' effort.
 struct PCodeModelPickerTabs: View {
     @ObservedObject var picker: PCodePicker
 
@@ -456,13 +509,26 @@ struct PCodeModelPickerTabs: View {
                 guard let picker else { return }
                 MainActor.assumeIsolated { PCodeModelPickerWorkers.toggle(picker: picker) }
             }
+            picker.onKey = { [weak picker] event in
+                guard let picker, picker.layerTag != nil else { return false }
+                return MainActor.assumeIsolated {
+                    let shortcuts = PCodeShortcutStore.shared
+                    let up = shortcuts.matches(.effortUp, event)
+                    guard up || shortcuts.matches(.effortDown, event) else { return false }
+                    PCodeModelPickerWorkers.stepEffort(up: up, picker: picker)
+                    return true
+                }
+            }
         }
-        .onDisappear { picker.onTab = nil }
+        .onDisappear {
+            picker.onTab = nil
+            picker.onKey = nil
+        }
     }
 }
 
-/// The ⌘L model picker's footer: which model sub-agents use when the highlighted model leads
-/// (the Workers tab changes it), or on the Workers tab, the lead it is for.
+/// The ⌘L model picker's footer: which model (and effort) sub-agents use when the highlighted
+/// model leads, or on the Workers tab, the lead it is for and an effort menu.
 struct PCodeModelPickerWorkersRow: View {
     @ObservedObject var picker: PCodePicker
     @ObservedObject private var store = PCodeAgentSettingsStore.shared
@@ -487,12 +553,19 @@ struct PCodeModelPickerWorkersRow: View {
                 .lineLimit(1)
                 .help("Sub-agents use the checked model when \(lead) leads. Saved for every session.")
                 Spacer(minLength: 4)
-                Text("esc Back")
-                    .cardFont(.caption, weight: .semibold)
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
+                if PCodeModelPickerWorkers.takesEffort(lead: lead, store: store) {
+                    effortMenu(lead: lead)
+                } else {
+                    Text("Chain members keep their own effort")
+                        .cardFont(.detail)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
             } else if let lead {
                 let current = PCodeModelPickerWorkers.current(lead: lead, workers: store.settings.workers)
+                let effort = PCodeModelPickerWorkers.effort(lead: lead, store: store)
+                let value = [current.map(PCodeSessionAgents.shortModelName) ?? "Same as lead",
+                             effort.map(PCodeComposerCompaction.effortName)].compactMap { $0 }.joined(separator: " · ")
                 ViewThatFits(in: .horizontal) {
                     Text("Workers for \(PCodeSessionAgents.shortModelName(lead))").fixedSize()
                     Text("Workers")
@@ -506,14 +579,14 @@ struct PCodeModelPickerWorkersRow: View {
                     PCodeModelPickerWorkers.toggle(picker: picker, store: store)
                     DispatchQueue.main.async { picker.focus() }
                 } label: {
-                    Text(current.map(PCodeSessionAgents.shortModelName) ?? "Same as lead")
+                    Text(value)
                         .cardFont(.detail, weight: .medium)
                         .lineLimit(1)
                 }
                 .buttonStyle(.plain)
                 .help("Sub-agents use this model when \(lead) leads. Tab to change.")
                 .accessibilityLabel("Workers for \(lead)")
-                .accessibilityValue(current ?? "Same as lead")
+                .accessibilityValue(value)
             } else {
                 Text("Workers")
                     .cardFont(.detail)
@@ -525,5 +598,40 @@ struct PCodeModelPickerWorkersRow: View {
             }
         }
         .padding(.horizontal, 4)
+    }
+
+    /// The Workers tab's effort: Auto (the worker model's own) or a level, saved for this lead.
+    private func effortMenu(lead: String) -> some View {
+        let effort = PCodeModelPickerWorkers.effort(lead: lead, store: store)
+        let chords = PCodeShortcutAction.effortHint
+        return HStack(spacing: 4) {
+            Menu {
+                ForEach([nil] + PCodeAgentSettings.workerEffortLevels.map(Optional.some), id: \.self) { level in
+                    Button {
+                        PCodeModelPickerWorkers.setEffort(level, picker: picker, store: store)
+                        DispatchQueue.main.async { picker.focus() }
+                    } label: {
+                        let name = level.map(PCodeComposerCompaction.effortName) ?? "Auto (model's own)"
+                        if level == effort { Label(name, systemImage: "checkmark") } else { Text(name) }
+                    }
+                }
+            } label: {
+                Text("\(effort.map(PCodeComposerCompaction.effortName) ?? "Auto") effort")
+                    .cardFont(.detail, weight: .medium)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("The thinking effort workers run at when \(lead) leads"
+                + (chords.map { " (\($0))" } ?? ""))
+            .accessibilityLabel("Worker effort")
+            .accessibilityValue(effort.map(PCodeComposerCompaction.effortName) ?? "Auto")
+            if let chords {
+                Text(chords)
+                    .cardFont(.caption, weight: .semibold)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 }

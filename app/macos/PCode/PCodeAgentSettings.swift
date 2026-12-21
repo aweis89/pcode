@@ -152,8 +152,10 @@ struct PCodeAgentSettings: Equatable, Sendable {
         static let allowedModels = "allowed_models"
         /// Global-only lead → worker pairings (`{"<lead spec>": "<worker spec>"}`).
         static let workers = "workers"
+        /// Global-only effort for each lead's default workers (`{"<lead spec>": "low"}`).
+        static let workerEfforts = "worker_efforts"
 
-        static let all = [usage, model, maxConcurrent, tokenBudget, allowedModels, workers]
+        static let all = [usage, model, maxConcurrent, tokenBudget, allowedModels, workers, workerEfforts]
     }
 
     static let filename = "agents.json"
@@ -177,6 +179,12 @@ struct PCodeAgentSettings: Equatable, Sendable {
     var allowedModels: [String]
     /// Lead spec → default worker spec. Only meaningful in the global file.
     var workers: [String: String] = [:]
+    /// Lead spec → effort its default workers run at (`workerEffortLevels`, or `"default"`
+    /// to pin "the worker model's own"). Only meaningful in the global file.
+    var workerEfforts: [String: String] = [:]
+
+    /// `worker_efforts` levels, low to high; unset (or `"default"`) is the model's own effort.
+    static let workerEffortLevels = ["low", "medium", "high", "xhigh"]
 
     var hasExplicitUsage: Bool
     var hasExplicitModel: Bool
@@ -261,6 +269,74 @@ struct PCodeAgentSettings: Equatable, Sendable {
         }
 
         self.workers = Self.parseWorkers(raw[Key.workers])
+        self.workerEfforts = Self.parseWorkerEfforts(raw[Key.workerEfforts])
+    }
+
+    /// Valid `"worker_efforts"` entries, the same set the Python core keeps.
+    static func parseWorkerEfforts(_ raw: Any?) -> [String: String] {
+        guard let dict = raw as? [String: Any] else { return [:] }
+        var result: [String: String] = [:]
+        for (rawLead, value) in dict {
+            let lead = rawLead.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let effort = value as? String, isPairingSpec(lead),
+                  workerEffortLevels.contains(effort) || effort == "default" else { continue }
+            result[lead] = effort
+        }
+        return result
+    }
+
+    /// The effort `lead`'s default workers run at on `worker` (nil: on the lead itself), or nil
+    /// for the worker model's own. Mirrors the core's `agent_policy.worker_effort`: the lead's
+    /// entry (matched like a pairing) applies only while `worker` is the paired one.
+    func workerEffort(lead: String, worker: String?) -> String? {
+        guard let key = Self.pairingKey(for: lead, in: workerEfforts),
+              let effort = workerEfforts[key], effort != "default" else { return nil }
+        let paired = Self.pairedWorker(for: lead, in: workers) ?? lead
+        let runsOn = worker ?? lead
+        return runsOn == paired && Self.takesWorkerEffort(runsOn) ? effort : nil
+    }
+
+    /// Whether workers on `spec` can run at a set effort: not a chain, whose members each
+    /// have their own (the core's `worker_effort` skips chains too).
+    static func takesWorkerEffort(_ spec: String) -> Bool { !spec.hasPrefix("chain:") }
+
+    /// Save (or with `effort == nil`, clear) the effort `lead`'s default workers run at. Clearing
+    /// pins `"default"` when another provider's entry for the same model would still apply, as
+    /// `setPairing` pins `lead → lead`.
+    static func setWorkerEffort(
+        lead rawLead: String,
+        effort: String?,
+        directory: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws {
+        let lead = rawLead.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isPairingSpec(lead) else { throw PCodeAgentSettingsError.invalidValue(Key.workerEfforts) }
+        if let effort, !workerEffortLevels.contains(effort) {
+            throw PCodeAgentSettingsError.invalidValue(Key.workerEfforts)
+        }
+        try update(directory: directory, environment: environment) { raw in
+            var map = raw[Key.workerEfforts] as? [String: Any] ?? [:]
+            map.removeValue(forKey: lead)
+            if let effort {
+                map[lead] = effort
+            } else if let key = pairingKey(for: lead, in: parseWorkerEfforts(map)),
+                      (map[key] as? String) != "default" {
+                map[lead] = "default"
+            }
+            if map.isEmpty {
+                raw.removeValue(forKey: Key.workerEfforts)
+            } else {
+                raw[Key.workerEfforts] = map
+            }
+        }
+    }
+
+    /// One step of a worker effort: up from Auto (nil) is High, down Low, as `/effort` steps;
+    /// the ends clamp.
+    static func steppedWorkerEffort(_ current: String?, up: Bool) -> String {
+        let levels = workerEffortLevels
+        guard let current, let index = levels.firstIndex(of: current) else { return up ? "high" : "low" }
+        return levels[min(max(index + (up ? 1 : -1), 0), levels.count - 1)]
     }
 
     /// Valid `"workers"` entries (both sides `isPairingSpec`, trimmed), the same set the
@@ -350,6 +426,7 @@ struct PCodeAgentSettings: Equatable, Sendable {
             || hasExplicitTokenBudget
             || hasExplicitAllowedModels
             || !workers.isEmpty
+            || !workerEfforts.isEmpty
     }
 
     /// True when a fixed worker model is configured and excluded by `allowedModels`.
@@ -807,17 +884,31 @@ final class PCodeAgentSettingsStore: ObservableObject {
         }
     }
 
-    /// Drop a pairing entry exactly as stored (Settings' remove button), with no fallback entry.
+    /// Save (nil clears) the effort `lead`'s default workers run at.
+    func setWorkerEffort(lead: String, effort: String?) {
+        do {
+            try PCodeAgentSettings.setWorkerEffort(
+                lead: lead, effort: effort, directory: directory, environment: activeEnvironment)
+            reload()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Drop a pairing entry, and its lead's worker effort, exactly as stored (Settings' remove
+    /// button), with no fallback entry.
     func removePairing(lead: String) {
-        guard settings.workers[lead] != nil else { return }
+        guard settings.workers[lead] != nil || settings.workerEfforts[lead] != nil else { return }
         do {
             try PCodeAgentSettings.update(directory: directory, environment: activeEnvironment) { raw in
-                var map = raw[PCodeAgentSettings.Key.workers] as? [String: Any] ?? [:]
-                map.removeValue(forKey: lead)
-                if map.isEmpty {
-                    raw.removeValue(forKey: PCodeAgentSettings.Key.workers)
-                } else {
-                    raw[PCodeAgentSettings.Key.workers] = map
+                for key in [PCodeAgentSettings.Key.workers, PCodeAgentSettings.Key.workerEfforts] {
+                    var map = raw[key] as? [String: Any] ?? [:]
+                    map.removeValue(forKey: lead)
+                    if map.isEmpty {
+                        raw.removeValue(forKey: key)
+                    } else {
+                        raw[key] = map
+                    }
                 }
             }
             reload()

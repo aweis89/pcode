@@ -394,6 +394,18 @@ struct PCodeGitDiffResult: Equatable, Sendable {
     )
 }
 
+/// Where a session's changed files stand relative to the repository's default branch
+/// (`origin/HEAD`, else `main` or `master`). Observed Git state, never the agent's claim.
+enum PCodeMergeState: Equatable, Sendable {
+    /// Some changed file still differs from `HEAD` (or is untracked).
+    case uncommitted(base: String)
+    /// Committed, but `HEAD` is not in the default branch.
+    case unmerged(base: String)
+    /// `HEAD` is in the default branch. `pushed` is whether `origin/<base>` has it too,
+    /// nil when there is no such remote branch.
+    case merged(base: String, pushed: Bool?)
+}
+
 /// Async git diff provider that executes `/usr/bin/git` off the main thread with task cancellation
 /// and non-blocking stdout/stderr pipes.
 struct PCodeGitDiffProvider: Sendable {
@@ -642,6 +654,88 @@ struct PCodeGitDiffProvider: Sendable {
                 error: error.localizedDescription
             )
         }
+    }
+
+    /// Whether the given files' changes are in the default branch: uncommitted, committed on a
+    /// branch the default branch doesn't contain, or merged. Nil outside a repository, when no
+    /// tracked file is among `absolutePaths`, or when there is no default branch to compare with.
+    func mergeState(in directory: String, absolutePaths: [String]) async -> PCodeMergeState? {
+        guard isExistingDirectory(directory) else { return nil }
+        do {
+            guard let repoRoot = try await resolveRepoRoot(in: directory),
+                  try await hasHeadCommit(in: repoRoot) else { return nil }
+            let root = Self.canonicalPath(repoRoot)
+            let pathspecs = Set(absolutePaths.compactMap { path -> String? in
+                let resolved = Self.canonicalPath(path)
+                guard resolved.hasPrefix(root + "/") else { return nil }
+                return ":(literal)" + resolved.dropFirst(root.count + 1)
+            }).sorted()
+            guard !pathspecs.isEmpty, let base = try await defaultBranch(in: repoRoot) else { return nil }
+
+            let status = try await runGit(
+                ["-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "-uall", "--ignored=matching", "--"]
+                    + pathspecs,
+                in: repoRoot)
+            guard status.status == 0 else { return nil }
+            let (dirty, ignored) = Self.statusCounts(status.stdout)
+            if dirty > 0 { return .uncommitted(base: base.name) }
+            // Nothing Git tracks (every file is ignored), so nothing to have merged.
+            if ignored >= pathspecs.count { return nil }
+
+            func contains(_ ref: String) async throws -> Bool {
+                try await runGit(["merge-base", "--is-ancestor", "HEAD", ref], in: repoRoot).status == 0
+            }
+            let local = base.hasLocal ? try await contains("refs/heads/\(base.name)") : false
+            let pushed: Bool? = base.hasRemote ? try await contains("refs/remotes/origin/\(base.name)") : nil
+            return local || pushed == true ? .merged(base: base.name, pushed: pushed) : .unmerged(base: base.name)
+        } catch {
+            return nil
+        }
+    }
+
+    /// The repository's default branch: `origin/HEAD`'s target, else `main`, else `master`,
+    /// whichever exists locally or on `origin`.
+    private func defaultBranch(in repoRoot: String) async throws -> (name: String, hasLocal: Bool, hasRemote: Bool)? {
+        var names: [String] = []
+        let originHead = try await runGit(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], in: repoRoot)
+        let target = originHead.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if originHead.status == 0, target.hasPrefix("origin/") {
+            names.append(String(target.dropFirst("origin/".count)))
+        }
+        for name in ["main", "master"] where !names.contains(name) { names.append(name) }
+        for name in names {
+            func exists(_ ref: String) async throws -> Bool {
+                try await runGit(["rev-parse", "--verify", "--quiet", "\(ref)^{commit}"], in: repoRoot).status == 0
+            }
+            let local = try await exists("refs/heads/\(name)")
+            let remote = try await exists("refs/remotes/origin/\(name)")
+            if local || remote { return (name, local, remote) }
+        }
+        return nil
+    }
+
+    /// Resolves the parent directory only, so a deleted file still compares against the repo root.
+    private static func canonicalPath(_ path: String) -> String {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        return url.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(url.lastPathComponent).path
+    }
+
+    /// Entries in `git status --porcelain=v1 -z` output that differ from `HEAD`, and ignored ones.
+    static func statusCounts(_ data: Data) -> (dirty: Int, ignored: Int) {
+        var dirty = 0, ignored = 0, skipNext = false
+        for token in data.split(separator: 0) {
+            if skipNext { skipNext = false; continue }  // A rename's or copy's original path.
+            let code = Array(token.prefix(2))
+            guard code.count == 2 else { continue }
+            if code == Array("!!".utf8) {
+                ignored += 1
+            } else {
+                dirty += 1
+                skipNext = code.contains(UInt8(ascii: "R")) || code.contains(UInt8(ascii: "C"))
+            }
+        }
+        return (dirty, ignored)
     }
 
     // MARK: - Git helpers

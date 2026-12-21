@@ -274,6 +274,16 @@ extension PCodeComposerTests {
         #expect(picker.layerTag == Self.neon)
         picker.query = "opus"
         #expect(picker.rows.map(\.id) == [agyOpus, Self.opus])
+        // The effort chords' path: the effort shows on the checked row and footer value, the
+        // search and highlighted row stay, and it is saved for the lead.
+        PCodeModelPickerWorkers.stepEffort(up: true, picker: picker, store: store)
+        #expect(store.settings.workerEfforts[Self.neon] == "high")
+        #expect(picker.query == "opus" && picker.current?.id == agyOpus)
+        picker.query = "same"
+        #expect(picker.current?.detail.contains("High effort") == true)
+        PCodeModelPickerWorkers.setEffort(nil, picker: picker, store: store)
+        #expect(store.settings.workerEfforts[Self.neon] == nil)
+        #expect(picker.current?.detail.contains("effort") == false)
         // A refused pick's message goes once the search changes.
         picker.query = "team:x"
         picker.accept()
