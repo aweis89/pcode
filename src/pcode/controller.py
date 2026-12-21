@@ -921,6 +921,7 @@ class SessionController:
         # Plan usage warnings from `claude:` models; the limits are the
         # account's, so one controller per process speaks for all of them.
         claude_notices.set_notifier(self.rate_limit_notice)
+        claude_notices.set_model_notifier(self.model_swap_warning)
         # Journaling settled side questions, one at a time and in the order
         # they settled, so a follow-up's node always lands after its parent's.
         self._side_lock = asyncio.Lock()
@@ -6232,6 +6233,11 @@ class SessionController:
         if load_preferences().get("claude_rate_limit_notices", setting.default) != "on":
             return
         self.view.flash(text)
+
+    def model_swap_warning(self, text: str) -> None:
+        """Leave a warning in the transcript when another Claude model answered."""
+        if self.running and not self.superseded:
+            self.view.warning(text)
 
     def start_naming(self, prompt: str | None = None) -> None:
         """Ask for a title in the background, once, for a saved session that has none.

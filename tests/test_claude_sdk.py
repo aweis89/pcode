@@ -79,6 +79,7 @@ class World:
     uuids: itertools.count = field(default_factory=lambda: itertools.count(1))
     # Plan usage changes the CLI reports at the start of each turn.
     rate_limits: list = field(default_factory=list)
+    served: str | None = None  # the model that answers, when not the one asked for
 
 
 class FakeCLI:
@@ -288,7 +289,7 @@ class FakeCLI:
                     "id": f"msg_{next(self.world.ids)}",
                     "type": "message",
                     "role": "assistant",
-                    "model": MODEL,
+                    "model": self.world.served or MODEL,
                     "content": [],
                     "stop_reason": None,
                     "stop_sequence": None,
@@ -469,6 +470,24 @@ def test_rate_limit_changes_reach_the_notifier_without_breaking_the_turn(world):
     world.replies = [[("text", "ok")]]
     assert run(lambda: agent.run("hi")).output == "ok"
     assert seen == ["Claude: 90% of 5-hour limit used."]
+
+
+def test_another_model_answering_is_reported_once(world):
+    """An organization that restricts a model gets its default instead, in silence."""
+    seen: list[str] = []
+    claude_notices.set_model_notifier(seen.append)
+    agent, _ = make_agent()
+    world.replies = [[("text", "ok")] for _ in range(3)]
+
+    async def main():
+        await agent.run("hi")
+        world.served = "claude-haiku-5-5"
+        await agent.run("hi")
+        await agent.run("hi")
+
+    run(main)
+    assert len(seen) == 1
+    assert f"claude-haiku-5-5, not {MODEL}" in seen[0]
 
 
 def test_process_runs_pcode_prompt_and_tools_only(world):
