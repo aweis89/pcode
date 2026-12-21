@@ -29,7 +29,7 @@ first use of the gesture.
 | Gesture | Action |
 | --- | --- |
 | `⌘`-click a sidebar session | Open it alongside the current session |
-| Swipe left or right over the sidebar above the footer or over the top tabs | Switch surfaces: Sessions, Browser, Board and Terminal. Reverse before lifting to cancel. |
+| Swipe left or right over the sidebar above the footer or over the top tabs | Step to the next or previous surface (Sessions, Browser, Board and Terminal) in the order the tabs are shown. Reverse before lifting to cancel. |
 | Swipe sideways over the sidebar footer | Switch [Spaces](sessions.md#spaces-and-windows) |
 | Swipe left on an Inbox card | Reveal task actions |
 | Pinch in the transcript | Adjust text size |

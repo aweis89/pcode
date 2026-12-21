@@ -2117,6 +2117,55 @@ struct PCodeComposerTests {
         #expect(abs(editor.contentHeight - tallHeight) <= 1)
     }
 
+    /// The composer's height tracks its text both ways: deleting lines by typing shrinks it
+    /// again, and emptying it lands on the single-line height. The editor is sized to what
+    /// it reports, as SwiftUI does, so the text view's frame can't shrink on its own.
+    @Test @MainActor func editorHeightShrinksWhenTypedLinesAreDeleted() throws {
+        let editor = PCodeComposerEditorView()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 600), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 600))
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.addSubview(editor)
+        editor.frame = NSRect(x: 0, y: 0, width: 420, height: editor.contentHeight)
+        editor.layoutSubtreeIfNeeded()
+        let singleLineHeight = editor.contentHeight
+
+        var reported: [CGFloat] = []
+        editor.onContentHeightChange = { height in
+            reported.append(height)
+            if abs(editor.frame.height - height) > 0.5 {
+                editor.setFrameSize(NSSize(width: 420, height: height))
+            }
+        }
+        let textView = editor.textView
+        let lines = (1...8).map { "Line \($0)" }.joined(separator: "\n")
+        textView.insertText(lines, replacementRange: textView.selectedRange())
+        editor.layoutSubtreeIfNeeded()
+        let tallHeight = try #require(reported.last)
+        #expect(tallHeight > singleLineHeight + 60)
+
+        // Delete the last four lines with the keyboard: the height comes down part way.
+        let text = textView.string as NSString
+        let cut = text.range(of: "\nLine 5")
+        textView.setSelectedRange(NSRange(location: cut.location, length: text.length - cut.location))
+        textView.deleteBackward(nil)
+        editor.layoutSubtreeIfNeeded()
+        let midHeight = try #require(reported.last)
+        #expect(midHeight < tallHeight - 30)
+        #expect(midHeight > singleLineHeight)
+        #expect(abs(midHeight - editor.contentHeight) <= 0.5)
+
+        // Delete everything: an empty composer is always at its collapsed height.
+        textView.selectAll(nil)
+        textView.deleteBackward(nil)
+        editor.layoutSubtreeIfNeeded()
+        #expect(textView.string.isEmpty)
+        #expect(reported.last == singleLineHeight)
+    }
+
     @Test @MainActor func composerHeightAnimationSnapsOnEmptyCollapseAndAnimatesWhileEditing() {
         #expect(PCodeNativeSessionPaneContent.editorHeightAnimation(hasDraft: true, reduceMotion: false) != nil)
         #expect(PCodeNativeSessionPaneContent.editorHeightAnimation(hasDraft: false, reduceMotion: false) == nil)

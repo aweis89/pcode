@@ -250,6 +250,43 @@ struct PCodeBrowserSpacesTests {
         #expect(registry.allFavorites.allSatisfy { $0.spaceID == personal })
     }
 
+    @Test func favouritesReorderByDraggingOntoAnotherTile() throws {
+        let profile = PCodeBrowserProfile.defaultID
+        let personal = PCodeSpace.personal()
+        let other = UUID()
+        let fav = (0..<4).map { PCodeBrowserFavorite(url: "https://example.org/\($0)", profileID: profile) }
+        let hidden = PCodeBrowserFavorite(url: "https://example.org/hidden", profileID: profile, spaceID: other)
+        var state = PCodeBrowserSpacesState(
+            spaces: [personal, PCodeSpace(id: other, name: "Work")],
+            favorites: [fav[0], hidden, fav[1], fav[2], fav[3]])
+        func visible() -> [UUID] { state.favorites.filter { $0.isVisible(in: personal.id) }.map(\.id) }
+
+        // Dragged forward it lands after the target, so the last slot is reachable.
+        state.moveFavorite(fav[0].id, onto: fav[3].id)
+        #expect(visible() == [fav[1].id, fav[2].id, fav[3].id, fav[0].id])
+        // Dragged back it lands before the target, so the first slot is reachable.
+        state.moveFavorite(fav[0].id, onto: fav[1].id)
+        #expect(visible() == [fav[0].id, fav[1].id, fav[2].id, fav[3].id])
+        state.moveFavorite(fav[2].id, onto: fav[1].id)
+        #expect(visible() == [fav[0].id, fav[2].id, fav[1].id, fav[3].id])
+        // Another space's favourite is never dropped, and self or unknown drops are no-ops.
+        let before = state.favorites
+        state.moveFavorite(fav[1].id, onto: fav[1].id)
+        state.moveFavorite(UUID(), onto: fav[1].id)
+        state.moveFavorite(fav[1].id, onto: UUID())
+        #expect(state.favorites == before)
+        #expect(state.favorites.count == 5 && state.favorites.contains(hidden))
+
+        // The registry persists the new order through its spaces state.
+        let registry = PCodeBrowserRegistry(file: nil)
+        let urlA = try #require(URL(string: "https://a.example/"))
+        let urlB = try #require(URL(string: "https://b.example/"))
+        let a = try #require(registry.addFavorite(url: urlA, profileID: profile))
+        let b = try #require(registry.addFavorite(url: urlB, profileID: profile))
+        registry.moveFavorite(b.id, onto: a.id)
+        #expect(registry.favorites.map(\.id) == [b.id, a.id])
+    }
+
     @Test func favouritesSavedBeforeSpacesOwnedThemStayShared() throws {
         let profile = PCodeBrowserProfile.defaultID
         let space = UUID()

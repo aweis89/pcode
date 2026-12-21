@@ -366,7 +366,7 @@ enum DebugCommands {
     /// so input from parallel clients never interleaves within a command
     /// (keystrokes of two `type`s mixed into one terminal).
     static let drivingCommands: Set<String> = [
-        "key", "type", "click", "drag", "move", "scroll", "activate", "focus",
+        "key", "type", "click", "drag", "move", "scroll", "swipe", "activate", "focus",
         "menu", "press", "choose", "settings", "sidebar", "peek",
     ]
     /// Main thread only: whether a driving command is playing, and those waiting.
@@ -448,6 +448,7 @@ enum DebugCommands {
             case "drag": try DebugInput.drag(args, finish)
             case "move": try DebugInput.move(args, finish)
             case "scroll": try DebugInput.scroll(args, finish)
+            case "swipe": try DebugInput.swipe(args, finish)
             case "snap": try DebugSnapshot.snapFresh(args, finish)
             case "record": try DebugSnapshot.record(args, finish)
             case "menu": try performMenu(args, finish)

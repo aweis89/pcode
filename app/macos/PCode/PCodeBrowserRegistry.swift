@@ -1094,6 +1094,11 @@ final class PCodeBrowserRegistry: ObservableObject {
         }
     }
 
+    /// Drag-and-drop reordering in the favourites grid; see `PCodeBrowserSpacesState.moveFavorite`.
+    func moveFavorite(_ id: UUID, onto target: UUID) {
+        updateState { $0.moveFavorite(id, onto: target) }
+    }
+
     /// The favourite's open tab, if it has one.
     func tab(for favorite: UUID) -> PCodeBrowserEntry? {
         if refreshPending { refresh() }

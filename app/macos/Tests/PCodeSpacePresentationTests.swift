@@ -187,6 +187,19 @@ struct PCodeSpacePresentationTests {
         #expect(workspace.spaceLayout == layout && layout.focused == .browser)
     }
 
+    /// Peek only draws over Sessions, so a notification's Peek from the browser has
+    /// to bring Sessions on screen or the card opens with nowhere to render.
+    @Test @MainActor func notificationPeekBringsSessionsOnScreen() throws {
+        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
+        let workspace = PCodeWorkspace(ghostty: ghostty)
+        defer { workspace.browserRegistry.stop() }
+        workspace.spaceLayout.activate(.browser)
+        #expect(!workspace.spaceLayout.visible.contains(.sessions))
+        #expect(!workspace.peekNotificationSession("no-such-session-\(UUID().uuidString)"))
+        #expect(workspace.spaceLayout.visible.contains(.sessions))
+        #expect(!workspace.peek.isShowing)
+    }
+
     @Test @MainActor func refreshingEitherWindowPreservesStableAndRecentPages() throws {
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
         let recent = PCodeWorkspace(ghostty: ghostty)

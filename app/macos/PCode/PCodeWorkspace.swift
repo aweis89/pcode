@@ -810,12 +810,11 @@ final class PCodeWorkspace: ObservableObject {
                 owner.window?.makeKeyAndOrderFront(nil)
             }
         }
-        notificationWatcher.onPeek = { [weak self] event in
-            guard let workspace = self?.presentations.first else { return }
-            if let pane = workspace.panes.first(where: { $0.sessionID == event.sessionID }) {
-                workspace.peek.peekFromMenu(workspace.peekTarget(for: pane))
-            } else if let info = workspace.notificationInfo(sessionID: event.sessionID) {
-                workspace.peek.peekFromMenu(workspace.peekTarget(for: info))
+        notificationWatcher.onPeek = { event in
+            MainActor.assumeIsolated {
+                guard !event.sessionID.isEmpty, let target = PCodeWorkspaceController.navigationWorkspace() else { return }
+                target.window?.makeKeyAndOrderFront(nil)
+                target.peekNotificationSession(event.sessionID)
             }
         }
         notificationWatcher.sessionLabel = { [weak self] sessionID in
@@ -5956,6 +5955,19 @@ final class PCodeWorkspace: ObservableObject {
             peek.dismiss()
             return false
         }
+        peek.peekFromMenu(peekTarget(for: info))
+        return true
+    }
+
+    /// A notification card's Peek: the card a sidebar hover shows. Peek only draws over
+    /// the Sessions surface, so bring Sessions on screen first when the window is showing
+    /// the browser, board or terminal; otherwise the Peek opened with nowhere to render.
+    @MainActor
+    @discardableResult
+    func peekNotificationSession(_ sessionID: String) -> Bool {
+        if !spaceLayout.visible.contains(.sessions) { activateSurface(.sessions) }
+        if let pane = panes.first(where: { $0.sessionID == sessionID }) { return peekSession(pane) }
+        guard let info = notificationInfo(sessionID: sessionID) else { return false }
         peek.peekFromMenu(peekTarget(for: info))
         return true
     }

@@ -112,6 +112,57 @@ struct PCodeSidebarTests {
         }
     }
 
+    @Test func sidebarSwipeStepsOneTabThroughEveryTabInCustomOrder() {
+        let spaces = PCodeSurface.available(boardEnabled: true, order: "terminal,sessions,board,browser")
+        #expect(spaces == [.terminal, .sessions, .board, .browser])
+        var visited = [spaces[0]]
+        while let next = PCodeSidebarSwipe.destination(1, from: visited.last!, in: spaces) { visited.append(next) }
+        #expect(visited == spaces)
+        #expect(PCodeSidebarSwipe.destination(-1, from: .board, in: spaces) == .sessions)
+        #expect(PCodeSidebarSwipe.destination(-1, from: .terminal, in: spaces) == nil)
+        #expect(PCodeSidebarSwipe.destination(0.4, from: .sessions, in: spaces) == nil)
+        #expect(PCodeSidebarSwipe.destination(1, from: .board,
+                                              in: PCodeSurface.available(boardEnabled: false)) == nil)
+        let noBoard = PCodeSurface.available(boardEnabled: false, order: "terminal,board,sessions")
+        #expect(noBoard == [.terminal, .sessions, .browser])
+        #expect(PCodeSidebarSwipe.destination(1, from: .terminal, in: noBoard) == .sessions)
+    }
+
+    /// The space-dot bar's `visibleRect` spans the whole unclipped sidebar; it must
+    /// only claim swipes over itself, or sidebar swipes switch Spaces instead of tabs.
+    @MainActor @Test func spaceBarSwipeRegionOnlyClaimsItsOwnBounds() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 800),
+                              styleMask: [], backing: .buffered, defer: false)
+        let sidebar = PCodeSwipeRegion(frame: NSRect(x: 0, y: 0, width: 250, height: 768))
+        // Never close the window: the test host quits when its last window closes.
+        defer { sidebar.removeFromSuperview() }
+        let bar = PCodeSwipeRegion(frame: NSRect(x: 10, y: 6, width: 230, height: 24))
+        bar.kind = .browser
+        sidebar.kind = .workspace
+        sidebar.addSubview(bar)
+        window.contentView?.addSubview(sidebar)
+        func region(at point: NSPoint) throws -> PCodeSwipeRegion? {
+            let event = try #require(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            return PCodeSwipeRegion.region(at: event)
+        }
+        #expect(!bar.visibleRect.equalTo(bar.bounds))
+        #expect(try region(at: NSPoint(x: 120, y: 400)) === sidebar)
+        #expect(try region(at: NSPoint(x: 120, y: 18)) === bar)
+    }
+
+    @Test func surfaceOrderDropsUnknownIdsAndAppendsNewSurfaces() {
+        #expect(PCodeSurface.ordered("") == PCodeSurface.allCases)
+        #expect(PCodeSurface.ordered("browser,retired,,browser,terminal")
+            == [.browser, .terminal, .sessions, .board])
+        let order = PCodeSurface.ordered("")
+        #expect(PCodeSurface.ordered(PCodeSurface.encode(order)) == order)
+        #expect(PCodeSurface.reordered(order, moving: .sessions, onto: .board) == [.browser, .board, .sessions, .terminal])
+        #expect(PCodeSurface.reordered(order, moving: .terminal, onto: .browser) == [.sessions, .terminal, .browser, .board])
+        #expect(PCodeSurface.reordered(order, moving: .board, onto: .board) == order)
+    }
+
     @Test func clampsWidthWithinBounds() {
         #expect(PCodeSidebarLayout.clampedWidth(100, totalWidth: 1200) == PCodeSidebarLayout.minWidth)
         #expect(PCodeSidebarLayout.clampedWidth(320, totalWidth: 1200) == 320)

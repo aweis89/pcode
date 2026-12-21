@@ -292,6 +292,17 @@ struct PCodeBrowserSpacesState: Codable, Equatable {
         }
     }
 
+    /// Drops favourite `id` onto `target` in the grid: it lands just after `target` when dragged
+    /// forward and just before it when dragged back, so every slot is reachable. Favourites other
+    /// spaces show stay where they are in the shared list.
+    mutating func moveFavorite(_ id: UUID, onto target: UUID) {
+        guard id != target, let from = favorites.firstIndex(where: { $0.id == id }),
+              let to = favorites.firstIndex(where: { $0.id == target }) else { return }
+        let moving = favorites.remove(at: from)
+        let landing = favorites.firstIndex { $0.id == target } ?? to
+        favorites.insert(moving, at: from < to ? landing + 1 : landing)
+    }
+
     /// What reaches disk: archive page titles are sanitized (control chars stripped, capped at
     /// `PCodeBrowserArchivedTab.maxTitleLength`). Archive entries stay UI-only and are never
     /// sent to agents or logs.

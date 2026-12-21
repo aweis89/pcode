@@ -562,6 +562,8 @@ final class PCodeComposerEditorView: NSScrollView {
         textView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(
             self, selector: #selector(textFrameChanged), name: NSView.frameDidChangeNotification, object: textView)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(textChanged), name: NSText.didChangeNotification, object: textView)
         applyFont(PCodeTypography.shared.snapshot)
         typographySubscription = PCodeTypography.shared.snapshotPublisher
             .removeDuplicates()
@@ -641,15 +643,32 @@ final class PCodeComposerEditorView: NSScrollView {
         if textView.string.isEmpty {
             return ceil(lineHeight + 2 * Self.verticalInset)
         }
-        var used = lineHeight
-        if let layout = textView.textLayoutManager {
-            layout.ensureLayout(for: layout.documentRange)
-            used = max(lineHeight, layout.usageBoundsForTextContainer.height)
+        return ceil(max(lineHeight, textBottom ?? lineHeight) + 2 * Self.verticalInset)
+    }
+
+    /// Where the laid-out text ends, read from the last layout fragment (and the extra line
+    /// after a trailing newline). Not `usageBoundsForTextContainer`: TextKit 2 grows that
+    /// as text is added but keeps the old height after lines are deleted.
+    private var textBottom: CGFloat? {
+        guard let layout = textView.textLayoutManager else { return nil }
+        var bottom: CGFloat?
+        layout.enumerateTextLayoutFragments(
+            from: layout.documentRange.endLocation,
+            options: [.reverse, .ensuresLayout, .ensuresExtraLineFragment]
+        ) { fragment in
+            let frame = fragment.layoutFragmentFrame
+            let lines = fragment.textLineFragments.map { frame.minY + $0.typographicBounds.maxY }
+            bottom = max(frame.maxY, lines.max() ?? frame.maxY)
+            return false
         }
-        return ceil(used + 2 * Self.verticalInset)
+        return bottom
     }
 
     @objc private func textFrameChanged() { reportHeight() }
+
+    /// Every edit reports, deletions included: the text view never shrinks below the clip
+    /// view, which is as tall as the last report, so its frame alone only signals growth.
+    @objc private func textChanged() { reportHeight() }
 
     func reportHeight() { onContentHeightChange?(contentHeight) }
 
