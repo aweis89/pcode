@@ -148,6 +148,91 @@ def test_clock_round_trip(failure):
     asyncio.run(run())
 
 
+MESSAGE = {
+    "type": "message",
+    "id": "msg_1",
+    "role": "assistant",
+    "status": "completed",
+    "content": [{"type": "output_text", "text": "done", "annotations": []}],
+}
+ON = {
+    "type": "configuration_update",
+    "reasoning": {"experimental": {"persistent": {"deadline": "24h"}}},
+    "tools": {"add": [{"definition": {"type": "clock"}}]},
+}
+
+
+def off(effort):
+    return {
+        "type": "configuration_update",
+        "reasoning": {"effort": effort},
+        "tools": {"remove": [{"type": "clock"}]},
+    }
+
+
+@pytest.mark.parametrize("starts_persistent", [False, True])
+def test_switching_mode_after_the_first_request_uses_configuration_updates(starts_persistent):
+    """The API rejects a request-level switch once a window has started (HTTP 400
+    "Use a configuration_update to switch to persistent reasoning after the
+    first request"); the first request's reasoning and tools must stay put."""
+    bodies = []
+
+    def handle(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        # Like the API: the latest update decides, else the request-level setting.
+        updates = [i for i in body["input"] if i.get("type") == "configuration_update"]
+        timed = updates[-1] == ON if updates else "experimental" in body.get("reasoning", {})
+        return reply(body["stream"], output=[DEADLINE, MESSAGE] if timed else [MESSAGE])
+
+    persistent = {"pcode_persistent": True}
+    normal = {"openai_reasoning_effort": "high"}
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+            m = openai_model(
+                "openai:" + NAME, lambda _: OpenAIProvider(api_key="test", http_client=client)
+            )
+            params = ModelRequestParameters()
+            history = []
+            for i, settings in enumerate(
+                [persistent, normal, persistent]
+                if starts_persistent
+                else [normal, persistent, normal]
+            ):
+                history.append(ModelRequest(parts=[UserPromptPart(f"turn {i}")], run_id=f"r{i}"))
+                response = await m.request(history, settings, params)
+                response.run_id = f"r{i}"
+                history.append(response)
+                history = ModelMessagesTypeAdapter.validate_json(
+                    ModelMessagesTypeAdapter.dump_json(history)
+                )
+            first, second, third = bodies
+            for body in bodies:
+                # Request-level settings never change from the first request's.
+                assert ("experimental" in body.get("reasoning", {})) is starts_persistent
+                assert ({"type": "clock"} in body.get("tools", [])) is starts_persistent
+            updates = [i for i in third["input"] if i.get("type") == "configuration_update"]
+            if starts_persistent:
+                assert "effort" not in third["reasoning"]
+                assert second["input"][-2] == off("high")
+                # A persistent run no longer knows the effort the earlier switch
+                # off named; any effort is valid there.
+                assert updates == [off("medium"), ON]
+            else:
+                assert "effort" not in second.get("reasoning", {})
+                assert third["reasoning"]["effort"] == "high"
+                assert updates == [ON, off("high")]
+                # Each update opens its run, so the second request prefixes the third.
+                assert third["input"][: len(second["input"])] == second["input"]
+                assert second["input"][-2] == ON
+            assert third["input"][-2] == updates[1]
+            # The persistent run's timing items are replayed in later requests.
+            assert DEADLINE in third["input"]
+
+    asyncio.run(run())
+
+
 def test_codex_uses_local_budget_instead_of_hosted_clock():
     from types import SimpleNamespace
 
