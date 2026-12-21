@@ -168,12 +168,6 @@ private var pcodeOwnerKey: UInt8 = 0
 private var pcodeSessionKey: UInt8 = 0
 private var pcodeHostKey: UInt8 = 0
 
-/// Holds an associated object without keeping it alive.
-private final class PCodeWeakBox {
-    weak var value: AnyObject?
-    init(_ value: AnyObject?) { self.value = value }
-}
-
 /// Holds the owner weakly: the owner holds its overlay's surface, not the other way round.
 private final class WeakOwner: NSObject {
     weak var owner: PCodeOverlayOwner?

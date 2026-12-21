@@ -8,8 +8,7 @@ import UniformTypeIdentifiers
 /// SPIKE: pcode's own window, in place of Ghostty's terminal windows, tabs and splits.
 ///
 /// A sidebar lists the sessions open here and the recent ones pcode saved;
-/// picking one shows its pane: pcode's terminal (with its docked editor,
-/// popups, drawer and toasts, as in a Ghostty window) and, toggled with ⌘J,
+/// picking one shows its pane: the native transcript and composer and, toggled with ⌘J,
 /// a shell along the bottom in the session's directory. Sessions are not
 /// tabs or windows: every one lives in this window, and switching only swaps
 /// which pane is shown, so a hidden session keeps running.

@@ -82,10 +82,8 @@ final class PCodeRestart {
 
 /// Recognizing pcode's processes by their command line.
 enum PCodeProcess {
-    /// Whether `pid`'s command line is pcode: `…/pcode ARGS` (renamed by
+    /// Whether a command line is pcode: `…/pcode ARGS` (renamed by
     /// `pcode.proctitle`, or a binary), or `…/python3 …/pcode ARGS`.
-    static func isPCode(_ pid: pid_t) -> Bool { isPCode(arguments: arguments(pid)) }
-
     static func isPCode(arguments argv: [String]) -> Bool {
         func named(_ arg: String) -> Bool { (arg as NSString).lastPathComponent == "pcode" }
         guard let first = argv.first else { return false }

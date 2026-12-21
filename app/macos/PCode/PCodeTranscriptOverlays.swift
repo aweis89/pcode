@@ -5,7 +5,7 @@ import Foundation
 import GhosttyKit
 import SwiftUI
 
-/// Pending steering and queued messages, pinned just above the docked editor. Each is
+/// Pending steering and queued messages, pinned just above the composer. Each is
 /// framed like a sent prompt in the transcript's prompt style (`PCodePromptRowView`), so
 /// it reads as the message it will become: it rises from the editor when submitted and
 /// lifts upward into scrollback when delivered.

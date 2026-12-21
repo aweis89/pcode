@@ -314,7 +314,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
     // MARK: First Responder
 
     /// ⌘W: a picker or popup with the keyboard closes itself; otherwise the
-    /// focused shell, or the session (the docked editor stands for its session).
+    /// focused shell, or the session (the composer stands for its session).
     @IBAction func close(_ sender: Any) {
         if PCodeWorkspacePreview.dismissActive(in: window) { return }
         if let picker = PCode.keyboardPicker(in: window) {
