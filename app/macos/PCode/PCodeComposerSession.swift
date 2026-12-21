@@ -409,6 +409,8 @@ final class PCodeComposerSession: ObservableObject {
     var secretAlert: NSAlert?
     /// The pane's `/btw` drawer (`PCodeComposerSession+Btw.swift`, `PCodeNativeBtwDrawer`).
     lazy var btwDrawer = PCodeDrawer(onFocusInput: { [weak self] in self?.focus() })
+    /// The side chat's own composer: its draft, history and model pick.
+    private(set) lazy var btwInput = PCodeBtwInput(session: self)
     /// The model picker open for this pane's host (`choose_model`), cancelled with the pane.
     var modelPicker: PCodePicker?
     /// That picker while it shows as a popover off the composer's model pill.
@@ -559,7 +561,12 @@ final class PCodeComposerSession: ObservableObject {
     /// The pane closed. The workspace stops the host (`PCodeWorkspace.stopHost`).
     func stop() {
         // Dictation lives on the main thread; headless tests stop sessions elsewhere.
-        if Thread.isMainThread { MainActor.assumeIsolated { PCodeDictation.shared.cancel(for: self) } }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                PCodeDictation.shared.cancel(for: self)
+                PCodeDictation.shared.cancel(for: btwInput)
+            }
+        }
         saveDrafts()
         draftTimer?.invalidate()
         draftTimer = nil
@@ -2283,9 +2290,7 @@ final class PCodeComposerSession: ObservableObject {
             toggleBtw()
             return true
         case .complete:
-            completion.reopen(text: textView.string, caret: textView.selectedRange().location)
-            // One candidate: take it, as prompt_toolkit inserts the common part.
-            if completion.rows.count == 1, let only = completion.rows.first { take(only) }
+            completion.complete(in: textView)
             return true
         }
     }
@@ -2298,20 +2303,7 @@ final class PCodeComposerSession: ObservableObject {
     /// Empty the composer. `undoable` (Ctrl+C) goes through the text system, so ⌘Z
     /// brings the text back; a send just resets it.
     func clearDraft(undoable: Bool = false) {
-        let textView = editor.textView
-        let all = NSRange(location: 0, length: (textView.string as NSString).length)
-        if undoable, all.length > 0, textView.shouldChangeText(in: all, replacementString: "") {
-            textView.replaceCharacters(in: all, with: "")
-            textView.didChangeText()
-        } else {
-            textView.string = ""
-            textView.didChangeText()
-        }
-        textView.resetViMode()
-        editor.contentView.scroll(to: .zero)
-        editor.reflectScrolledClipView(editor.contentView)
-        textView.sizeToFit()
-        editor.reportHeight()
+        editor.clearText(undoable: undoable)
     }
 
     /// Put `text` into the draft at the caret (the inspector's "insert into composer").

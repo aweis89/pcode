@@ -28,16 +28,14 @@ extension PCodeComposerSession {
             self.completion.update(text: textView.string, caret: textView.selectedRange().location)
         }
         textView.onPasteImage = { [weak self] board in self?.pasteImage(from: board) ?? false }
-        textView.composerSession = self
+        textView.dictationTarget = self
         textView.onDictationKey = { [weak self] event, keyEquivalent in
             guard let self, Thread.isMainThread else { return false }
             return MainActor.assumeIsolated {
                 PCodeDictation.shared.handleKey(event, in: self, keyEquivalent: keyEquivalent)
             }
         }
-        textView.onViLeaderPending = { [weak self] in
-            self?.showToast("Leader: " + PCodeViLeaderBindings.hint(PCodeViLeaderBindings.load()))
-        }
+        textView.onViLeaderPending = { [weak self] in self?.showLeaderHint() }
         textView.onViLeader = { [weak self] key in self?.runLeaderShortcut(key) }
         textView.onViModeChange = { [weak self] mode in
             if mode != .insert, self?.completion.isOpen == true { self?.completion.dismiss() }
@@ -50,6 +48,10 @@ extension PCodeComposerSession {
     }
 
     // MARK: Vi leader
+
+    func showLeaderHint() {
+        showToast("Leader: " + PCodeViLeaderBindings.hint(PCodeViLeaderBindings.load()))
+    }
 
     /// The key after the vi leader: its `bindings.json` target, as the terminal runs it.
     func runLeaderShortcut(_ key: String) {
@@ -106,14 +108,11 @@ extension PCodeComposerSession {
 
     /// Replace the whole draft, caret at the end, without opening the completion menu.
     func replaceText(with text: String) {
-        guard let textView else { return }
+        guard textView != nil else { return }
         settingText = true
-        textView.string = text
-        textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
-        textView.didChangeText()
+        editor.replaceText(with: text)
         settingText = false
         completion.close()
-        editor.reportHeight()
     }
 
     /// Write unsent text to draft files (`drafts.py`'s format and directory), if it
@@ -204,10 +203,16 @@ extension PCodeComposerSession {
     }
 
     func insertPasted(_ pasted: [PCodePastedImage.Pasted]) {
-        guard let textView else { return }
+        guard let textView, insertPasted(pasted, into: textView) else { return }
+        focus()
+    }
+
+    /// Name `pasted` at `textView`'s caret, shared with the `/btw` side chat's input.
+    /// False when there was no image to name.
+    func insertPasted(_ pasted: [PCodePastedImage.Pasted], into textView: NSTextView) -> Bool {
         if pasted.isEmpty {
             showToast("The clipboard holds no image.")
-            return
+            return false
         }
         for item in pasted {
             if let why = item.unsendable {
@@ -219,7 +224,7 @@ extension PCodeComposerSession {
             let before = (textView.string as NSString).substring(to: caret.location)
             textView.insertText(PCodePastedImage.insertion(item.reference, before: before), replacementRange: caret)
         }
-        focus()
+        return true
     }
 
     // MARK: Completion
@@ -251,14 +256,7 @@ extension PCodeComposerSession {
     /// Put a menu row into the draft.
     func take(_ row: PCodeComposerCompletion.Row) {
         guard let textView else { return }
-        let range = row.range
-        guard range.location >= 0, NSMaxRange(range) <= (textView.string as NSString).length else {
-            completion.close()
-            return
-        }
-        // Through `insertText` so undo and the change notification work as for typing.
-        textView.insertText(row.insertion, replacementRange: range)
-        completion.close()
+        completion.take(row, into: textView)
     }
 
     /// A row was clicked.

@@ -147,48 +147,156 @@ struct PCodeBtwDrawerTests {
         drawer.close()
     }
 
+    // MARK: - The side chat's composer
+
     @MainActor
-    @Test func miniChatInputFocusesSynchronouslyWhenInWindow() {
+    private static func openSession(asides: [[String: Any]] = []) -> PCodeComposerSession {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil, launchHostID: "deadbeef", existingHostID: "deadbeef")
+        session.asideOrder = asides.compactMap { $0["id"] as? String }
+        session.asides = Dictionary(uniqueKeysWithValues: asides.map { ($0["id"] as! String, $0) })
+        // Whatever this Mac's own editing mode is.
+        session.btwInput.editor.textView.configureVi(PCodeViSettings())
+        return session
+    }
+
+    private static let answered: [String: Any] = [
+        "id": "a1", "thread": "t1", "question": "Why?", "status": "answered", "read": true,
+    ]
+
+    private static func key(_ characters: String, code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
+            characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+    }
+
+    @MainActor
+    private static func mount(_ input: PCodeBtwInput) -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
             styleMask: [.titled], backing: .buffered, defer: false)
-        let input = PCodeBtwInputTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 40))
-        window.contentView = input
-        input.requestFocus()
-        #expect(window.firstResponder === input)
+        window.isReleasedWhenClosed = false
+        window.contentView = input.editor
+        return window
     }
 
-    @Test func miniChatInputMapsEnterNewlineCloseAndNextThread() {
-        #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: []) == .submit)
-        #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: .shift) == .newline)
-        #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: .option) == .newline)
-        #expect(PCodeBtwInputTextView.action(keyCode: 38, characters: "j", modifiers: .control) == .newline)
-        #expect(PCodeBtwInputTextView.action(keyCode: 48, characters: "\t", modifiers: []) == .complete)
-        #expect(PCodeBtwInputTextView.action(keyCode: 53, characters: nil, modifiers: []) == .close)
-        #expect(PCodeBtwInputTextView.action(keyCode: 12, characters: "q", modifiers: .control) == .close)
-        #expect(PCodeBtwInputTextView.action(keyCode: 13, characters: "w", modifiers: .command) == .close)
-        #expect(PCodeBtwInputTextView.action(keyCode: 42, characters: "\\", modifiers: .control) == .nextThread)
-        #expect(PCodeBtwInputTextView.action(keyCode: 126, characters: nil, modifiers: []) == nil)
-        #expect(PCodeBtwInputTextView.action(keyCode: 125, characters: nil, modifiers: []) == nil)
+    @MainActor
+    @Test func sideInputFocusesSynchronouslyWhenInWindow() {
+        let session = Self.openSession()
+        defer { session.stop() }
+        let window = Self.mount(session.btwInput)
+        session.btwInput.focus()
+        #expect(window.firstResponder === session.btwInput.textView)
     }
 
-    @Test func miniChatInputMapsCompletionKeysWhenMenuIsOpen() {
-        #expect(PCodeBtwInputTextView.action(keyCode: 48, characters: "\t", modifiers: [], menuOpen: true) == .menuAccept)
-        #expect(PCodeBtwInputTextView.action(keyCode: 37, characters: "l", modifiers: .control, menuOpen: true) == .menuAccept)
-        #expect(PCodeBtwInputTextView.action(keyCode: 126, characters: nil, modifiers: [], menuOpen: true) == .menuPrevious)
-        #expect(PCodeBtwInputTextView.action(keyCode: 35, characters: "p", modifiers: .control, menuOpen: true) == .menuPrevious)
-        #expect(PCodeBtwInputTextView.action(keyCode: 125, characters: nil, modifiers: [], menuOpen: true) == .menuNext)
-        #expect(PCodeBtwInputTextView.action(keyCode: 45, characters: "n", modifiers: .control, menuOpen: true) == .menuNext)
-        #expect(PCodeBtwInputTextView.action(keyCode: 53, characters: nil, modifiers: [], menuOpen: true) == .menuClose)
-        // Enter still routes to submit so a selected row is accepted and an unselected menu sends.
-        #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: [], menuOpen: true) == .submit)
-        // Drawer and newline chords stay active while the completion menu is open.
-        #expect(PCodeBtwInputTextView.action(keyCode: 12, characters: "q", modifiers: .control, menuOpen: true) == .close)
-        #expect(PCodeBtwInputTextView.action(keyCode: 13, characters: "w", modifiers: .command, menuOpen: true) == .close)
-        #expect(PCodeBtwInputTextView.action(keyCode: 42, characters: "\\", modifiers: .control, menuOpen: true) == .nextThread)
-        #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: .shift, menuOpen: true) == .newline)
-        #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: .option, menuOpen: true) == .newline)
-        #expect(PCodeBtwInputTextView.action(keyCode: 38, characters: "j", modifiers: .control, menuOpen: true) == .newline)
+    @MainActor
+    @Test func sideInputIsItsOwnEditorAndKeepsItsDraftWhenClosed() {
+        let session = Self.openSession(asides: [Self.answered])
+        defer { session.stop() }
+        session.openBtw(thread: "t1")
+        let text = session.btwInput.editor.textView
+        #expect(text !== session.editor.textView)
+        // The hold-to-talk key dictates here, not into the main composer.
+        #expect(text.dictationTarget === session.btwInput)
+        text.insertText("half a thought", replacementRange: text.selectedRange())
+        #expect(session.btwInput.hasDraft)
+        #expect(!session.hasDraft)
+        session.closeBtw()
+        session.openBtw(thread: "t1")
+        #expect(session.btwInput.editor.textView.string == "half a thought")
+    }
+
+    @MainActor
+    @Test func sideInputClosesOnlyTheSideChat() {
+        let session = Self.openSession(asides: [Self.answered])
+        defer { session.stop() }
+        let window = Self.mount(session.btwInput)
+        let text = session.btwInput.editor.textView
+        for event in [
+            Self.key("\u{1b}", code: 53), Self.key("q", code: 12, .control), Self.key("w", code: 13, .command),
+        ] {
+            session.openBtw(thread: "t1")
+            session.btwInput.focus()
+            #expect(window.firstResponder === text)
+            if event.modifierFlags.contains(.command) {
+                #expect(text.performKeyEquivalent(with: event))
+            } else {
+                text.keyDown(with: event)
+            }
+            #expect(!session.btwDrawer.isOpen)
+        }
+        // ⌘W in the main composer stays the window's.
+        #expect(session.editor.textView.onClose == nil)
+    }
+
+    @MainActor
+    @Test func viEscapeLeavesInsertModeBeforeClosingTheSideChat() {
+        let session = Self.openSession(asides: [Self.answered])
+        defer { session.stop() }
+        session.openBtw(thread: "t1")
+        let text = session.btwInput.editor.textView
+        text.configureVi(PCodeViSettings(enabled: true))
+        text.keyDown(with: Self.key("\u{1b}", code: 53))
+        #expect(text.vi?.mode == .normal)
+        #expect(session.btwDrawer.isOpen)
+        text.keyDown(with: Self.key("\u{1b}", code: 53))
+        #expect(!session.btwDrawer.isOpen)
+    }
+
+    @MainActor
+    @Test func firstSideQuestionStaysUntilItsThreadOpens() {
+        let session = Self.openSession()
+        defer { session.stop() }
+        session.openBtw()
+        let input = session.btwInput
+        let text = input.editor.textView
+        input.targetModel = "openai:gpt-5"
+        text.insertText("Why?", replacementRange: text.selectedRange())
+        input.submit()
+        #expect(text.string == "Why?")
+        session.openBtw(thread: "t1")
+        #expect(text.string == "")
+        #expect(input.targetModel == nil)
+        // Up brings it back, and Down returns to the empty line.
+        text.keyDown(with: Self.key("\u{f700}", code: 126))
+        #expect(text.string == "Why?")
+        text.keyDown(with: Self.key("\u{f701}", code: 125))
+        #expect(text.string == "")
+    }
+
+    @MainActor
+    @Test func unsentSideDraftSurvivesSwitchingThreads() {
+        let session = Self.openSession(asides: [Self.answered])
+        defer { session.stop() }
+        session.startNewBtwThread()
+        let text = session.btwInput.editor.textView
+        text.insertText("Not sent", replacementRange: text.selectedRange())
+        session.selectBtwThread("t1")
+        #expect(text.string == "Not sent")
+        // Ctrl+C clears it, as the main composer does, and Up finds it again.
+        text.keyDown(with: Self.key("c", code: 8, .control))
+        #expect(text.string == "")
+        text.keyDown(with: Self.key("\u{f700}", code: 126))
+        #expect(text.string == "Not sent")
+    }
+
+    @MainActor
+    @Test func sideInputCompletesItsOwnCommandsAndNeverChangesTheSendMode() {
+        let session = Self.openSession(asides: [Self.answered])
+        defer { session.stop() }
+        session.openBtw(thread: "t1")
+        let text = session.btwInput.editor.textView
+        session.btwInput.editor.applyColors(foreground: .textColor, accent: .systemOrange)
+        text.insertText("/su", replacementRange: text.selectedRange())
+        #expect(session.btwCompletion.isOpen)
+        #expect(!session.completion.isOpen)
+        text.keyDown(with: Self.key("\t", code: 48))
+        #expect(text.string.hasPrefix("/summarize"))
+        #expect(text.commandMark?.style == .chip)
+        let mode = session.nextSendMode
+        text.keyDown(with: Self.key("s", code: 1, .control))
+        #expect(session.nextSendMode == mode)
     }
 
     // MARK: - Aside → transcript items
