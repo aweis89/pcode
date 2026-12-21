@@ -106,6 +106,12 @@ struct PCodeHoldKeyTracker: Equatable {
         self.key = key
     }
 
+    mutating func localInput(_ event: NSEvent, at time: TimeInterval) -> Output {
+        // AppKit raises an exception for keyCode on mouse, scroll and system events.
+        guard event.type == .flagsChanged else { return otherInput(at: time) }
+        return flagsChanged(keyCode: event.keyCode, rawFlags: event.modifierFlags.rawValue, at: time)
+    }
+
     mutating func flagsChanged(keyCode: UInt16, rawFlags: UInt, at time: TimeInterval) -> Output {
         guard let code = key.keyCode else { return .none }
         guard keyCode == code else { return otherInput(at: time) }
@@ -263,9 +269,9 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
                 MainActor.assumeIsolated {
                     // The tap handles events while another app (or the panel) is in front.
                     guard NSApp.isActive else { return }
-                    PCodeDictationHoldKeyMonitor.shared.handle(
-                        isFlags: event.type == .flagsChanged, keyCode: event.keyCode,
-                        rawFlags: event.modifierFlags.rawValue, global: false)
+                    let monitor = PCodeDictationHoldKeyMonitor.shared
+                    let output = monitor.tracker.localInput(event, at: ProcessInfo.processInfo.systemUptime)
+                    monitor.handle(output, global: false)
                 }
                 return event
             }
@@ -327,19 +333,17 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
         default:
             guard !NSApp.isActive else { return }
-            handle(
-                isFlags: type == .flagsChanged,
-                keyCode: UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode)),
-                rawFlags: UInt(event.flags.rawValue), global: true)
+            let now = ProcessInfo.processInfo.systemUptime
+            let output = type == .flagsChanged
+                ? tracker.flagsChanged(
+                    keyCode: UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode)),
+                    rawFlags: UInt(event.flags.rawValue), at: now)
+                : tracker.otherInput(at: now)
+            handle(output, global: true)
         }
     }
 
-    /// `isFlags` false: any other key, click, scroll or media key.
-    private func handle(isFlags: Bool, keyCode: UInt16, rawFlags: UInt, global: Bool) {
-        let now = ProcessInfo.processInfo.systemUptime
-        let output = isFlags
-            ? tracker.flagsChanged(keyCode: keyCode, rawFlags: rawFlags, at: now)
-            : tracker.otherInput(at: now)
+    private func handle(_ output: PCodeHoldKeyTracker.Output, global: Bool) {
         switch output {
         case .arm:
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.threshold) { [weak self] in

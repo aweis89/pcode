@@ -10,6 +10,19 @@ struct PCodeDictationHoldKeyTests {
 
     // MARK: Hold key
 
+    @Test func localClicksSpoilHoldWithoutReadingMouseKeyCode() throws {
+        for type in [NSEvent.EventType.leftMouseDown, .rightMouseDown, .otherMouseDown] {
+            var tracker = PCodeHoldKeyTracker(key: .rightOption)
+            let click = try #require(NSEvent.mouseEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            #expect(tracker.localInput(click, at: 0) == .none)
+            _ = tracker.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 1)
+            #expect(tracker.localInput(click, at: 1.1) == .none)
+            #expect(tracker.tick(at: 2, threshold: 0.25) == .none)
+        }
+    }
+
     @Test func holdingAloneEngagesAndReleaseFinishes() {
         var tracker = PCodeHoldKeyTracker(key: .rightOption)
         #expect(tracker.flagsChanged(keyCode: 61, rawFlags: Self.rightOptionDown, at: 0) == .arm)
