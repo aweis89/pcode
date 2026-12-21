@@ -16,6 +16,11 @@ extension NSAttributedString.Key {
     static let pcodeTableHeaderRule = NSAttributedString.Key("PCodeTableHeaderRule")
     /// Total width (`CGFloat`) of a nested table's tab-aligned grid.
     static let pcodeTableWidth = NSAttributedString.Key("PCodeTableWidth")
+    /// Stroke colour for a tree connector (`│` or `╰`) at a paragraph's first character,
+    /// drawn by `PCodeTextLayoutFragment` as one line through the whole fragment height so
+    /// consecutive rows join. A box-drawing glyph stops short of a fixed line height and
+    /// leaves a gap at every row, so the glyph itself should be drawn transparent.
+    static let pcodeTreeConnector = NSAttributedString.Key("PCodeTreeConnector")
 }
 
 /// Custom TextKit 2 layout fragment that draws inline-code pills, continuous blockquote
@@ -167,6 +172,56 @@ final class PCodeTextLayoutFragment: NSTextLayoutFragment {
         super.draw(at: point, in: context)
     }
 
+    /// Height above the baseline of the middle of a `─`'s ink for `font`, where a `╰`
+    /// turns, cached per font.
+    private static let connectorArmCache = NSCache<NSFont, NSNumber>()
+
+    static func connectorArmHeight(of font: NSFont) -> CGFloat {
+        if let cached = connectorArmCache.object(forKey: font) { return CGFloat(cached.doubleValue) }
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "─", attributes: [.font: font]))
+        let ink = CTLineGetImageBounds(line, nil)
+        let height = ink.isNull ? font.xHeight / 2 : ink.midY
+        connectorArmCache.setObject(NSNumber(value: Double(height)), forKey: font)
+        return height
+    }
+
+    /// Draw a `.pcodeTreeConnector` paragraph's connector: a vertical stroke through the
+    /// connector character's centre from the fragment's top to its bottom (`│`), or down to
+    /// the `─` height and curving right to the character's far edge (`╰`).
+    private func drawTreeConnector(for paragraph: NSAttributedString, at origin: CGPoint, in context: CGContext) {
+        guard let color = paragraph.attribute(.pcodeTreeConnector, at: 0, effectiveRange: nil) as? NSColor,
+              let line = textLineFragments.first, line.characterRange.length > 0
+        else { return }
+        let bounds = line.typographicBounds
+        let startX = line.locationForCharacter(at: 0).x
+        let endX = line.locationForCharacter(at: 1).x
+        let left = origin.x + bounds.minX + min(startX, endX)
+        let right = origin.x + bounds.minX + max(startX, endX)
+        // A 1pt stroke on a whole point covers whole pixels at 1x and 2x.
+        let x = ((left + right) / 2).rounded(.down) + 0.5
+        let top = origin.y
+        let bottom = origin.y + layoutFragmentFrame.height
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: x, y: top))
+        if (paragraph.string as NSString).character(at: 0) == 0x2570 {  // ╰
+            let font = paragraph.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            let baseline = origin.y + bounds.minY + line.glyphOrigin.y
+            let armY = (baseline - (font.map(Self.connectorArmHeight) ?? 0)).rounded(.down) + 0.5
+            let radius = max(0, min(right - x, armY - top, 4))
+            path.addLine(to: CGPoint(x: x, y: armY - radius))
+            path.addQuadCurve(to: CGPoint(x: x + radius, y: armY), control: CGPoint(x: x, y: armY))
+            path.addLine(to: CGPoint(x: max(x + radius, right), y: armY))
+        } else {
+            path.addLine(to: CGPoint(x: x, y: bottom))
+        }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setStrokeColor(color.cgColor)
+        context.setLineWidth(1)
+        context.addPath(path)
+        context.strokePath()
+    }
+
     private func drawDecorations(for paragraph: NSAttributedString, at origin: CGPoint, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
@@ -199,6 +254,9 @@ final class PCodeTextLayoutFragment: NSTextLayoutFragment {
         if !suppressesBlockquoteBars {
             drawBlockquoteBars(at: origin, height: layoutFragmentFrame.height, in: context)
         }
+
+        // 3b. Tree connector (continuous across line spacing)
+        drawTreeConnector(for: paragraph, at: origin, in: context)
 
         // 4. Inline code rounded background pills
         // `NSTextLineFragment.locationForCharacter(at:)` expects paragraph-relative indices.

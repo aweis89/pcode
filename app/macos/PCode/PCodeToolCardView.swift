@@ -728,7 +728,10 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                     string: (index == lines.count - 1 ? "╰" : "│") + "\t",
                     attributes: [
                         .font: font,
-                        .foregroundColor: PCodeToolRowHeader.separatorColor(theme),
+                        // The layout fragment strokes the connector so rows join across the
+                        // line spacing; the glyph stays for copy and layout but isn't drawn.
+                        .foregroundColor: NSColor.clear,
+                        .pcodeTreeConnector: PCodeToolRowHeader.separatorColor(theme),
                         .paragraphStyle: lineStyle,
                     ]))
                 out.append(NSAttributedString(

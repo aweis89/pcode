@@ -2349,6 +2349,43 @@ struct PCodeTranscriptTests {
         #expect(!expanded.string.contains("`"))
     }
 
+    @Test @MainActor func liveOutputConnectorIsOneUnbrokenStroke() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let call = PCodePeekToolCall(
+            id: 1, name: "shell", detail: "", failed: false, elapsedSeconds: nil,
+            command: "make test", output: "one\ntwo\nthree\nfour", isRunning: true,
+            startedAt: Date().addingTimeInterval(-(PCodePeekToolCall.liveOutputDelaySeconds + 0.5)))
+        let text = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
+        let string = text.string as NSString
+        let first = string.range(of: "│")
+        let elbow = string.range(of: "╰")
+        try #require(first.location != NSNotFound && elbow.location != NSNotFound)
+        // The glyphs stay for copy but are drawn by the layout fragment, not the font.
+        #expect((text.attribute(.foregroundColor, at: first.location, effectiveRange: nil) as? NSColor)?.alphaComponent == 0)
+        #expect(text.attribute(.pcodeTreeConnector, at: elbow.location, effectiveRange: nil) is NSColor)
+
+        let view = PCodeTextKit2BlockView()
+        let height = view.configure(attributedText: text, width: 600)
+        view.frame = CGRect(x: 0, y: 0, width: 600, height: ceil(height))
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+        let top = try #require(view.boundingRect(forUTF16: first))
+        let bottom = try #require(view.boundingRect(forUTF16: elbow))
+        func inked(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            let px = Int(x * scale)
+            return (px - 1...px + 1).contains { (rep.colorAt(x: $0, y: Int(y * scale))?.alphaComponent ?? 0) > 0.05 }
+        }
+        // Down through every row (including the gaps between them) to the elbow's middle.
+        let x = top.midX
+        let gaps = stride(from: top.minY + 0.5, to: bottom.midY - 1, by: 0.5).filter { !inked(x, $0) }
+        #expect(gaps.isEmpty, "connector breaks at y \(gaps)")
+        // The elbow turns right toward the output text.
+        let turn = stride(from: bottom.minY, to: bottom.maxY, by: 0.5).filter { inked(bottom.maxX - 1, $0) }
+        #expect(!turn.isEmpty)
+    }
+
     @Test @MainActor func jobWaitCardNamesTheShellCommandAndStreamsItsOutput() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot
