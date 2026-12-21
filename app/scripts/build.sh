@@ -53,9 +53,10 @@
 #   PCODE_BUILD_JOBS         max concurrent jobs for xcodebuild/zig (default:
 #                            min(4, max(2, ncpu/2)) locally, unthrottled in CI;
 #                            "0" disables the cap)
-#   PCODE_BUILD_PRIORITY     scheduling priority: utility (default locally),
-#                            background (taskpolicy -b), nice, or normal
-#                            (default in CI)
+#   PCODE_BUILD_PRIORITY     scheduling priority: nice (default locally),
+#                            utility (keeps the machine cooler, but took twice
+#                            as long on an M-series Mac), background
+#                            (taskpolicy -b), or normal (default in CI)
 #   PCODE_XCODE_VERBOSE      "1" to omit -quiet on xcodebuild build
 #   PCODE_TESTS_VISIBLE      "1" to show test windows on the main screen
 #                            instead of the virtual display
@@ -169,7 +170,7 @@ if [ "${PCODE_BUILD_PRIORITY+x}" = "x" ]; then
 elif [ "$is_ci" = 1 ]; then
     build_priority="normal"
 else
-    build_priority="utility"
+    build_priority="nice"
 fi
 case "$build_priority" in
     utility | background | nice | normal | none | off | "") ;;
