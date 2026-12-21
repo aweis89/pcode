@@ -260,6 +260,9 @@ def main() -> int:
     add("move", "move the pointer to a point", point="at")
     p = add("scroll", "scroll lines at a point (positive: back)", point="at")
     p.add_argument("--dy", type=int, default=3)
+    p = add("swipe", "phased two-finger horizontal swipe at a point", point="at")
+    p.add_argument("--dx", type=float, default=-200, help="points; negative: fingers move left")
+    p.add_argument("--steps", type=int, default=10)
     for name in ("snap", "record"):
         p = add(name, "PNG of a window" if name == "snap" else "frames and flagged flashes")
         p.add_argument("--crop", action="store_true", help="crop to the surface's visible part")
@@ -285,7 +288,7 @@ def main() -> int:
     if args.cmd == "raw":
         request = json.loads(args.request)
     common(args, request)
-    if args.cmd in ("hit", "click", "move", "scroll"):
+    if args.cmd in ("hit", "click", "move", "scroll", "swipe"):
         target(args, request)
         if request.get("at") is not None and len(request["at"]) != 2:
             parser.error("a point is X Y")
@@ -303,6 +306,8 @@ def main() -> int:
         if args.to_cell:
             request["to_cell"] = args.to_cell
         request["steps"] = args.steps
+    if args.cmd == "swipe":
+        request["steps"] = args.steps
     for name in (
         "scope",
         "pattern",
@@ -314,6 +319,7 @@ def main() -> int:
         "count",
         "mods",
         "dy",
+        "dx",
         "path",
         "rect",
         "scale",

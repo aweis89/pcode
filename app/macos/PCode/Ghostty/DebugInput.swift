@@ -362,6 +362,58 @@ enum DebugInput {
         reply(mouseReply(point, in: window))
     }
 
+    /// Private CoreGraphics call: with a window ID set, AppKit takes an event's
+    /// location from here rather than from `CGEvent.location`.
+    private static let setWindowLocation: (@convention(c) (CGEvent, CGPoint) -> Void)? =
+        dlsym(dlopen(nil, RTLD_NOW), "CGEventSetWindowLocation").map {
+            unsafeBitCast($0, to: (@convention(c) (CGEvent, CGPoint) -> Void).self)
+        }
+
+    /// A two-finger trackpad swipe of `dx` points (negative: fingers move left), sent
+    /// as began/changed/ended precise scroll events through `NSApp.sendEvent`, so local
+    /// event monitors (sidebar and navigation swipes) see it as they would a real one.
+    /// Replies with the swipe region that claimed it and the focused workspace surface.
+    static func swipe(_ args: [String: Any], _ reply: @escaping Reply) throws {
+        let (window, x, y) = try DebugCommands.target(args)
+        let point = try DebugCommands.windowPoint(x, y, in: window)
+        let total = CGFloat((args["dx"] as? NSNumber)?.doubleValue ?? -200)
+        let count = max(1, args["steps"] as? Int ?? 10)
+        let screen = window.convertPoint(toScreen: point)
+        let location = CGPoint(x: screen.x, y: (NSScreen.screens.first?.frame.height ?? 0) - screen.y)
+        var region: Any = NSNull()
+        func send(phase: Int64, dx: CGFloat) {
+            guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                   wheel1: 0, wheel2: Int32(dx), wheel3: 0) else { return }
+            cg.location = location
+            cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+            cg.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: Double(dx))
+            cg.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(dx))
+            // The window ID field; without it the NSEvent has no window and monitors skip it.
+            // With it, AppKit reads the window-local location (top-left origin) instead.
+            if let field = CGEventField(rawValue: 51) { cg.setIntegerValueField(field, value: Int64(window.windowNumber)) }
+            setWindowLocation?(cg, CGPoint(x: point.x, y: window.frame.height - point.y))
+            guard let event = NSEvent(cgEvent: cg) else { return }
+            if phase == 1 {
+                region = MainActor.assumeIsolated {
+                    PCodeSwipeRegion.region(at: event).map { String(describing: $0.kind) }
+                } ?? NSNull()
+            }
+            NSApp.sendEvent(event)
+        }
+        var steps: [() -> Void] = [{ hover(point, in: window, mods: []) }, { send(phase: 1, dx: 0) }]
+        for _ in 0..<count { steps.append { send(phase: 2, dx: total / CGFloat(count)) } }
+        steps.append { send(phase: 4, dx: 0) }
+        play(steps, gap: 0.016) {
+            var body = mouseReply(point, in: window)
+            body["region"] = region
+            body["surface_focus"] = MainActor.assumeIsolated {
+                (window.windowController as? PCodeWorkspaceController)?.workspace.spaceLayout.focused.rawValue
+            } ?? NSNull()
+            reply(body)
+        }
+    }
+
     /// `dy` lines; positive scrolls back (up), as a wheel turned away does.
     static func scroll(_ args: [String: Any], _ reply: Reply) throws {
         let (window, x, y) = try DebugCommands.target(args)
