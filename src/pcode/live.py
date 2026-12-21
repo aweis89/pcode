@@ -721,6 +721,8 @@ class AgentRuntime:
 
         target_model = model.model if model is not None else agent.model
         created_side_model = None
+        from pcode.antigravity import unwrap
+
         if isinstance(target_model, FailoverModel) and target_model.has_non_side_antigravity():
             # Rebuild any `antigravity:` candidate inside the chain with `side=True`
             # so `/btw` never shares the main conversation's `agy` session or lock.
@@ -733,21 +735,18 @@ class AgentRuntime:
                 )
             else:
                 model = SideModel(model.name, created_side_model, model.settings)
-        elif getattr(target_model, "system", None) == "antigravity":
-            from pcode.antigravity import AntigravityModel, unwrap
-
-            native = unwrap(target_model)
+        elif (native := unwrap(target_model)) is not None:
             # Never share the main conversation's AntigravityModel: its lock is
             # held mid-turn and its session would be polluted by the side chat.
             if model is None:
-                created_side_model = AntigravityModel(target_model.model_name, side=True)
+                created_side_model = native.fresh(side=True)
                 model = SideModel(
-                    f"antigravity:{target_model.model_name}",
+                    f"{native.system}:{native.model_name}",
                     created_side_model,
                     settings if settings is not None else agent.model_settings,
                 )
-            elif native is not None and not native._side:
-                created_side_model = AntigravityModel(target_model.model_name, side=True)
+            elif not native._side:
+                created_side_model = native.fresh(side=True)
                 model = SideModel(model.name, created_side_model, model.settings)
         if after is not None:
             messages = list(after.messages)

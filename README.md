@@ -40,6 +40,7 @@ uv tool install --python 3.15 'pcode[claude]'   # PyPI via uv (omit [claude] if 
 ```sh
 pcode -m claude:claude-sonnet-5                 # Claude subscription (/login claude)
 pcode -m antigravity:gemini-4-neon              # Antigravity subscription (/login antigravity)
+pcode -m grok:grok-4.7                          # Grok Build account (/login grok)
 pcode -m openai-codex:gpt-5.6-luna              # ChatGPT subscription (/login openai-codex)
 pcode -m anthropic:claude-sonnet-5              # or any API provider, with its key set
 pcode                                           # reuses your saved model (⌘L / Ctrl+L)
@@ -80,6 +81,7 @@ Pcode.app is built natively with Swift, AppKit, and Ghostty (no Electron or web 
 
 - **Claude (`claude:`):** Runs through Anthropic's official [Claude Agent SDK](https://docs.claude.com/en/api/agent-sdk/overview) and the unmodified Claude Code login (`claude auth login --claudeai`). `pcode` never sees or stores tokens and scrubs API/cloud env vars so requests strictly bill your subscription.
 - **Antigravity (`antigravity:`):** Runs Google's official `agy acp` CLI unmodified over the **Agent Client Protocol (ACP)**, with `pcode`'s tools (workers, `/browser`, conductor, session recall, `/advisor`) bridged over MCP and API keys scrubbed.
+- **Grok Build (`grok:`):** Runs xAI's official `grok` CLI unmodified over ACP with your existing sign-in, with the same bridged tools.
 - **ChatGPT (`openai-codex:`):** PKCE OAuth via `/login openai-codex` (or read-only fallback to Codex CLI).
 - **25+ API, cloud, and local providers:** Anthropic, OpenAI, Google/Gemini, Vertex, Bedrock, Groq, xAI, DeepSeek, OpenRouter, Ollama, vLLM, and any other model [Pydantic AI](https://ai.pydantic.dev/) supports.
 

@@ -186,22 +186,22 @@ def _is_unsafe_model_spec(spec: str) -> bool:
     if not cleaned:
         return False
     from pcode.accounts import parse_model_spec
-    from pcode.models import runs_own_loop
+    from pcode.models import OWN_LOOP_PROVIDERS, runs_own_loop
 
     if runs_own_loop(cleaned):
         return True
     parsed = parse_model_spec(cleaned)
-    if parsed.provider.lower() == "antigravity":
+    if parsed.provider.lower() in OWN_LOOP_PROVIDERS:
         return True
     head, sep, _ = cleaned.partition(":")
-    return bool(sep and head.partition("@")[0].strip().lower() == "antigravity")
+    return bool(sep and head.partition("@")[0].strip().lower() in OWN_LOOP_PROVIDERS)
 
 
 def _reject_unsafe_model_spec(name: str) -> None:
     cleaned = name.strip()
     if _is_unsafe_model_spec(cleaned):
         raise ValueError(
-            f"Cannot use {name} in Browser assistant: Antigravity models run their own "
+            f"Cannot use {name} in Browser assistant: this provider runs its own "
             "agent loop with outside tools instead of the scoped browser tools."
         )
     from pcode.fallback_chains import expand_failover_plan, is_chain_spec
@@ -254,7 +254,7 @@ def _reject_unsafe_model(name: str, model: Any) -> None:
     for inner in _iter_nested_models(model):
         if isinstance(inner, AntigravityModel) or runs_own_loop(inner):
             raise ValueError(
-                f"Cannot use {name} in Browser assistant: Antigravity models run their own "
+                f"Cannot use {name} in Browser assistant: this provider runs its own "
                 "agent loop with outside tools instead of the scoped browser tools."
             )
         candidates = getattr(inner, "candidates", None)

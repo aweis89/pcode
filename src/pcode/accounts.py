@@ -264,6 +264,8 @@ def has_default_credential(provider: str) -> bool:
         return claude_sdk_installed() and claude_code_configured()
     if bucket == "antigravity":
         return bool(shutil.which("agy"))
+    if bucket == "grok":
+        return bool(shutil.which("grok"))
     needs = ENV_PROVIDERS.get(bucket)
     if needs is None:
         return False

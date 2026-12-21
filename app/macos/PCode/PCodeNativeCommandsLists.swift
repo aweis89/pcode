@@ -39,7 +39,7 @@ extension PCodeNativeCommands {
         "alibaba": "Alibaba", "anthropic": "Anthropic", "antigravity": "Antigravity", "azure": "Azure OpenAI",
         "bedrock": "Bedrock", "bedrock-mantle": "Bedrock Mantle", "cerebras": "Cerebras", "claude": "Claude Code",
         "crusoe": "Crusoe", "deepseek": "DeepSeek", "fireworks": "Fireworks", "github-copilot": "GitHub Copilot",
-        "google": "Google", "google-cloud": "Google Cloud", "groq": "Groq", "heroku": "Heroku",
+        "google": "Google", "google-cloud": "Google Cloud", "grok": "Grok Build", "groq": "Groq", "heroku": "Heroku",
         "moonshotai": "Moonshot", "nebius": "Nebius", "ollama": "Ollama", "openai": "OpenAI",
         "openai-chat": "OpenAI (chat)", "openai-codex": "OpenAI Codex", "openai-responses": "OpenAI (responses)",
         "openrouter": "OpenRouter", "ovhcloud": "OVHcloud", "sambanova": "SambaNova", "snowflake": "Snowflake",

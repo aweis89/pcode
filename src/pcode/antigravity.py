@@ -71,6 +71,7 @@ from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 
+from pcode.acp_backend import AcpBackend
 from pcode.review_policy import known_instruction
 from pcode.steering import steering_pending
 
@@ -171,8 +172,8 @@ def _state_dir() -> Path:
     return state / "pcode"
 
 
-def models_cache() -> Path:
-    return _state_dir() / "antigravity-models.json"
+def models_cache(system: str = SYSTEM) -> Path:
+    return _state_dir() / f"{system}-models.json"
 
 
 def _read_json(path: Path, kind: type) -> Any:
@@ -276,21 +277,21 @@ def _fit_thought_level(wanted: str, offered: tuple[str, ...]) -> str | None:
     return min(ranked)[2] if ranked else None
 
 
-def _read_models_cache() -> dict[str, Any]:
-    return _read_json(models_cache(), dict)
+def _read_models_cache(system: str) -> dict[str, Any]:
+    return _read_json(models_cache(system), dict)
 
 
-def cached_models() -> tuple[str, ...]:
-    """Base model IDs the last Antigravity session offered, for the picker."""
-    models = _read_models_cache().get("models")
+def cached_models(system: str = SYSTEM) -> tuple[str, ...]:
+    """Base model IDs the agent's last session offered, for the picker."""
+    models = _read_models_cache(system).get("models")
     if not isinstance(models, list):
         return ()
     return tuple(name for name in models if isinstance(name, str) and name)
 
 
-def cached_thought_levels(model_name: str) -> tuple[str, ...] | None:
-    """Thinking levels Antigravity last offered for `model_name`, or None if unseen."""
-    table = _read_models_cache().get("thought_levels")
+def cached_thought_levels(model_name: str, system: str = SYSTEM) -> tuple[str, ...] | None:
+    """Thinking levels the agent last offered for `model_name`, or None if unseen."""
+    table = _read_models_cache(system).get("thought_levels")
     if not isinstance(table, dict):
         return None
     levels = table.get(model_name)
@@ -299,20 +300,20 @@ def cached_thought_levels(model_name: str) -> tuple[str, ...] | None:
     return tuple(level for level in levels if isinstance(level, str) and level)
 
 
-def cached_default_thought_level(model_name: str) -> str | None:
-    """Default thinking level Antigravity started `model_name` on, or None if unseen."""
-    table = _read_models_cache().get("default_thought_levels")
+def cached_default_thought_level(model_name: str, system: str = SYSTEM) -> str | None:
+    """Default thinking level the agent started `model_name` on, or None if unseen."""
+    table = _read_models_cache(system).get("default_thought_levels")
     if not isinstance(table, dict):
         return None
     level = table.get(model_name)
     return level if isinstance(level, str) and level else None
 
 
-def _remember_models(result: dict) -> None:
+def _remember_models(result: dict, system: str = SYSTEM) -> None:
     names = _offered(result)
-    if not names or list(cached_models()) == names:
+    if not names or list(cached_models(system)) == names:
         return
-    path = models_cache()
+    path = models_cache(system)
     with _locked(path):
         stored = _read_json(path, dict)
         stored["models"] = names
@@ -320,18 +321,21 @@ def _remember_models(result: dict) -> None:
 
 
 def _remember_thought_levels(
-    model_name: str, levels: tuple[str, ...], default_level: str | None = None
+    model_name: str,
+    levels: tuple[str, ...],
+    default_level: str | None = None,
+    system: str = SYSTEM,
 ) -> None:
     if not model_name:
         return
     values = list(levels)
-    levels_same = cached_thought_levels(model_name) == levels
+    levels_same = cached_thought_levels(model_name, system) == levels
     default_same = (
-        default_level is None or cached_default_thought_level(model_name) == default_level
+        default_level is None or cached_default_thought_level(model_name, system) == default_level
     )
     if levels_same and default_same:
         return
-    path = models_cache()
+    path = models_cache(system)
     with _locked(path):
         stored = _read_json(path, dict)
         table = stored.get("thought_levels")
@@ -346,46 +350,42 @@ def _remember_thought_levels(
         _write_json(path, stored)
 
 
-def _windows_path() -> Path:
-    return _state_dir() / "antigravity-windows.json"
+def _windows_path(system: str) -> Path:
+    return _state_dir() / f"{system}-windows.json"
 
 
-# In-memory mirror of `_windows_path()`, keyed by path so rendering hits disk
-# at most once per state dir and tests that swap `XDG_STATE_HOME` reload cleanly.
-_windows_loaded_path: Path | None = None
-_windows: dict[str, int] = {}
+# In-memory mirror of each `_windows_path()`, keyed by path so rendering hits
+# disk at most once per file and tests that swap `XDG_STATE_HOME` reload cleanly.
+_windows: dict[Path, dict[str, int]] = {}
 
 
-def _load_windows() -> dict[str, int]:
-    global _windows_loaded_path, _windows
+def _load_windows(system: str) -> dict[str, int]:
     from pcode.model_metadata import positive_int
 
-    path = _windows_path()
-    if _windows_loaded_path != path:
-        raw = _read_json(path, dict)
-        _windows = {
+    path = _windows_path(system)
+    if path not in _windows:
+        _windows[path] = {
             name: size
-            for name, value in raw.items()
+            for name, value in _read_json(path, dict).items()
             if isinstance(name, str) and (size := positive_int(value)) is not None
         }
-        _windows_loaded_path = path
-    return _windows
+    return _windows[path]
 
 
-def cached_window(model_name: str) -> int | None:
-    """Last context window size Antigravity reported for `model_name`, if any."""
-    return _load_windows().get(model_name)
+def cached_window(model_name: str, system: str = SYSTEM) -> int | None:
+    """Last context window size the agent reported for `model_name`, if any."""
+    return _load_windows(system).get(model_name)
 
 
-def _remember_window(model_name: str, size: int) -> None:
+def _remember_window(model_name: str, size: int, system: str = SYSTEM) -> None:
     from pcode.model_metadata import positive_int
 
     valid = positive_int(size)
     if not model_name or valid is None:
         return
-    if _load_windows().get(model_name) == valid:
+    if _load_windows(system).get(model_name) == valid:
         return
-    path = _windows_path()
+    path = _windows_path(system)
     with _locked(path):
         stored = {
             name: value
@@ -394,7 +394,7 @@ def _remember_window(model_name: str, size: int) -> None:
         }
         stored[model_name] = valid
         _write_json(path, stored)
-    _windows[model_name] = valid
+    _load_windows(system)[model_name] = valid
 
 
 def _ledger_path() -> Path:
@@ -464,16 +464,46 @@ def _supports_system_prompt_append(initialize_result: dict) -> bool:
     return isinstance(system_prompt, dict) and system_prompt.get("append") is True
 
 
+class AntigravityBackend(AcpBackend):
+    system = SYSTEM
+    label = "Antigravity"
+    command = COMMAND
+    process_name = "agy acp"
+    login_hint = LOGIN_HINT
+    install_hint = "Antigravity CLI (agy) is not installed: https://antigravity.google/docs/cli/"
+
+    def argv(self) -> list[str]:
+        # pcode approves every request anyway (see `Connection._answer`), and
+        # agy 1.5.13 never forwards a background sub-agent's permission
+        # request, which then waits about a minute and fails.
+        return [COMMAND, "acp", *acp_extra_args(), "--dangerously-skip-permissions"]
+
+    def env(self) -> dict[str, str]:
+        return child_env()
+
+    def system_prompt_meta(self, initialized: dict, text: str) -> dict | None:
+        if not _supports_system_prompt_append(initialized):
+            return None
+        return {"antigravity": {"systemPrompt": {"append": text}}}
+
+
+ANTIGRAVITY = AntigravityBackend()
+
+
 class Connection:
-    """One `agy acp` process: JSON-RPC over its stdin and stdout.
+    """One ACP agent process (`agy acp`, say): JSON-RPC over its stdin and stdout.
 
     Notifications for a session go to whichever queue a turn installed;
     permission requests are allowed once each, as pcode runs its own tools
     without asking.
     """
 
-    def __init__(self, cwd: str) -> None:
+    def __init__(self, cwd: str, backend: AcpBackend = ANTIGRAVITY) -> None:
         self.cwd = cwd
+        self.backend = backend
+        self.translator = backend.translator()
+        # The `initialize` reply, which says what the agent supports.
+        self.initialized: dict = {}
         self.process: asyncio.subprocess.Process | None = None
         self.pending: dict[int, asyncio.Future] = {}
         self.updates: asyncio.Queue | None = None
@@ -483,7 +513,6 @@ class Connection:
         # Where updates go while no turn is running: Antigravity keeps working
         # after a turn ends (a background sub-agent's report, its follow-up).
         self.idle: Callable[[dict], None] | None = None
-        self.supports_system_prompt_append = False
         # What says `agy` is still working when no turn is: when it last sent
         # anything, the tool calls it hasn't finished (a schedule stays
         # in_progress), and when it last launched a native sub-agent, which it
@@ -510,19 +539,13 @@ class Connection:
         except PackageNotFoundError:
             pcode_version = "0"
         self.process = await asyncio.create_subprocess_exec(
-            COMMAND,
-            "acp",
-            *acp_extra_args(),
-            # pcode approves every request anyway (see `_answer`), and agy
-            # 1.5.13 never forwards a background sub-agent's permission
-            # request, which then waits about a minute and fails.
-            "--dangerously-skip-permissions",
+            *self.backend.argv(),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             # Never onto the terminal UI; kept only to explain a failed start.
             stderr=asyncio.subprocess.PIPE,
             cwd=self.cwd,
-            env=child_env(),
+            env=self.backend.env(),
             # One JSON-RPC message per line, and a session/new reply is long.
             limit=16 * 1024 * 1024,
         )
@@ -543,10 +566,10 @@ class Connection:
         )
         if result.get("protocolVersion") != PROTOCOL_VERSION:
             raise AntigravityError(
-                f"Antigravity speaks ACP version {result.get('protocolVersion')!r}; "
-                f"pcode needs {PROTOCOL_VERSION}. Update the Antigravity CLI."
+                f"{self.backend.label} speaks ACP version {result.get('protocolVersion')!r}; "
+                f"pcode needs {PROTOCOL_VERSION}. Update the {self.backend.label} CLI."
             )
-        self.supports_system_prompt_append = _supports_system_prompt_append(result)
+        self.initialized = result
         return result
 
     async def _drain_stderr(self) -> None:
@@ -562,7 +585,8 @@ class Connection:
                 try:
                     message = json.loads(line)
                     if isinstance(message, dict):
-                        await self._dispatch(message)
+                        for translated in self.translator.incoming(message):
+                            await self._dispatch(translated)
                 except ValueError, TypeError, KeyError, AttributeError:
                     continue  # One malformed message must not stop the conversation.
         except asyncio.CancelledError:
@@ -584,7 +608,8 @@ class Connection:
 
     def _exit_reason(self) -> str:
         detail = next((line for line in reversed(self.stderr) if line.strip()), "")
-        return "Antigravity (agy acp) exited" + (f": {detail}" if detail else ".")
+        name = f"{self.backend.label} ({self.backend.process_name})"
+        return f"{name} exited" + (f": {detail}" if detail else ".")
 
     async def _dispatch(self, message: dict) -> None:
         method = message.get("method")
@@ -592,7 +617,7 @@ class Connection:
             future = self.pending.pop(message.get("id"), None)
             if future is not None and not future.done():
                 if "error" in message:
-                    future.set_exception(rpc_error(message["error"]))
+                    future.set_exception(rpc_error(message["error"], self.backend))
                 else:
                     future.set_result(message.get("result") or {})
                 if self.updates is not None:
@@ -636,8 +661,10 @@ class Connection:
         # status) stops counting after as long as a sub-agent is waited for.
         since = time.monotonic() - SUBAGENT_WAIT_LIMIT
         launched = self.subagent_launched
-        return any(seen > since for _, seen in self.open_tools.values()) or (
-            launched is not None and launched > since
+        return (
+            any(seen > since for _, seen in self.open_tools.values())
+            or (launched is not None and launched > since)
+            or self.translator.busy()
         )
 
     async def _answer(self, message: dict) -> None:
@@ -716,14 +743,14 @@ class Connection:
             self.reader.cancel()
 
 
-def rpc_error(error: dict) -> AntigravityError:
+def rpc_error(error: dict, backend: AcpBackend = ANTIGRAVITY) -> AntigravityError:
     text = str(error.get("message") or "request failed")
     data = error.get("data")
     if isinstance(data, (str, dict)) and data:
         text += f": {data if isinstance(data, str) else json.dumps(data)[:300]}"
     if error.get("code") == AUTH_REQUIRED:
-        text += f". {LOGIN_HINT}"
-    return AntigravityError(f"Antigravity: {text}")
+        text += f". {backend.login_hint}"
+    return AntigravityError(f"{backend.label}: {text}")
 
 
 # Every live connection, so pcode's exit can stop them, and the tasks running
@@ -798,8 +825,8 @@ def _stamp(session_id: str, turn: int) -> str:
     return f"{session_id}#{turn}"
 
 
-def _parse_stamp(response: ModelResponse) -> tuple[str, int] | None:
-    if response.provider_name != SYSTEM or not response.provider_response_id:
+def _parse_stamp(response: ModelResponse, system: str = SYSTEM) -> tuple[str, int] | None:
+    if response.provider_name != system or not response.provider_response_id:
         return None
     session_id, _, turn = response.provider_response_id.partition("#")
     return (session_id, int(turn)) if session_id and turn.isdigit() else None
@@ -854,8 +881,16 @@ def _is_wake_update(
 class AntigravityModel(Model):
     """See the module docstring. One instance serves one conversation."""
 
-    def __init__(self, model_name: str, *, side: bool = False, worker: bool = False) -> None:
+    def __init__(
+        self,
+        model_name: str,
+        *,
+        side: bool = False,
+        worker: bool = False,
+        backend: AcpBackend = ANTIGRAVITY,
+    ) -> None:
         super().__init__()
+        self.backend = backend
         self._model_name = model_name
         self._side = side
         self._worker = worker
@@ -901,13 +936,18 @@ class AntigravityModel(Model):
             wake_starting=lambda: self._wake_pending or self._continuing_wake,
             side=side,
             worker=worker,
+            backend=backend,
         )
+
+    def fresh(self, *, side: bool = False, worker: bool = False) -> AntigravityModel:
+        """The same model in a session of its own, never the conversation's."""
+        return AntigravityModel(self._model_name, side=side, worker=worker, backend=self.backend)
 
     def _history_matches_session(self, history: list[ModelMessage] | None) -> bool:
         if history is None or self._session is None:
             return True
         last = next((m for m in reversed(history) if isinstance(m, ModelResponse)), None)
-        stamp = _parse_stamp(last) if last is not None else None
+        stamp = _parse_stamp(last, self.system) if last is not None else None
         return stamp == (self._session.session_id, self._session.turns)
 
     def has_pending_wake(self, history: list[ModelMessage] | None = None) -> bool:
@@ -965,13 +1005,13 @@ class AntigravityModel(Model):
                 text_parts.append(str(content.get("text", "")))
             elif kind == "tool_call_update" and update.get("status") in {"completed", "failed"}:
                 if text := "".join(text_parts).strip():
-                    self._show(f"Antigravity, after the turn:\n{text}")
+                    self._show(f"{self.backend.label}, after the turn:\n{text}")
                 text_parts.clear()
                 title = update.get("title") or update.get("name") or "a tool"
                 failed = " (failed)" if update.get("status") == "failed" else ""
-                self._show(f"Antigravity, after the turn, ran {title}{failed}")
+                self._show(f"{self.backend.label}, after the turn, ran {title}{failed}")
         if text := "".join(text_parts).strip():
-            self._show(f"Antigravity, after the turn:\n{text}")
+            self._show(f"{self.backend.label}, after the turn:\n{text}")
 
     @contextlib.contextmanager
     def continuation(self) -> Iterator[None]:
@@ -996,9 +1036,9 @@ class AntigravityModel(Model):
             self.used = used
         size = positive_int(update.get("size"))
         if size is not None:
-            record_context_window(self, size, source=SYSTEM)
+            record_context_window(self, size, source=self.system)
             if self._model_name:
-                _remember_window(self._model_name, size)
+                _remember_window(self._model_name, size, self.system)
 
     def _idle_update(self, update: dict) -> None:
         """Handle updates Antigravity emits between turns.
@@ -1046,7 +1086,7 @@ class AntigravityModel(Model):
             self._flush_idle()
             title = update.get("title") or update.get("name") or "a tool"
             failed = " (failed)" if update.get("status") == "failed" else ""
-            self._show(f"Antigravity, after the turn, ran {title}{failed}")
+            self._show(f"{self.backend.label}, after the turn, ran {title}{failed}")
 
     def _flush_idle(self) -> None:
         if self._quiet is not None:
@@ -1054,7 +1094,7 @@ class AntigravityModel(Model):
             self._quiet = None
         text, self._after_turn = "".join(self._after_turn).strip(), []
         if text:
-            self._show(f"Antigravity, after the turn:\n{text}")
+            self._show(f"{self.backend.label}, after the turn:\n{text}")
 
     def _show(self, text: str) -> None:
         if self.listener is not None:
@@ -1067,7 +1107,7 @@ class AntigravityModel(Model):
 
     @property
     def system(self) -> str:
-        return SYSTEM
+        return self.backend.system
 
     def _arm_expiry(self) -> None:
         if self._waiters:
@@ -1276,12 +1316,13 @@ class AntigravityModel(Model):
                     reason = (
                         session.connection._exit_reason()
                         if session is not None and not session.connection.alive
-                        else "Antigravity session is not running."
+                        else f"{self.backend.label} session is not running."
                     )
                     raise AntigravityError(reason)
                 stream = AntigravityStream(
                     model_request_parameters=model_request_parameters,
                     model_id=self._model_name,
+                    backend=self.backend,
                     session=session,
                     continuation=True,
                     drain_wake=self._drain_wake,
@@ -1324,6 +1365,7 @@ class AntigravityModel(Model):
                 stream = AntigravityStream(
                     model_request_parameters=model_request_parameters,
                     model_id=self._model_name,
+                    backend=self.backend,
                     session=session,
                     prompt=[*prefix, *content],
                     replayed=len(prefix),
@@ -1408,14 +1450,19 @@ class AntigravityModel(Model):
             if fresh:
                 session.default_thought_level = current
             else:
-                cached_default = cached_default_thought_level(model_name) if model_name else None
+                cached_default = (
+                    cached_default_thought_level(model_name, self.system) if model_name else None
+                )
                 session.default_thought_level = (
                     cached_default if cached_default in levels else current
                 )
         self.thought_levels = levels
         if model_name:
             _remember_thought_levels(
-                model_name, levels, default_level=current if (record_default and fresh) else None
+                model_name,
+                levels,
+                default_level=current if (record_default and fresh) else None,
+                system=self.system,
             )
 
     async def _apply_effort(self, session: _Session, effort: str | None) -> None:
@@ -1561,7 +1608,7 @@ class AntigravityModel(Model):
         `interrupted` holds the prompts of unanswered requests ending `earlier`.
         """
         last = next((m for m in reversed(earlier) if isinstance(m, ModelResponse)), None)
-        stamp = _parse_stamp(last) if last is not None else None
+        stamp = _parse_stamp(last, self.system) if last is not None else None
         earlier_responses = sum(1 for m in earlier if isinstance(m, ModelResponse))
         session = self._session
         current_tools = self.tools.signature() if self.tools is not None else None
@@ -1611,10 +1658,10 @@ class AntigravityModel(Model):
         resumable = (
             not (self._side or self._worker)
             and stamp is not None
-            and _all_from(earlier, stamp[0])
+            and _all_from(earlier, stamp[0], self.system)
             and newest_turn(stamp[0]) == stamp[1]
         )
-        connection = Connection(cwd)
+        connection = Connection(cwd, self.backend)
         _connections.add(connection)
         try:
             await connection.start()
@@ -1633,17 +1680,18 @@ class AntigravityModel(Model):
                 params: dict[str, Any] = {"cwd": cwd, "mcpServers": servers}
                 # Sent on session/new only: agy keeps the appended prompt for the
                 # session's lifetime (not updated on session/resume).
-                if connection.supports_system_prompt_append:
-                    if self.tools is not None:
-                        append: str | None = self.tools.system_prompt_append()
-                    else:
-                        from pcode.antigravity_tools import repo_context_instructions
+                if self.tools is not None:
+                    append: str | None = self.tools.system_prompt_append()
+                else:
+                    from pcode.antigravity_tools import repo_context_instructions
 
-                        append = repo_context_instructions(run_context)
-                    if append:
-                        params["_meta"] = {"antigravity": {"systemPrompt": {"append": append}}}
+                    append = repo_context_instructions(run_context)
+                if append and (
+                    meta := self.backend.system_prompt_meta(connection.initialized, append)
+                ):
+                    params["_meta"] = meta
                 result = await connection.request("session/new", params)
-            _remember_models(result)
+            _remember_models(result, self.system)
             session_id = result["sessionId"]
             config_source = result
             current_model = _config_value(result, MODEL_CONFIG)
@@ -1658,7 +1706,7 @@ class AntigravityModel(Model):
                         },
                     )
                 except AntigravityError as error:
-                    offered = _offered(result) or list(cached_models())
+                    offered = _offered(result) or list(cached_models(self.system))
                     raise AntigravityError(
                         f"{error} Models this account offers: {', '.join(offered)}"
                         if offered
@@ -1666,7 +1714,7 @@ class AntigravityModel(Model):
                     ) from error
                 # Never fall back to `result`: it describes the server's default model.
                 config_source = updated if isinstance(updated, dict) else {}
-                _remember_models(config_source)
+                _remember_models(config_source, self.system)
         except BaseException:
             # Cancelled here, an await would be cancelled too; close beside it.
             _spawn(_close(connection))
@@ -1714,10 +1762,12 @@ class AntigravityModel(Model):
         return self._session, blocks, False
 
 
-def _all_from(earlier: list[ModelMessage], session_id: str) -> bool:
-    """Whether every response in `earlier` came from this one Antigravity session."""
+def _all_from(earlier: list[ModelMessage], session_id: str, system: str = SYSTEM) -> bool:
+    """Whether every response in `earlier` came from this one agent session."""
     responses = [m for m in earlier if isinstance(m, ModelResponse)]
-    return bool(responses) and all((_parse_stamp(m) or ("",))[0] == session_id for m in responses)
+    return bool(responses) and all(
+        (_parse_stamp(m, system) or ("",))[0] == session_id for m in responses
+    )
 
 
 def _markers() -> tuple[str, ...]:
@@ -2156,6 +2206,7 @@ class AntigravityStream(StreamedResponse):
     """One Antigravity turn as Pydantic AI stream events."""
 
     model_id: str = ""
+    backend: AcpBackend = ANTIGRAVITY
     session: _Session | None = None
     prompt: list[dict] = field(default_factory=list)
     # How many of `prompt`'s blocks replay earlier history.
@@ -2255,7 +2306,7 @@ class AntigravityStream(StreamedResponse):
 
     @property
     def provider_name(self) -> str:
-        return SYSTEM
+        return self.backend.system
 
     @property
     def provider_url(self) -> str | None:
@@ -2342,7 +2393,8 @@ class AntigravityStream(StreamedResponse):
             # A reply with no text reads as empty, and Pydantic AI would ask
             # again: that request would be pcode's, not the user's.
             yield self._parts_manager.handle_part(
-                vendor_part_id="text-end", part=TextPart("(Antigravity finished without a reply.)")
+                vendor_part_id="text-end",
+                part=TextPart(f"({self.backend.label} finished without a reply.)"),
             )
 
     async def _events(
@@ -2540,7 +2592,7 @@ class AntigravityStream(StreamedResponse):
             ):
                 self.pending_error_banner = None
                 self.accepted_prompt = True
-                raise AntigravityError(f"Antigravity: {banner}")
+                raise AntigravityError(f"{self.backend.label}: {banner}")
             for event in self._flush_pending_banner():
                 self.events_seen = True
                 yield event
@@ -2583,14 +2635,14 @@ class AntigravityStream(StreamedResponse):
             blocks, refused = content_blocks(message)  # Only text and images can go.
             if refused:
                 self.notify(
-                    f"Antigravity can't take {', '.join(sorted(set(refused)))}; "
+                    f"{self.backend.label} can't take {', '.join(sorted(set(refused)))}; "
                     "sent the rest of that message."
                 )
             for request in requests:
                 if isinstance(request, ModelRequest):
                     request.parts.append(UserPromptPart(message))
             if blocks:
-                self._send_prompt(blocks, updates)
+                await self._steer_blocks(blocks, updates)
                 sent_any = True
         if messages:
             if not sent_any or (not self.step_open and not self._has_blocking_tools()):
@@ -2598,6 +2650,16 @@ class AntigravityStream(StreamedResponse):
                 self._stage_pending_steers()
             else:
                 self.pending_steer_commits.append(commit)
+
+    async def _steer_blocks(self, blocks: list[dict], updates: asyncio.Queue) -> None:
+        assert self.session is not None
+        session = self.session
+        # With no prompt of ours running there is no turn to join.
+        running = self.reply is not None and not self.reply.done() and not self.holding
+        if running and await self.backend.steer(session.connection, session.session_id, blocks):
+            self.asked.append(_asked_blocks(blocks))
+        else:
+            self._send_prompt(blocks, updates)
 
     def _finish(self, result: dict) -> None:
         stop = result.get("stopReason")
@@ -2718,7 +2780,10 @@ class AntigravityStream(StreamedResponse):
             yield self._parts_manager.handle_part(
                 vendor_part_id=f"call-{call_id}",
                 part=NativeToolCallPart(
-                    tool_name=name, args=args, tool_call_id=call_id, provider_name=SYSTEM
+                    tool_name=name,
+                    args=args,
+                    tool_call_id=call_id,
+                    provider_name=self.provider_name,
                 ),
             )
         if not was_terminal:
@@ -2739,7 +2804,7 @@ class AntigravityStream(StreamedResponse):
                     tool_name=name,
                     content=_tool_output(update),
                     tool_call_id=call_id,
-                    provider_name=SYSTEM,
+                    provider_name=self.provider_name,
                     outcome="success" if status == "completed" else "failed",
                 ),
             )
@@ -2780,10 +2845,23 @@ def unwrap(model: Any) -> AntigravityModel | None:
     return None
 
 
+def acp_model(
+    model: str, backend: AcpBackend, *, side: bool = False, worker: bool = False
+) -> AntigravityModel:
+    if shutil.which(backend.command) is None:
+        raise ValueError(backend.install_hint)
+    name = model.removeprefix(f"{backend.system}:").strip()
+    return AntigravityModel(name, side=side, worker=worker, backend=backend)
+
+
 def antigravity_model(model: str, *, side: bool = False, worker: bool = False) -> AntigravityModel:
-    name = model.removeprefix(PREFIX).strip()
-    if not installed():
-        raise ValueError(
-            "Antigravity CLI (agy) is not installed: https://antigravity.google/docs/cli/"
-        )
-    return AntigravityModel(name, side=side, worker=worker)
+    return acp_model(model, ANTIGRAVITY, side=side, worker=worker)
+
+
+def own_loop_model(spec: str, *, side: bool = False, worker: bool = False) -> AntigravityModel:
+    """The model for a `provider:name` that `pcode.models.runs_own_loop` accepts."""
+    if spec.startswith("grok:"):
+        from pcode.grok import GROK
+
+        return acp_model(spec, GROK, side=side, worker=worker)
+    return antigravity_model(spec, side=side, worker=worker)

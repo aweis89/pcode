@@ -137,10 +137,10 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `claude_idle_processes` | `1` | Warm [`claude:`](providers.md#claude-code-provider) CLI processes kept per session (`0` stops after each turn; dropped under memory pressure) |
 | `claude_idle_total` | `3` | Max warm `claude:` CLI processes kept across all sessions on this machine. User-only |
 | `claude_idle_minutes` | `10` | Minutes an idle `claude:` CLI process stays warm |
-| `antigravity_idle_minutes` | `10` | Minutes an idle `antigravity:` `agy` process stays warm (never stopped during background work) |
+| `antigravity_idle_minutes` | `10` | Minutes an idle `antigravity:` or `grok:` CLI process stays warm (never stopped during background work) |
 | `claude_rate_limit_notices` | `on` | `on`, `off` (notify when Claude 5-hour or weekly usage nears/hits a limit and when it resets) |
-| `first_event_timeout` | `300` | Seconds before a silent request is abandoned and retried (`0` disables; not applied to `claude:` or `antigravity:`) |
-| `stream_idle_timeout` | `300` | Seconds a live stream may stall between events before retry (`0` disables; not applied to `claude:` or `antigravity:`) |
+| `first_event_timeout` | `300` | Seconds before a silent request is abandoned and retried (`0` disables; not applied to `claude:`, `antigravity:`, or `grok:`) |
+| `stream_idle_timeout` | `300` | Seconds a live stream may stall between events before retry (`0` disables; not applied to `claude:`, `antigravity:`, or `grok:`) |
 | `retry_attempts` | `3` | Automatic retries after dropped connections or streamed overloads (`0` disables; see [retries](sessions.md#retries-and-continue)) |
 
 ### Editor and keys

@@ -1305,6 +1305,7 @@ enum PCodeAuthFailurePresentation {
         case "openai-codex": return "OpenAI Codex"
         case "claude": return "Claude Code"
         case "antigravity": return "Antigravity"
+        case "grok": return "Grok Build"
         default: return base.isEmpty ? "Provider" : base
         }
     }

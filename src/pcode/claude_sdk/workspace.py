@@ -11,6 +11,8 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.models import Model, ModelRequestContext, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.wrapper import WrapperModel
 
+from pcode.models import OWN_LOOP_PROVIDERS
+
 # Model setting carrying the workspace the CLI runs in (see `ClaudeWorkspace`).
 CWD_SETTING = "pcode_claude_cwd"
 # Model setting: False for runs whose finished process should stop on release
@@ -18,8 +20,8 @@ CWD_SETTING = "pcode_claude_cwd"
 # titles, local advisors, `/btw` asides, delegated workers). Defined here rather
 # than in `model.py` so lightweight capabilities never import the Anthropic SDK.
 KEEP_WARM_SETTING = "pcode_claude_keep_warm"
-# Systems whose agent CLI runs in a directory: `claude:` and `antigravity:`.
-CLI_SYSTEMS = frozenset({"claude", "antigravity"})
+# Systems whose agent CLI runs in a directory.
+CLI_SYSTEMS = OWN_LOOP_PROVIDERS | {"claude"}
 
 
 class _KeepWarmModel(WrapperModel):

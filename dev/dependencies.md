@@ -1038,6 +1038,32 @@ for what pcode sends and spawns via `agy acp`. Traps found while building it:
 `tests/test_antigravity.py` runs the model against `tests/fake_agy.py`, a
 scripted ACP server installed on `PATH` as `agy`.
 
+### Grok Build ACP provider (verified grok 2.0.25)
+
+`grok:` models drive `grok agent stdio` with the same model class as
+`antigravity:`. What differs is an injected `AcpBackend`
+(`src/pcode/acp_backend.py`): `GrokBackend` in `src/pcode/grok.py`, whose
+`GrokTranslator` rewrites each incoming message into what `Connection` already
+reads. Put a new agent's quirks in its backend, not in conditions in the shared
+code. xAI documents ACP for editors and custom apps. The alternative several
+tools use, its private chat proxy with the CLI's identity headers, is
+deliberately not used here. Traps:
+
+- A second `session/prompt` queues until the first ends, unlike `agy`, which
+  folds it in. `_x.ai/interject` joins the running turn. It is undocumented, so
+  a refusal falls back to the queued prompt.
+- `inputTokens` includes cached tokens (`agy` excludes them), and totals are in
+  the reply's `_meta`. `/compact` answers with `totalTokens: 0`, meaning unknown.
+- Grok's sub-agents stream `session/update` on the same connection under their
+  own `sessionId`; unfiltered, their text lands in the answer.
+- A background command's call is `completed` at launch, and a status-less
+  `tool_call_update` with its output comes later. Its end is
+  `_x.ai/task_completed`, then an unprompted reply closed by `turn_completed`.
+- `_x.ai/ask_user_question` and `_x.ai/exit_plan_mode` are requests. Refused,
+  Grok asks in text, but a plan is never repeated, so pcode shows the request's.
+- Grok reads `AGENTS.md` only in folders it trusts, so pcode always sends its own
+  copy in `_meta.rules`. In a folder Grok trusts it sees them twice.
+
 ### Codex thinking streaming
 
 Verified Pydantic AI 2.43.0's `OpenAICodexModel` inherits the Responses model's

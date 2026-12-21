@@ -855,7 +855,7 @@ class FailoverModel(FallbackModel):
 
     def side_copy(self) -> FailoverModel:
         """Clone with fresh `side=True` `AntigravityModel` instances for `/btw` isolation."""
-        from pcode.antigravity import AntigravityModel, unwrap
+        from pcode.antigravity import unwrap
 
         rebuilt: dict[int, Model] = {}
 
@@ -865,7 +865,7 @@ class FailoverModel(FallbackModel):
                 return rebuilt[key]
             native = unwrap(model)
             if native is not None and not native._side:
-                clone = AntigravityModel(native.model_name, side=True)
+                clone = native.fresh(side=True)
                 rebuilt[key] = clone
                 return clone
             rebuilt[key] = model

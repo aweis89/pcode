@@ -853,7 +853,7 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
             else:
                 if isinstance(reusable, AntigravityModel):
                     reusable.retire()
-                override_model = AntigravityModel(native.model_name, worker=True)
+                override_model = native.fresh(worker=True)
                 if handle is not None:
                     handle.worker_model = override_model
         elif handle is not None and handle.worker_model is not None:

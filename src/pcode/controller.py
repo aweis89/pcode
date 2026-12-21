@@ -1066,7 +1066,7 @@ class SessionController:
         """Commands for the model, its sign-ins, and the extensions it runs with."""
         from pcode.models import login_sources, logout_sources
 
-        login_targets = "Claude Code, OpenAI Codex, Antigravity, or Google Cloud"
+        login_targets = "Claude Code, OpenAI Codex, Antigravity, Grok Build, or Google Cloud"
         return (
             Command(
                 "/model",
@@ -1146,6 +1146,7 @@ class SessionController:
                     "claude": "Sign in to Claude Code",
                     "openai-codex": "Sign in to OpenAI Codex (ChatGPT account)",
                     "antigravity": "Sign in to Antigravity",
+                    "grok": "Sign in to Grok Build",
                     "google-cloud": "Sign in to Google Cloud ADC",
                 },
                 argument_completer=self.login_completions,
@@ -2178,6 +2179,13 @@ class SessionController:
             # next model request carries this message.
             self.release_shell_waits()
 
+    def _agent_label(self) -> str:
+        """What the current model's provider is called, for a turn it started itself."""
+        from pcode.models import PROVIDERS
+
+        provider = (self.model or "").partition(":")[0]
+        return PROVIDERS.get(provider, "Model")
+
     @staticmethod
     def _login_needs_secret_prompt(source: str | None) -> bool:
         return source == "antigravity" or (
@@ -2963,7 +2971,7 @@ class SessionController:
                     return True
                 if provider_wake:
                     self.activity.start_prompt(
-                        "Antigravity", kind="system", detail="Continuing from background work"
+                        self._agent_label(), kind="system", detail="Continuing from background work"
                     )
                 elif wake:
                     label, detail = wake_row(text)
@@ -3082,7 +3090,7 @@ class SessionController:
             self.view.turn_started(text, echo=not wake, **source_kw)
         if provider_wake:
             self.activity.start_prompt(
-                "Antigravity", kind="system", detail="Continuing from background work"
+                self._agent_label(), kind="system", detail="Continuing from background work"
             )
         elif wake:
             # Scrollback already carries the job's summary line; the prompt is
