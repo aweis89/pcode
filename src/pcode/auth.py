@@ -10,8 +10,13 @@ def anthropic_model(model: str, key: str, *, http_client=None):
     from pydantic_ai.models.anthropic import AnthropicModel
     from pydantic_ai.providers.anthropic import AnthropicProvider
 
+    from pcode.models import unlisted_anthropic_profile
+
     # Runtime owns visible transport retries; HTTP errors must surface immediately.
     client = AsyncAnthropic(api_key=key, http_client=http_client, max_retries=0)
+    model_id = model.removeprefix("anthropic:")
     return AnthropicModel(
-        model.removeprefix("anthropic:"), provider=AnthropicProvider(anthropic_client=client)
+        model_id,
+        provider=AnthropicProvider(anthropic_client=client),
+        profile=unlisted_anthropic_profile(model_id),
     )

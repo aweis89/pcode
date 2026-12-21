@@ -1496,7 +1496,11 @@ def anthropic_profile(model: str | None, resolved=None) -> dict:
         return profile
     from pydantic_ai.profiles.anthropic import anthropic_model_profile
 
-    return anthropic_model_profile((model or "").split(":", 1)[-1]) or {}
+    from pcode.models import unlisted_anthropic_profile
+
+    model_id = (model or "").split(":", 1)[-1]
+    profile = anthropic_model_profile(model_id) or {}
+    return {**profile, **(unlisted_anthropic_profile(model_id) or {})}
 
 
 # In-memory mirror of Antigravity's per-model `thought_levels` cache so
@@ -1677,7 +1681,7 @@ ANTHROPIC_THINKS_BY_DEFAULT = re.compile(
 # `(?!\d)`: `fable-5` must not also match a future `fable-50`, which would get
 # the beta (and a 400) without supporting it.
 ANTHROPIC_PROGRESS_UPDATES = re.compile(
-    r"claude-(?:opus-5-5|sonnet-5-5|fable-5|mythos-5-[12])(?!\d)"
+    r"claude-(?:opus-5-[56]|sonnet-5-[56]|fable-5|mythos-5-[12])(?!\d)"
 )
 UPDATES_BETA = "thinking-display-updates-2026-08-18"
 

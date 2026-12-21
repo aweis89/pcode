@@ -237,11 +237,11 @@ class ClaudeModel(AnthropicModel):
 
 
 def claude_model(model: str) -> ClaudeModel:
-    from pcode.models import claude_sdk_installed
+    from pcode.models import claude_sdk_installed, unlisted_anthropic_profile
 
     name = model.removeprefix(PREFIX)
     if not name.strip():
         raise ValueError("Claude requires a model ID: claude:<model-id>")
     if not claude_sdk_installed():
         raise ClaudeSDKMissing(MISSING_SDK)
-    return ClaudeModel(name, provider=ClaudeProvider())
+    return ClaudeModel(name, provider=ClaudeProvider(), profile=unlisted_anthropic_profile(name))
