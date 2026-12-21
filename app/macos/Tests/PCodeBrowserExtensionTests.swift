@@ -760,8 +760,12 @@ struct PCodeBrowserExtensionTests {
                                    baseURL: url)
             return .cancel
         }
+        /// Tabs whose own delegate the fixture replaced; commits still reach them so
+        /// `committedURL` tracks the page as it would in the app.
+        var tabs: [PCodeBrowserTab] = []
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             serving.remove(ObjectIdentifier(webView))
+            tabs.first { $0.webView === webView }?.webView(webView, didCommit: navigation)
         }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             serving.remove(ObjectIdentifier(webView))
@@ -795,6 +799,7 @@ struct PCodeBrowserExtensionTests {
         }
         let page = session.store.activeTab
         let fixture = SignInFixture()
+        fixture.tabs = [original, page]
         view.navigationDelegate = fixture
         page.webView.navigationDelegate = fixture
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 960, height: 600), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
