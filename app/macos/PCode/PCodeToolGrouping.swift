@@ -885,6 +885,8 @@ enum PCodeToolGrouper {
         var groupMap: [String: String] = [:]
         // Collapsed tool groups' rows, for an expanded work group to show without their header.
         var toolGroupBodies: [String: [PCodeTranscriptItem]] = [:]
+        /// Settled calls auto-expand gave their own rows instead of folding them into a pill.
+        var liftedIDs: Set<String> = []
 
         /// One past the last nested child of the item at `index` (`index + 1` when it has none).
         func blockEnd(_ index: Int) -> Int {
@@ -1133,8 +1135,11 @@ enum PCodeToolGrouper {
                 let head = rawItems[member.lowerBound]
                 // Once a group is expanded, its rows stay mounted in place at `depth + 1`,
                 // so held-open settled rows belong in `settled` immediately rather than
-                // lingering outside `payload.entries` until their hold timer expires.
-                if isActive(head) || (!isExpanded && heldOpenIDs.contains(head.id)) {
+                // lingering outside `payload.entries` until their hold timer expires. A
+                // lifted row never folds, so its hold changes nothing either.
+                let lifts = liftsMatches && !isActive(head) && expansion.matches(head)
+                if lifts { liftedIDs.insert(head.id) }
+                if isActive(head) || (!isExpanded && !lifts && heldOpenIDs.contains(head.id)) {
                     active.append(member)
                 } else {
                     settled.append(member)
@@ -1147,8 +1152,8 @@ enum PCodeToolGrouper {
                 continue
             }
 
-            let lifted = liftsMatches ? settled.filter { expansion.matches(rawItems[$0.lowerBound]) } : []
-            let folded = lifted.isEmpty ? settled : settled.filter { !expansion.matches(rawItems[$0.lowerBound]) }
+            let lifted = liftsMatches ? settled.filter { liftedIDs.contains(rawItems[$0.lowerBound].id) } : []
+            let folded = lifted.isEmpty ? settled : settled.filter { !liftedIDs.contains(rawItems[$0.lowerBound].id) }
 
             // At most one call left to fold (a lone settled call, edit or finished parent, or
             // a run that is all lifted calls): every settled call keeps its own row, in order,
@@ -1208,11 +1213,12 @@ enum PCodeToolGrouper {
                 }
             } else if !narrationMap.isEmpty {
                 // A collapsed group's rows as an expanded work group flattens them. Run
-                // members are single rows (`memberEnd`), so each is just its raw row.
-                let lastIdx = folded.count - 1
-                toolGroupBodies[groupID] = folded.enumerated().map { idx, member in
+                // members are single rows (`memberEnd`), so each is just its raw row. Lifted
+                // rows go back in their place, so the work group reads in order.
+                let lastIdx = settled.count - 1
+                toolGroupBodies[groupID] = settled.enumerated().map { idx, member in
                     let row = rawItems[member.lowerBound]
-                    let spacing = (idx == lastIdx && active.isEmpty && lifted.isEmpty) ? trailingSpacing : 4
+                    let spacing = (idx == lastIdx && active.isEmpty) ? trailingSpacing : 4
                     return row.withDepth(row.depth + 1).withSpacingAfter(spacing)
                 }
             }
@@ -1235,7 +1241,7 @@ enum PCodeToolGrouper {
         if demoteNotes {
             let folded = foldWorkBlocks(
                 items: out,
-                expansion: expansion, listedEdits: listedEdits,
+                expansion: expansion, listedEdits: listedEdits, liftedIDs: liftedIDs,
                 expandedGroupIDs: expandedGroupIDs,
                 absorbPulses: absorbPulses,
                 heldOpenIDs: heldOpenIDs,
@@ -1438,7 +1444,7 @@ enum PCodeToolGrouper {
     /// stretch propagate across `.thinking` separators while still honoring per-group collapses.
     private static func foldWorkBlocks(
         items: [PCodeTranscriptItem],
-        expansion: PCodeGroupExpansion, listedEdits: Set<String>,
+        expansion: PCodeGroupExpansion, listedEdits: Set<String>, liftedIDs: Set<String>,
         expandedGroupIDs: Set<String>,
         absorbPulses: [String: UInt64],
         heldOpenIDs: Set<String>,
@@ -1449,6 +1455,8 @@ enum PCodeToolGrouper {
         guard !narrationMap.isEmpty, items.count > 1 else {
             return (items, groupMap)
         }
+        // Lifted rows settle in place (`project`), so a hold on one doesn't keep it out.
+        let heldOpenIDs = liftedIDs.isEmpty ? heldOpenIDs : heldOpenIDs.subtracting(liftedIDs)
         struct WorkSubStretch {
             let start: Int
             let end: Int
@@ -1634,9 +1642,14 @@ enum PCodeToolGrouper {
                                 : (toolGroupBodies[unit.step.id] ?? [])
                             return rows.isEmpty ? nil : rows
                         }
+                        // A flattened pill puts its lifted rows back in place; skip their own units.
+                        let flattenedIDs = Set(units.flatMap { flattenedRows($0)?.map(\.id) ?? [] })
+                        let shownUnits = liftedIDs.isEmpty ? units : units.filter { unit in
+                            flattenedRows(unit) != nil || !unit.items.allSatisfy { flattenedIDs.contains($0.id) }
+                        }
                         var lastUnitFlattened = false
-                        for (unitIdx, unit) in units.enumerated() {
-                            let isLastUnit = (unitIdx == units.count - 1) && trailingActive.isEmpty
+                        for (unitIdx, unit) in shownUnits.enumerated() {
+                            let isLastUnit = (unitIdx == shownUnits.count - 1) && trailingActive.isEmpty
                             let flattened = flattenedRows(unit)
                             let rows = flattened ?? unit.items.map { $0.withDepth($0.depth + 1) }
                             if flattened != nil {

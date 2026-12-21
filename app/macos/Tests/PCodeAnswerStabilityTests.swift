@@ -1377,11 +1377,9 @@ extension PCodeTranscriptTests {
             reducer.apply(.turnEnded(status: .complete), reveal: false)
         }
         reducer.apply(.turnStarted(prompt: "Fix", isSide: false, runID: "r1"), reveal: false)
-        for id in ["s1", "s2"] {
-            reducer.apply(.toolSummary(callID: id, parentCallID: "", name: "shell", detail: "rg \(id)",
-                                       command: "rg \(id)", failed: false, elapsedSeconds: 0.1, error: "",
-                                       result: "ok", isBackgroundJob: false), reveal: false)
-        }
+        reducer.apply(.toolSummary(callID: "s1", parentCallID: "", name: "shell", detail: "rg s1",
+                                   command: "rg s1", failed: false, elapsedSeconds: 0.1, error: "",
+                                   result: "ok", isBackgroundJob: false), reveal: false)
         reducer.apply(.editCompleted(callID: "e1", parentCallID: "", path: "a.swift", operation: "edit",
                                      patch: "+1", added: 1, removed: 0, truncated: false), reveal: false)
         reducer.apply(.toolStarted(callID: "s3", parentCallID: "", name: "shell", detail: "make test",
@@ -1389,17 +1387,53 @@ extension PCodeTranscriptTests {
         reducer.apply(.toolSummary(callID: "s3", parentCallID: "", name: "shell", detail: "make test",
                                    command: "make test", failed: false, elapsedSeconds: 0.1, error: "",
                                    result: "ok", isBackgroundJob: false), reveal: true)
+        doc.scrollToBottomAndPin()
+        doc.layoutSubtreeIfNeeded()
+        // `s3` is held open below the edit: with one shell left to fold there is no pill yet.
+        let ids = doc.items.map(\.id)
+        #expect(Array(ids.suffix(3)) == ["call-s1", "call-e1", "call-s3"])
 
-        // The answer starts while `s3` is still held open below the edit, then the hold ends.
+        // The answer folds `s3` in before it lands: `s1` turns into the pill above the edit.
         doc.beginStreamingMessage(id: "ans-1")
         doc.appendStreamingDelta("Fixed it.\n\n", reveal: false)
+        doc.scrollToBottomAndPin()
         doc.layoutSubtreeIfNeeded()
         let answerID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        let tail = doc.items.suffix(3)
+        guard case .toolGroup(let pill) = tail.first?.payload else { Issue.record("expected a pill"); return }
+        #expect(pill.entries.map(\.id) == ["call-s1", "call-s3"])
+        #expect(tail.dropFirst().map(\.id) == ["call-e1", answerID])
+
         let answerY = try #require(Self.screenY(answerID, doc, scroll))
         try await Task.sleep(nanoseconds: 600_000_000)
         doc.layoutSubtreeIfNeeded()
         #expect(try #require(Self.screenY(answerID, doc, scroll)) >= answerY - 0.5)
-        #expect(doc.indexOfItem(id: "call-e1") != nil)
+        #expect(doc.items.suffix(3).map(\.id) == tail.map(\.id))
+    }
+
+    @Test @MainActor func dimmedNotesWorkGroupShowsLiftedEditsInTheirPlace() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.autoExpand = [.edits]
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Fix", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "Checking first."), reveal: false)
+        for (kind, id) in [("shell", "s1"), ("shell", "s2"), ("edit", "e1"), ("shell", "s3")] {
+            if kind == "edit" {
+                reducer.apply(.editCompleted(callID: id, parentCallID: "", path: "\(id).swift", operation: "edit",
+                                             patch: "+1", added: 1, removed: 0, truncated: false), reveal: false)
+            } else {
+                reducer.apply(.toolSummary(callID: id, parentCallID: "", name: "shell", detail: "rg \(id)",
+                                           command: "rg \(id)", failed: false, elapsedSeconds: 0.1, error: "",
+                                           result: "ok", isBackgroundJob: false), reveal: false)
+            }
+        }
+        reducer.apply(.message(markdown: "Done."), reveal: false)
+        // The open work group lists the run in order, each call once.
+        let calls = doc.items.map(\.id).filter { $0.hasPrefix("call-") }
+        #expect(calls == ["call-s1", "call-s2", "call-e1", "call-s3"])
     }
 
     @Test @MainActor func autoExpandedEditRowsKeepDiffsFoldedAndRespectManualCollapse() throws {
