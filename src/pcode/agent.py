@@ -751,15 +751,18 @@ def codex_model(model: str, *, profile: str | None = None) -> OpenAICodexModel:
 
 
 def openai_model(model: str, provider_factory=None) -> Model | str:
-    """Leave `openai:` to Pydantic AI, except an unlisted model, which gets its twin's profile.
+    """Leave `openai:` to Pydantic AI, except an unlisted model, which gets its twin's
+    profile, and a model with Persistent mode, which needs pcode's hosted-clock support.
 
     `provider_factory` builds the provider (as for `infer_model`) when one is built.
     """
     from pcode.models import unlisted_openai_model
+    from pcode.preferences import supports_persistent
 
     model_id = model.partition(":")[2]
     # Checked before importing the OpenAI SDK, which every listed model defers.
-    if unlisted_openai_model(model_id) is None:
+    unlisted = unlisted_openai_model(model_id) is not None
+    if not unlisted and not supports_persistent(model):
         return model
     from pydantic_ai.providers import infer_provider
     from pydantic_ai.providers.openai import OpenAIProvider
@@ -770,7 +773,7 @@ def openai_model(model: str, provider_factory=None) -> Model | str:
     return AstraResponsesModel(
         model_id,
         provider=(provider_factory or infer_provider)("openai"),
-        profile=unlisted_openai_profile(OpenAIProvider, model_id),
+        **({"profile": unlisted_openai_profile(OpenAIProvider, model_id)} if unlisted else {}),
     )
 
 
