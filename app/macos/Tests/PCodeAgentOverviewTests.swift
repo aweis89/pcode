@@ -10,7 +10,7 @@ struct PCodeAgentOverviewTests {
                      command: "", purpose: "check the changes")
     }
 
-    @Test func liveDelegationShowsOnlyTheBarUntilExplicitlyOpened() {
+    @Test func liveDelegationStaysHiddenUntilExplicitlyOpened() {
         let dir = FileManager.default.temporaryDirectory.path
         let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,
                                            launchHostID: "deadbeef", existingHostID: "deadbeef")
@@ -28,7 +28,7 @@ struct PCodeAgentOverviewTests {
         pane.applyInspectorEvent(delegate("first"))
         #expect(!pane.hasDeferredInspectorEvents)
         #expect(!pane.inspectorState.isOpen)
-        #expect(overview.mode == .collapsed)
+        #expect(overview.mode == .hidden)
         #expect(!overview.hidesComposerWhenDocked)
         overview.toggleExpanded()
         #expect(overview.mode == .expanded)
@@ -57,7 +57,7 @@ struct PCodeAgentOverviewTests {
         pane.applyInspectorEvent(.turnStarted(prompt: "New topic", isSide: false, runID: "c"))
         #expect(overview.mode == .hidden)
         pane.applyInspectorEvent(delegate("third"))
-        #expect(overview.mode == .collapsed)
+        #expect(overview.mode == .hidden)
     }
 
     @Test func searchHitUncoversTheAnswerWithoutLosingWorkerDraftsOrSplitFiles() {
@@ -100,15 +100,18 @@ struct PCodeAgentOverviewTests {
         #expect(store.overview.mode == .collapsed)
         #expect(store.overview.input(for: "one").draft == "Check edge cases")
         #expect(store.overview.input(for: "two").draft.isEmpty)
+        store.updateWorkerState(callID: "one", status: .completed)
+        #expect(store.overview.input(for: "one").draft == "Check edge cases")
         store.apply(.turnEnded(status: .complete))
-        #expect(store.overview.input(for: "one").draft.isEmpty)
+        #expect(store.overview.input(for: "one").draft == "Check edge cases")
         store.apply(.turnStarted(prompt: "Next", isSide: false, runID: "b"))
         #expect(store.overview.mode == .hidden)
+        #expect(store.overview.input(for: "one").draft.isEmpty)
         store.apply(delegate("three"))
-        #expect(store.overview.mode == .collapsed)
+        #expect(store.overview.mode == .hidden)
         store.overview.open(callID: "three")
         other.apply(delegate("other"))
-        #expect(other.overview.mode == .collapsed)
+        #expect(other.overview.mode == .hidden)
         #expect(store.overview.mode == .docked)
         store.overview.toggleExpanded()
         store.apply(delegate("four"))
@@ -146,7 +149,7 @@ struct PCodeAgentOverviewTests {
         let state = PCodeAgentOverviewState()
         state.workersChanged([PCodeInspectorAgentItem(id: "w", role: "Check")])
         state.canDock = false
-        #expect(state.mode == .collapsed)
+        #expect(state.mode == .hidden)
         state.canDock = nil
         state.open(callID: "w")
         state.canDock = false
@@ -157,17 +160,18 @@ struct PCodeAgentOverviewTests {
         state.open()
         state.canDock = true
         state.canDock = false // A later resize must not expand the grid on its own.
-        #expect(state.mode == .docked)
+        #expect(state.mode == .collapsed)
     }
 
-    @Test func explicitRequestInShortWindowExpandsInsteadOfOnlyShowingTheBar() {
+    @Test func explicitRequestInShortWindowExpandsAndRestoresMain() {
         let state = PCodeAgentOverviewState()
         state.canDock = false
         state.workersChanged([PCodeInspectorAgentItem(id: "w", role: "Check")])
-        #expect(state.mode == .collapsed)
+        #expect(state.mode == .hidden)
         state.open(callID: "w")
         #expect(state.mode == .expanded)
-        state.collapse()
+        state.toggleExpanded()
+        #expect(state.mode == .collapsed)
         state.toggleExpanded()
         state.toggleExpanded()
         #expect(state.mode == .collapsed)
@@ -184,7 +188,8 @@ struct PCodeAgentOverviewTests {
         state.input(for: "b").draft = "Yes"
         state.threadID = "b"
         let host = NSHostingView(rootView: PCodeAgentThreads(store: store, selected: "b",
-            actions: PCodeInspectorActions(), theme: .make(background: .black, foreground: .white), sessionDirectory: nil))
+            actions: PCodeInspectorActions(), theme: .make(background: .black, foreground: .white), sessionDirectory: nil,
+            showTranscript: { _ in }))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 320),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -304,18 +309,18 @@ struct PCodeAgentOverviewTests {
 
     @Test func gridAdaptsColumnsToCountAndWidthAndFitsContentHeights() {
         let wide = CGSize(width: 960, height: 600)
-        // 1 card takes full width; 2 split evenly in one row; 3 fill 3 columns on wide panes;
+        // 1 card stops at the preview width; 2 split evenly in one row; 3 fill 3 columns on wide panes;
         // 4 form a balanced 2×2; 5 split 3 + 2 with the short last row filling the full width.
         let one = PCodeOverviewLayout(viewport: wide, heights: [220], limit: 400)
         #expect(one.columns == 1)
-        #expect(one.frame(at: 0) == CGRect(x: 0, y: 0, width: 960, height: 220))
-        #expect(one.fittedHeight == 220)
+        #expect(one.frame(at: 0) == CGRect(x: 0, y: 0, width: PCodeOverviewLayout.maximumCardWidth, height: 220))
+        #expect(one.contentSize.height == 220)
 
         let two = PCodeOverviewLayout(viewport: wide, heights: [300, 90], limit: 400)
         #expect(two.columns == 2)
         #expect(two.frame(at: 0) == CGRect(x: 0, y: 0, width: 475, height: 300))
         #expect(two.frame(at: 1) == CGRect(x: 485, y: 0, width: 475, height: 90))
-        #expect(two.fittedHeight == 300)
+        #expect(two.contentSize.height == 300)
 
         let three = PCodeOverviewLayout(viewport: wide, heights: [260, 140, 90], limit: 400)
         #expect(three.columns == 3)
@@ -344,7 +349,7 @@ struct PCodeAgentOverviewTests {
         // Water-filling shares the 350pt limit evenly across two tall rows (170pt each + 10pt gap).
         #expect(five.frame(at: 0).height == 170)
         #expect(five.frame(at: 4).height == 170)
-        #expect(five.fittedHeight == 350)
+        #expect(five.contentSize.height == 350)
 
         // Folded finished cards group into compact rows below open live cards with zero empty columns.
         let mixed = PCodeOverviewLayout(
@@ -355,8 +360,8 @@ struct PCodeAgentOverviewTests {
         #expect(mixed.rows == 2)
         #expect(mixed.frame(at: 0).width == 475)
         #expect(mixed.frame(at: 1).width == 475)
-        #expect(mixed.frame(at: 2) == CGRect(x: 0, y: 250, width: 960, height: 32))
-        #expect(mixed.fittedHeight == 282)
+        #expect(mixed.frame(at: 2) == CGRect(x: 0, y: 250, width: PCodeOverviewLayout.maximumCardWidth, height: 32))
+        #expect(mixed.contentSize.height == 282)
 
         // A short folded row keeps its full height while the tall live row takes everything left.
         let mixedCapped = PCodeOverviewLayout(
@@ -366,7 +371,7 @@ struct PCodeAgentOverviewTests {
             limit: 300)
         #expect(mixedCapped.frame(at: 1).height == 32)
         #expect(mixedCapped.frame(at: 0).height == 258)
-        #expect(mixedCapped.fittedHeight == 300)
+        #expect(mixedCapped.contentSize.height == 300)
 
         // Past readable row height, rows keep minimumRowHeight and the grid scrolls.
         let many = PCodeOverviewLayout(viewport: wide, heights: Array(repeating: 300, count: 9), limit: 350)
@@ -374,11 +379,21 @@ struct PCodeAgentOverviewTests {
         #expect(many.frame(at: 0).height == PCodeOverviewLayout.minimumRowHeight)
         #expect(many.contentSize.height > 350)
 
-        // Zooming a card fills the viewport and asks for the full tray ceiling.
+        // Zooming a card fills the viewport and leaves the split unchanged.
         let zoom = PCodeOverviewLayout(viewport: wide, heights: [200, 200, 200], limit: 350, focus: 2)
         #expect(zoom.frame(at: 2) == CGRect(origin: .zero, size: wide))
         #expect(zoom.contentSize == wide)
-        #expect(zoom.fittedHeight == .infinity)
+    }
+
+    @Test func previewBoundsApplyBeforeAndAfterMeasurementButNotWhenFocused() {
+        let large = CGSize(width: 2000, height: 1200)
+        let preview = PCodeOverviewLayout(viewport: large, count: 1)
+        let measured = PCodeOverviewLayout(viewport: large, heights: [5000])
+        let focused = PCodeOverviewLayout(viewport: large, heights: [5000], focus: 0)
+        #expect(preview.frame(at: 0) == measured.frame(at: 0))
+        #expect(measured.frame(at: 0).width == PCodeOverviewLayout.maximumCardWidth)
+        #expect(measured.frame(at: 0).height == PCodeOverviewLayout.maximumCardHeight)
+        #expect(focused.frame(at: 0).size == large)
     }
 
     @Test func finishedCardsFoldWhileOthersRunAndComposerHidesByDefaultWhenDocked() {
@@ -391,12 +406,12 @@ struct PCodeAgentOverviewTests {
         #expect(state.hidesComposerWhenDocked)
         let ordered = state.cards(in: [done, live])
         #expect(ordered.map(\.id) == ["live", "done"])
-        #expect(state.folded(live, in: ordered) == nil)
-        #expect(state.folded(done, in: ordered) == true)
+        #expect(state.folded(live) == nil)
+        #expect(state.folded(done) == true)
 
-        // Manual unfold sticks until the worker is gone or all workers finish.
+        // Manual unfold sticks until the worker is gone or starts running again.
         state.setFolded("done", false)
-        #expect(state.folded(done, in: ordered) == false)
+        #expect(state.folded(done) == false)
 
         // Toggling the composer button reveals it; collapsing resets back to hidden on next dock.
         state.composerVisibleWhileDocked = true
@@ -407,12 +422,16 @@ struct PCodeAgentOverviewTests {
         state.open()
         #expect(state.hidesComposerWhenDocked)
 
-        // Once all workers finish, folding no longer applies.
+        // Completing the last worker does not expand any reports.
         let bothDone = [
             PCodeInspectorAgentItem(id: "done", role: "Done", status: .completed, createdSequence: 1),
             PCodeInspectorAgentItem(id: "live", role: "Run", status: .completed, createdSequence: 2),
         ]
-        #expect(state.folded(bothDone[0], in: bothDone) == nil)
+        state.workersChanged(bothDone)
+        #expect(state.folded(bothDone[0]) == false)
+        #expect(state.folded(bothDone[1]) == true)
+        state.open(callID: "live")
+        #expect(state.folded(bothDone[1]) == nil)
     }
 
     @Test func scrollRouterHoldsUndecidedGesturesAndRoutesCleanly() {
@@ -462,16 +481,12 @@ struct PCodeAgentOverviewTests {
         #expect(tall.visibleHeight(.docked) == 400)
         #expect(tall.visibleHeight(.expanded) == 1000)
         #expect(tall.visibleHeight(.hidden) == 0)
-        // Fitted height shrinks to short cards and caps at the docked ceiling.
-        #expect(tall.fitted(90) == PCodeAgentOverviewSize.bar + 90 + PCodeOverviewLayout.gap)
-        #expect(tall.fitted(20) == PCodeAgentOverviewSize.bar + PCodeOverviewLayout.floor + PCodeOverviewLayout.gap)
-        #expect(tall.fitted(900) == 400)
-        #expect(tall.fitted(.infinity) == 400)
-        // Dragging a short fitted tray slightly up preserves the higher ceiling; dragging down lowers it.
-        let shortStart = tall.fitted(90)
-        #expect(tall.ceiling(afterDragFrom: shortStart, to: shortStart + 40) == 400)
-        #expect(tall.ceiling(afterDragFrom: shortStart, to: 520) == 520)
-        #expect(tall.ceiling(afterDragFrom: 400, to: 260) == 260)
+        #expect(tall.visibleHeight(.collapsed) == 0)
+        #expect(tall.dragged(from: 400, by: 500) == PCodeAgentOverviewSize.minimum)
+        #expect(tall.dragged(from: 400, by: -500) == tall.maximum)
+        let resized = tall.dragged(from: 400, by: -120)
+        let reopened = PCodeAgentOverviewSize(height: tall.height, shell: false, fraction: resized / tall.height)
+        #expect(reopened.visibleHeight(.docked) == 520)
 
         let shell = PCodeAgentOverviewSize(height: 800, shell: true, fraction: 1.2)
         #expect(shell.docked == 500)
@@ -484,8 +499,8 @@ struct PCodeAgentOverviewTests {
             let hidden = PCodeAgentOverviewSize(height: h, shell: false, fraction: 0.5, composerHidden: true)
             #expect(!shown.fits)
             #expect(!hidden.fits)
-            #expect(shown.visibleHeight(.docked) == PCodeAgentOverviewSize.bar)
-            #expect(hidden.visibleHeight(.docked) == PCodeAgentOverviewSize.bar)
+            #expect(shown.visibleHeight(.docked) == 0)
+            #expect(hidden.visibleHeight(.docked) == 0)
         }
         let borderShown = PCodeAgentOverviewSize(height: 392, shell: false, fraction: 0.5, composerHidden: false)
         let borderHidden = PCodeAgentOverviewSize(height: 392, shell: false, fraction: 0.5, composerHidden: true)
@@ -525,9 +540,9 @@ struct PCodeAgentOverviewTests {
         #expect(!state.userHidComposer)
     }
 
-    @Test func foldMeasurementTagAndZoomFittedHeightAvoidStaleSizing() {
+    @Test func foldMeasurementTagAndZoomAvoidStaleSizing() {
         // Folded vs open measurements carry their state so a 32pt folded height cannot leak
-        // into an unfolded card, and focused layouts report `.infinity` which `fitted` caps.
+        // into an unfolded card. Zoom fills the viewport without changing the split.
         let folded = PCodeOverviewCardMeasurement(height: 32, folded: true)
         let open = PCodeOverviewCardMeasurement(height: 180, folded: false)
         #expect(folded != open)
@@ -536,14 +551,13 @@ struct PCodeAgentOverviewTests {
             heights: [160, 32],
             folded: [false, true],
             focus: 0)
-        #expect(!focusedLayout.fittedHeight.isFinite)
+        #expect(focusedLayout.contentSize.height == 400)
         let unfocusedLayout = PCodeOverviewLayout(
             viewport: CGSize(width: 900, height: 400),
             heights: [160, 32],
             folded: [false, true],
             focus: nil)
-        #expect(unfocusedLayout.fittedHeight.isFinite)
-        #expect(unfocusedLayout.fittedHeight == 160 + PCodeOverviewLayout.gap + 32)
+        #expect(unfocusedLayout.contentSize.height == 160 + PCodeOverviewLayout.gap + 32)
         // Unfolding replaces the 32pt folded card with open floor height immediately.
         let unfoldedLayout = PCodeOverviewLayout(
             viewport: CGSize(width: 900, height: 400),
@@ -551,109 +565,5 @@ struct PCodeAgentOverviewTests {
             folded: [false, false],
             focus: nil)
         #expect(unfoldedLayout.frame(at: 1).height == PCodeOverviewLayout.floor)
-    }
-
-    @Test func scrollingDownPastTheComposerPullsTheCollapsedDrawerOpen() {
-        let distance: CGFloat = 300
-        func step(_ pull: inout PCodeAgentOverviewPull, _ phase: NSEvent.Phase, momentum: NSEvent.Phase = [],
-                  dx: CGFloat = 0, dy: CGFloat, at time: TimeInterval,
-                  region: PCodeAgentOverviewPull.Region = .composer,
-                  enabled: Bool = true) -> PCodeAgentOverviewPull.Action {
-            pull.step(phase: phase, momentumPhase: momentum, dx: dx, dy: dy, time: time,
-                      region: region, enabled: enabled, distance: distance)
-        }
-
-        // A slow pull past the threshold docks it; the tray tracks the fingers with resistance.
-        var pull = PCodeAgentOverviewPull()
-        #expect(step(&pull, .mayBegin, dy: 0, at: 0) == .pass)
-        #expect(step(&pull, .began, dy: 0, at: 0.01) == .hold)
-        var shown: [CGFloat] = []
-        for i in 1...12 {
-            guard case .track(let reveal) = step(&pull, .changed, dy: -15, at: 0.01 + Double(i) * 0.05)
-            else { Issue.record("expected tracking"); return }
-            shown.append(reveal)
-        }
-        #expect(shown == shown.sorted())
-        #expect(shown.last! < 180 && shown.last! > PCodeAgentOverviewPull.openFraction * distance)
-        #expect(step(&pull, .ended, dy: 0, at: 1.0) == .open)
-        // The release's momentum stays out of the transcript.
-        #expect(step(&pull, [], momentum: .began, dy: -8, at: 1.01) == .swallow)
-        #expect(step(&pull, [], momentum: .ended, dy: 0, at: 1.2) == .swallow)
-        #expect(pull.mode == .idle)
-
-        // A short pull springs back, also from the bar or a transcript already at its bottom.
-        for region in [PCodeAgentOverviewPull.Region.composer, .bar, .transcriptAtBottom] {
-            pull = PCodeAgentOverviewPull()
-            #expect(step(&pull, .began, dy: -10, at: 0, region: region) != .pass)
-            #expect(step(&pull, .changed, dy: -10, at: 0.05) != .pass)
-            #expect(step(&pull, .ended, dy: 0, at: 0.5) == .close)
-        }
-
-        // A quick flick opens however short; flicking back down closes however far.
-        pull = PCodeAgentOverviewPull()
-        _ = step(&pull, .began, dy: 0, at: 0)
-        _ = step(&pull, .changed, dy: -10, at: 0.01)
-        _ = step(&pull, .changed, dy: -14, at: 0.02)
-        #expect(step(&pull, .ended, dy: 0, at: 0.03) == .open)
-        pull = PCodeAgentOverviewPull()
-        _ = step(&pull, .began, dy: 0, at: 0)
-        for i in 1...10 { _ = step(&pull, .changed, dy: -30, at: Double(i) * 0.05) }
-        _ = step(&pull, .changed, dy: 20, at: 0.51)
-        _ = step(&pull, .changed, dy: 25, at: 0.52)
-        #expect(step(&pull, .ended, dy: 0, at: 0.53) == .close)
-
-        // Momentum alone never pulls, even arriving at the bottom over the composer.
-        pull = PCodeAgentOverviewPull()
-        #expect(step(&pull, [], momentum: .began, dy: -20, at: 0) == .pass)
-        #expect(step(&pull, [], momentum: .changed, dy: -20, at: 0.01) == .pass)
-        #expect(step(&pull, [], momentum: .ended, dy: 0, at: 0.02) == .pass)
-        #expect(pull.mode == .idle)
-
-        // Not while docked/expanded/without cards, nor from a transcript scrolled up.
-        pull = PCodeAgentOverviewPull()
-        #expect(step(&pull, .began, dy: -5, at: 0, enabled: false) == .pass)
-        #expect(step(&pull, .changed, dy: -50, at: 0.05, enabled: false) == .pass)
-        #expect(step(&pull, .ended, dy: 0, at: 0.1, enabled: false) == .pass)
-        #expect(step(&pull, .began, dy: -5, at: 1, region: .outside) == .pass)
-        #expect(step(&pull, .changed, dy: -50, at: 1.05) == .pass)
-        #expect(step(&pull, .ended, dy: 0, at: 1.1) == .pass)
-
-        // Scrolling up (or sideways) hands the held start back and lets the rest through.
-        pull = PCodeAgentOverviewPull()
-        #expect(step(&pull, .began, dy: 0, at: 0) == .hold)
-        #expect(step(&pull, .changed, dy: 6, at: 0.01) == .flushAndPass)
-        #expect(step(&pull, .changed, dy: -40, at: 0.02) == .pass)
-        #expect(step(&pull, .ended, dy: 0, at: 0.03) == .pass)
-        pull = PCodeAgentOverviewPull()
-        #expect(step(&pull, .began, dx: 8, dy: -2, at: 0) == .flushAndPass)
-        #expect(pull.mode == .ignoring)
-
-        // Legacy mouse wheels are ignored.
-        pull = PCodeAgentOverviewPull()
-        #expect(step(&pull, [], dy: -30, at: 0) == .pass)
-        #expect(pull.mode == .idle)
-
-        // The drawer stopping being pullable mid-gesture lets the rest through.
-        pull = PCodeAgentOverviewPull()
-        _ = step(&pull, .began, dy: -10, at: 0)
-        pull.abandon()
-        #expect(step(&pull, .changed, dy: -10, at: 0.05) == .pass)
-        // Docking disables the drawer before the release's momentum arrives; keep swallowing it.
-        pull = PCodeAgentOverviewPull()
-        _ = step(&pull, .began, dy: 0, at: 0)
-        _ = step(&pull, .changed, dy: -10, at: 0.01)
-        _ = step(&pull, .changed, dy: -14, at: 0.02)
-        #expect(step(&pull, .ended, dy: 0, at: 0.03) == .open)
-        pull.abandon()
-        #expect(step(&pull, [], momentum: .changed, dy: -8, at: 0.05) == .swallow)
-        // A stationary event before the first movement keeps the held start.
-        pull = PCodeAgentOverviewPull()
-        #expect(step(&pull, .began, dy: 0, at: 0) == .hold)
-        #expect(step(&pull, .stationary, dy: 0, at: 0.01) == .hold)
-        #expect(step(&pull, .changed, dy: 6, at: 0.02) == .flushAndPass)
-
-        // Resistance never passes the docked height.
-        #expect(PCodeAgentOverviewPull.reveal(pull: 10_000, distance: distance) <= distance)
-        #expect(PCodeAgentOverviewPull.reveal(pull: -5, distance: distance) == 0)
     }
 }

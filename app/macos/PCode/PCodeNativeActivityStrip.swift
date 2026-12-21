@@ -54,8 +54,9 @@ struct PCodeNativeActivityStrip: View {
     /// over Peek's result, which shows no thinking, and in Conductor's panel, which keeps
     /// to the main composer's controls.
     var showsThinkingToggle: Bool? = nil
-    /// Whether Activity's top Active Agents strip is mounted for this pane.
+    /// The composer already presents the team in its switcher.
     var activeAgentsStripEnabled = false
+    var viewingWorker = false
     let colorScheme: ColorScheme
     /// Keep Stop independent of the draft, including during dictation.
     var showsCompactStop = false
@@ -100,7 +101,7 @@ struct PCodeNativeActivityStrip: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if session.isTurnRunning {
+            if session.isTurnRunning && !viewingWorker {
                 PCodeTranscriptLatestButton(pane: pane)
                     .layoutPriority(2)
             }

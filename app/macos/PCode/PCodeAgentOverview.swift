@@ -37,9 +37,12 @@ final class PCodeAgentOverviewState: ObservableObject {
     private var pendingOpen = false
     var canDock: Bool? {
         didSet {
-            guard let canDock, pendingOpen else { return }
-            pendingOpen = false
-            if !canDock, mode == .docked { mode = .expanded }
+            guard let canDock else { return }
+            defer { pendingOpen = false }
+            guard !canDock, mode == .docked else { return }
+            // Only an explicit open may cover Main. Resizing a docked pane closes it.
+            if pendingOpen { mode = .expanded }
+            else { collapse() }
         }
     }
     var inspectorOverlays = false
@@ -84,8 +87,8 @@ final class PCodeAgentOverviewState: ObservableObject {
 
     func workersChanged(_ agents: [PCodeInspectorAgentItem]) {
         if !inputs.isEmpty {
-            let active = Set(agents.lazy.filter(\.isActive).map(\.id))
-            inputs = inputs.filter { active.contains($0.key) }
+            let present = Set(agents.map(\.id))
+            inputs = inputs.filter { present.contains($0.key) }
         }
         if !folds.isEmpty {
             let finished = Set(agents.lazy.filter { !$0.isActive }.map(\.id))
@@ -93,10 +96,6 @@ final class PCodeAgentOverviewState: ObservableObject {
             if kept.count != folds.count { folds = kept }
         }
         if let focusedID, !agents.contains(where: { $0.id == focusedID }) { self.focusedID = nil }
-        // A live delegation shows only the bar. Opening the tray is an explicit action.
-        if mode == .hidden, agents.contains(where: \.isActive) {
-            collapse()
-        }
     }
 
     func open(callID: String? = nil) {
@@ -120,8 +119,10 @@ final class PCodeAgentOverviewState: ObservableObject {
     func toggleExpanded() {
         pendingOpen = false
         if mode == .expanded {
-            mode = prefersCollapsed ? .collapsed : .docked
+            if prefersCollapsed || canDock == false { collapse() }
+            else { mode = .docked }
         } else {
+            prefersCollapsed = mode != .docked
             mode = .expanded
         }
     }
@@ -146,10 +147,9 @@ final class PCodeAgentOverviewState: ObservableObject {
             .sorted { ($0.isActive ? 0 : 1, $0.createdSequence) < ($1.isActive ? 0 : 1, $1.createdSequence) }
     }
 
-    /// Whether a finished card collapses to its single-line header while other workers are
-    /// still running. Returns `nil` when folding does not apply (live, focused, or all done).
-    func folded(_ agent: PCodeInspectorAgentItem, in cards: [PCodeInspectorAgentItem]) -> Bool? {
-        guard !agent.isActive, agent.id != focusedID, cards.contains(where: \.isActive) else { return nil }
+    /// Finished cards stay compact even when the last worker finishes.
+    func folded(_ agent: PCodeInspectorAgentItem) -> Bool? {
+        guard !agent.isActive, agent.id != focusedID else { return nil }
         return folds[agent.id] ?? true
     }
 
@@ -175,35 +175,14 @@ struct PCodeAgentOverviewSize {
         docked = min(maximum, max(Self.minimum, (height * fraction).rounded()))
     }
 
-    /// The grid's available height when the tray ceiling is `ceiling`.
-    static func gridLimit(_ ceiling: CGFloat) -> CGFloat {
-        max(0, ceiling - bar - PCodeOverviewLayout.gap)
-    }
-
-    /// A docked tray shrinks to what its cards need (`content`), capped at `docked`.
-    func fitted(_ content: CGFloat) -> CGFloat {
-        guard content.isFinite else { return docked }
-        let needed = Self.bar + max(PCodeOverviewLayout.floor, content.rounded(.up)) + PCodeOverviewLayout.gap
-        return min(docked, needed)
-    }
-
-    /// Divider follows the pointer from the tray's current fitted edge (which may be below
-    /// `minimum`) without snapping away on drag start.
     func dragged(from start: CGFloat, by translation: CGFloat) -> CGFloat {
-        min(maximum, max(min(Self.minimum, start), start - translation))
-    }
-
-    /// Ceiling persisted after a drag: dragging a short tray up slightly does not lower an
-    /// existing higher ceiling, while dragging down or past the old ceiling updates it.
-    func ceiling(afterDragFrom start: CGFloat, to end: CGFloat) -> CGFloat {
-        min(maximum, end < start ? max(Self.minimum, end) : max(docked, end))
+        min(maximum, max(Self.minimum, start - translation))
     }
 
     func visibleHeight(_ mode: PCodeAgentOverviewState.Mode) -> CGFloat {
         switch mode {
-        case .hidden: return 0
-        case .collapsed: return min(height, Self.bar)
-        case .docked: return fits ? docked : min(height, Self.bar)
+        case .hidden, .collapsed: return 0
+        case .docked: return fits ? docked : 0
         case .expanded: return height
         }
     }
@@ -225,12 +204,6 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
     @AppStorage("PCodeAgentOverviewFraction") private var fraction = 0.50
     @State private var dragStart: CGFloat?
     @State private var dragHeight: CGFloat?
-    /// Natural height reported by `PCodeOverviewGrid`; nil when no cards are mounted.
-    @State private var fittedContent: CGFloat?
-    /// Latest finite measurement buffered while a pull gesture holds `fittedContent` steady.
-    @State private var latestFittedContent: CGFloat?
-    /// How much of the collapsed tray a scroll-down pull has revealed above the bar.
-    @State private var pullHeight: CGFloat?
     @State private var composerHasDraft = false
     @State private var draftObservedPane: UUID?
     @State private var hovering = false
@@ -238,7 +211,6 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let cards = state.cards(in: store.agents)
             let wantsHideComposer = state.mode == .docked && !state.composerVisibleWhileDocked
             let size = PCodeAgentOverviewSize(
                 height: geometry.size.height, shell: pane.shellVisible,
@@ -246,63 +218,27 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             let expanded = state.mode == .expanded
             let docked = state.mode == .docked && size.fits
             let hidesComposer = docked && !state.composerVisibleWhileDocked
-            let pulling = state.mode == .collapsed && size.fits ? pullHeight : nil
-            let collapsed = !(expanded || docked) && pulling == nil
-            let fullCeiling = state.threadID != nil || state.focusedID != nil || cards.isEmpty
-            let dockedHeight: CGFloat = {
-                guard !fullCeiling, let fittedContent else { return size.docked }
-                return size.fitted(fittedContent)
-            }()
-            let height = docked ? (dragHeight ?? dockedHeight)
-                : pulling.map { PCodeAgentOverviewSize.bar + $0 } ?? size.visibleHeight(state.mode)
-            let gridCeiling = expanded
-                ? PCodeAgentOverviewSize.gridLimit(size.height)
-                : PCodeAgentOverviewSize.gridLimit(dragHeight ?? size.docked)
+            // Content changes resize cards, never the split or Main above it.
+            let height = docked ? (dragHeight ?? size.docked) : size.visibleHeight(state.mode)
             ZStack(alignment: .bottom) {
                 conversation()
                     .environment(\.pcodeTranscriptPausePolicy, .coverage(covered: covered || expanded))
                     .environment(\.pcodeOverviewHidesComposer, hidesComposer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.bottom, expanded ? dockedHeight : height)
+                    .padding(.bottom, expanded ? size.docked : height)
                     .allowsHitTesting(!expanded)
                     .accessibilityHidden(expanded)
-                if state.mode != .hidden {
-                    tray(cards, collapsed: collapsed, expanded: expanded, docked: docked, gridLimit: gridCeiling)
+                if expanded || docked {
+                    tray(state.cards(in: store.agents), expanded: expanded)
                         .id(pane.id)
-                        // A pull reveals the tray's docked layout rather than relaying it out
-                        // per event (the conversation above still follows the height).
-                        .frame(height: pulling == nil ? height : dockedHeight, alignment: .top)
                         .frame(height: height, alignment: .top)
                         .clipped()
                         .background(background)
-                        .overlay(alignment: .top) { divider(size, currentHeight: dockedHeight, draggable: docked) }
+                        .overlay(alignment: .top) { divider(size, currentHeight: size.docked, draggable: docked) }
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .clipped()
-            .background {
-                PCodeAgentOverviewPullRouter(
-                    enabled: state.mode == .collapsed && size.fits && !covered && !cards.isEmpty,
-                    distance: max(0, dockedHeight - PCodeAgentOverviewSize.bar),
-                    onTrack: { pullHeight = $0 },
-                    onRelease: { open in
-                        let motion = PCodeMotion.panel(reduceMotion: reduceMotion)
-                        if open {
-                            withAnimation(motion) {
-                                pullHeight = nil
-                                state.open(callID: state.focusedID)
-                            }
-                        } else if #available(macOS 14, *) {
-                            // Keep the cards mounted until the tray is back down to its bar.
-                            withAnimation(motion) { pullHeight = 0 } completion: {
-                                if pullHeight == 0 { pullHeight = nil }
-                            }
-                        } else {
-                            withAnimation(motion) { pullHeight = nil }
-                        }
-                    })
-                    .id(pane.id)
-            }
             .background {
                 // Reset geometry and focus on a pane switch, even between two expanded
                 // grids of equal size, without remounting the conversation.
@@ -345,9 +281,6 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             previousPane = id
             dragStart = nil
             dragHeight = nil
-            fittedContent = nil
-            latestFittedContent = nil
-            pullHeight = nil
             composerHasDraft = pane.composer?.hasDraft ?? false
             draftObservedPane = nil
             if state.mode == .docked {
@@ -357,85 +290,64 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             }
         }
         .onChange(of: state.mode, initial: true) { _, newMode in
-            pullHeight = nil
-            if newMode == .hidden {
-                fittedContent = nil
-                latestFittedContent = nil
-            } else if newMode == .docked {
+            dragStart = nil
+            dragHeight = nil
+            if newMode == .docked {
                 state.syncComposerForDocked(
                     hasDraft: pane.composer?.hasDraft ?? false,
                     hasPopover: pane.composer?.hasActivePopoverOrMenu ?? false)
             }
         }
-        .onChange(of: pullHeight == nil) { _, idle in
-            if idle, let latest = latestFittedContent,
-               fittedContent == nil || abs((fittedContent ?? 0) - latest) > 0.5
-            {
-                fittedContent = latest
-            }
-        }
     }
 
-    private func tray(_ cards: [PCodeInspectorAgentItem],
-                      collapsed: Bool, expanded: Bool, docked: Bool,
-                      gridLimit: CGFloat) -> some View {
+    private func tray(_ cards: [PCodeInspectorAgentItem], expanded: Bool) -> some View {
         let base = NSColor(background)
         let surface = base.blended(withFraction: base.isLightColor ? 0.92 : 0.07, of: .white) ?? base
         let theme = PCodeTranscriptTheme.make(background: surface, foreground: NSColor(foreground))
-        let foldedIDs = Set(cards.compactMap { state.folded($0, in: cards) == true ? $0.id : nil })
+        let foldedIDs = Set(cards.compactMap { state.folded($0) == true ? $0.id : nil })
         return VStack(spacing: 0) {
-            toolbar(cards, collapsed: collapsed, expanded: expanded, docked: docked)
-            if !collapsed {
-                if cards.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "rectangle.grid.2x2").font(.title).foregroundStyle(.tertiary)
-                        Text("No sub-agents yet").font(.headline)
-                        Text("When this session delegates work, follow it here.")
-                            .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .onAppear { fittedContent = nil }
-                } else {
-                    PCodeOverviewGrid(
-                        items: cards,
-                        focusedID: state.focusedID,
-                        foldedIDs: foldedIDs,
-                        heightLimit: gridLimit,
-                        onFittedHeight: { newHeight in
-                            guard newHeight.isFinite, newHeight > 0 else { return }
-                            latestFittedContent = newHeight
-                            guard pullHeight == nil else { return }
-                            if fittedContent == nil || abs((fittedContent ?? 0) - newHeight) > 0.5 {
-                                fittedContent = newHeight
-                            }
-                        }
-                    ) { agent in
-                        let fold = state.folded(agent, in: cards)
-                        PCodeAgentOverviewCard(
-                            agent: agent, agentsStore: store, actions: actions,
-                            focused: state.focusedID == agent.id, canFocus: cards.count > 1,
-                            folded: fold,
-                            toggleFold: fold.map { current in { state.setFolded(agent.id, !current) } },
-                            theme: theme, sessionDirectory: pane.filesStore.sessionDirectory
-                        ) {
-                            withAnimation(PCodeMotion.panel(reduceMotion: reduceMotion)) {
-                                state.focusedID = state.focusedID == agent.id ? nil : agent.id
-                            }
-                        }
-                    }
-                    // Keep the grid's native scroll hosts mounted while comparing views.
-                    .opacity(state.threadID == nil ? 1 : 0)
-                    .disabled(state.threadID != nil)
-                    .allowsHitTesting(state.threadID == nil)
-                    .accessibilityHidden(state.threadID != nil)
-                    .overlay {
-                        if let selected = state.threadID {
-                            PCodeAgentThreads(store: store, selected: selected, actions: actions,
-                                              theme: theme, sessionDirectory: pane.filesStore.sessionDirectory)
-                        }
-                    }
-                    .padding([.horizontal, .bottom], 10)
+            toolbar(cards, expanded: expanded)
+            if cards.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "rectangle.grid.2x2").font(.title).foregroundStyle(.tertiary)
+                    Text("No sub-agents yet").font(.headline)
+                    Text("When this session delegates work, follow it here.")
+                        .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                PCodeOverviewGrid(
+                    items: cards,
+                    focusedID: state.focusedID,
+                    foldedIDs: foldedIDs
+                ) { agent in
+                    let fold = state.folded(agent)
+                    PCodeAgentOverviewCard(
+                        agent: agent, agentsStore: store, actions: actions,
+                        focused: state.focusedID == agent.id, canFocus: cards.count > 1,
+                        folded: fold,
+                        toggleFold: fold.map { current in { state.setFolded(agent.id, !current) } },
+                        theme: theme, sessionDirectory: pane.filesStore.sessionDirectory,
+                        showTranscript: { pane.showActiveAgent(agent.id) }
+                    ) {
+                        withAnimation(PCodeMotion.panel(reduceMotion: reduceMotion)) {
+                            state.focusedID = state.focusedID == agent.id ? nil : agent.id
+                        }
+                    }
+                }
+                // Keep the grid's native scroll hosts mounted while comparing views.
+                .opacity(state.threadID == nil ? 1 : 0)
+                .disabled(state.threadID != nil)
+                .allowsHitTesting(state.threadID == nil)
+                .accessibilityHidden(state.threadID != nil)
+                .overlay {
+                    if let selected = state.threadID {
+                        PCodeAgentThreads(store: store, selected: selected, actions: actions,
+                                          theme: theme, sessionDirectory: pane.filesStore.sessionDirectory,
+                                          showTranscript: { pane.showActiveAgent($0) })
+                    }
+                }
+                .padding([.horizontal, .bottom], 10)
             }
         }
         .background(Color.primary.opacity(theme.isDark ? 0.026 : 0.035))
@@ -444,8 +356,7 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
         .accessibilityIdentifier("sub-agent-overview")
     }
 
-    private func toolbar(_ cards: [PCodeInspectorAgentItem],
-                         collapsed: Bool, expanded: Bool, docked: Bool) -> some View {
+    private func toolbar(_ cards: [PCodeInspectorAgentItem], expanded: Bool) -> some View {
         let waiting = cards.filter(PCodeSessionAgents.isWaiting)
         let running = cards.filter(\.isActive).count - waiting.count
         let failed = cards.filter { $0.status == .failed }.count
@@ -456,9 +367,9 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             if failed > 0 { return "\(failed) failed" }
             return "\(cards.count) finished"
         }()
-        let disclosure = collapsed ? "Show sub-agents" : "Collapse sub-agents"
+        let disclosure = "Close sub-agents"
         return HStack(spacing: 6) {
-            Button { togglePane(collapsed: collapsed, empty: cards.isEmpty) } label: {
+            Button { closePane() } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "rectangle.grid.2x2").font(.system(size: 11)).foregroundStyle(.secondary)
                     Text("Sub-agents").fontWeight(.semibold)
@@ -475,7 +386,7 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             }
             if let first = waiting.first {
                 Button {
-                    state.open(callID: first.id)
+                    pane.showAgentOverview(callID: first.id)
                 } label: {
                     Label("\(waiting.count) waiting", systemImage: "questionmark.circle.fill")
                         .font(.system(size: 11, weight: .medium))
@@ -488,7 +399,7 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                 .layoutPriority(1)
             }
             Spacer(minLength: 0)
-            if docked {
+            if !expanded {
                 Button {
                     state.toggleComposerWhileDocked()
                     if state.composerVisibleWhileDocked { pane.focusInput() }
@@ -509,18 +420,16 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                          : "Show main composer to message the lead session"))
             }
             if !cards.isEmpty {
-                if !collapsed {
-                    Button {
-                        state.threadID = state.threadID == nil ? state.focusedID ?? waiting.first?.id ?? cards.last?.id : nil
-                    } label: {
-                        Label(state.threadID == nil ? "Threads" : "Cards",
-                              systemImage: state.threadID == nil ? "bubble.left.and.bubble.right" : "rectangle.grid.2x2")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .buttonStyle(.borderless)
-                    .padding(.trailing, 2)
-                    .help(state.threadID == nil ? "Show worker conversations" : "Return to worker cards")
+                Button {
+                    state.threadID = state.threadID == nil ? state.focusedID ?? waiting.first?.id ?? cards.first?.id : nil
+                } label: {
+                    Label(state.threadID == nil ? "Threads" : "Cards",
+                          systemImage: state.threadID == nil ? "bubble.left.and.bubble.right" : "rectangle.grid.2x2")
+                        .font(.system(size: 11, weight: .medium))
                 }
+                .buttonStyle(.borderless)
+                .padding(.trailing, 2)
+                .help(state.threadID == nil ? "Show worker conversations" : "Return to worker cards")
                 PCodeInspectorIconButton(systemImage: "list.bullet.rectangle", label: "Inspect in Activity") {
                     if expanded { state.toggleExpanded() }
                     pane.inspectorState.activityFilter = .agents
@@ -535,10 +444,7 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                 state.toggleExpanded()
                 if expanded { pane.focusInput() }
             }
-            PCodeInspectorIconButton(systemImage: cards.isEmpty ? "xmark" : (collapsed ? "chevron.up" : "chevron.down"),
-                                     label: cards.isEmpty ? "Close sub-agents" : disclosure) {
-                togglePane(collapsed: collapsed, empty: cards.isEmpty)
-            }
+            PCodeInspectorIconButton(systemImage: "xmark", label: disclosure) { closePane() }
         }
         .font(.system(size: 11.5))
         .lineLimit(1)
@@ -546,12 +452,8 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
         .frame(height: PCodeAgentOverviewSize.bar)
     }
 
-    private func togglePane(collapsed: Bool, empty: Bool) {
-        if empty { state.dismiss() }
-        else if collapsed {
-            state.open(callID: state.focusedID)
-            return
-        } else { state.collapse() }
+    private func closePane() {
+        state.collapse()
         pane.focusInput()
     }
 
@@ -575,10 +477,7 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                                 dragHeight = size.dragged(from: start, by: drag.translation.height)
                             }
                             .onEnded { _ in
-                                if let start = dragStart, let dragHeight {
-                                    let next = size.ceiling(afterDragFrom: start, to: dragHeight)
-                                    fraction = next / max(1, size.height)
-                                }
+                                if let dragHeight { fraction = dragHeight / max(1, size.height) }
                                 dragStart = nil
                                 dragHeight = nil
                             })

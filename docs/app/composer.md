@@ -57,7 +57,7 @@ Beside the access pill, the context meter tracks input tokens against the model'
 
 ## Session Agents override
 
-While [sub-agents](../subagents.md) are running, an **Agents** pill in the composer toolbar shows how many (`2 agents`). It turns orange when a worker is waiting for your answer. Click it to open the [Sub-agent Overview](agents.md#sub-agent-overview) grid. When no workers are running, the pill disappears. Use `/agents` to reopen the most recent team. Open [Activity](activity.md) (`⌥⌘2`) to stop a worker or review the full history.
+While [sub-agents](../subagents.md) run, click the agent count (`2 agents`) to open the [Sub-agent Overview](agents.md#sub-agent-overview). Click a worker icon or use the adjacent menu to switch the transcript and editor to that worker. On narrow panes, use the menu for both actions. The editor shows the recipient and keeps each draft separate. Click **Main** to return. Use `/agents` to reopen the most recent team or [Activity](activity.md) (`⌥⌘2`) to stop a worker or review earlier delegations.
 
 To change delegation for just this session without touching your global defaults, use `/agents`:
 

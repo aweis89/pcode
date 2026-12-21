@@ -819,6 +819,7 @@ struct PCodeInspectorActions {
     let openSource: @MainActor (_ path: String, _ line: Int?, _ endLine: Int?) -> Void
     let copyToClipboard: @MainActor (String) -> Void
     let stopJob: @MainActor (_ jobID: String) -> Void
+    let openWorker: (@MainActor (String) -> Void)?
     let prefillWorkerAction: @MainActor (_ text: String) -> Void
     let manageWorker: (@MainActor (
         _ action: String,
@@ -849,6 +850,7 @@ struct PCodeInspectorActions {
             NSPasteboard.general.setString(text, forType: .string)
         },
         stopJob: @escaping @MainActor (_ jobID: String) -> Void = { _ in },
+        openWorker: (@MainActor (String) -> Void)? = nil,
         prefillWorkerAction: (@MainActor (_ text: String) -> Void)? = nil,
         manageWorker: (@MainActor (
             _ action: String,
@@ -874,6 +876,7 @@ struct PCodeInspectorActions {
         self.openSource = openSource
         self.copyToClipboard = copyToClipboard
         self.stopJob = stopJob
+        self.openWorker = openWorker
         self.prefillWorkerAction = prefillWorkerAction ?? insertIntoComposer
         self.manageWorker = manageWorker
         self.scrollToTurn = scrollToTurn

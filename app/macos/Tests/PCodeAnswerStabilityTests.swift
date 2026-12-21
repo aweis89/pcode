@@ -18,6 +18,33 @@ extension PCodeTranscriptTests {
         return (scrollView, doc)
     }
 
+    @Test @MainActor func workerLifecycleNeverReservesTranscriptSpace() throws {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,
+            launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: "worker-height")
+        let store = pane.agentsStore
+        let size = PCodeAgentOverviewSize(height: 480, shell: false, fraction: 0.5)
+        let host = NSHostingView(rootView: PCodeActiveAgentsPaneLayer(pane: pane, selectedID: nil,
+            theme: .make(background: .black, foreground: .white)) {
+                Color.clear.frame(width: 600, height: 400)
+            })
+        let initial = host.fittingSize
+        for event: PCodeHostEvent in [
+            .turnStarted(prompt: "Review", isSide: false, runID: "one"),
+            .toolStarted(callID: "a", parentCallID: "", name: "delegate_task", detail: "Review", command: "", purpose: "Review"),
+            .workerStatus(callID: "a", workerID: "w1", question: "Ready?", answered: nil, status: "waiting"),
+            .turnEnded(status: .complete),
+            .turnStarted(prompt: "Next", isSide: false, runID: "two")
+        ] {
+            store.apply(event)
+            host.layoutSubtreeIfNeeded()
+            #expect(host.fittingSize == initial)
+            #expect(size.visibleHeight(store.overview.mode) == 0)
+        }
+    }
+
     @Test @MainActor func automatedCardsKeepTheirHeightUntilReaderExpands() throws {
         let (scroll, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scroll) {} }

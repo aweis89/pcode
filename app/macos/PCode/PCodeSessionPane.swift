@@ -539,6 +539,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         if inspectorState.isExpanded || inspectorState.activeTab == .activity || agentsStore.overview.inspectorOverlays {
             inspectorState.close()
         }
+        showActivityForReveal()
         agentsStore.overview.open(callID: callID)
     }
 
@@ -1058,10 +1059,42 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     }
 
     /// Show `agentID`'s stream (e.g. clicking a worker-question cue in the status strip).
+    @MainActor
     func showActiveAgent(_ agentID: String) {
-        guard composer != nil else { return }
+        guard let composer else { return }
         pendingWorkerQuestionSelection = false
+        if agentsStore.overview.mode == .docked || agentsStore.overview.mode == .expanded {
+            agentsStore.overview.collapse()
+        }
+        if composer.btwDrawer.isOpen { composer.closeBtw() }
         activeAgentsUI.select(agentID)
+        if agentID == PCodeActiveAgents.mainID { composer.focus() }
+    }
+
+    @MainActor
+    var workerActions: PCodeInspectorActions {
+        PCodeInspectorActions(
+            prefillWorkerAction: { [weak self] prompt in
+                guard let self, let composer else { return }
+                showActiveAgent(PCodeActiveAgents.mainID)
+                // Nested workers are addressed through Main. Never overwrite a selection
+                // in its saved draft or submit that draft on the reader's behalf.
+                let text = composer.editor.textView
+                text.setSelectedRange(NSRange(location: text.string.utf16.count, length: 0))
+                composer.insert((text.string.isEmpty ? "" : "\n\n") + prompt)
+            },
+            manageWorker: { [weak self] action, workerID, message, completion in
+                self?.manageWorker(action: action, workerID: workerID, text: message, completion: completion)
+            })
+    }
+
+    @MainActor
+    func submitWorkerDraft(id: String) {
+        // A key event can arrive while the editor is being unmounted. Resolve both
+        // the destination and the pending question at send time, not at mount.
+        guard activeAgentsUI.selectedAgentID == id,
+              let agent = agentsStore.agents.first(where: { $0.id == id && $0.isActive }) else { return }
+        agentsStore.overview.input(for: id).submit(agent, actions: workerActions)
     }
 
     /// Opened from a review notification, review sheet, or past PR row: land on the result,
@@ -1094,8 +1127,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         flushDeferredInspectorEvents()
         let targetID = agentID ?? firstWaitingWorkerID()
         if let targetID {
-            pendingWorkerQuestionSelection = false
-            activeAgentsUI.select(targetID)
+            showActiveAgent(targetID)
         } else {
             pendingWorkerQuestionSelection = true
         }
@@ -1116,8 +1148,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             return
         }
         if let targetID = firstWaitingWorkerID() {
-            pendingWorkerQuestionSelection = false
-            activeAgentsUI.select(targetID)
+            showActiveAgent(targetID)
         }
     }
 

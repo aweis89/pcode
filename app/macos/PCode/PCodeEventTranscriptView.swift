@@ -143,6 +143,8 @@ struct PCodeEventTranscriptView: NSViewRepresentable {
     var onContentHeightChange: ((CGFloat) -> Void)? = nil
     var onInspectFile: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
 
+    var workerReadingPosition: PCodeActiveAgentsUIState.ReadingPosition? = nil
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> PCodeEventTranscriptHostView {
@@ -151,6 +153,16 @@ struct PCodeEventTranscriptView: NSViewRepresentable {
         context.coordinator.lastThemeKey = Self.themeKey(theme)
         wire(view)
         view.driver.attach(feed, to: view.scrollView.transcriptDocumentView)
+        context.coordinator.position = workerReadingPosition
+        if let offset = workerReadingPosition?.offset {
+            DispatchQueue.main.async { [weak view] in
+                guard let view, view.driver.feedID != nil else { return }
+                view.layoutSubtreeIfNeeded()
+                let doc = view.scrollView.transcriptDocumentView
+                doc.unpinFromBottom()
+                doc.scroll(NSPoint(x: 0, y: offset))
+            }
+        }
         return view
     }
 
@@ -171,6 +183,9 @@ struct PCodeEventTranscriptView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: PCodeEventTranscriptHostView, coordinator: Coordinator) {
+        let scroll = view.scrollView
+        coordinator.position?.offset = scroll.transcriptDocumentView.stickyBottom.shouldProgrammaticallyPin
+            ? nil : scroll.contentView.bounds.minY
         view.driver.detach()
     }
 
@@ -196,6 +211,7 @@ struct PCodeEventTranscriptView: NSViewRepresentable {
 
     final class Coordinator {
         var lastThemeKey: [CGFloat] = []
+        var position: PCodeActiveAgentsUIState.ReadingPosition?
     }
 }
 

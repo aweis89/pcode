@@ -7,13 +7,16 @@ struct PCodeAgentThreads: View {
     let actions: PCodeInspectorActions
     let theme: PCodeTranscriptTheme
     let sessionDirectory: String?
+    let showTranscript: (String) -> Void
 
     @State private var pendingMessage: String?
     private typealias Activity = PCodeInspectorActivityView
     private typealias Agent = PCodeInspectorAgentItem
 
     var body: some View {
-        let agents = store.agents.sorted { $0.createdSequence > $1.createdSequence }
+        let agents = store.agents.sorted {
+            $0.isActive == $1.isActive ? $0.createdSequence > $1.createdSequence : $0.isActive
+        }
         let threads = agents.filter { store.conversationAgents(for: $0).last?.id == $0.id }
         if let current = store.currentConversationAgent(selected) ?? threads.first {
             GeometryReader { geometry in
@@ -32,15 +35,26 @@ struct PCodeAgentThreads: View {
                         Divider()
                     }
                     VStack(spacing: 0) {
-                        if narrow {
-                            Menu {
-                                ForEach(threads) { agent in
-                                    Button(label(agent)) { store.overview.threadID = agent.id }
-                                }
-                            } label: { Text(label(current)).lineLimit(1) }
-                            .padding(6)
-                            Divider()
+                        HStack {
+                            if narrow {
+                                Menu {
+                                    ForEach(threads) { agent in
+                                        Button(label(agent)) { store.overview.threadID = agent.id }
+                                    }
+                                } label: { Text(label(current)).lineLimit(1) }
+                            } else {
+                                Text(label(current)).font(.caption).lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                            Button { showTranscript(current.id) } label: {
+                                Label("Full transcript", systemImage: "arrow.up.right.square")
+                                    .font(.caption).fixedSize()
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Open full worker transcript")
                         }
+                        .padding(6)
+                        Divider()
                         conversation(current).id(current.id)
                     }
                 }

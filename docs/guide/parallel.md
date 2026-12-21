@@ -91,7 +91,7 @@ subcommands. See [Sub-agents](../subagents.md).
 
 ### See and steer every worker live: `/agents`
 
-In Pcode.app, click the **Sub-agents** bar below the conversation to open the
+In Pcode.app, click the agent count above the editor to open the
 [Sub-agent Overview](../app/agents.md#sub-agent-overview). Use `/agents` to reopen it.
 
 In the terminal, `/agents` opens a live dashboard of every worker's plan, streamed output, tool

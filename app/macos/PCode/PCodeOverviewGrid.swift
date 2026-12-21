@@ -9,8 +9,7 @@ struct PCodeOverviewCardMeasurement: Equatable {
     static let empty = Self(height: 0, folded: false)
 }
 
-/// Cards report the height their content needs (without clipping) so the grid and docked
-/// tray can shrink to fit rather than stretching short cards into a tall blank box.
+/// Short cards shrink to their content without resizing the enclosing split.
 struct PCodeOverviewCardHeightKey: PreferenceKey {
     static let defaultValue: PCodeOverviewCardMeasurement = .empty
     static func reduce(value: inout PCodeOverviewCardMeasurement, nextValue: () -> PCodeOverviewCardMeasurement) {
@@ -28,10 +27,6 @@ struct PCodeOverviewGrid<Item: Identifiable, Card: View>: View {
     /// Folded cards (e.g. finished workers while others still run) group into compact rows
     /// below the open cards so they never leave a tall blank column beside a live card.
     var foldedIDs: Set<Item.ID> = []
-    /// Maximum viewport height the tray allows before rows share room or scroll. Passing
-    /// the ceiling (rather than the live fitted viewport) prevents a layout shrink loop.
-    var heightLimit: CGFloat? = nil
-    var onFittedHeight: ((CGFloat) -> Void)? = nil
     @ViewBuilder let card: (Item) -> Card
     @State private var position = ScrollPosition()
     @State private var measuredHeights: [Item.ID: PCodeOverviewCardMeasurement] = [:]
@@ -75,9 +70,6 @@ struct PCodeOverviewGrid<Item: Identifiable, Card: View>: View {
                     measuredHeights.removeValue(forKey: id)
                 }
             }
-            .onChange(of: layout.fittedHeight, initial: true) { _, fitted in
-                onFittedHeight?(fitted)
-            }
             .onChange(of: focusedID) { previous, newID in
                 // During zoom-out the native card still has its focused frame. Target
                 // its destination row, not the old view's position at the top.
@@ -103,7 +95,6 @@ struct PCodeOverviewGrid<Item: Identifiable, Card: View>: View {
             viewport: viewport,
             heights: heights,
             folded: folded,
-            limit: heightLimit ?? viewport.height,
             focus: focus)
     }
 }
@@ -441,11 +432,14 @@ struct PCodeOverviewScrollRouter: NSViewRepresentable {
 struct PCodeOverviewLayout: Layout {
     static let gap: CGFloat = 10
     static let minimumCardWidth: CGFloat = 280
+    // Keep previews readable on large displays. Explicit focus still fills the viewport.
+    static let maximumCardWidth: CGFloat = 760
+    static let maximumCardHeight: CGFloat = 440
     static let minimumFoldedWidth: CGFloat = 260
     static let maxColumns = 3
     /// Floor for a row forced to share space with other rows; past this the grid scrolls.
     static let minimumRowHeight: CGFloat = 140
-    /// Placeholder height before a card measures itself, and the smallest docked tray body.
+    /// Placeholder height before a card measures itself.
     static let floor: CGFloat = 88
     /// Placeholder height for a folded header bar before its geometry reports.
     static let foldedFloor: CGFloat = 32
@@ -467,6 +461,10 @@ struct PCodeOverviewLayout: Layout {
         return min(count, capacity)
     }
 
+    private static func cardWidth(in viewport: CGSize, count: Int) -> CGFloat {
+        min(maximumCardWidth, max(0, (viewport.width + gap) / CGFloat(count) - gap))
+    }
+
     /// Fallback layout when callers do not report per-card natural heights (e.g. raw transcript tests).
     init(viewport: CGSize, count: Int, focus: Int? = nil) {
         self.viewport = viewport
@@ -482,15 +480,14 @@ struct PCodeOverviewLayout: Layout {
             return
         }
         let visibleRows = min(rowCount, 2)
-        let rowHeight = max(
-            Self.minimumRowHeight,
-            (viewport.height + Self.gap) / CGFloat(max(1, visibleRows)) - Self.gap)
+        let share = (viewport.height + Self.gap) / CGFloat(visibleRows) - Self.gap
+        let rowHeight = min(Self.maximumCardHeight, max(Self.minimumRowHeight, share))
         var rects: [CGRect] = []
         rects.reserveCapacity(count)
         for index in 0..<count {
             let row = index / cols
             let inRow = row == rowCount - 1 ? count - row * cols : cols
-            let width = max(0, (viewport.width + Self.gap) / CGFloat(max(1, inRow)) - Self.gap)
+            let width = Self.cardWidth(in: viewport, count: inRow)
             rects.append(CGRect(
                 x: CGFloat(index % cols) * (width + Self.gap),
                 y: CGFloat(row) * (rowHeight + Self.gap),
@@ -539,7 +536,7 @@ struct PCodeOverviewLayout: Layout {
         self.rows = max(1, rowGroups.count)
 
         let wanted = rowGroups.map { group in
-            group.map { max(1, heights[$0]) }.max() ?? Self.floor
+            min(Self.maximumCardHeight, group.map { max(1, heights[$0]) }.max() ?? Self.floor)
         }
         let effectiveLimit = max(0, limit ?? viewport.height)
         let allocated = Self.fit(wanted, into: effectiveLimit)
@@ -549,7 +546,7 @@ struct PCodeOverviewLayout: Layout {
         for (rowIndex, group) in rowGroups.enumerated() {
             let rowHeight = allocated[rowIndex]
             let inRow = max(1, group.count)
-            let width = max(0, (viewport.width + Self.gap) / CGFloat(inRow) - Self.gap)
+            let width = Self.cardWidth(in: viewport, count: inRow)
             for (col, itemIndex) in group.enumerated() {
                 let cardHeight = min(max(1, heights[itemIndex]), rowHeight)
                 rects[itemIndex] = CGRect(
@@ -583,9 +580,6 @@ struct PCodeOverviewLayout: Layout {
         level = max(level, min(minimumRowHeight, limit))
         return wanted.map { min($0, level) }
     }
-
-    /// Height the tray should make room for: every row, or full ceiling when zoomed.
-    var fittedHeight: CGFloat { focus == nil ? rowsHeight : .infinity }
 
     var contentSize: CGSize {
         if focus != nil { return viewport }

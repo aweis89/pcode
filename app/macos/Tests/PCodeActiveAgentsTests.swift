@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Ghostty
 
@@ -112,6 +114,74 @@ struct PCodeActiveAgentsTests {
         ui.reconcile(with: nextTurn)
         #expect(ui.selectedAgentID == nil)
         #expect(!ui.finishedExpanded)
+    }
+
+    @Test @MainActor func historicalWorkerRemainsAddressableOnlyOnExplicitOpen() {
+        let past = Self.agent(id: "old", status: .completed, elapsed: 20, turnIndex: 1)
+        let live = Self.agent(id: "new", status: .running, turnIndex: 2)
+        let model = PCodeActiveAgents.build(agents: [past, live], currentTurnIndex: 2,
+            selection: past.id, finishedExpanded: true, includeHistoricalSelection: true)
+        #expect(model.entries.map(\.id) == ["main", "new", "old"])
+        #expect(model.selectedWorkerID == "old")
+        #expect(model.entries.last?.tooltip(now: Date()).contains("Done") == true)
+        let state = PCodeActiveAgentsUIState()
+        state.position(for: past.id).offset = 50
+        #expect(state.position(for: live.id).offset == nil)
+        #expect(state.position(for: past.id).offset == 50)
+    }
+
+    @Test @MainActor func workerEditorUsesSharedDraftAndNeverSendsToAnotherRecipient() async throws {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,
+            launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: "worker-editor")
+        let store = pane.agentsStore
+        store.apply(.turnStarted(prompt: "Check", isSide: false, runID: "first"))
+        store.apply(.toolStarted(callID: "nested", parentCallID: "", name: "delegate_task",
+            detail: "Reviewer", command: "", purpose: "Review"))
+        store.updateWorkerState(callID: "nested", workerID: "w1.2", status: .waiting, pendingQuestion: "OK?")
+        session.editor.textView.string = "Main draft"
+        session.editor.textView.selectAll(nil)
+        pane.showAgentOverview(callID: "nested")
+        let input = store.overview.input(for: "nested")
+        input.draft = "From grid"
+        pane.showActiveAgent("nested")
+        #expect(store.overview.mode == .collapsed)
+        let host = NSHostingView(rootView: PCodeWorkerComposer(
+            pane: pane, store: store, id: "nested", theme: .make(background: .black, foreground: .white),
+            maxHeight: 160, isFocused: .constant(false)))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 100),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        func editors(_ view: NSView) -> [PCodeComposerTextView] {
+            if let editor = view as? PCodeComposerTextView { return [editor] }
+            return view.subviews.flatMap(editors)
+        }
+        let deadline = ContinuousClock.now + .seconds(3)
+        repeat {
+            window.layoutIfNeeded()
+            if editors(host).first?.string == "From grid" { break }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+        #expect(editors(host).count == 1)
+        let text = try #require(editors(host).first)
+        #expect(text.string == "From grid")
+        text.insertText("!", replacementRange: text.selectedRange())
+        #expect(input.draft == "From grid!")
+        pane.showAgentOverview()
+        #expect(pane.activeAgentsUI.selectedAgentID == nil)
+        pane.submitWorkerDraft(id: "nested")
+        #expect(input.draft == "From grid!")
+        #expect(session.editor.textView.string == "Main draft")
+        pane.showActiveAgent("nested")
+        #expect(text.onAction?(.submit) == true)
+        #expect(input.draft.isEmpty)
+        #expect(session.editor.textView.string.hasPrefix("Main draft\n\n"))
+        #expect(session.editor.textView.string.contains("From grid!"))
+        #expect(pane.activeAgentsUI.selectedAgentID == nil)
     }
 
     @Test @MainActor func runningWorkerIncludesActivePlanStepInOperation() {

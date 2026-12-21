@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-/// The team working on a session's current turn, for the strip at the top of Activity
+/// The team working on a session's current turn, for the composer switcher
 /// (`dev/session-display.md`, "Sub-agents are participants"): the parent as "Main" and one
 /// entry per sub-agent with its current operation, clock and state. A value built from the
 /// existing stores; it keeps no state of its own.
@@ -76,18 +76,18 @@ struct PCodeActiveAgents: Equatable {
         mainPhase: String = "",
         mainStartedAt: Date? = nil,
         selection: String? = nil,
-        finishedExpanded: Bool = false
+        finishedExpanded: Bool = false,
+        includeHistoricalSelection: Bool = false
     ) -> PCodeActiveAgents {
         let scoped = agents
-            .filter { $0.isActive || ($0.turnIndex != nil && $0.turnIndex == currentTurnIndex) }
+            .filter {
+                $0.isActive || ($0.turnIndex != nil && $0.turnIndex == currentTurnIndex)
+                    || (includeHistoricalSelection && $0.id == selection)
+            }
             .sorted { $0.createdSequence < $1.createdSequence }
         guard !scoped.isEmpty else { return PCodeActiveAgents() }
 
         let selected = selection.flatMap { id in scoped.first { $0.id == id }?.id }
-        // Keep the strip up for the whole turn that has workers (even once every worker has
-        // finished and the turn is idle), so finished workers stay inspectable via the
-        // collapsed count and finishing a turn never removes the bar above visible text.
-        // Starting the next turn advances `currentTurnIndex`, clearing `scoped` and hiding it.
 
         let asking = scoped.filter { $0.isActive && question(of: $0) != nil }
         let working = scoped.filter { $0.isActive && question(of: $0) == nil }
@@ -171,6 +171,17 @@ final class PCodeActiveAgentsUIState: ObservableObject {
     @Published var selectedAgentID: String?
     @Published var finishedExpanded = false
 
+    // Save an offset only for readers away from the live tail. Never keep hidden feeds running.
+    final class ReadingPosition { var offset: CGFloat? }
+    private var positions: [String: ReadingPosition] = [:]
+
+    func position(for id: String) -> ReadingPosition {
+        if let saved = positions[id] { return saved }
+        let position = ReadingPosition()
+        positions[id] = position
+        return position
+    }
+
     func select(_ id: String) {
         let next = id == PCodeActiveAgents.mainID ? nil : id
         if selectedAgentID != next { selectedAgentID = next }
@@ -199,9 +210,7 @@ enum PCodeActivityStripDetail {
         return workerQuestions == 1 ? "1 needs your answer" : "\(workerQuestions) need your answer"
     }
 
-    /// The bottom composer strip omits its inline worker summary when the Active
-    /// Agents strip is already showing those workers at the top of the pane. In Conductor
-    /// and Peek the top strip is absent, so the summary stays visible.
+    /// Omit the fallback text when the interactive agent control shows the team.
     static func showsWorkerSummary(
         busy: Bool,
         hasWorkerActivity: Bool,

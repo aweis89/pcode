@@ -416,6 +416,14 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         let sessionID = pane.sessionID
         let hostID = pane.controlHostID
         let state = inspectorState
+        var openWorker: (@MainActor (String) -> Void)?
+        if composer != nil {
+            openWorker = { id in
+                if state.isExpanded { state.isExpanded = false }
+                if isOverlay { closePanel() }
+                pane.showActiveAgent(id)
+            }
+        }
         return PCodeInspectorActions(
             insertIntoComposer: { text in
                 guard !text.isEmpty else { return }
@@ -430,6 +438,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     surface.surfaceModel?.sendText(text)
                     Ghostty.moveFocus(to: surface)
                 } else {
+                    pane.showActivityForReveal()
                     composer?.insert(text)
                 }
             },
@@ -455,6 +464,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             stopJob: { jobID in
                 PCodeHostControlRPC.stopJobs([jobID], sessionID: sessionID, hostID: hostID)
             },
+            openWorker: openWorker,
+            prefillWorkerAction: composer == nil ? nil : pane.workerActions.prefillWorkerAction,
             manageWorker: { [weak pane] action, workerID, text, completion in
                 guard let pane else { return }
                 pane.manageWorker(action: action, workerID: workerID, text: text, completion: completion)

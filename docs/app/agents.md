@@ -42,17 +42,16 @@ Pair each lead model with the model its workers use straight from the **Workers*
 
 ### Sub-agent Overview
 
-When the agent delegates work, a collapsed **Sub-agents** bar appears below the conversation. Click it to open the **Sub-agent Overview**. Each worker gets a card so you can follow several workers side by side. Type an answer or a message on a card and press `Return` to [steer that worker](../tools.md#talking-to-workers) without interrupting the main turn. For nested workers (`w1.1`, `w1.1.1`), this fills in the main composer instead. Send the message there for the parent to relay.
+Click the agent count above the editor or type `/agents` to open the **Sub-agent Overview**. Each worker gets a card so you can follow several workers side by side. Type an answer or a message on a card and press `Return` to [steer that worker](../tools.md#talking-to-workers) without interrupting the main turn. For nested workers (`w1.1`, `w1.1.1`), this fills in the main composer instead. Send the message there for the parent to relay.
 
 ![Sub-agent Overview with live worker cards below the conversation](../assets/screenshots/app/subagent-overview-light.png#only-light)
 ![Sub-agent Overview with live worker cards below the conversation](../assets/screenshots/app/subagent-overview-dark.png#only-dark)
 
 - **Read a conversation:** click **Threads** in the Sub-agents bar. Pick a worker on the left (or from the menu in a narrow pane) to read its brief, questions, replies, and reports across delegations. Expand **Activity** for tool calls and streamed output. A blue dot marks an unread thread. Direct messages you send from the app appear in the live thread but aren't saved in session history. Click **Cards** to return to the grid.
-- **Reopen the grid:** click the agent count in the composer (`2 agents`). It appears only while workers run and turns orange when one needs an answer.
-- **Resize, composer, or collapse:** the tray sizes to fit its cards up to the divider height, and tucks the main composer away while docked so more of the conversation stays visible above. Click **Composer** in the Sub-agents bar to show or hide the main composer in place, drag the divider to adjust the ceiling, or click **Sub-agents** or its chevron to collapse. Pcode remembers the collapsed state for this session.
+- **Open one transcript:** choose **Full transcript** from Threads or the arrow on a card. The overview closes and the editor addresses that worker. Click **Main** to return. Your draft follows the worker between cards, threads and the full transcript.
+- **Resize or close:** drag the divider to set the split height. Pcode remembers the size. The main editor tucks away unless it has a draft. Click **Composer** to toggle it, or close the overview to return all the space to the conversation.
 - **Focus one worker:** double-click its title or click **Focus worker** to fill the pane. Double-click again or click the grid icon to see all workers. The inspect button on a delegation in the transcript also focuses its worker.
-- **Pull the grid open:** when it's collapsed to its bar, keep scrolling down past the composer (or from the bottom of the conversation) with two fingers and the grid slides up with you. Let go past about a third of the way, or flick, and it docks. Otherwise it settles back.
-- **Auto-sized grid and large teams:** cards adapt to the team size and pane width (full width for one worker, side by side for two or three, balanced 2×2 for four), and finished cards fold into compact rows while other workers are still running. When a larger team overflows the tray, scrolling moves the whole grid wherever the pointer is; focus a worker to scroll inside its card.
+- **Large teams:** active workers come first. Card previews adapt to the available space and finished cards fold down to their titles. Scroll the grid to see more workers, or focus one to scroll inside its card.
 - **Find a question:** click the orange waiting count to focus the worker that needs an answer, even when its card is offscreen.
 - **Expand the grid:** click the two arrows at the top right to use the conversation space. Click again to restore the conversation. When you're not editing, `Escape` leaves a focused card first, then restores the conversation.
 

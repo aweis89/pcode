@@ -1,6 +1,6 @@
 # Activity and sub-agents
 
-For live work, a compact **Active agents** strip appears at the top of the session whenever the current turn has sub-agents (letting you switch between **Main** and any worker's live stream or answer pending questions right in the pane), and clicking the **Sub-agents** bar below the conversation opens the [Sub-agent Overview](agents.md#sub-agent-overview). Use `/agents` to bring back the most recent team.
+Activity keeps the history of delegations. For live work, select a worker in the editor toolbar or click the agent count to open the [Sub-agent Overview](agents.md#sub-agent-overview). Use `/agents` to bring back the most recent team.
 
 For the session's full history, open **Activity** from the toolbar or press `⌥⌘2`. The inspector shows the plan, workers, and commands beside the conversation. Use `/tools` to open the **Tools** filter directly, then **Reference** to bring command output into [the composer](composer.md).
 
@@ -33,10 +33,9 @@ Click any sub-agent row to expand its detail card in place:
 
 When a worker asks the parent a question, its row and the **Activity** tab header flag an orange `?`, and its expanded card displays the question alongside any `If unanswered:` fallback the worker named.
 
-While a worker is running or waiting, the control bar inside its card lets you step in directly:
+Click **Full transcript** or **Answer in transcript** to switch to that worker.
 
-- Type into the card's input field and press `Return` (or click **Answer** / **Send**) on top-level workers (`w1`, `w2`) to deliver an answer immediately or queue a steering message before the worker's next step, without interrupting the parent turn.
-- Click **Via Parent** to prefill `Answer for w1:` or `Message for w1:` in the main composer when you want the parent agent to relay it.
+- Press `Return` in the editor to answer a top-level worker (`w1`, `w2`) or send a message before its next step. This does not interrupt the parent turn.
 - Click **Stop** to terminate a background worker directly. A foreground worker the parent turn is synchronously awaiting cannot be stopped directly; steer the parent first (moving the worker to the background) or cancel the turn.
 
 See [talking to workers](../tools.md#talking-to-workers) for how worker messaging works across the session.

@@ -1538,7 +1538,10 @@ extension PCodeInspectorActivityView {
                         pendingQuestionBanner(agent: agent, question: question)
                     }
 
-                    if agent.isActive {
+                    if let openWorker = actions.openWorker {
+                        workerHistoryActions(agent, open: openWorker)
+                    } else if agent.isActive {
+                        // Terminal panes have no native transcript or composer to switch to.
                         activeActionBar(for: agent)
                     }
 
@@ -2006,7 +2009,7 @@ extension PCodeInspectorActivityView {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.orange)
                 Spacer(minLength: 4)
-                if !canSteerDirectly {
+                if !canSteerDirectly && actions.openWorker == nil {
                     Button("Answer") {
                         let draft = draftMessages[agent.id] ?? ""
                         actions.prefillWorkerAction(Self.answerActionPrompt(for: agent, body: draft))
@@ -2039,6 +2042,35 @@ extension PCodeInspectorActivityView {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .stroke(Color.orange.opacity(0.35), lineWidth: 1)
         )
+    }
+
+    private func workerHistoryActions(_ agent: PCodeInspectorAgentItem, open: @escaping @MainActor (String) -> Void) -> some View {
+        let waiting = PCodeSessionAgents.isWaiting(agent)
+        let answerIfRequested = {
+            guard state.pendingAnswerAgentID == agent.id, waiting else { return }
+            state.pendingAnswerAgentID = nil
+            open(agent.id)
+        }
+        return VStack(alignment: .leading) {
+            HStack {
+                Button(waiting ? "Answer in transcript" : "Full transcript") { open(agent.id) }
+                if agent.isActive {
+                    Button("Stop", role: .destructive) {
+                        if let id = PCodeAgentOverviewSteering.directID(agent, actions: actions) {
+                            sendDirectWorkerAction(for: agent, workerID: id, action: "stop")
+                        } else {
+                            actions.prefillWorkerAction(Self.stopActionPrompt(for: agent))
+                        }
+                    }.disabled(inFlightWorkerAgentIDs.contains(agent.id))
+                }
+            }
+            .controlSize(.small)
+            if let feedback = workerFeedbackByAgentID[agent.id] {
+                Text(feedback.text).font(.caption).foregroundStyle(feedback.isError ? Color.red : Color.green)
+            }
+        }
+        .onAppear { answerIfRequested() }
+        .onChange(of: state.activityRevealToken) { _ in answerIfRequested() }
     }
 
     private func focusRequestedAnswer(for agent: PCodeInspectorAgentItem) {

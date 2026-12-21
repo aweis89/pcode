@@ -39,6 +39,7 @@ struct PCodeNativeSessionPaneContent: View {
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
+    @ObservedObject var agentUI: PCodeActiveAgentsUIState
     /// Peek: the reader left the result to read the transcript.
     @State private var peekReadsTranscript = false
     /// Peek: the session has a finished answer to lead with (fed from the tree store).
@@ -340,12 +341,13 @@ struct PCodeNativeSessionPaneContent: View {
                 isBlank: pane.isBlank, isRunning: pane.isTurnInFlight,
                 hasAnswer: peekHasAnswer,
                 readingTranscript: peekReadsTranscript)
-            let showsPlanCard = interactive && PCodePlanPlacement.showsFloatingCard(
+            let workerID = showsResult && !peekResult ? agentUI.selectedAgentID : nil
+            let showsPlanCard = workerID == nil && interactive && PCodePlanPlacement.showsFloatingCard(
                 pinned: session.planCardPinned, cardFits: planCardWidth != nil,
                 hasPlan: !session.state.plan.isEmpty, inlineVisible: inlinePlan != nil,
                 resultShowsPlan: peekResult || (showsResult && !pane.isTurnInFlight))
             let hideComposer = overviewHidesComposer
-            let showStrip = (!hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls))
+            let showStrip = workerID != nil || (!hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls))
                 || showsActivityStrip || draftProject != nil || session.isConductor || !hasTitleControls
                 || draftMode != .normal || session.composerStatus.sendModeOnce || session.nextSendMode != "steering"
             let noticeVerticalPadding: CGFloat = (hideComposer && !showsActivityStrip) ? 6 : 0
@@ -358,12 +360,8 @@ struct PCodeNativeSessionPaneContent: View {
                     // position are exactly as the reader left them.
                     PCodeActiveAgentsPaneLayer(
                         pane: pane,
-                        session: session,
-                        ui: pane.activeAgentsUI,
-                        theme: theme,
-                        background: baseBackgroundColor,
-                        enabled: showsResult,
-                        isCoveredByResults: peekResult
+                        selectedID: workerID,
+                        theme: theme
                     ) {
                         VStack(spacing: 0) {
                             if showsResult, let workspace {
@@ -446,7 +444,10 @@ struct PCodeNativeSessionPaneContent: View {
                     VStack(spacing: joined ? 0 : Self.stripCardSpacing) {
                         if showStrip {
                             HStack(spacing: 4) {
-                                if !hideComposer {
+                                if let workerID {
+                                    PCodeWorkerDestination(pane: pane, store: pane.agentsStore, id: workerID)
+                                        .layoutPriority(1)
+                                } else if !hideComposer {
                                     paneControls(width: cardWidth)
                                 }
                                 PCodeNativeActivityStrip(
@@ -466,6 +467,7 @@ struct PCodeNativeSessionPaneContent: View {
                                     showsThinking: pane.showsThinking,
                                     showsThinkingToggle: !hasTitleControls && interactive && !peekResult && !session.isConductor,
                                     activeAgentsStripEnabled: showsResult,
+                                    viewingWorker: workerID != nil,
                                     colorScheme: colorScheme,
                                     showsCompactStop: session.isTurnRunning && interactive,
                                     onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
@@ -496,7 +498,16 @@ struct PCodeNativeSessionPaneContent: View {
                             .zIndex(1)
                         }
                         if !hideComposer {
-                            composerCard(editorHeight: editorHeight, width: cardWidth)
+                            Group {
+                                if let workerID {
+                                    PCodeWorkerComposer(
+                                        pane: pane, store: pane.agentsStore, id: workerID, theme: theme,
+                                        maxHeight: maxEditor, isFocused: $isFocused)
+                                        .id(workerID)
+                                } else {
+                                    composerCard(editorHeight: editorHeight, width: cardWidth, inlineAgents: !showStrip && showsResult)
+                                }
+                            }
                                 .background { if !joined { cardSurface } }
                                 .onAppear {
                                     composerCardMounted = true
@@ -505,7 +516,7 @@ struct PCodeNativeSessionPaneContent: View {
                                 .onDisappear { composerCardMounted = false }
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerCardHeight = $0 }
                                 .overlay(alignment: .topLeading) {
-                                    if interactive {
+                                    if interactive, workerID == nil {
                                         PCodeComposerCompletionLayer(
                                             completion: session.completion,
                                             maxWidth: cardWidth,
@@ -744,7 +755,7 @@ struct PCodeNativeSessionPaneContent: View {
             .allowsHitTesting(false)
     }
 
-    private func composerCard(editorHeight: CGFloat, width: CGFloat) -> some View {
+    private func composerCard(editorHeight: CGFloat, width: CGFloat, inlineAgents: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         let destination = self.destination
         return VStack(spacing: 0) {
@@ -757,6 +768,12 @@ struct PCodeNativeSessionPaneContent: View {
             HStack(spacing: 0) {
                 if interactive && !dictation.isActive(for: session) {
                     messageMenu.padding(.leading, 9)
+                    if inlineAgents {
+                        PCodeComposerAgentsButton(
+                            pane: pane, session: session, agentsStore: pane.agentsStore, interactive: true,
+                            canOpenInspector: canOpenInspector, accent: theme.accent, isDark: theme.isDark,
+                            workspace: workspace, compact: true)
+                    }
                 }
                 Group {
                     if interactive {

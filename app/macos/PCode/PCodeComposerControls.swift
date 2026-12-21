@@ -717,9 +717,8 @@ struct PCodeEffortPopover: View {
     }
 }
 
-/// Status-only Agents pill: hidden while no workers run, else `N agents` (orange when one waits
-/// for an answer). A click opens the Sub-agent Overview. It observes
-/// `agentsStore` directly so live worker updates redraw only this pill.
+/// One control in the existing toolbar. Drop individual shortcuts before the menu
+/// on narrow panes. Only this control observes worker activity while reading Main.
 struct PCodeComposerAgentsButton: View {
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
@@ -730,19 +729,53 @@ struct PCodeComposerAgentsButton: View {
     let isDark: Bool
     let workspace: PCodeWorkspace?
 
-    private var activeCount: Int {
-        max(session.activeAgentCount, agentsStore.activeCount)
-    }
+    var compact = false
 
-    private var waitingCount: Int {
-        agentsStore.agents.reduce(0) { $0 + (PCodeSessionAgents.isWaiting($1) ? 1 : 0) }
+    private func shortcuts(_ model: PCodeActiveAgents) -> some View {
+        TimelineView(.periodic(from: .now, by: 5)) { context in
+            HStack(spacing: 1) {
+                ForEach(model.entries.dropFirst().prefix(3)) { entry in
+                    let palette = entry.model.flatMap { PCodeAgentModelPresentation.parse($0)?.palette }
+                    let color = palette?.tint(isDark: isDark) ?? Color(nsColor: accent)
+                    Button { pane.showActiveAgent(entry.id) } label: {
+                        Image(systemName: entry.symbol)
+                            .font(.system(size: 14))
+                            .foregroundStyle(entry.state == .waiting ? Color.orange : color)
+                            .frame(width: 19, height: 20).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(entry.tooltip(now: context.date))
+                    .accessibilityLabel(entry.tooltip(now: context.date))
+                }
+            }
+        }
     }
 
     var body: some View {
         let clickable = interactive && canOpenInspector
-        if let display = PCodeSessionAgentsPillDisplay.make(
-            activeCount: activeCount, waitingCount: waitingCount, interactive: clickable)
-        {
+        let model = PCodeActiveAgents.build(
+            agents: agentsStore.agents, currentTurnIndex: agentsStore.currentTurnIndex,
+            mainBusy: session.composerStatus.busy, finishedExpanded: true)
+        let activeCount = max(session.activeAgentCount, agentsStore.activeCount)
+        let display = PCodeSessionAgentsPillDisplay.make(
+            activeCount: activeCount, waitingCount: model.questionCount, interactive: clickable)
+        if clickable && model.isVisible {
+            let menu = PCodeAgentSwitcher(pane: pane, model: model).fixedSize()
+            ViewThatFits(in: .horizontal) {
+                if !compact, let display {
+                    HStack(spacing: 2) {
+                        shortcuts(model)
+                        Button { pane.showAgentOverview(in: workspace) } label: {
+                            PCodeSessionAgentsPillLabel(display: display, accent: accent, isDark: isDark)
+                        }
+                        .modifier(PCodeComposerControl())
+                        .help(display.tooltip).accessibilityLabel(display.accessibilityLabel)
+                        PCodeAgentSwitcher(pane: pane, model: model, recipient: "").fixedSize()
+                    }.fixedSize()
+                }
+                menu
+            }
+        } else if let display {
             let pill = PCodeSessionAgentsPillLabel(display: display, accent: accent, isDark: isDark)
             if clickable {
                 Button { pane.showAgentOverview(in: workspace) } label: { pill }

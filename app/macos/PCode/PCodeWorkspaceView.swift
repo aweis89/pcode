@@ -1225,6 +1225,7 @@ struct PCodeSessionPaneView: View {
                         PCodeNativeSessionPaneContent(
                             pane: pane,
                             session: composer,
+                            agentUI: pane.activeAgentsUI,
                             interactive: interactive,
                             canOpenInspector: effectiveCanOpenInspector,
                             onInteract: onInteract,

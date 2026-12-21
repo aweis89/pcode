@@ -23,6 +23,7 @@ struct PCodeAgentOverviewCard: View {
     var toggleFold: (() -> Void)? = nil
     let theme: PCodeTranscriptTheme
     let sessionDirectory: String?
+    let showTranscript: () -> Void
     let toggleFocus: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -140,9 +141,6 @@ struct PCodeAgentOverviewCard: View {
         let fullMeta = metadata.isEmpty ? statusText : "\(statusText) · \(metadata)"
         let shortMeta = compactMetadata.isEmpty ? statusText : "\(statusText) · \(compactMetadata)"
         let metaTooltip = [agent.model, agent.workerID].compactMap { $0 }.joined(separator: " · ")
-        let hasTrailingButtons = (!isFolded && hasReport && hasActivity)
-            || (folded != nil && toggleFold != nil)
-            || canFocus || focused
         return HStack(spacing: 4) {
             Image(nsImage: PCodeDelegateModelBadgeView.providerIcon(model) ?? NSImage())
                 .renderingMode(.template)
@@ -223,9 +221,11 @@ struct PCodeAgentOverviewCard: View {
                 PCodeInspectorIconButton(systemImage: focused ? "square.grid.2x2" : "viewfinder",
                                          label: focused ? "Show all workers" : "Focus worker", action: toggleFocus)
             }
+            PCodeInspectorIconButton(systemImage: "arrow.up.right.square",
+                                     label: "Open full worker transcript", action: showTranscript)
         }
         .padding(.leading, 10)
-        .padding(.trailing, hasTrailingButtons ? 7 : 11)
+        .padding(.trailing, 7)
         .background(
             Color.primary.opacity(0.018),
             in: isFolded
