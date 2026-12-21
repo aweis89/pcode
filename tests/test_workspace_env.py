@@ -25,9 +25,9 @@ def test_a_workspace_envrc_is_loaded_through_direnv_exec(tmp_path):
     workspace.mkdir(parents=True)
     (tmp_path / "project" / ".envrc").write_text("export WORKSPACE_KEY=ours\n")
 
-    env = workspace_env(workspace, env_for(bin_dir))
+    env, problem = workspace_env(workspace, env_for(bin_dir))
 
-    assert env is not None
+    assert env is not None and problem == ""
     assert env["WORKSPACE_KEY"] == "ours"
     assert "SPAWNER_TOKEN" not in env
 
@@ -38,7 +38,7 @@ def test_inherit_when_no_envrc_applies_and_none_is_loaded(tmp_path):
     workspace = tmp_path / "plain"
     workspace.mkdir()
 
-    assert workspace_env(workspace, env_for(bin_dir)) is None
+    assert workspace_env(workspace, env_for(bin_dir)) == (None, "")
 
 
 def test_a_spawners_loaded_direnv_is_unloaded_even_without_an_envrc(tmp_path):
@@ -47,17 +47,20 @@ def test_a_spawners_loaded_direnv_is_unloaded_even_without_an_envrc(tmp_path):
     workspace = tmp_path / "plain"
     workspace.mkdir()
 
-    env = workspace_env(workspace, env_for(bin_dir, DIRENV_DIR="-/elsewhere"))
+    env, _problem = workspace_env(workspace, env_for(bin_dir, DIRENV_DIR="-/elsewhere"))
 
     assert env is not None and "SPAWNER_TOKEN" not in env
 
 
-def test_inherit_when_direnv_is_missing_or_fails(tmp_path):
+def test_inherit_when_direnv_is_missing_and_say_why_when_it_fails(tmp_path):
     workspace = tmp_path / "project"
     workspace.mkdir()
     (workspace / ".envrc").write_text("export X=1\n")
-    assert workspace_env(workspace, {"PATH": str(tmp_path / "empty")}) is None
+    assert workspace_env(workspace, {"PATH": str(tmp_path / "empty")}) == (None, "")
 
     bin_dir = tmp_path / "bin"
-    fake_direnv(bin_dir, "echo '.envrc is blocked' >&2; exit 1\n")
-    assert workspace_env(workspace, env_for(bin_dir)) is None
+    fake_direnv(bin_dir, "echo 'SECRET=hunter2 .envrc is blocked' >&2; exit 1\n")
+    env, problem = workspace_env(workspace, env_for(bin_dir))
+    assert env is None
+    assert "exited 1" in problem and "direnv allow" in problem
+    assert "hunter2" not in problem  # direnv's output can carry values; never echoed.

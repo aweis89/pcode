@@ -501,6 +501,20 @@ class PromptQueue:
         self._fetched = await self._items.get()
         return self._fetched
 
+    def requeue_fetched(self) -> None:
+        """Put back, first, what `get` handed out to a `consume` that died before `taken`.
+
+        Its text is still on the panel, which only `taken` clears, so only
+        the queue gets it back. A stale one is skipped as usual once fetched.
+        """
+        if self._fetched is None:
+            return
+        item, self._fetched = self._fetched, None
+        waiting = self._drain()
+        self._items.put_nowait(item)
+        for queued in waiting:
+            self._items.put_nowait(queued)
+
     def current(self, item: Item) -> bool:
         return item[0] == self.generation
 
@@ -2846,6 +2860,9 @@ class SessionController:
     async def consume(self) -> None:
         """Run queued messages one at a time, each once nothing holds the queue."""
         self._consume_task = asyncio.current_task()
+        # A restart after a crash (`SessionHost._run_loop`): what the dead
+        # loop fetched but never acted on goes first, not lost.
+        self.prompts.requeue_fetched()
         await self.ready.wait()
         while self.running:
             await self.idle()
@@ -2872,6 +2889,17 @@ class SessionController:
             try:
                 if not await self._run_message(text, mode, owner, source=source):
                     return
+            except BaseException:
+                # The loop is dying with this message half run: its waiting
+                # caller is told, not left hanging for an `after_turn` that
+                # will never come. A stopping session tells it its own way.
+                if owner is not None and self.running:
+                    with suppress(Exception):
+                        if isinstance(owner, GuardedMessageOwner):
+                            owner.finished("failed")
+                        else:
+                            owner.dropped()
+                raise
             finally:
                 self.turn_idle.set()
 
@@ -3639,15 +3667,16 @@ class SessionController:
             f"{name}={'open' if getattr(self, name).is_set() else 'held'}"
             for name in ("ready", "command_idle", "mcp_idle", "compact_idle", "handoff_idle")
         )
+        if not self.command_idle.is_set():
+            # A slash command left waiting on the user (a picker) holds the
+            # queue legitimately; say so rather than look like a hang.
+            gates += " (a slash command is still running)"
         task = self._consume_task
         if task is None or task.done():
             where = "consume is not running"
         else:
-            frames = task.get_stack()
-            where = "consume waits at " + (
-                " <- ".join(f"{f.f_code.co_name}:{f.f_lineno}" for f in reversed(frames))
-                or "an unknown point"
-            )
+            # The whole await chain, down to the Event it waits on: frames only.
+            where = "consume waits at:\n" + asyncio.format_call_graph(task)
         logging.getLogger(__name__).warning(
             "%d queued message(s) have waited %ds with nothing running (%s); %s",
             len(self.activity.queued_prompts),

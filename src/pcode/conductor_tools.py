@@ -784,7 +784,7 @@ def build_start_session_tool(
 
         directory = host_dir()
         # The project's own direnv, not this session's: its provider keys and tokens.
-        env = await asyncio.to_thread(remote.workspace_env, spawn_workspace)
+        env, env_problem = await asyncio.to_thread(remote.workspace_env, spawn_workspace)
         try:
             identity, process, log = remote.spawn_host(
                 env=env,
@@ -967,6 +967,11 @@ def build_start_session_tool(
             }
             if claimed is not None:
                 out["task_id"] = claimed.id
+            if env_problem:
+                out["env_note"] = (
+                    f"{env_problem} The host inherited this session's environment instead, "
+                    "so variables the project's .envrc exports may be missing."
+                )
             if open_pane:
                 out["pane_opened"] = pane_opened
                 if pane_note:

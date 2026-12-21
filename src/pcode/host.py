@@ -86,6 +86,10 @@ DELTA_EVENTS = (TextDelta, ThinkingDelta)
 # How long a host with nothing to do waits for a terminal before stopping, when
 # `session_host_idle_minutes` is 0: long enough to /attach away and back.
 IDLE_GRACE_SECONDS = 15.0
+# A crashed controller loop restarts after this, doubling up to the max while
+# it keeps dying straight away (`SessionHost._run_loop`).
+LOOP_RESTART_SECONDS = 1.0
+LOOP_RESTART_MAX_SECONDS = 60.0
 # How often drawers watching the side questions hear of changes (`pcode.drawer`).
 OBSERVER_INTERVAL = 0.08
 SNAPSHOT_EVENTS = (CommandOutput, EditPreview, ChildPlan)
@@ -1243,6 +1247,9 @@ class SessionHost:
         self.keep_worktree = False
         self.server: asyncio.AbstractServer | None = None
         self.tasks: list[asyncio.Task] = []
+        # Per controller loop: the next restart delay, and the last crash reported.
+        self._loop_backoff: dict[str, float] = {}
+        self._loop_reports: dict[str, str] = {}
         self._mirror_timer: asyncio.Task | None = None
         # When the host last had a terminal or work; the idle clock starts here.
         self.active_at = time.monotonic()
@@ -1400,27 +1407,50 @@ class SessionHost:
         A loop that ended with an error used to leave the host up and
         reporting busy with nothing taking its queue: every later message
         waited forever, silently. Say what killed it, here and in the
-        session's errors.log, and start it again a second later.
+        session's errors.log, and start it again, backing off from a second
+        to a minute while it keeps dying straight away.
+
+        Only a stopping host ends a loop on purpose (`close` and `stop` clear
+        `running` first), so a task that reports `cancelled()` while the host
+        runs is a stray `CancelledError` the loop raised itself, and is
+        restarted like any crash.
         """
         task = asyncio.create_task(loop())
         self.tasks.append(task)
+        started = time.monotonic()
 
         def ended(task: asyncio.Task) -> None:
             with contextlib.suppress(ValueError):
                 self.tasks.remove(task)
-            if task.cancelled() or self.stopped.is_set() or not self.controller.running:
+            if self.stopped.is_set() or not self.controller.running:
                 return
-            error = task.exception()
-            reason = f"{loop.__name__} ended" if error is None else f"{loop.__name__} crashed"
-            print(f"{reason}; restarting it", file=sys.stderr, flush=True)
-            if error is not None:
-                from pcode.diagnostics import error_report
+            name = loop.__name__
+            delay = self._loop_backoff.get(name, LOOP_RESTART_SECONDS)
+            if time.monotonic() - started >= LOOP_RESTART_MAX_SECONDS:
+                delay = LOOP_RESTART_SECONDS  # It ran fine for a while: not a crash loop.
+            self._loop_backoff[name] = min(delay * 2, LOOP_RESTART_MAX_SECONDS)
+            # Scheduled before anything that writes: on a full disk the report
+            # below can raise, and the restart is what matters.
+            asyncio.get_running_loop().call_later(delay, self._restart_loop, loop)
+            error = None if task.cancelled() else task.exception()
+            reason = (
+                "crashed" if error is not None else "was cancelled" if task.cancelled() else "ended"
+            )
+            with contextlib.suppress(OSError):
+                print(f"{name} {reason}; restarting it in {delay:g}s", file=sys.stderr, flush=True)
+            if error is None:
+                return
+            from pcode.diagnostics import error_report
 
-                print(error_report(error), file=sys.stderr, flush=True)
-                session = getattr(self.controller.runtime, "session", None)
-                if session is not None:
-                    session.record_error(error, run_id=f"host loop {loop.__name__}")
-            asyncio.get_running_loop().call_later(1.0, self._restart_loop, loop)
+            report = error_report(error)
+            if report == self._loop_reports.get(name):
+                return  # The same crash again: said once is enough.
+            self._loop_reports[name] = report
+            with contextlib.suppress(OSError):
+                print(report, file=sys.stderr, flush=True)
+            session = getattr(self.controller.runtime, "session", None)
+            if session is not None:
+                session.record_error(error, run_id=f"host loop {name}")
 
         task.add_done_callback(ended)
 
