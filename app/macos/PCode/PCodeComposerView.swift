@@ -502,9 +502,7 @@ struct PCodeNativeSessionPaneContent: View {
                                     } : nil,
                                     context: contextAboveEditor ? activeContext : "",
                                     controlScale: controlScale,
-                                    showsLatest: showsLatest,
-                                    onOpenAgents: interactive && showsResult && workerID == nil && !hideComposer
-                                        ? { pane.showAgentOverview(in: workspace) } : nil)
+                                    showsLatest: showsLatest)
                             }
                             .padding(.horizontal, joined ? 8 : 4)
                             .padding(.top, joined ? 5 : Self.stripShelfTopPadding)

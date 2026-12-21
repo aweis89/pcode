@@ -71,8 +71,8 @@ struct PCodeNativeActivityStrip: View {
     var controlScale: CGFloat = 1
     /// The transcript has scrolled away from its live end (`PCodeTranscriptLatestReader`).
     var showsLatest = false
-    /// Opens the sub-agent overview, for the overflow menu when the Agents pill leaves the row.
-    var onOpenAgents: (() -> Void)? = nil
+    /// The MCP card was opened from the overflow menu, so it stays anchored there.
+    @State private var mcpOpenedFromMenu = false
     @Environment(\.pcodeStripDensity) private var density
 
     private var stripColorScheme: ColorScheme {
@@ -94,7 +94,9 @@ struct PCodeNativeActivityStrip: View {
     }
 
     private var mcpIndicatorShown: Bool {
-        mcpOffered && density.showsMCP(needsAttention: mcp.tone == .error || mcp.tone == .warning)
+        // An open card keeps its anchor, though a server's state may change under it.
+        if mcpPopoverShown { return mcpOffered && !mcpOpenedFromMenu }
+        return mcpOffered && density.showsMCP(needsAttention: mcp.tone == .error || mcp.tone == .warning)
     }
 
     private var sideShown: Bool {
@@ -136,22 +138,27 @@ struct PCodeNativeActivityStrip: View {
         let sideHidden = showsBtwPill && !sideShown
         let jobsHidden = hasJobs && !showsJobsPill
         let contextHidden = !context.isEmpty && !contextShown
-        let agentsHidden = onOpenAgents != nil && agentsStore?.agents.isEmpty == false
-            && !density.showsAgents(waiting: false)
-        if interactive, density.hasOverflow,
-           mcpHidden || sideHidden || jobsHidden || contextHidden || agentsHidden || offersThinking {
+        if interactive, density.hasOverflow || mcpHidden,
+           mcpHidden || sideHidden || jobsHidden || contextHidden || offersThinking {
             Menu {
                 if contextHidden {
                     Text(PCodeNativeSessionPaneContent.contextUsageHelp(context))
                     Divider()
                 }
-                if agentsHidden, let onOpenAgents {
-                    Button("Sub-agent Overview", action: onOpenAgents)
+                if jobsHidden {
+                    // Peek has no Inspector to open them in, but still says they are running.
+                    if let onOpenJobsPill {
+                        Button("Background Jobs (\(status.jobs))", action: onOpenJobsPill)
+                    } else {
+                        Text(PCodeJobsStripPill.label(runningCount: status.jobs, failedCount: 0))
+                    }
                 }
-                if jobsHidden, let onOpenJobsPill {
-                    Button("Background Jobs (\(status.jobs))", action: onOpenJobsPill)
+                if mcpHidden {
+                    Button("MCP Servers…") {
+                        mcpOpenedFromMenu = true
+                        mcpPopoverShown = true
+                    }
                 }
-                if mcpHidden { Button("MCP Servers…") { mcpPopoverShown = true } }
                 if sideHidden { Button("Open Side Thread") { session.toggleBtw() } }
                 if offersThinking {
                     Button(showsThinking ? "Hide Thinking" : "Show Thinking") { session.toggleThinking() }
@@ -166,7 +173,6 @@ struct PCodeNativeActivityStrip: View {
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .help("More session controls")
             .accessibilityLabel("More session controls")
-            // `/mcp` opens this popover too, so it needs an anchor while its pill is away.
             .floatingCard(isPresented: mcpHidden ? $mcpPopoverShown : .constant(false), alignment: .trailing) {
                 PCodeMCPPopover(session: session)
             }
@@ -228,8 +234,8 @@ struct PCodeNativeActivityStrip: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
-                            .help(pendingMessages.joined(separator: ", "))
-                            .accessibilityLabel(pendingMessages.joined(separator: ", "))
+                            .help(density.hasOverflow ? pendingMessages.joined(separator: ", ") : badge)
+                            .accessibilityLabel(density.hasOverflow ? pendingMessages.joined(separator: ", ") : badge)
                     }
 
                     if showsJobsPill {
@@ -319,6 +325,9 @@ struct PCodeNativeActivityStrip: View {
         }
         .frame(height: PCodeComposerStatus.stripHeight)
         .environment(\.colorScheme, stripColorScheme)
+        .onChange(of: mcpPopoverShown) { _, shown in
+            if !shown { mcpOpenedFromMenu = false }
+        }
     }
 }
 

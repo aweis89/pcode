@@ -11,13 +11,13 @@ struct PCodeComposerStripFitTests {
         #expect(Density.allCases == Density.allCases.sorted())
         #expect(Density.allCases.filter(\.showsLabels) == [.full])
         #expect(Density.allCases.filter(\.showsThinking) == [.full, .compact])
-        // Agents and jobs outlast the settings-like pills, then leave unless they need the user.
+        // Jobs outlast the settings-like pills, then leave unless they need the user.
         for density in Density.allCases {
-            #expect(density.showsJobs(failed: true) && density.showsAgents(waiting: true))
+            #expect(density.showsJobs(failed: true))
             #expect(density.showsMCP(needsAttention: true) && density.showsSide(active: true))
             #expect(density.showsContext(fill: 0.8))
         }
-        #expect(!Density.minimal.showsJobs(failed: false) && !Density.minimal.showsAgents(waiting: false))
+        #expect(!Density.minimal.showsJobs(failed: false) && Density.tight.showsJobs(failed: false))
         #expect(!Density.minimal.showsContext(fill: nil) && Density.tight.showsContext(fill: 0.1))
         // Anything that can leave the row does so only where there is a menu to hold it.
         let withoutMCP = Density.allCases.filter { !$0.showsMCP(needsAttention: false) }
@@ -34,13 +34,18 @@ struct PCodeComposerStripFitTests {
     /// Lays out the busy strip from a running Peek (model, effort, jobs, plan, MCP, Side,
     /// context, Thinking, Stop) in `width` points.
     @MainActor private func layOut(
-        _ width: CGFloat, model: String = "claude:claude-opus-5-6", cacheNote: String = "", queued: Int = 0
-    ) -> (probe: Probe, anchors: Int) {
+        _ width: CGFloat, model: String = "claude:claude-opus-5-6", cacheNote: String = "", queued: Int = 0,
+        thenResizeTo resized: CGFloat? = nil
+    ) -> (probe: Probe, anchors: [PCodeFloatingAnchorView], resizedAnchors: [PCodeFloatingAnchorView]) {
         let dir = FileManager.default.temporaryDirectory.path
         let session = PCodeComposerSession(
             directory: dir, resumeSessionID: nil, launchHostID: "deadbeef", existingHostID: "deadbeef")
         defer { session.stop() }
         let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: "strip-fit")
+        for id in ["a", "b"] {
+            pane.agentsStore.apply(.toolStarted(callID: id, parentCallID: "", name: "delegate_task",
+                detail: "Review", command: "", purpose: "Review"))
+        }
         let status = PCodeComposerStatus(
             busy: true, phase: "Waiting on command", sendMode: "steering", sendModeOnce: false, starting: false,
             steeringPending: 0, queued: queued, jobs: 2, btwRunning: 0, btwReady: 0, cacheNote: cacheNote)
@@ -55,6 +60,9 @@ struct PCodeComposerStripFitTests {
                     session: session, model: model, team: nil, effort: "medium", worker: nil,
                     rateLimitFallbackFrom: "", servedModel: "", interactive: true, aboveEditor: true)
                     .layoutPriority(1)
+                PCodeComposerAgentsButton(
+                    pane: pane, session: session, agentsStore: pane.agentsStore, interactive: true,
+                    canSwitchAgents: true, accent: .systemBlue, isDark: true, workspace: nil)
                 PCodeNativeActivityStrip(
                     pane: pane, hasTitleControls: false, status: status, tasks: tasks, mcp: mcp,
                     mcpPopoverShown: .constant(false), planPopoverShown: .constant(false),
@@ -65,21 +73,27 @@ struct PCodeComposerStripFitTests {
             .background(DensityProbe(probe: probe))
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { probe.width = $0 }
-        .frame(width: width)
         let host = NSHostingView(rootView: strip)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 40),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = host
-        for _ in 0..<4 {
-            window.layoutIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        func settle() {
+            for _ in 0..<4 {
+                window.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
         }
-        func anchors(_ view: NSView) -> Int {
-            (view is PCodeFloatingAnchorView ? 1 : 0) + view.subviews.map(anchors).reduce(0, +)
+        func anchors(_ view: NSView) -> [PCodeFloatingAnchorView] {
+            (view as? PCodeFloatingAnchorView).map { [$0] } ?? view.subviews.flatMap(anchors)
         }
-        return (probe, anchors(host))
+        settle()
+        let first = anchors(host)
+        guard let resized else { return (probe, first, []) }
+        window.setContentSize(NSSize(width: resized, height: 40))
+        settle()
+        return (probe, first, anchors(host))
     }
 
     private struct DensityProbe: View {
@@ -87,7 +101,8 @@ struct PCodeComposerStripFitTests {
         @Environment(\.pcodeStripDensity) private var density
 
         var body: some View {
-            Color.clear.onAppear { probe.density = density }
+            // The hidden measuring copy settles on the same density.
+            Color.clear.onChange(of: density, initial: true) { probe.density = density }
         }
     }
 
@@ -95,14 +110,14 @@ struct PCodeComposerStripFitTests {
         var previous = Density.minimal
         // The composer card's row in the narrowest Peek (400pt) up to the stock card.
         for width in stride(from: 340 as CGFloat, through: 720, by: 20) {
-            let (probe, _) = layOut(width)
+            let probe = layOut(width).probe
             #expect(probe.width > 0 && probe.width <= width + 0.5, "\(probe.width) in \(width)")
             let density = try #require(probe.density)
             #expect(density <= previous, "\(density) at \(width) is tighter than at a narrower width")
             previous = density
         }
-        #expect(previous < .tight)
-        #expect(layOut(1000).probe.density == .full)
+        #expect(previous < .minimal)
+        #expect(layOut(1100).probe.density == .full)
     }
 
     @Test @MainActor func longNamesTruncateBeforeTheRowOverflows() {
@@ -117,8 +132,16 @@ struct PCodeComposerStripFitTests {
     /// Each popover hangs from one anchor. A second one, from a density that isn't on
     /// screen, would open the same card twice.
     @Test @MainActor func onlyTheChosenDensityMountsPopoverAnchors() {
-        let full = layOut(1000).anchors
-        #expect(full > 0 && full <= 4)
-        #expect((1...4).contains(layOut(360).anchors))
+        #expect(layOut(1100).anchors.count == 4)  // model, effort, plan, MCP
+        #expect(layOut(360).anchors.count == 4)
+    }
+
+    /// An open popover hangs from its anchor view: replacing it closes the card and loses
+    /// whatever was typed there.
+    @Test @MainActor func popoverAnchorsSurviveADensityChange() {
+        let result = layOut(1100, thenResizeTo: 360)
+        #expect(result.probe.density == .minimal)
+        let kept = result.anchors.filter { anchor in result.resizedAnchors.contains { $0 === anchor } }
+        #expect(kept.count == 3)  // model, effort, plan; MCP's moves to the overflow menu
     }
 }

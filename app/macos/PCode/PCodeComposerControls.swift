@@ -774,10 +774,10 @@ struct PCodeComposerAgentsButton: View {
                     .help(display.tooltip).accessibilityLabel(display.accessibilityLabel)
                     PCodeAgentSwitcher(pane: pane, model: model, recipient: "").fixedSize()
                 }.fixedSize()
-            } else if density.showsAgents(waiting: model.questionCount > 0) {
+            } else {
                 PCodeAgentSwitcher(pane: pane, model: model).fixedSize()
             }
-        } else if let display, density.showsAgents(waiting: display.tone == .waiting) {
+        } else if let display {
             let pill = PCodeSessionAgentsPillLabel(display: display, accent: accent, isDark: isDark)
             if clickable {
                 Button { pane.showAgentOverview(in: workspace) } label: { pill }

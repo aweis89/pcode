@@ -747,15 +747,19 @@ private struct PCodeFloatingCardModifier<Card: View>: ViewModifier {
     let card: () -> Card
 
     @StateObject private var controller = PCodeFloatingCardController()
+    @Environment(\.pcodeStripMeasuring) private var measuring
 
     func body(content: Content) -> some View {
-        content.background(
-            PCodeFloatingCardAnchor(
-                controller: controller,
-                isPresented: isPresented,
-                options: options,
-                dismiss: { isPresented = false },
-                card: { AnyView(card()) }))
+        content.background {
+            if !measuring {
+                PCodeFloatingCardAnchor(
+                    controller: controller,
+                    isPresented: isPresented,
+                    options: options,
+                    dismiss: { isPresented = false },
+                    card: { AnyView(card()) })
+            }
+        }
     }
 }
 
