@@ -602,6 +602,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var bottomSlack: CGFloat = 0
     /// Set while `reloadHistory` replays a conversation into `rawItems`.
     private var isReloadingHistory = false
+    /// Inside `coalescingProjection(deferringMounts: true)`: rows mount when it ends.
+    private var defersMounts = false
     /// Nesting depth of `coalescingProjection`; while above zero, unrevealed upserts change
     /// only `rawItems` and leave one projection pending.
     private var projectionBatchDepth = 0
@@ -1407,11 +1409,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// every row, so per-upsert it made catching up on a long busy turn quadratic and held
     /// the main thread for seconds. Unlike `reloadHistory`, live state (streaming message,
     /// held cards, expanded groups, scroll position) carries through.
-    func coalescingProjection(_ body: () -> Void) {
+    ///
+    /// Prose between tool calls still projects mid-batch, since it needs current rows. With
+    /// `deferringMounts` those projections draw nothing: rows mount once, where the batch ends,
+    /// rather than laying out every row the tail passes on its way there.
+    func coalescingProjection(deferringMounts: Bool = false, _ body: () -> Void) {
         projectionBatchDepth += 1
+        let startsMountDeferral = deferringMounts && !defersMounts
+        if startsMountDeferral { defersMounts = true }
         defer {
             projectionBatchDepth -= 1
             if projectionBatchDepth == 0 { flushPendingProjection() }
+            if startsMountDeferral {
+                defersMounts = false
+                mountViews(in: pcodeClipViewportRect)
+            }
         }
         body()
     }
@@ -6145,7 +6157,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     private func mountViews(in requestedRect: NSRect, pass: Int = 0) {
         // `reloadHistory` rebuilds the display from `rawItems` once, when it finishes.
-        guard !isReloadingHistory else { return }
+        guard !isReloadingHistory, !defersMounts else { return }
         // Parked off screen with its rows let go: they come back when it joins a window again.
         guard !(isParkedUnmounted && window == nil) else { return }
         // Recorded last, after every nested pass and deferred fix-up below.

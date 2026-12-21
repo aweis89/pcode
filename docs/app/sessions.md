@@ -83,7 +83,7 @@ A session becomes **unread** whenever a turn finishes while you are not looking 
 
 ## Peek and quick-reply without switching sessions
 
-Hover over any sidebar row (or hold `⌥` while pointing to open immediately) to open a **Peek** card beside the sidebar. From the keyboard, choose **Peek** from a row's menu, or press `⌥Return` on a result in session search. For a finished session it shows just the [result](transcript.md#the-result-at-the-end): the question, the final answer, the plan and the session's work. Choose **Show transcript** under it to read the full conversation. A session that is still running shows its live transcript instead. Either way the card embeds that session's own composer at the bottom.
+Hover over any sidebar row (or hold `⌥` while pointing to open immediately) to open a **Peek** card beside the sidebar. From the keyboard, choose **Peek** from a row's menu, or press `⌥Return` on a result in session search. For a finished session it shows just the [result](transcript.md#the-result-at-the-end): the question, the final answer, the plan and the session's work. Your earlier questions are listed above the final one, so a follow-up like "do #1" still makes sense; click one to read its answer. Choose **Show transcript** at the bottom to read the full conversation. A session that is still running shows its live transcript instead. Either way the card embeds that session's own composer at the bottom.
 
 ![Floating Peek card over the main session showing a session's latest answer and quick-message composer](../assets/screenshots/app/peek-card-light.png#only-light)
 ![Floating Peek card over the main session showing a session's latest answer and quick-message composer](../assets/screenshots/app/peek-card-dark.png#only-dark)

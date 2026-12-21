@@ -202,7 +202,7 @@ struct PCodeMotionTests {
         #expect(controller.lastDismissStyle == .expandIntoActive)
     }
 
-    @Test func peekControllerPromotesMatchingSavedSession() {
+    @Test @MainActor func peekControllerPromotesMatchingSavedSession() {
         let controller = PCodePeekController()
         let target = PCodePeekTarget(
             sessionID: "sess-saved-42",

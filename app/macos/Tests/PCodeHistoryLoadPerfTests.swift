@@ -282,6 +282,40 @@ extension PCodeTranscriptTests {
         #expect(coalesced.items.map(\.id) == perEvent.items.map(\.id))
     }
 
+    /// Deferring mounts to the end of a catch-up lands on the same rows, heights and scroll
+    /// position as mounting after each message, having laid the tail out once.
+    @Test @MainActor func deferredCatchUpMountsLandWherePerMessageMountsDo() {
+        var events: [PCodeHostEvent] = [.turnStarted(prompt: "live", isSide: false, runID: "live")]
+        for index in 0..<40 {
+            events.append(.toolStarted(
+                callID: "t\(index)", parentCallID: "", name: "read_file", detail: "f\(index).swift",
+                command: "", purpose: ""))
+            events.append(.message(markdown: "Note \(index)\n\n- one\n- two `code`\n\nMore prose here."))
+        }
+        events.append(.textDelta("Still going\n\nand on"))
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        func run(deferring: Bool) -> PCodeTranscriptScrollView {
+            let scroll = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+            scroll.frame = CGRect(x: 0, y: 0, width: 900, height: 700)
+            scroll.layoutSubtreeIfNeeded()
+            let doc = scroll.transcriptDocumentView
+            doc.groupTools = true
+            let reducer = PCodeTranscriptEventReducer(documentView: doc)
+            doc.coalescingProjection(deferringMounts: deferring) {
+                for event in events { reducer.apply(event, reveal: false, isLive: true) }
+                if deferring { #expect(doc.mountedRowCount == 0) }
+            }
+            doc.scrollToBottomAndPin()
+            return scroll
+        }
+        let each = run(deferring: false), once = run(deferring: true)
+        let a = each.transcriptDocumentView, b = once.transcriptDocumentView
+        #expect(a.items.map(\.id) == b.items.map(\.id))
+        #expect(b.mountedRowCount == a.mountedRowCount && b.mountedRowCount > 0)
+        // Pinned to the bottom of its own content.
+        #expect(abs(once.contentView.bounds.maxY - b.frame.height) < 1)
+    }
+
     /// Projection copies every delegate row; a background call without a job marker has a
     /// nil `jobID`, and the copies must not rescan its output for one each time.
     @Test func toolCallCopiesKeepJobIDWithoutRescanningOutput() {

@@ -940,11 +940,14 @@ final class PCodePeekController: ObservableObject {
     struct ClosedPreview {
         let journal: PCodeSettledJournal
         let seed: PCodeSessionSeed
+        var digest: PCodePeekDigest?
     }
 
     enum LoadState {
         case idle
         case loading(PCodeSessionSeed)
+        /// The questions and the final answer are here; the whole transcript is still loading.
+        case preview(PCodePeekDigest, PCodeSessionSeed)
         case loaded(ClosedPreview)
         case failed(String, PCodeSessionSeed)
     }
@@ -1702,32 +1705,26 @@ final class PCodePeekController: ObservableObject {
         return "\(sid)|\(rowTarget.directory)|\(rowTarget.info?.projectPath ?? "")|\(model)|\(context)|\(team)|\(fallback)|\(served)"
     }
 
+    /// The seed last read for this row, however old: `refreshSeed` brings it up to date behind
+    /// the card, so going back to a session never waits on the disk.
     private func cachedSeed(for rowTarget: PCodePeekTarget) -> PCodeSessionSeed? {
-        let key = Self.seedCacheKey(for: rowTarget)
-        guard let entry = prefetchedSeeds[key] else { return nil }
-        if now() - entry.loadedAt > Self.seedCacheTTL {
-            prefetchedSeeds.removeValue(forKey: key)
-            return nil
-        }
-        return entry.seed
+        prefetchedSeeds[Self.seedCacheKey(for: rowTarget)]?.seed
     }
 
-    /// Warm `PCodeJournalCache` (and `PCodeSessionSeed` for closed sessions) off the main thread.
-    private func prefetch(_ rowTarget: PCodePeekTarget) {
-        guard rowTarget.taskTarget == nil, let sessionID = rowTarget.sessionID, !sessionID.isEmpty else { return }
-        if rowTarget.isOpen {
-            // An open native pane whose transcript isn't parked will preload its journal on Peek open;
-            // warming `PCodeJournalCache` during dwell builds its `PCodePreparedHistory` off-thread.
-            if let paneID = rowTarget.paneID, PCodeParkedTranscripts.shared.contains(paneID: paneID) {
-                return
-            }
-            PCodeJournalCache.shared.load(sessionID: sessionID) { _ in }
-            return
+    private func storeSeed(_ seed: PCodeSessionSeed, key: String) {
+        if prefetchedSeeds[key] == nil, prefetchedSeeds.count >= Self.seedCacheLimit,
+           let oldest = prefetchedSeeds.min(by: { $0.value.loadedAt < $1.value.loadedAt })?.key {
+            prefetchedSeeds.removeValue(forKey: oldest)
         }
-        PCodeJournalCache.shared.load(sessionID: sessionID) { _ in }
+        prefetchedSeeds[key] = (seed, now())
+    }
+
+    /// Read the row's seed off the main thread unless a recent one is held, and hand it to the
+    /// card if that row is still the one showing.
+    private func refreshSeed(for rowTarget: PCodePeekTarget) {
         let key = Self.seedCacheKey(for: rowTarget)
-        guard cachedSeed(for: rowTarget) == nil, !inFlightSeedKeys.contains(key) else { return }
-        inFlightSeedKeys.insert(key)
+        if let entry = prefetchedSeeds[key], now() - entry.loadedAt <= Self.seedCacheTTL { return }
+        guard inFlightSeedKeys.insert(key).inserted else { return }
         let directory = rowTarget.directory
         let projectPath = rowTarget.info?.projectPath
         let info = rowTarget.info
@@ -1740,12 +1737,41 @@ final class PCodePeekController: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.inFlightSeedKeys.remove(key)
-                if self.prefetchedSeeds.count >= Self.seedCacheLimit {
-                    self.prefetchedSeeds.removeAll(keepingCapacity: true)
+                self.storeSeed(seed, key: key)
+                if let target = self.target, !target.isOpen, Self.seedCacheKey(for: target) == key {
+                    self.updateShownSeed(seed)
                 }
-                self.prefetchedSeeds[key] = (seed, self.now())
             }
         }
+    }
+
+    private func updateShownSeed(_ seed: PCodeSessionSeed) {
+        switch state {
+        case .loading(let old) where old != seed: state = .loading(seed)
+        case .preview(let digest, let old) where old != seed: state = .preview(digest, seed)
+        case .loaded(let shown) where shown.seed != seed:
+            state = .loaded(ClosedPreview(journal: shown.journal, seed: seed, digest: shown.digest))
+        case .failed(let message, let old) where old != seed: state = .failed(message, seed)
+        default: break
+        }
+    }
+
+    /// Warm `PCodeJournalCache` (and the digest and seed of closed sessions) off the main thread.
+    private func prefetch(_ rowTarget: PCodePeekTarget) {
+        guard rowTarget.taskTarget == nil, let sessionID = rowTarget.sessionID, !sessionID.isEmpty else { return }
+        if rowTarget.isOpen {
+            // An open native pane whose transcript isn't parked will preload its journal on Peek open;
+            // warming `PCodeJournalCache` during dwell builds its `PCodePreparedHistory` off-thread.
+            if let paneID = rowTarget.paneID, PCodeParkedTranscripts.shared.contains(paneID: paneID) {
+                return
+            }
+            PCodeJournalCache.shared.load(sessionID: sessionID) { _ in }
+            return
+        }
+        // The digest alone fills the card. The whole journal waits until the card is showing,
+        // so rows merely crossed don't compete with it.
+        Task { @MainActor in _ = await PCodePeekDigestCache.shared.load(sessionID) }
+        refreshSeed(for: rowTarget)
     }
 
     private func scheduleClose(allowAimExtension: Bool) {
@@ -1819,11 +1845,18 @@ final class PCodePeekController: ObservableObject {
             return
         }
 
-        let seed = cachedSeed(for: newTarget) ?? PCodeSessionSeed.load(
-            directory: newTarget.directory,
-            projectPath: newTarget.info?.projectPath,
-            info: newTarget.info
-        )
+        let seed: PCodeSessionSeed
+        if let cached = cachedSeed(for: newTarget) {
+            seed = cached
+            refreshSeed(for: newTarget)
+        } else {
+            seed = PCodeSessionSeed.load(
+                directory: newTarget.directory,
+                projectPath: newTarget.info?.projectPath,
+                info: newTarget.info
+            )
+            storeSeed(seed, key: Self.seedCacheKey(for: newTarget))
+        }
 
         guard let sessionID = newTarget.sessionID else {
             state = .failed("No transcript available for this session.", seed)
@@ -1834,24 +1867,48 @@ final class PCodePeekController: ObservableObject {
         let path = PCodeSessionInfo.root
             .appendingPathComponent(sessionID)
             .appendingPathComponent("transcript.jsonl").path
-        if let cached = PCodeJournalCache.shared.cachedIfFresh(sessionID: sessionID, path: path) {
-            state = .loaded(ClosedPreview(journal: cached, seed: seed))
+        let digest = MainActor.assumeIsolated { PCodePeekDigestCache.shared.cached(sessionID) }
+        if let digest,
+           let cached = PCodeJournalCache.shared.cachedIfFresh(sessionID: sessionID, path: path) {
+            state = .loaded(ClosedPreview(journal: cached, seed: seed, digest: digest))
             onTargetChange?()
             return
         }
 
-        state = .loading(seed)
+        state = digest.map { $0.hasAnswer ? .preview($0, seed) : .loading(seed) } ?? .loading(seed)
         onTargetChange?()
         let token = loadToken
 
-        PCodeJournalCache.shared.load(sessionID: sessionID) { [weak self] result in
-            guard let self, self.loadToken == token else { return }
-            switch result {
-            case .success(let journal):
-                self.state = .loaded(ClosedPreview(journal: journal, seed: seed))
-            case .failure(let error):
-                self.state = .failed(error.localizedDescription, seed)
+        // The questions and the final answer first; the whole transcript after them.
+        Task { @MainActor [weak self] in
+            var digest = digest
+            if digest == nil {
+                digest = await PCodePeekDigestCache.shared.load(sessionID)
             }
+            // Already gone from the card: don't read its whole journal for nobody.
+            guard let self, self.loadToken == token else { return }
+            if case .loading = self.state, let digest, digest.hasAnswer {
+                self.state = .preview(digest, self.shownSeed ?? seed)
+            }
+            PCodeJournalCache.shared.load(sessionID: sessionID) { [weak self] result in
+                guard let self, self.loadToken == token else { return }
+                let seed = self.shownSeed ?? seed
+                switch result {
+                case .success(let journal):
+                    self.state = .loaded(ClosedPreview(journal: journal, seed: seed, digest: digest))
+                case .failure(let error):
+                    self.state = .failed(error.localizedDescription, seed)
+                }
+            }
+        }
+    }
+
+    /// The seed the closed card shows now, which `refreshSeed` may have replaced mid-load.
+    private var shownSeed: PCodeSessionSeed? {
+        switch state {
+        case .idle: return nil
+        case .loading(let seed), .preview(_, let seed), .failed(_, let seed): return seed
+        case .loaded(let shown): return shown.seed
         }
     }
 }
@@ -2212,6 +2269,7 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
     private var currentSeed: PCodeSessionSeed {
         switch state {
         case .loading(let seed): return seed
+        case .preview(_, let seed): return seed
         case .loaded(let preview): return preview.seed
         case .failed(_, let seed): return seed
         case .idle:
@@ -2224,8 +2282,21 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
     }
 
     private var currentPlan: [PCodePlanItem] {
-        if case .loaded(let preview) = state { return preview.journal.plan }
-        return []
+        switch state {
+        case .preview(let digest, _): return digest.plan
+        case .loaded(let preview): return preview.journal.plan
+        case .idle, .loading, .failed: return []
+        }
+    }
+
+    /// What the narrow result draws from, while the reader hasn't left it for the transcript.
+    private var resultDigest: PCodePeekDigest? {
+        guard !readsTranscript else { return nil }
+        switch state {
+        case .preview(let digest, _): return digest.hasAnswer ? digest : nil
+        case .loaded(let preview): return preview.digest.flatMap { $0.hasAnswer ? $0 : nil }
+        case .idle, .loading, .failed: return nil
+        }
     }
 
     private var effectiveShowThinking: Bool {
@@ -2268,10 +2339,24 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
         .environment(\.colorScheme, colorScheme)
     }
 
+    /// The narrow result first; the whole transcript is one click away. One branch for both
+    /// states that have a digest, so what the reader opened stays open as the rest arrives.
     @ViewBuilder
     private var transcriptRegion: some View {
+        if let digest = resultDigest, let workspace, let sessionID = target.sessionID, !sessionID.isEmpty {
+            PCodeClosedPeekResultView(
+                sessionID: sessionID, digest: digest, directory: target.directory,
+                workspace: workspace, theme: theme, onShowTranscript: { readsTranscript = true })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            fullTranscriptRegion
+        }
+    }
+
+    @ViewBuilder
+    private var fullTranscriptRegion: some View {
         switch state {
-        case .idle, .loading:
+        case .idle, .loading, .preview:
             VStack(spacing: 8) {
                 ProgressView()
                     .controlSize(.small)
@@ -2301,16 +2386,7 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
         case .loaded(let preview):
-            if !readsTranscript, let workspace, let sessionID = target.sessionID, !sessionID.isEmpty {
-                // The narrow result first; the whole transcript is one click away.
-                PCodeClosedPeekResultView(
-                    sessionID: sessionID, plan: preview.journal.plan, directory: target.directory,
-                    workspace: workspace, theme: theme, onShowTranscript: { readsTranscript = true }
-                ) { settledTranscript(preview) }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                settledTranscript(preview)
-            }
+            settledTranscript(preview)
         }
     }
 
