@@ -8,7 +8,7 @@ worker override, the lead's worker pairing, and a global worker model (see
 `pcode.agent_policy`). Schema::
 
     {
-        "version": 1,
+        "version": 2,
         "mode": "off" | "auto",
         "models": ["provider:model", ...],
         "reserve": 20,
@@ -23,8 +23,10 @@ worker override, the lead's worker pairing, and a global worker model (see
         }
     }
 
-Files without a `"version"` field or with `"version": 1` are accepted; any other
-version disables routing. The retired `"manual"` mode reads as `"off"`, and a
+Files without a `"version"` field or with `"version"` 1 or 2 are accepted; any
+other version disables routing. A worker such as `claude:claude-opus-latest`
+means the newest of its family, resolved here on each read.
+The retired `"manual"` mode reads as `"off"`, and a
 leftover `expires_at` is ignored. This module never writes the file and never breaks a
 turn when it is missing, stale, malformed, or names an unusable model.
 
@@ -46,14 +48,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pcode.fallback_chains import validate_model_member
-from pcode.models import session_provider
+from pcode.models import resolve_latest, session_provider
 from pcode.preferences import config_dir
 from pcode.profiles import active_profile_id
 
 logger = logging.getLogger(__name__)
 
 ROUTING_FILENAME = "implementation-routing.json"
-SUPPORTED_VERSION = 1
+# Version 2 only marks that the app moved its old pinned Opus default to an alias.
+SUPPORTED_VERSIONS = (1, 2)
 # Mirrored in app/macos/PCode/PCodeUsageStore.swift (PCodeImplementationRouting); keep in sync.
 SNAPSHOT_FRESHNESS_SECONDS = 900
 USABILITY_CACHE_TTL_SECONDS = 60.0
@@ -156,7 +159,7 @@ def _read_policy(path: Path) -> tuple[dict, int] | None:
         return None
     if "version" in policy:
         version = policy["version"]
-        if type(version) is not int or version != SUPPORTED_VERSION:
+        if type(version) is not int or version not in SUPPORTED_VERSIONS:
             _warn_once(
                 path,
                 mtime_ns,
@@ -214,7 +217,7 @@ def _validate_worker(
             error,
         )
         return None
-    return RouteDecision(worker=validated, mode=mode, provider_key=provider_key)
+    return RouteDecision(worker=resolve_latest(validated), mode=mode, provider_key=provider_key)
 
 
 def _select_auto(

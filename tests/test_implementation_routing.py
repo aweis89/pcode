@@ -103,6 +103,16 @@ def test_spill_selects_route_and_logs_info(caplog):
     )
 
 
+def test_spill_to_latest_runs_the_newest_model_of_the_family(monkeypatch):
+    monkeypatch.setattr(
+        "pcode.models.model_catalog",
+        lambda providers: ["claude:claude-opus-5-9", "claude:claude-opus-5-10"],
+    )
+    latest = "claude:claude-opus-latest"
+    _spill(latest, models=[latest])
+    assert asyncio.run(_route(TeamCapability(TEAM))) == "claude:claude-opus-5-10"
+
+
 @pytest.mark.parametrize("expires_at", [None, 10001, 9999, "soon"])
 def test_retired_manual_mode_reads_as_off(expires_at, caplog):
     extra = {"expires_at": expires_at} if expires_at is not None else {}
@@ -124,7 +134,8 @@ def test_spill_ignores_leftover_expires_at(expires_at):
     [
         ({}, FIRST),
         ({"version": 1}, FIRST),
-        ({"version": 2}, TEAM.worker),
+        ({"version": 2}, FIRST),
+        ({"version": 3}, TEAM.worker),
         ({"version": 0}, TEAM.worker),
         ({"version": "1"}, TEAM.worker),
         ({"version": True}, TEAM.worker),
