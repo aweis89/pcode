@@ -2,7 +2,7 @@ import Combine
 import CoreGraphics
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 @Suite
 struct PCodeUnreadTests {

@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Dictation's cleanup guard, draft spacing and preferences. The guard cases are real
 /// recogniser and cleanup-model output from read prompts.

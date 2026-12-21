@@ -4,7 +4,7 @@ import Darwin
 import Foundation
 import LanguageServerProtocol
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeLSPTests {
     // MARK: - Registry & config

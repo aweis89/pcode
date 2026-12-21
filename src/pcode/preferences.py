@@ -470,14 +470,6 @@ SETTINGS = {
         description="Run each session in a background host that outlives the terminal; "
         "off runs it inside the terminal until /detach moves it into one",
     ),
-    # Read by Pcode.app when it opens a session pane (`PCodeNativeComposer.enabled`);
-    # PCODE_NATIVE_COMPOSER=1|0 overrides it there.
-    "native_composer": Setting(
-        "on",
-        ("on", "off"),
-        description="Pcode.app: type into a native text box; off runs the terminal editor "
-        "in each session pane instead (new panes only)",
-    ),
     # Read by Pcode.app (`PCodeTaskBoardVisibility.enabled`) to show or hide the board's entry
     # points. Replaces the retired `experimental` gate, which is ignored, so a saved
     # `experimental off` from before the board shipped does not hide it.

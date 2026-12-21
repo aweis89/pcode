@@ -29,7 +29,7 @@ Run pcode in a detached tmux pane and poll for the prompt glyph:
 
 ```sh
 tmux new-session -d -s probe -x 120 -y 40 \
-  "cd <checkout> && env -u PCODE_DOCK uv run --no-sync pcode --no-worktree --no-host; sleep 30"
+  "cd <checkout> && uv run --no-sync pcode --no-worktree --no-host; sleep 30"
 # poll: tmux capture-pane -p -t probe | grep -q '❯'
 ```
 
@@ -40,9 +40,6 @@ imports, so it misses work done after the event loop starts.
 
 ## Traps hit along the way
 
-- **`PCODE_DOCK=1` inherited from Pcode.app.** Every probe then waits the 3s
-  dock handshake (`dock.CONNECT_TIMEOUT`) that tmux never answers, so first
-  paint looks ~3s worse than it is. Always `env -u PCODE_DOCK`.
 - **Never start a session host inside your own session's worktree.** If that
   worktree's tree is clean when the host exits, the host's cleanup removes
   it, and the session working there dies (`Unable to read current working

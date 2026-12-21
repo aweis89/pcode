@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// The Files list folding by how much code the diff has to show, the diff's wrap toggle
 /// keeping the reader's place, and one plan on screen at a time.

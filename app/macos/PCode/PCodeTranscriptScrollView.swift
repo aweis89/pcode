@@ -449,7 +449,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     /// Bind only the native transcript; unrelated viewers use their ordinary jump pill.
     func followTurn(in pane: PCodeSessionPane?) {
         turnPane = pane
-        turnSubscription = pane?.composer?.objectWillChange
+        turnSubscription = pane?.composer.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.syncTurnPhase() }
         syncTurnPhase()

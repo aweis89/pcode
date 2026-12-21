@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Hard rule: answer text on screen never moves up because a row above it shrank on its own.
 extension PCodeTranscriptTests {

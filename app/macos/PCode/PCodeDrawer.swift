@@ -40,17 +40,37 @@ final class PCodeDrawer: NSObject, ObservableObject {
     weak var contentView: NSView?
 
     static let minWidth: CGFloat = 260
-    /// Minimum width when the docked editor card lives inside the drawer.
-    static let dockedMinWidth: CGFloat = 360
     static let maxFraction: CGFloat = 0.85
 
     /// True while the drawer is actually shown on screen with a thread.
     var isOpen: Bool { visible && thread != nil }
 
-    static func width(in total: CGFloat, fraction: CGFloat, minWidth: CGFloat = PCodeDrawer.minWidth) -> CGFloat {
+    static func width(in total: CGFloat, fraction: CGFloat) -> CGFloat {
         let floor = min(total, minWidth)
         let upper = max(floor, total * maxFraction)
         return min(upper, max(floor, total * fraction))
+    }
+
+    /// Builds the `onInspectFile` handler for a `/btw` drawer.
+    /// Standalone terminal windows (`isSessionPane == false`) return `nil` so `file://` links
+    /// fall through directly to `PCodeExternalEditor` / the system opener; session panes open
+    /// local text files in the pane's inspector and fall back to the external editor if the
+    /// pane is no longer attached.
+    static func makeInspectFileHandler(
+        isSessionPane: Bool,
+        openInInspector: @escaping (_ path: String, _ startLine: Int?, _ endLine: Int?) -> Bool,
+        openExternal: @escaping (_ path: String, _ line: Int?) -> Bool = { path, line in
+            PCodeExternalEditor.open(path: path, line: line)
+        },
+        beep: @escaping () -> Void = { NSSound.beep() }
+    ) -> ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? {
+        guard isSessionPane else { return nil }
+        return { path, startLine, endLine in
+            if openInInspector(path, startLine, endLine) { return }
+            if !openExternal(path, startLine) {
+                beep()
+            }
+        }
     }
 
     weak var surfaceView: Ghostty.SurfaceView?
@@ -156,28 +176,6 @@ final class PCodeDrawer: NSObject, ObservableObject {
         }
     }
 
-    /// Builds the `onInspectFile` handler for a `/btw` drawer.
-    /// Standalone terminal windows (`isSessionPane == false`) return `nil` so `file://` links
-    /// fall through directly to `PCodeExternalEditor` / the system opener; session panes open
-    /// local text files in the pane's inspector and fall back to the external editor if the
-    /// pane is no longer attached.
-    static func makeInspectFileHandler(
-        isSessionPane: Bool,
-        openInInspector: @escaping (_ path: String, _ startLine: Int?, _ endLine: Int?) -> Bool,
-        openExternal: @escaping (_ path: String, _ line: Int?) -> Bool = { path, line in
-            PCodeExternalEditor.open(path: path, line: line)
-        },
-        beep: @escaping () -> Void = { NSSound.beep() }
-    ) -> ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? {
-        guard isSessionPane else { return nil }
-        return { path, startLine, endLine in
-            if openInInspector(path, startLine, endLine) { return }
-            if !openExternal(path, startLine) {
-                beep()
-            }
-        }
-    }
-
     private var contentHasFocus: Bool {
         guard let contentView, let responder = contentView.window?.firstResponder as? NSView else { return false }
         return responder === contentView || responder.isDescendant(of: contentView)
@@ -196,15 +194,6 @@ struct PCodeDrawerSurface: View {
     @ObservedObject var surfaceView: Ghostty.SurfaceView
     @ObservedObject var drawer: PCodeDrawer
     var isSplit: Bool
-    /// SPIKE: the docked layout draws the terminal and the drawer as separate
-    /// layers (`PCodeDockedSurface`), so the drawer spans the full height and
-    /// reserves space at its bottom for the docked editor card.
-    var drawsSurface = true
-    var drawsDrawer = true
-    /// Height reserved at the bottom of the drawer for the docked editor card.
-    /// When set, the drawer spans the full pane height and hosts the card at
-    /// its bottom; when nil, the drawer stops above the undocked inline editor.
-    var dockFootprint: CGFloat?
 
     /// `drawer.fraction` when the current drag began: drags report distance from their start.
     @State private var dragStart: CGFloat?
@@ -216,24 +205,17 @@ struct PCodeDrawerSurface: View {
 
     var body: some View {
         GeometryReader { geometry in
-            ZStack {
-                if drawsSurface {
-                    Ghostty.SurfaceWrapper(surfaceView: surfaceView, isSplit: isSplit)
-                } else {
-                    Color.clear.allowsHitTesting(false)
-                }
-            }
+            Ghostty.SurfaceWrapper(surfaceView: surfaceView, isSplit: isSplit)
                 .overlay(alignment: .topTrailing) {
                     ZStack(alignment: .topTrailing) {
                         Color.clear
-                        if drawsDrawer, let thread = drawer.thread {
+                        if let thread = drawer.thread {
                             let drawerWidth = width(in: geometry.size.width)
                             overlay(
                                 thread,
                                 width: drawerWidth,
                                 height: height(in: geometry.size.height),
-                                total: geometry.size.width,
-                                totalHeight: geometry.size.height
+                                total: geometry.size.width
                             )
                             // Keep the view mounted across `pcode;hide` and `pcode;show` so its
                             // scroll offset and selection survive while a popup covers the pane,
@@ -252,16 +234,11 @@ struct PCodeDrawerSurface: View {
         }
     }
 
-    private var minDrawerWidth: CGFloat {
-        dockFootprint == nil ? PCodeDrawer.minWidth : PCodeDrawer.dockedMinWidth
-    }
-
     private func width(in total: CGFloat) -> CGFloat {
-        PCodeDrawer.width(in: total, fraction: drawer.fraction, minWidth: minDrawerWidth)
+        PCodeDrawer.width(in: total, fraction: drawer.fraction)
     }
 
     private func height(in total: CGFloat) -> CGFloat {
-        if dockFootprint != nil { return total }
         let lineHeight = surfaceView.cellSize.height > 0 ? surfaceView.cellSize.height : Self.fallbackLineHeight
         let extraPadding: CGFloat
         if let rows = surfaceView.surfaceSize?.rows, rows > 0, surfaceView.cellSize.height > 0 {
@@ -277,8 +254,7 @@ struct PCodeDrawerSurface: View {
         _ thread: PCodeBtwThreadModel,
         width: CGFloat,
         height: CGFloat,
-        total: CGFloat,
-        totalHeight: CGFloat
+        total: CGFloat
     ) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
@@ -302,7 +278,7 @@ struct PCodeDrawerSurface: View {
                                         let start = dragStart ?? (width / total)
                                         dragStart = start
                                         let next = start - gesture.translation.width / total
-                                        let minFraction = min(1, minDrawerWidth / total)
+                                        let minFraction = min(1, PCodeDrawer.minWidth / total)
                                         let maxFraction = max(minFraction, PCodeDrawer.maxFraction)
                                         drawer.fraction = min(maxFraction, max(minFraction, next))
                                     }
@@ -310,34 +286,19 @@ struct PCodeDrawerSurface: View {
                             )
                     )
                     .zIndex(1)
-                VStack(spacing: 0) {
-                    PCodeBtwDrawerContent(
-                        model: thread,
-                        docked: dockFootprint != nil,
-                        fonts: drawer.fonts,
-                        onFocusTerminal: { drawer.focusTerminal() },
-                        onClose: { drawer.requestClose() },
-                        onInspectFile: inspectFileHandler,
-                        onContentView: { drawer.contentView = $0 })
-                    .id(ObjectIdentifier(thread))
-                    if let dockFootprint {
-                        // Reserve the card's exact footprint inside the drawer so the
-                        // thread and hint bar always end above it, with no overlap.
-                        Color.clear
-                            .frame(height: min(dockFootprint, max(0, totalHeight - Self.minHeight)))
-                            .allowsHitTesting(false)
-                    }
-                }
-                // Snap the content's height without animating so it lays out
-                // once per row change rather than on every animation frame.
-                .animation(nil, value: dockFootprint)
+                PCodeBtwDrawerContent(
+                    model: thread,
+                    docked: false,
+                    fonts: drawer.fonts,
+                    onFocusTerminal: { drawer.focusTerminal() },
+                    onClose: { drawer.requestClose() },
+                    onContentView: { drawer.contentView = $0 })
+                .id(ObjectIdentifier(thread))
             }
-            if dockFootprint == nil {
-                // Bottom edge above the uncovered inline editor rows.
-                Rectangle()
-                    .fill(surfaceColors.divider)
-                    .frame(height: 1)
-            }
+            // Bottom edge above the uncovered inline editor rows.
+            Rectangle()
+                .fill(surfaceColors.divider)
+                .frame(height: 1)
         }
         .frame(width: width, height: height)
         .background(
@@ -347,23 +308,6 @@ struct PCodeDrawerSurface: View {
             surfaceColors.background
                 .shadow(color: .black.opacity(0.35), radius: 8, x: -2, y: 2)
         )
-    }
-
-    /// Opens local text file links in this pane's inspector editor when the drawer belongs to a
-    /// session pane; standalone terminal windows leave `onInspectFile` nil so links fall through
-    /// to the external editor / system handler.
-    private var inspectFileHandler: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? {
-        PCodeDrawer.makeInspectFileHandler(
-            isSessionPane: surfaceView.pcodeIsSessionPane,
-            openInInspector: { [weak surfaceView] path, startLine, endLine in
-                guard let surfaceView,
-                      let pane = PCodeWorkspaceController.existing?.workspace.pane(for: surfaceView)
-                else { return false }
-                MainActor.assumeIsolated {
-                    pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
-                }
-                return true
-            })
     }
 
     /// The drawer's own scheme: its background is the terminal's, not the system's.

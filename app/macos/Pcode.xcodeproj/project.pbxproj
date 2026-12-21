@@ -1,0 +1,527 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 70;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		AC0DE0000000000000000001 /* GhosttyKit.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = AC0DE0000000000000000002 /* GhosttyKit.xcframework */; };
+		AC0DE0000000000000000003 /* Carbon.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AC0DE0000000000000000004 /* Carbon.framework */; };
+		AC0DE0000000000000000005 /* PCodeDeps in Frameworks */ = {isa = PBXBuildFile; productRef = AC0DE0000000000000000006 /* PCodeDeps */; };
+		AC0DE0000000000000000007 /* ghostty in Resources */ = {isa = PBXBuildFile; fileRef = AC0DE0000000000000000008 /* ghostty */; };
+		AC0DE0000000000000000009 /* terminfo in Resources */ = {isa = PBXBuildFile; fileRef = AC0DE000000000000000000A /* terminfo */; };
+		AC0DE000000000000000000B /* pick_fuzzy_cases.json in Resources */ = {isa = PBXBuildFile; fileRef = AC0DE000000000000000000C /* pick_fuzzy_cases.json */; };
+		AC0DE000000000000000000D /* task_cases.json in Resources */ = {isa = PBXBuildFile; fileRef = AC0DE000000000000000000E /* task_cases.json */; };
+		AC0DE000000000000000000F /* schedule_cases.json in Resources */ = {isa = PBXBuildFile; fileRef = AC0DE0000000000000000010 /* schedule_cases.json */; };
+		AC0DE0000000000000000011 /* work_items.json in Resources */ = {isa = PBXBuildFile; fileRef = AC0DE0000000000000000012 /* work_items.json */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		AC0DE0000000000000000013 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AC0DE0000000000000000014 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AC0DE0000000000000000015;
+			remoteInfo = Pcode;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		AC0DE0000000000000000016 /* Pcode.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pcode.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC0DE0000000000000000017 /* PcodeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PcodeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC0DE0000000000000000002 /* GhosttyKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = GhosttyKit/GhosttyKit.xcframework; sourceTree = "<group>"; };
+		AC0DE0000000000000000004 /* Carbon.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Carbon.framework; path = System/Library/Frameworks/Carbon.framework; sourceTree = SDKROOT; };
+		AC0DE0000000000000000008 /* ghostty */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ghostty; path = GhosttyKit/share/ghostty; sourceTree = "<group>"; };
+		AC0DE000000000000000000A /* terminfo */ = {isa = PBXFileReference; lastKnownFileType = folder; name = terminfo; path = GhosttyKit/share/terminfo; sourceTree = "<group>"; };
+		AC0DE000000000000000000C /* pick_fuzzy_cases.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = pick_fuzzy_cases.json; path = ../../tests/data/pick_fuzzy_cases.json; sourceTree = "<group>"; };
+		AC0DE000000000000000000E /* task_cases.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = task_cases.json; path = ../../tests/data/task_cases.json; sourceTree = "<group>"; };
+		AC0DE0000000000000000010 /* schedule_cases.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = schedule_cases.json; path = ../../tests/data/schedule_cases.json; sourceTree = "<group>"; };
+		AC0DE0000000000000000012 /* work_items.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = work_items.json; path = ../../tests/data/work_items.json; sourceTree = "<group>"; };
+		AC0DE0000000000000000018 /* Pcode-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "Pcode-Info.plist"; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		AC0DE00000000000000000F1 /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				README.md,
+			);
+			target = AC0DE0000000000000000015 /* Pcode */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		AC0DE0000000000000000019 /* App */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = App; sourceTree = "<group>"; };
+		AC0DE000000000000000001A /* Ghostty */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (AC0DE00000000000000000F1 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = Ghostty; sourceTree = "<group>"; };
+		AC0DE000000000000000001B /* PCode */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = PCode; sourceTree = "<group>"; };
+		AC0DE000000000000000001C /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		AC0DE000000000000000001D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AC0DE0000000000000000001 /* GhosttyKit.xcframework in Frameworks */,
+				AC0DE0000000000000000003 /* Carbon.framework in Frameworks */,
+				AC0DE0000000000000000005 /* PCodeDeps in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AC0DE000000000000000001E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		AC0DE000000000000000001F = {
+			isa = PBXGroup;
+			children = (
+				AC0DE0000000000000000019 /* App */,
+				AC0DE000000000000000001A /* Ghostty */,
+				AC0DE000000000000000001B /* PCode */,
+				AC0DE000000000000000001C /* Tests */,
+				AC0DE0000000000000000018 /* Pcode-Info.plist */,
+				AC0DE0000000000000000020 /* GhosttyKit */,
+				AC0DE0000000000000000021 /* Test Data */,
+				AC0DE0000000000000000022 /* Frameworks */,
+				AC0DE0000000000000000023 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		AC0DE0000000000000000020 /* GhosttyKit */ = {
+			isa = PBXGroup;
+			children = (
+				AC0DE0000000000000000002 /* GhosttyKit.xcframework */,
+				AC0DE0000000000000000008 /* ghostty */,
+				AC0DE000000000000000000A /* terminfo */,
+			);
+			name = GhosttyKit;
+			sourceTree = "<group>";
+		};
+		AC0DE0000000000000000021 /* Test Data */ = {
+			isa = PBXGroup;
+			children = (
+				AC0DE000000000000000000C /* pick_fuzzy_cases.json */,
+				AC0DE000000000000000000E /* task_cases.json */,
+				AC0DE0000000000000000010 /* schedule_cases.json */,
+				AC0DE0000000000000000012 /* work_items.json */,
+			);
+			name = "Test Data";
+			sourceTree = "<group>";
+		};
+		AC0DE0000000000000000022 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				AC0DE0000000000000000004 /* Carbon.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		AC0DE0000000000000000023 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AC0DE0000000000000000016 /* Pcode.app */,
+				AC0DE0000000000000000017 /* PcodeTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AC0DE0000000000000000015 /* Pcode */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC0DE0000000000000000024 /* Build configuration list for PBXNativeTarget "Pcode" */;
+			buildPhases = (
+				AC0DE0000000000000000025 /* Sources */,
+				AC0DE000000000000000001D /* Frameworks */,
+				AC0DE0000000000000000026 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				AC0DE0000000000000000019 /* App */,
+				AC0DE000000000000000001A /* Ghostty */,
+				AC0DE000000000000000001B /* PCode */,
+			);
+			name = Pcode;
+			packageProductDependencies = (
+				AC0DE0000000000000000006 /* PCodeDeps */,
+			);
+			productName = Pcode;
+			productReference = AC0DE0000000000000000016 /* Pcode.app */;
+			productType = "com.apple.product-type.application";
+		};
+		AC0DE0000000000000000027 /* PcodeTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC0DE0000000000000000028 /* Build configuration list for PBXNativeTarget "PcodeTests" */;
+			buildPhases = (
+				AC0DE0000000000000000029 /* Sources */,
+				AC0DE000000000000000001E /* Frameworks */,
+				AC0DE000000000000000002A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AC0DE000000000000000002B /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AC0DE000000000000000001C /* Tests */,
+			);
+			name = PcodeTests;
+			productName = PcodeTests;
+			productReference = AC0DE0000000000000000017 /* PcodeTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AC0DE0000000000000000014 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2610;
+				LastUpgradeCheck = 1610;
+				TargetAttributes = {
+					AC0DE0000000000000000027 = {
+						TestTargetID = AC0DE0000000000000000015;
+					};
+				};
+			};
+			buildConfigurationList = AC0DE000000000000000002C /* Build configuration list for PBXProject "Pcode" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = AC0DE000000000000000001F;
+			packageReferences = (
+				AC0DE000000000000000002D /* XCLocalSwiftPackageReference "Deps" */,
+			);
+			preferredProjectObjectVersion = 70;
+			productRefGroup = AC0DE0000000000000000023 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AC0DE0000000000000000015 /* Pcode */,
+				AC0DE0000000000000000027 /* PcodeTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		AC0DE0000000000000000026 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AC0DE0000000000000000007 /* ghostty in Resources */,
+				AC0DE0000000000000000009 /* terminfo in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AC0DE000000000000000002A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AC0DE000000000000000000B /* pick_fuzzy_cases.json in Resources */,
+				AC0DE000000000000000000D /* task_cases.json in Resources */,
+				AC0DE000000000000000000F /* schedule_cases.json in Resources */,
+				AC0DE0000000000000000011 /* work_items.json in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AC0DE0000000000000000025 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AC0DE0000000000000000029 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		AC0DE000000000000000002B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AC0DE0000000000000000015 /* Pcode */;
+			targetProxy = AC0DE0000000000000000013 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		AC0DE000000000000000002E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MTL_FAST_MATH = YES;
+				SDKROOT = macosx;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		AC0DE000000000000000002F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MTL_FAST_MATH = YES;
+				SDKROOT = macosx;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+		AC0DE0000000000000000030 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				EXECUTABLE_NAME = ghostty;
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Ghostty/Helpers",
+					"$(SRCROOT)/PCode",
+				);
+				INFOPLIST_FILE = "Pcode-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Pcode;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSMainNibFile = MainMenu;
+				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				INFOPLIST_KEY_NSAppleEventsUsageDescription = "A program running within Pcode would like to use AppleScript.";
+				INFOPLIST_KEY_NSAudioCaptureUsageDescription = "A program running within Pcode would like to access your system's audio.";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "A program running within Pcode would like to use Bluetooth.";
+				INFOPLIST_KEY_NSCalendarsUsageDescription = "A program running within Pcode would like to access your Calendar.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Pcode or a page in its browser would like to use your camera.";
+				INFOPLIST_KEY_NSContactsUsageDescription = "A program running within Pcode would like to access your Contacts.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "A program running within Pcode would like to access the local network.";
+				INFOPLIST_KEY_NSLocationUsageDescription = "Pcode or a page in its browser would like to use your location.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Pcode uses your microphone for dictation, and pages in its browser may ask to use it too.";
+				INFOPLIST_KEY_NSMotionUsageDescription = "A program running within Pcode would like to access motion data.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "A program running within Pcode would like to access your Photo Library.";
+				INFOPLIST_KEY_NSRemindersUsageDescription = "A program running within Pcode would like to access your reminders.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Pcode transcribes your dictation on this Mac.";
+				INFOPLIST_KEY_NSSystemAdministrationUsageDescription = "A program running within Pcode requires elevated privileges.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				OTHER_LDFLAGS = "-lstdc++";
+				PRODUCT_MODULE_NAME = Pcode;
+				PRODUCT_NAME = Pcode;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_OBJC_BRIDGING_HEADER = "App/ghostty-bridging-header.h";
+				SWIFT_VERSION = 5.0;
+				CODE_SIGN_ENTITLEMENTS = PCodeDebug.entitlements;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pcode.terminal.debug;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		AC0DE0000000000000000031 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				EXECUTABLE_NAME = ghostty;
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Ghostty/Helpers",
+					"$(SRCROOT)/PCode",
+				);
+				INFOPLIST_FILE = "Pcode-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Pcode;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSMainNibFile = MainMenu;
+				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				INFOPLIST_KEY_NSAppleEventsUsageDescription = "A program running within Pcode would like to use AppleScript.";
+				INFOPLIST_KEY_NSAudioCaptureUsageDescription = "A program running within Pcode would like to access your system's audio.";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "A program running within Pcode would like to use Bluetooth.";
+				INFOPLIST_KEY_NSCalendarsUsageDescription = "A program running within Pcode would like to access your Calendar.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Pcode or a page in its browser would like to use your camera.";
+				INFOPLIST_KEY_NSContactsUsageDescription = "A program running within Pcode would like to access your Contacts.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "A program running within Pcode would like to access the local network.";
+				INFOPLIST_KEY_NSLocationUsageDescription = "Pcode or a page in its browser would like to use your location.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Pcode uses your microphone for dictation, and pages in its browser may ask to use it too.";
+				INFOPLIST_KEY_NSMotionUsageDescription = "A program running within Pcode would like to access motion data.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "A program running within Pcode would like to access your Photo Library.";
+				INFOPLIST_KEY_NSRemindersUsageDescription = "A program running within Pcode would like to access your reminders.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Pcode transcribes your dictation on this Mac.";
+				INFOPLIST_KEY_NSSystemAdministrationUsageDescription = "A program running within Pcode requires elevated privileges.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				OTHER_LDFLAGS = "-lstdc++";
+				PRODUCT_MODULE_NAME = Pcode;
+				PRODUCT_NAME = Pcode;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_OBJC_BRIDGING_HEADER = "App/ghostty-bridging-header.h";
+				SWIFT_VERSION = 5.0;
+				CODE_SIGN_ENTITLEMENTS = PCodeReleaseLocal.entitlements;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pcode.terminal.unbranded;
+				GCC_OPTIMIZATION_LEVEL = fast;
+			};
+			name = Release;
+		};
+		AC0DE0000000000000000032 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSPrincipalClass = PCodeTestBundle;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pcode.terminal.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Pcode.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/ghostty";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+			};
+			name = Debug;
+		};
+		AC0DE0000000000000000033 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSPrincipalClass = PCodeTestBundle;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pcode.terminal.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Pcode.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/ghostty";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AC0DE000000000000000002C /* Build configuration list for PBXProject "Pcode" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC0DE000000000000000002E /* Debug */,
+				AC0DE000000000000000002F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC0DE0000000000000000024 /* Build configuration list for PBXNativeTarget "Pcode" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC0DE0000000000000000030 /* Debug */,
+				AC0DE0000000000000000031 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC0DE0000000000000000028 /* Build configuration list for PBXNativeTarget "PcodeTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC0DE0000000000000000032 /* Debug */,
+				AC0DE0000000000000000033 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		AC0DE000000000000000002D /* XCLocalSwiftPackageReference "Deps" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Deps;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		AC0DE0000000000000000006 /* PCodeDeps */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC0DE000000000000000002D /* XCLocalSwiftPackageReference "Deps" */;
+			productName = PCodeDeps;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = AC0DE0000000000000000014 /* Project object */;
+}

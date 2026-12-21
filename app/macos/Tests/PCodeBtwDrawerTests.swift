@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeBtwDrawerTests {
     // MARK: - Aside state decoding

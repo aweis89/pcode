@@ -4,7 +4,7 @@ import SwiftUI
 
 // Stand-in for `PCodeGyroSpinner.RGB` so the gallery can compile the app's
 // morph engine and spinners without the Ghostty tree.
-// Keep `RGB` in step with `PCodeGyroSpinner.RGB` in `PCodeStartupOverlay.swift`.
+// Keep `RGB` in step with `PCodeGyroSpinner.RGB` in `PCodeGyroSpinner.swift`.
 
 enum PCodeGyroSpinner {
     struct RGB {

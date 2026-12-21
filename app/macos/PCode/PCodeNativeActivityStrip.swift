@@ -233,7 +233,7 @@ struct PCodeNativeActivityStrip: View {
                 .layoutPriority(4)
             }
         }
-        .frame(height: PCodeDock.statusStripHeight)
+        .frame(height: PCodeComposerStatus.stripHeight)
         .environment(\.colorScheme, stripColorScheme)
     }
 }

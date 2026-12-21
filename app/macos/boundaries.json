@@ -164,10 +164,8 @@
   "ghostty_observers": [
     "PCodeCompletion.swift",
     "PCodeComposerView.swift",
-    "PCodeDock.swift",
     "PCodePeek.swift",
     "PCodePopup.swift",
-    "PCodeStartupOverlay.swift",
     "PCodeUsagePopover.swift",
     "PCodeWorkspaceView.swift"
   ]

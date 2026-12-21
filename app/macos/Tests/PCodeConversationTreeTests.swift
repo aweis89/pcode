@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeConversationTreeTests {
     private static func jsonl(_ records: [[String: Any]]) -> Data {

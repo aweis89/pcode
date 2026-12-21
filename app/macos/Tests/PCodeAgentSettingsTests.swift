@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeAgentSettingsTests {
     private func makeTempDir() throws -> URL {

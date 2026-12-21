@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeHangWatchdogTests {
     /// Ticks once a second from `start` through `end`, returning every action that was not `.none`.

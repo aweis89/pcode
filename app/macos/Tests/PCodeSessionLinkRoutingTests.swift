@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeSessionLinkRoutingTests {
     private func context(

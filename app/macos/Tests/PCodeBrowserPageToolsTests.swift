@@ -5,7 +5,7 @@ import PDFKit
 import SwiftUI
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 /// PDF viewing, link peek and "Ask Agent About Selection".
 struct PCodeBrowserPageToolsTests {

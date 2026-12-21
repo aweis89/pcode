@@ -1,7 +1,7 @@
 import Foundation
 import SQLite3
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeCoordinationTests {
     private func seed(_ path: String, _ sql: String) throws {

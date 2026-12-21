@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Which native route each terminal command takes, and the lists the routes show.
 struct PCodeNativeCommandsTests {

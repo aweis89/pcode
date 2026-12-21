@@ -247,7 +247,7 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
                     .onChange(of: inspectorOverlays, initial: true) { _, overlays in state.inspectorOverlays = overlays }
                     .onChange(of: expanded, initial: true) { _, _ in pane.setAgentOverviewMounted(true) }
                     .onChange(of: hidesComposer) { _, _ in pane.setAgentOverviewMounted(true) }
-                    .onReceive(pane.composer?.$hasDraft.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { draft in
+                    .onReceive(pane.composer.$hasDraft) { draft in
                         let samePane = draftObservedPane == pane.id
                         draftObservedPane = pane.id
                         let becameDraft = samePane && draft && !composerHasDraft
@@ -281,12 +281,12 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             previousPane = id
             dragStart = nil
             dragHeight = nil
-            composerHasDraft = pane.composer?.hasDraft ?? false
+            composerHasDraft = pane.composer.hasDraft
             draftObservedPane = nil
             if state.mode == .docked {
                 state.syncComposerForDocked(
-                    hasDraft: pane.composer?.hasDraft ?? false,
-                    hasPopover: pane.composer?.hasActivePopoverOrMenu ?? false)
+                    hasDraft: pane.composer.hasDraft,
+                    hasPopover: pane.composer.hasActivePopoverOrMenu)
             }
         }
         .onChange(of: state.mode, initial: true) { _, newMode in
@@ -294,8 +294,8 @@ struct PCodeAgentOverviewSplit<Conversation: View>: View {
             dragHeight = nil
             if newMode == .docked {
                 state.syncComposerForDocked(
-                    hasDraft: pane.composer?.hasDraft ?? false,
-                    hasPopover: pane.composer?.hasActivePopoverOrMenu ?? false)
+                    hasDraft: pane.composer.hasDraft,
+                    hasPopover: pane.composer.hasActivePopoverOrMenu)
             }
         }
     }

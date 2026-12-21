@@ -84,12 +84,10 @@ def environment(root: Path) -> dict[str, str]:
         PCODE_CONFIG_DIR=str(config),
         PCODE_HOST_DIR=str(root / "hosts"),
         PCODE_SESSION_DIR=str(root / "sessions"),
-        PCODE_WORKSPACE="1",
         PCODE_COMMAND=str(Path(sys.executable).with_name("pcode")),
         PCODE_SPARE_HOST="0",
         PCODE_HUSH_LOGIN="1",
         PCODE_NO_UPDATE_CHECK="1",
-        PCODE_NATIVE_COMPOSER="1",
         PCODE_BACKGROUND_LAUNCH="1",
     )
 

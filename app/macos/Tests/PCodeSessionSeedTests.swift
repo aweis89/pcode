@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeSessionSeedTests {
     private func makeTempDir() throws -> URL {

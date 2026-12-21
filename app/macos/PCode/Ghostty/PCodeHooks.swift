@@ -3,18 +3,15 @@ import SwiftUI
 
 /// Upstream Ghostty's whole coupling to pcode's app code.
 ///
-/// The patches in pcode's `app/ghostty/patches` make upstream files call
-/// `PCodeHooks.shared` and nothing else of pcode's, so they stay small and
-/// rebase easily. A new entry point into an upstream file is a new hook here,
-/// its implementation in `PCodeAppHooksImpl`, and a call site in the patch.
+/// The upstream Swift vendored in `app/macos/Ghostty` (and the app delegate in
+/// `app/macos/App`, which started as upstream's) call `PCodeHooks.shared` and
+/// nothing else of pcode's, so pcode's edits there stay small and upstream
+/// bumps merge cleanly. A new entry point into a vendored file is a new hook
+/// here, its implementation in `PCodeAppHooksImpl`, and a one-line call site.
 /// There are no default implementations on purpose: a mistyped signature in
 /// the implementation is then a compile error, not a hook that never runs.
 protocol PCodeAppHooks: AnyObject {
     // MARK: App
-
-    /// pcode's workspace window replaces Ghostty's terminal windows, tabs and
-    /// splits (and their state restoration).
-    var replacesTerminalWindows: Bool { get }
 
     /// End of `applicationWillFinishLaunching`: the last point to install Apple
     /// event handlers that must catch the event that launched the app.
@@ -32,9 +29,6 @@ protocol PCodeAppHooks: AnyObject {
 
     /// File > New Window.
     func newWindow(_ ghostty: Ghostty.App)
-
-    /// Quit without asking: a restart already confirmed and is relaunching.
-    var terminatesImmediately: Bool { get }
 
     /// App menu > Restart.
     func restart()
@@ -72,12 +66,6 @@ protocol PCodeAppHooks: AnyObject {
 
     // MARK: Window actions
 
-    /// Cancel a native picker with the keyboard in `window`; false if none has it.
-    func cancelKeyboardPicker(in window: NSWindow?) -> Bool
-
-    /// Whether a native picker has the keyboard in `window`.
-    func hasKeyboardPicker(in window: NSWindow?) -> Bool
-
     /// An overlay terminal with the keyboard in `window`, which close and
     /// reset act on instead of the window's focused surface.
     func keyboardOverlay(in window: NSWindow?) -> Ghostty.SurfaceView?
@@ -97,12 +85,6 @@ protocol PCodeAppHooks: AnyObject {
     /// Hide the resize size pill for `view`.
     func suppressesResizeOverlay(_ view: Ghostty.SurfaceView) -> Bool
 
-    /// Height from the bottom of `view` that takes clicks; nil for all of it.
-    func clickableHeight(_ view: Ghostty.SurfaceView) -> CGFloat?
-
-    /// Skip upstream's "first click only focuses" for `view`.
-    func clicksThroughOnFocus(_ view: Ghostty.SurfaceView) -> Bool
-
     /// Drop mouse movement over `view` (no cursor shape or mouse report).
     func ignoresMouse(_ view: Ghostty.SurfaceView) -> Bool
 
@@ -110,8 +92,6 @@ protocol PCodeAppHooks: AnyObject {
     func allowsMouseFocus(_ view: Ghostty.SurfaceView) -> Bool
 
     func didBecomeFirstResponder(_ view: Ghostty.SurfaceView)
-    func didMouseUp(_ view: Ghostty.SurfaceView)
-    func willKeyDown(_ view: Ghostty.SurfaceView, _ event: NSEvent)
 
     /// The session `view` showed, saved with window state.
     func restorableSession(_ view: Ghostty.SurfaceView) -> String?

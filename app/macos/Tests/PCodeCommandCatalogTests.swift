@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// The native `/` menu must complete as pcode's `SlashCompleter` does.
 struct PCodeCommandCatalogTests {

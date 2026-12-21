@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// A long `Commands` section folds into its heading, so a turn's finished commands cost one
 /// line; the heading itself is a header line like the rows under it.

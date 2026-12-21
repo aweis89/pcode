@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeThemeTests {
     private let user = PCodeTheme.Pair(light: "Gruvbox Light", dark: "Everforest Dark Hard")

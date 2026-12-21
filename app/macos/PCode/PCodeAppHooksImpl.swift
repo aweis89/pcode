@@ -8,8 +8,6 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
 
     var appDisplayName: String { "Pcode" }
 
-    var replacesTerminalWindows: Bool { PCodeWorkspaceMode.enabled }
-
     func applicationWillFinishLaunching() {
         PCodeHangWatchdog.shared.start()
         MainActor.assumeIsolated {
@@ -66,8 +64,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     var configOverrideFilePath: String? {
-        guard replacesTerminalWindows else { return nil }
-        return PCodeTypography.shared.syncGhosttyOverrideFile()
+        PCodeTypography.shared.syncGhosttyOverrideFile()
     }
 
     var enablesAutoFillHeuristicController: Bool {
@@ -108,9 +105,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         PCodeWorkspaceController.show(ghostty)
     }
 
-    // AppKit calls both on the main thread.
-    var terminatesImmediately: Bool { MainActor.assumeIsolated { PCodeRestart.terminating } }
-
+    // AppKit calls this on the main thread.
     func restart() {
         MainActor.assumeIsolated {
             PCodeRestart.begin(workspace: PCodeWorkspaceController.existing?.workspace)
@@ -118,16 +113,6 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     // MARK: Window actions
-
-    func cancelKeyboardPicker(in window: NSWindow?) -> Bool {
-        guard let picker = PCode.keyboardPicker(in: window) else { return false }
-        picker.cancel()
-        return true
-    }
-
-    func hasKeyboardPicker(in window: NSWindow?) -> Bool {
-        PCode.keyboardPicker(in: window) != nil
-    }
 
     func keyboardOverlay(in window: NSWindow?) -> Ghostty.SurfaceView? {
         PCode.keyboardOverlay(in: window)
@@ -192,17 +177,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     func suppressesResizeOverlay(_ view: Ghostty.SurfaceView) -> Bool {
-        view.isPCodeOverlay || view.pcodeIsSessionPane
-    }
-
-    func clickableHeight(_ view: Ghostty.SurfaceView) -> CGFloat? {
-        view.pcodeDockVisibleHeight
-    }
-
-    // No-op since panes run on one surface (no dock handoff); removing the
-    // hook from PCodeHooks is pending, `dev/native-app-plan.md` step 7.
-    func clicksThroughOnFocus(_ view: Ghostty.SurfaceView) -> Bool {
-        false
+        view.isPCodeOverlay
     }
 
     func ignoresMouse(_ view: Ghostty.SurfaceView) -> Bool { view.pcodeIgnoresMouse }
@@ -210,11 +185,6 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     func allowsMouseFocus(_ view: Ghostty.SurfaceView) -> Bool { view.pcodeAllowsMouseFocus }
 
     func didBecomeFirstResponder(_ view: Ghostty.SurfaceView) { view.pcodeDidFocus() }
-
-    // No-op for the same reason as `clicksThroughOnFocus` (plan step 7).
-    func didMouseUp(_ view: Ghostty.SurfaceView) {}
-
-    func willKeyDown(_ view: Ghostty.SurfaceView, _ event: NSEvent) { view.pcodeWillKeyDown(event) }
 
     func restorableSession(_ view: Ghostty.SurfaceView) -> String? { view.pcodeSession }
 
@@ -225,17 +195,11 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     // MARK: SwiftUI
 
     func surfaceContent(_ view: Ghostty.SurfaceView, isSplit: Bool) -> AnyView {
-        AnyView(PCodeDockedSurface(surfaceView: view, dock: view.pcodeDock, isSplit: isSplit))
+        AnyView(PCodeDrawerSurface(surfaceView: view, drawer: view.pcodeDrawer, isSplit: isSplit))
     }
 
     func surfaceOverlay(_ view: Ghostty.SurfaceView) -> AnyView {
-        // Workspace session panes mount their completion, toast and popup layers
-        // at pane level in `PCodeSessionPaneView` so they span the full pane even
-        // when the terminal surface is sized to the editor card.
-        if view.pcodeIsSessionPane {
-            return AnyView(EmptyView())
-        }
-        return AnyView(PCodeSurfaceOverlay(surfaceView: view))
+        AnyView(PCodeSurfaceOverlay(surfaceView: view))
     }
 
     // MARK: Debug socket

@@ -133,10 +133,8 @@ struct PCodeSessionStartView: View {
             VStack(alignment: .leading, spacing: 12) {
                 header
                     .padding(.bottom, 4)
-                if let composer = pane.composer {
-                    PCodeSessionStartPlan(session: composer, inspector: pane.inspectorState)
-                        .id(PCodeSessionStartPlan.scrollID)
-                }
+                PCodeSessionStartPlan(session: pane.composer, inspector: pane.inspectorState)
+                    .id(PCodeSessionStartPlan.scrollID)
                 if !readPaths.isEmpty {
                     readSection
                 }

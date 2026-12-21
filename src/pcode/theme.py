@@ -72,55 +72,46 @@ def native_app() -> bool:
     return drawer_supported() or popup_supported()
 
 
-def _app_pane() -> bool:
-    """Whether this is a Pcode.app pane's editor-only terminal (`dock.editor_only_requested`)."""
-    from pcode import dock
-
-    return dock.editor_only_requested()
-
-
 def drawer_supported() -> bool:
     """Whether the startup probe found a terminal that opens pcode's drawer."""
     from pcode import drawer
 
-    return _drawer_protocol == drawer.PROTOCOL or _app_pane()
+    return _drawer_protocol == drawer.PROTOCOL
 
 
 def popup_supported() -> bool:
     """Whether the startup probe found a terminal that opens pcode's popups over itself."""
     from pcode import drawer
 
-    return (_popup_protocol is not None and _popup_protocol >= drawer.POPUP_PROTOCOL) or _app_pane()
+    return _popup_protocol is not None and _popup_protocol >= drawer.POPUP_PROTOCOL
 
 
 def native_pick_supported() -> bool:
     """Whether that terminal also draws pick lists natively (`PopupSurface.pick`)."""
     from pcode import drawer
 
-    return (_popup_protocol is not None and _popup_protocol >= drawer.PICK_PROTOCOL) or _app_pane()
+    return _popup_protocol is not None and _popup_protocol >= drawer.PICK_PROTOCOL
 
 
 def native_completion_supported() -> bool:
     """Whether that terminal also draws the editor's completion menu (`native_completions`)."""
     from pcode import drawer
 
-    return (
-        _popup_protocol is not None and _popup_protocol >= drawer.COMPLETE_PROTOCOL
-    ) or _app_pane()
+    return _popup_protocol is not None and _popup_protocol >= drawer.COMPLETE_PROTOCOL
 
 
 def native_hints_supported() -> bool:
     """Whether that terminal also draws an overlay popup's key hints (`popup_hints`)."""
     from pcode import drawer
 
-    return (_popup_protocol is not None and _popup_protocol >= drawer.HINTS_PROTOCOL) or _app_pane()
+    return _popup_protocol is not None and _popup_protocol >= drawer.HINTS_PROTOCOL
 
 
 def native_toast_supported() -> bool:
     """Whether that terminal also shows brief confirmations as toasts (`drawer.toast`)."""
     from pcode import drawer
 
-    return (_popup_protocol is not None and _popup_protocol >= drawer.TOAST_PROTOCOL) or _app_pane()
+    return _popup_protocol is not None and _popup_protocol >= drawer.TOAST_PROTOCOL
 
 
 def kitty_graphics_supported() -> bool:
@@ -198,13 +189,6 @@ def background_theme(response: bytes) -> str | None:
         return None
     rgb = [int(value, 16) / (16 ** len(value) - 1) for value in match.groups()]
     color = "#" + "".join(f"{round(value * 255):02x}" for value in rgb)
-    from pcode import dock
-
-    docked = dock.active()
-    if docked is not None and docked.owns_tty and color in (docked.tint, docked._sent_tint):
-        # EditorOnly's own OSC 11 tint echoed back: never record it as the
-        # base background, or the next frame_shades call would lift it again.
-        return None
     # Perceived brightness, rather than the unweighted RGB average.
     brightness = sum(value * weight for value, weight in zip(rgb, (0.299, 0.587, 0.114)))
     theme = "light" if brightness >= 0.5 else "dark"

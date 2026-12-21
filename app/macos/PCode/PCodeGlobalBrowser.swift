@@ -215,23 +215,13 @@ struct PCodeSidebarBrowserIndicator: View {
     }
 
     var body: some View {
-        if let composer = pane.composer {
-            PCodeSidebarBrowserIndicatorWithComposer(
-                inspectorState: inspectorState,
-                browserStore: browserStore,
-                composer: composer,
-                compact: compact,
-                action: action
-            )
-        } else {
-            PCodeSidebarBrowserIndicatorButton(
-                inspectorState: inspectorState,
-                browserStore: browserStore,
-                agentEnabled: false,
-                compact: compact,
-                action: action
-            )
-        }
+        PCodeSidebarBrowserIndicatorWithComposer(
+            inspectorState: inspectorState,
+            browserStore: browserStore,
+            composer: pane.composer,
+            compact: compact,
+            action: action
+        )
     }
 }
 

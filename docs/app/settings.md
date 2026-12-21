@@ -120,7 +120,6 @@ Most workflow defaults live in `~/.config/pcode/preferences.json` (`pcode config
 
 | Key | Default | Effect in Pcode.app |
 | --- | --- | --- |
-| `native_composer` | `on` | `on` uses the native composer; `off` runs the terminal editor in new panes (`PCODE_NATIVE_COMPOSER=1\|0` overrides) |
 | `popup_view` | `auto` | `auto` renders popups natively over the conversation; `popup` uses full-screen terminal popups |
 | `conductor_model` / `conductor_effort` / `conductor_profile` | empty / `default` / empty | Dedicated model, effort, and profile for [Conductor](conductor.md) |
 | `default_projects_dir` | `~/Projects` | Base directory where Conductor's `create_project` creates or clones repos when no path is given |

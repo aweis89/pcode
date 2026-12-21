@@ -161,7 +161,7 @@ see `AGENTS.md` for build and patch rules). Historical and active notes in
 `dev/`:
 
 - [ghostty-app-plan.md](ghostty-app-plan.md) — original Ghostty-based app plan (shipped)
-- [native-app-plan.md](native-app-plan.md) — moving transcript and composer to native Swift/AppKit (shipped; `native_composer` on by default)
+- [native-app-plan.md](native-app-plan.md) — moving transcript and composer to native Swift/AppKit (shipped)
 - [inspector-and-diffs-plan.md](inspector-and-diffs-plan.md) — right-hand Session Inspector for Files/diffs, Activity and Browser (shipped)
 - [agentic-browser-plan.md](agentic-browser-plan.md) — embedded `WKWebView` browser and human handoff (shipped)
 - [quiet-transcript.md](quiet-transcript.md) — native transcript dimming, row settling and answer stability (active reference)

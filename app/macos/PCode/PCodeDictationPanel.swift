@@ -366,9 +366,9 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
             return Model.Project(
                 path: group.path, name: group.name,
                 lastActive: (paneDates + sessionDates).max() ?? .distantPast,
-                sessions: group.openPanes.filter { $0.composer != nil }.map { Model.Session(id: $0.id, title: Self.title($0)) })
+                sessions: group.openPanes.map { Model.Session(id: $0.id, title: Self.title($0)) })
         }
-        if let pane = workspace.selectedPane, pane.composer != nil {
+        if let pane = workspace.selectedPane {
             let path = workspace.projectPath(for: pane)
             let name = projects.first { $0.path == path }?.name ?? PCodeProjectGroup.displayName(forPath: path)
             lastSession = (Model.Session(id: pane.id, title: Self.title(pane)), name, path)
@@ -402,11 +402,11 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
                 dictationToast("Pick a project to start a new session in.", seconds: 3)
                 return
             }
-            guard let pane = workspace.newSession(directory: path, reuseDraft: false), let composer = pane.composer else {
+            guard let pane = workspace.newSession(directory: path, reuseDraft: false) else {
                 dictationToast("Couldn't start a session there.", seconds: 3)
                 return
             }
-            guard composer.submit(text) else { return couldNotSend() }
+            guard pane.composer.submit(text) else { return couldNotSend() }
             if reveal { workspace.select(pane) }
         } else {
             switch row.target {
@@ -419,12 +419,12 @@ final class PCodeDictationPanel: NSObject, ObservableObject, NSWindowDelegate, N
                 }
                 return
             case .session(let id):
-                guard let pane = workspace.panes.first(where: { $0.id == id }), let composer = pane.composer else {
+                guard let pane = workspace.panes.first(where: { $0.id == id }) else {
                     dictationToast("That session closed.", seconds: 3)
                     reloadTargets()
                     return
                 }
-                guard composer.submit(text) else { return couldNotSend() }
+                guard pane.composer.submit(text) else { return couldNotSend() }
                 if reveal { workspace.select(pane) }
             }
         }

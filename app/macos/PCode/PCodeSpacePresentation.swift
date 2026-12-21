@@ -17,14 +17,14 @@ struct PCodeSpacePane: Codable, Equatable {
 
     func matches(_ pane: PCodeSessionPane) -> Bool {
         pane.id == paneID || (sessionID != nil && sessionID == pane.sessionID)
-            || (hostID != nil && hostID == pane.composer?.existingHostID)
+            || (hostID != nil && hostID == pane.composer.existingHostID)
     }
 }
 
 extension PCodeSessionPane {
     /// Use the same identifier for the open-host list and Space selection.
     var draftHostID: String? {
-        guard sessionID == nil, let composer else { return nil }
+        guard sessionID == nil else { return nil }
         return composer.hostID ?? hostID ?? composer.existingHostID
     }
 }
@@ -72,16 +72,6 @@ final class PCodeSpacePresentations {
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     private func key(_ id: UUID) -> String { "PCodeSpace.v1.\(id.uuidString)" }
-
-    /// Detached Spaces can still refer to a draft without a stable session ID.
-    /// Pane IDs are memory-only, so no defaults write is needed.
-    func replacePaneID(_ old: UUID, with replacement: UUID) {
-        for (id, state) in cache {
-            if state.selection?.paneID == old { cache[id]?.selection?.paneID = replacement }
-            if state.alongside?.paneID == old { cache[id]?.alongside?.paneID = replacement }
-            if state.terminal?.paneID == old { cache[id]?.terminal?.paneID = replacement }
-        }
-    }
 
     subscript(id: UUID) -> PCodeSpacePresentation? {
         get {
@@ -164,7 +154,7 @@ extension PCodeWorkspace {
         }
         if let pane = alongsidePane, !includesProject(projectPath(for: pane)) { alongsideID = nil }
         if let pane = selectedPane, !includesProject(projectPath(for: pane)) {
-            pane.composer?.saveDrafts()
+            pane.composer.saveDrafts()
             windowStoppedViewing()
             selected = nil
             restoreSpacePanes(nil)
@@ -302,7 +292,7 @@ extension PCodeWorkspace {
         navigationGeneration &+= 1
         cancelPendingSelection()
         windowStoppedViewing()
-        selectedPane?.composer?.saveDrafts()
+        selectedPane?.composer.saveDrafts()
         selected = nil
         alongsideID = nil
         pinnedTerminalID = nil

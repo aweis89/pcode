@@ -397,7 +397,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         self.agentsStore = pane.agentsStore
         self.commandsStore = pane.commandsStore
         self.browserStore = pane.browserStore
-        self.btwDrawer = pane.composer?.btwDrawer ?? PCodeDrawer.empty
+        self.btwDrawer = pane.composer.btwDrawer
         self.mainContent = mainContent
         self._lastPaneID = State(initialValue: pane.id)
     }
@@ -415,19 +415,15 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     }
 
     private func actions(isOverlay: Bool) -> PCodeInspectorActions {
-        let surface = pane.surface
         let composer = pane.composer
         let directory = changesStore.sessionDirectory ?? pane.directory
         let sessionID = pane.sessionID
         let hostID = pane.controlHostID
         let state = inspectorState
-        var openWorker: (@MainActor (String) -> Void)?
-        if composer != nil {
-            openWorker = { id in
-                if state.isExpanded { state.isExpanded = false }
-                if isOverlay { closePanel() }
-                pane.showActiveAgent(id)
-            }
+        let openWorker: @MainActor (String) -> Void = { id in
+            if state.isExpanded { state.isExpanded = false }
+            if isOverlay { closePanel() }
+            pane.showActiveAgent(id)
         }
         return PCodeInspectorActions(
             insertIntoComposer: { text in
@@ -439,13 +435,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 if isOverlay {
                     closePanel()
                 }
-                if let surface {
-                    surface.surfaceModel?.sendText(text)
-                    Ghostty.moveFocus(to: surface)
-                } else {
-                    pane.showActivityForReveal()
-                    composer?.insert(text)
-                }
+                pane.showActivityForReveal()
+                composer.insert(text)
             },
             openInEditor: { path, line in
                 let resolved = Self.resolvePath(path, relativeTo: directory)
@@ -470,7 +461,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 PCodeHostControlRPC.stopJobs([jobID], sessionID: sessionID, hostID: hostID)
             },
             openWorker: openWorker,
-            prefillWorkerAction: composer == nil ? nil : pane.workerActions.prefillWorkerAction,
+            prefillWorkerAction: pane.workerActions.prefillWorkerAction,
             manageWorker: { [weak pane] action, workerID, text, completion in
                 guard let pane else { return }
                 pane.manageWorker(action: action, workerID: workerID, text: text, completion: completion)
@@ -550,7 +541,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         GeometryReader { geometry in
             let totalWidth = max(1, geometry.size.width)
             let totalHeight = max(1, geometry.size.height)
-            let btwSession = pane.composer
+            let btwSession: PCodeComposerSession? = pane.composer
             let btwOpen = btwSession != nil && btwDrawer.isOpen && !suppressInspector
             let inspectorVisible = inspectorState.isOpen && !suppressInspector
             // An open `/btw` hides the inspector without closing it (`isOpen` is untouched), so
@@ -613,7 +604,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 : (btwIsSplit ? PCodeBtwSideChatLayout.reservedSplitWidth(cardWidth: btwCardWidth) : 0)
             let placement = PCodePeekPlacement.sidebar(
                 target: peekTarget.target, totalWidth: totalWidth, trailingReserve: trailingReserve,
-                canSplit: !searching && !covered && pane.surface == nil && sidebarPeek?.hasSessionCard == true,
+                canSplit: !searching && !covered && sidebarPeek?.hasSessionCard == true,
                 typography: typography.snapshot)
             let transcriptCovered = covered || (peekTarget.target != nil && placement.splitWidth == nil)
             // Promotion has its own reveal. Resize only on entry/exit, not target swaps.
@@ -795,7 +786,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         }
         .onChange(of: inspectorState.revealToken) { _ in
             // Asking for the inspector while `/btw` hides it closes `/btw`.
-            if btwDrawer.isOpen { pane.composer?.closeBtw() }
+            if btwDrawer.isOpen { pane.composer.closeBtw() }
         }
         .onChange(of: suppressInspector) { _ in
             syncChangesStoreGitPolling()
@@ -811,9 +802,6 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         .onChange(of: pane.id) { newID in
             lastPaneID = newID
             dragStartFraction = nil
-            if pane.composer == nil {
-                overlayBottomInset = 0
-            }
             syncChangesStoreGitPolling()
         }
     }
@@ -1126,8 +1114,8 @@ private struct PCodeBrowserBeside: View {
                 }
             }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let composer = pane.composer, store === pane.browserStore {
-            PCodePaneBrowserWithComposer(composer: composer, store: store, scopeMode: scope)
+        } else if store === pane.browserStore {
+            PCodePaneBrowserWithComposer(composer: pane.composer, store: store, scopeMode: scope)
                 .id(store.storeID)
         } else {
             PCodeInspectorBrowserView(store: store, agentEnabled: false, canToggleAgent: false,

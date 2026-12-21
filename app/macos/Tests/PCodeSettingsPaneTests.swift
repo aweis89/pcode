@@ -1,5 +1,5 @@
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeSettingsPaneTests {
     /// Callers open Settings with each pane's own `tab` constant; each must land on its pane.

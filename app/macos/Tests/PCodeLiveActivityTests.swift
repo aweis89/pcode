@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Activity is for watching work happen (`dev/session-display.md`): notes at full size,
 /// thinking readable, live edits and command output on screen, failures never buried.

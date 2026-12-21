@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// The dictation hold key's press logic and the dictation panel's target rows.
 struct PCodeDictationHoldKeyTests {

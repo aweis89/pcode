@@ -44,9 +44,9 @@ def test_builtin_shared_with_linked_worktree(project):
     for alias in [
         "app-build",
         "pcode/app-build",
-        "tmp/ghostty.building",
-        str(linked / "tmp/ghostty.building"),
-        str(project / "tmp/ghostty.building"),
+        "tmp/ghosttykit.building",
+        str(linked / "tmp/ghosttykit.building"),
+        str(project / "tmp/ghosttykit.building"),
     ]:
         assert resources.canonical_target(linked, alias) == "app-build"
     assert resources.list_resources(linked)[0]["builtin"]

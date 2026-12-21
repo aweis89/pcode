@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// The native composer toolbar's width tiers: Send/Stop and every control stay reachable
 /// at narrow split widths, with large fonts and long paired model labels.

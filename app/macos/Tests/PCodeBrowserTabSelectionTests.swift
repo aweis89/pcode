@@ -1,6 +1,6 @@
 import AppKit
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeBrowserTabSelectionTests {
     private let rows = (0..<5).map { _ in UUID() }

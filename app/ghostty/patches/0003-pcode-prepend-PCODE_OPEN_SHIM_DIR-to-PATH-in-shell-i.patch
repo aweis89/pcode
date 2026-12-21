@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aaron Weisberg <aaronweisberg@gmail.com>
+Date: Sun, 13 Dec 2026 20:05:48 -0700
+Subject: [PATCH 3/4] pcode: prepend PCODE_OPEN_SHIM_DIR to PATH in shell
+ integration
+
+---
+ src/shell-integration/bash/ghostty.bash            | 14 ++++++++++++++
+ .../vendor_conf.d/ghostty-shell-integration.fish   |  8 ++++++++
+ src/shell-integration/zsh/ghostty-integration      | 13 +++++++++++++
+ 3 files changed, 35 insertions(+)
+
+diff --git a/src/shell-integration/bash/ghostty.bash b/src/shell-integration/bash/ghostty.bash
+index 48d160234..a4a21e872 100644
+--- a/src/shell-integration/bash/ghostty.bash
++++ b/src/shell-integration/bash/ghostty.bash
+@@ -86,6 +86,20 @@ if [[ "$GHOSTTY_SHELL_FEATURES" == *"path"* && -n "$GHOSTTY_BIN_DIR" ]]; then
+   fi
+ fi
+ 
++# Keep Pcode's open shim directory ahead of /usr/bin after macOS path_helper
++if [[ -n "${PCODE_OPEN_SHIM_DIR:-}" && -d "$PCODE_OPEN_SHIM_DIR" ]]; then
++  if [[ "$PATH" != "$PCODE_OPEN_SHIM_DIR" && "$PATH" != "$PCODE_OPEN_SHIM_DIR:"* ]]; then
++    _pcode_path=":$PATH:"
++    while [[ "$_pcode_path" == *":$PCODE_OPEN_SHIM_DIR:"* ]]; do
++      _pcode_path="${_pcode_path//":$PCODE_OPEN_SHIM_DIR:"/:}"
++    done
++    _pcode_path="${_pcode_path#:}"
++    _pcode_path="${_pcode_path%:}"
++    export PATH="$PCODE_OPEN_SHIM_DIR${_pcode_path:+:$_pcode_path}"
++    builtin unset _pcode_path
++  fi
++fi
++
+ # Sudo
+ if [[ "$GHOSTTY_SHELL_FEATURES" == *"sudo"* && -n "$TERMINFO" ]]; then
+   # Wrap `sudo` command to ensure Ghostty terminfo is preserved.
+diff --git a/src/shell-integration/fish/vendor_conf.d/ghostty-shell-integration.fish b/src/shell-integration/fish/vendor_conf.d/ghostty-shell-integration.fish
+index e0360b5ac..50de829dc 100644
+--- a/src/shell-integration/fish/vendor_conf.d/ghostty-shell-integration.fish
++++ b/src/shell-integration/fish/vendor_conf.d/ghostty-shell-integration.fish
+@@ -134,6 +134,14 @@ function __ghostty_setup --on-event fish_prompt -d "Setup ghostty integration"
+         end
+     end
+ 
++    # Keep Pcode's open shim directory ahead of /usr/bin after login PATH setup
++    if set -q PCODE_OPEN_SHIM_DIR; and test -n "$PCODE_OPEN_SHIM_DIR"; and test -d "$PCODE_OPEN_SHIM_DIR"
++        while set --function _pcode_idx (contains --index -- "$PCODE_OPEN_SHIM_DIR" $PATH)
++            set --erase PATH[$_pcode_idx]
++        end
++        set --global --export --prepend PATH "$PCODE_OPEN_SHIM_DIR"
++    end
++
+     # Setup prompt marking
+     function __ghostty_mark_prompt_start --on-event fish_prompt --on-event fish_posterror
+         # If we never got the output end event, then we need to send it now.
+diff --git a/src/shell-integration/zsh/ghostty-integration b/src/shell-integration/zsh/ghostty-integration
+index 3e20bfcac..fb23cb2d3 100644
+--- a/src/shell-integration/zsh/ghostty-integration
++++ b/src/shell-integration/zsh/ghostty-integration
+@@ -302,6 +302,19 @@ _ghostty_deferred_init() {
+       fi
+     fi
+ 
++    # Keep Pcode's open shim directory ahead of /usr/bin after macOS path_helper
++    if [[ -n "${PCODE_OPEN_SHIM_DIR:-}" && -d "$PCODE_OPEN_SHIM_DIR" ]]; then
++      if [[ "$PATH" != "$PCODE_OPEN_SHIM_DIR" && "$PATH" != "$PCODE_OPEN_SHIM_DIR:"* ]]; then
++        builtin local _pcode_path=":$PATH:"
++        while [[ "$_pcode_path" == *":$PCODE_OPEN_SHIM_DIR:"* ]]; do
++          _pcode_path="${_pcode_path//":$PCODE_OPEN_SHIM_DIR:"/:}"
++        done
++        _pcode_path="${_pcode_path#:}"
++        _pcode_path="${_pcode_path%:}"
++        builtin export PATH="$PCODE_OPEN_SHIM_DIR${_pcode_path:+:$_pcode_path}"
++      fi
++    fi
++
+     # Sudo
+     if [[ "$GHOSTTY_SHELL_FEATURES" == *"sudo"* ]] && [[ -n "$TERMINFO" ]]; then
+       # Wrap `sudo` command to ensure Ghostty terminfo is preserved

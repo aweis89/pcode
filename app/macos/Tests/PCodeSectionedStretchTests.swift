@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// A long stretch of work reads as sections (commands, sub-agents, one rollup, whatever is
 /// still running) instead of rows alternating with the pills between them.

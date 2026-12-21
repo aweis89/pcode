@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// The native pick list must filter as pcode does. `pick_fuzzy_cases.json` is
 /// pcode's `tests/data/pick_fuzzy_cases.json`, which pcode's own `fuzzy_match`

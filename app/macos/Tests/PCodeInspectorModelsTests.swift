@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeInspectorModelsTests {
     @Test func diffSelectionFormatsSingleAndMultiLineReferences() {

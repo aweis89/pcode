@@ -2,23 +2,6 @@ import AppKit
 import Combine
 import Foundation
 
-/// The `native_composer` preference (on by default; `pcode config set native_composer off`
-/// brings back the terminal editor), read when a session pane opens.
-/// `PCODE_NATIVE_COMPOSER=1|0` overrides it.
-enum PCodeNativeComposer {
-    static var enabled: Bool {
-        enabled(environment: ProcessInfo.processInfo.environment, preferences: PCodePreferences.load())
-    }
-
-    static func enabled(environment: [String: String], preferences: [String: Any]) -> Bool {
-        if let env = environment["PCODE_NATIVE_COMPOSER"], !env.isEmpty {
-            return !["0", "off", "false", "no"].contains(env.lowercased())
-        }
-        // On unless turned off, as `native_composer`'s default in `pcode.preferences`.
-        return (preferences["native_composer"] as? String) != "off"
-    }
-}
-
 /// pcode's user preferences file, found as `pcode.preferences.config_dir` finds it.
 enum PCodePreferences {
     static func url(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {

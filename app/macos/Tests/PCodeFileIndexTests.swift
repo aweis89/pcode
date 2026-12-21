@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// `@` references must offer and insert what pcode's `file_refs.py` would.
 struct PCodeFileIndexTests {

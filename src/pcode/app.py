@@ -109,7 +109,6 @@ from pcode.ui import (
     create_prompt,
     suspended_editor,
 )
-from pcode.ui_surface import native_transcript_active
 from pcode.worktree import (
     SESSION_WORKTREE_PREFIX,
     WORKTREES_DIR,
@@ -366,17 +365,6 @@ class PreviewApp:
             glyphs.apply_nerd(
                 glyphs.wanted_nerd(glyph_setting, ascii_on=ascii_wanted or glyphs.active())
             )
-        from pcode import dock
-
-        # Editor-only (`PCODE_EDITOR_ONLY=1`, `dock.EditorOnly`): this terminal
-        # shows just the editor and the transcript goes nowhere, since the app
-        # draws it from the host. Only for a host client: a session running in
-        # this process (no model to start a host with, say) speaks through this
-        # transcript alone (the trust prompt, "needs a model", config errors),
-        # so the flag is ignored and pcode runs as in any terminal.
-        self.editor_only = host is not None and dock.editor_only_requested()
-        if self.editor_only:
-            self.transcript.console.file = dock.NullSink(sys.stdout.fileno())
         self.running = True
         self._popup_generation = 0
         self._command_popup_generation: int | None = None
@@ -1207,8 +1195,6 @@ class PreviewApp:
 
     def expand_command(self, argument: str) -> None:
         """`/expand-command [on|off]`: the current command whole in the tool rows."""
-        from pcode.ui_surface import native_transcript_active
-
         activity = self.activity
         activity.expand_command = self.toggle_argument(
             "/expand-command", argument, activity.expand_command
@@ -1216,8 +1202,6 @@ class PreviewApp:
         if self.transcript.output is not None:
             self.transcript.output.app.invalidate()
         state = "on" if activity.expand_command else "off"
-        if native_transcript_active():
-            state += " (the native transcript draws its own tool rows)"
         self.transcript.flash(
             f"Expand command: {state}. Usage: /expand-command [on|off]; /tools shows every call"
         )
@@ -1241,11 +1225,6 @@ class PreviewApp:
         if not argument:
             current = self.activity.thinking_mode
             modes = THINKING_MODES
-            if self.editor_only:
-                # Pcode.app's transcript shows thinking or not, as the host's mode says;
-                # this editor's own copy is only what preferences said when it started.
-                modes = ("off", "scrollback")
-                current = getattr(self.controller, "state", {}).get("thinking_mode", current)
             index = modes.index(current) if current in modes else -1
             argument = modes[(index + 1) % len(modes)]
         self.set_thinking_mode(argument)
@@ -2544,15 +2523,6 @@ class PreviewApp:
             return  # Expected: this terminal is on its way out, or to the successor.
         runtime = self.runtime
         successor = getattr(self.controller, "successor", None)
-        if self.editor_only and not successor:
-            self._app_host_closed(runtime)
-            return
-        if self.editor_only:
-            # The warning below goes nowhere in an app pane: say it in the editor.
-            self.activity.flash(
-                f"The session host is restarting as {successor}: /attach {successor}.",
-                seconds=24 * 3600,
-            )
         if successor:
             self.transcript.warning(
                 f"The session host {runtime.id} is restarting on the current pcode as "
@@ -2566,27 +2536,6 @@ class PreviewApp:
         self.activity.busy = False
         if self.activity.startup_label:
             self.activity.finish_startup(ok=False)
-        self.redraw()
-
-    def _app_host_closed(self, runtime) -> None:
-        """`host_closed` in a Pcode.app pane, whose transcript goes nowhere.
-
-        Stopped on purpose (`pcode --kill-hosts`, the sidebar, another
-        terminal's /stop): exit, so the app closes the pane and the session
-        drops back to its recent list. Gone without a word (crashed, killed):
-        keep the pane and say so in the editor, the one place this shows text;
-        otherwise the pane sits there with no host and an empty transcript.
-        """
-        if getattr(self.controller, "host_stopped", False):
-            self.session_ended()
-            return
-        self.activity.busy = False
-        if self.activity.startup_label:
-            self.activity.finish_startup(ok=False)
-        self.activity.flash(
-            f"The session host {runtime.id} has exited. /resume reopens a session here.",
-            seconds=24 * 3600,
-        )
         self.redraw()
 
     async def stop_other_host(self, entry) -> None:
@@ -3549,23 +3498,6 @@ class PreviewApp:
             self.branch = ""
         return self.branch != previous
 
-    def composer_state(self) -> dict:
-        """Composer/turn-local state for Pcode.app's native docked status strip."""
-        steering_pending = self.activity.queued_modes.count("steering") if self.activity.busy else 0
-        queued = (self.activity.queued - steering_pending) if self.activity.busy else 0
-        return {
-            "send_mode": self.next_send_mode,
-            "send_mode_once": bool(self.send_mode_once),
-            "starting": bool(self._startup_pending),
-            "steering_pending": steering_pending,
-            "queued": max(0, queued),
-            "jobs": self.activity.job_count,
-            "btw_running": self.asides.running,
-            "btw_ready": self.asides.unread,
-            "cache_note": self.activity.cache_note or "",
-            "untrusted": self._folder_untrusted(),
-        }
-
     def toolbar(self):
         width = get_app().output.get_size().columns
         location = plain(location_label(self.workspace, self.branch), limit=None)
@@ -3581,7 +3513,6 @@ class PreviewApp:
                 model += f" until {deadline}"
         # Read left to right and cut from the right: the path leads, then send
         # mode and live activity, then metadata, with the help hint last.
-        native_header = self.editor_only or native_transcript_active()
         btw = self.btw_thread()
         btw_model_override = False
         if btw:
@@ -3598,7 +3529,7 @@ class PreviewApp:
             segments = [("mode", f"{self.next_send_mode}{once}")]
         if self._sandbox_enabled():
             segments.extend([("sep", " · "), ("activity", "sandbox")])
-        if not native_header and (mcp_count := self._mcp_enabled_count()):
+        if mcp_count := self._mcp_enabled_count():
             segments.extend([("sep", " · "), ("activity", f"mcp {mcp_count}")])
         if self._folder_untrusted():
             segments.extend([("sep", " · "), ("untrusted", "untrusted")])
@@ -3622,22 +3553,20 @@ class PreviewApp:
             segments.extend([("sep", " · "), ("activity", f"{running} btw running")])
         if unread := self.asides.unread:
             segments.extend([("sep", " · "), ("activity", f"{unread} btw ready")])
-        if not native_header or btw_model_override or not self.model:
-            fallback_active = bool(self.rate_limit_fallback_from) and not btw_model_override
-            model_role = "model-fallback" if fallback_active else "model"
-            model_text = f"↳ {model}" if fallback_active else model
-            segments.extend([("sep", " · "), (model_role, plain(model_text, limit=None))])
-        if not native_header:
-            context = self.controller.context_label()
-            # Colorize the token counts distinctly from the " · " and "/" around them.
-            parts = re.split(r"(~?\d[\d.]*[a-z]?)", context)
-            segments.extend(
-                ("context-value", part)
-                if re.fullmatch(r"~?\d[\d.]*[a-z]?", part)
-                else ("context", part)
-                for part in parts
-                if part
-            )
+        fallback_active = bool(self.rate_limit_fallback_from) and not btw_model_override
+        model_role = "model-fallback" if fallback_active else "model"
+        model_text = f"↳ {model}" if fallback_active else model
+        segments.extend([("sep", " · "), (model_role, plain(model_text, limit=None))])
+        context = self.controller.context_label()
+        # Colorize the token counts distinctly from the " · " and "/" around them.
+        parts = re.split(r"(~?\d[\d.]*[a-z]?)", context)
+        segments.extend(
+            ("context-value", part)
+            if re.fullmatch(r"~?\d[\d.]*[a-z]?", part)
+            else ("context", part)
+            for part in parts
+            if part
+        )
         if self.activity.cache_note:
             segments.extend([("sep", " · "), ("cache", self.activity.cache_note)])
         if self.activity.show_hints:
@@ -3834,12 +3763,6 @@ class PreviewApp:
                 self._startup_pending = False
                 self.activity.finish_startup(ok=False)
                 self.transcript.error(error_message(error), title="Session host failed")
-                if self.editor_only:
-                    # The transcript goes nowhere here, and the app's has no host
-                    # to show: keep the reason in the editor until it is read.
-                    self.activity.flash(
-                        f"Session host failed: {error_message(error)}", seconds=24 * 3600
-                    )
                 early = None
                 session.app.invalidate()
                 return
@@ -4038,22 +3961,8 @@ class PreviewApp:
             load_preferences(),
             supported=self.transcript.console.is_terminal and kitty_graphics_supported(),
         )
-        from pcode import dock
-
-        if self.editor_only:
-            docked = dock.open_editor_only()
-        else:
-            # SPIKE: the editor on a terminal docked under this one (`PCODE_DOCK=1`).
-            docked = await dock.open_dock() if dock.requested() else None
-        dock_io = {}
-        if docked is not None:
-            dock_io["output"] = docked.output
-            # Editor-only reads stdin, the application's default.
-            if docked.input is not None:
-                dock_io["input"] = docked.input
         session = create_prompt(
             self.registry,
-            **dock_io,
             activity=self.activity,
             transcript=self.transcript,
             workspace=lambda: self.workspace,
@@ -4078,7 +3987,6 @@ class PreviewApp:
             # Whichever controller is on screen: /attach replaces it.
             session_title=lambda: self.controller.session_title(),
             session_tips=lambda: self.controller.capability_tips(),
-            composer_state=self.composer_state,
             drafts=drafts,
             kitty_spinners=self._kitty_spinners,
             vi_mode=load_preferences().get("editing_mode", "emacs") == "vi",
@@ -4106,9 +4014,6 @@ class PreviewApp:
             terminal = session.app.output.fileno()
         except NotImplementedError, OSError, ValueError:
             terminal = None
-        if docked is not None:
-            # SPIKE: title, progress and session id belong to the pane, not the dock.
-            terminal = sys.stdout.fileno()
         if terminal is not None:
             mode = load_preferences().get("terminal_progress", "auto")
             self._progress = TabProgress(self.activity, terminal, mode)
@@ -4129,9 +4034,6 @@ class PreviewApp:
                 items.append(drawer.PaneSession(self.active_session_id, terminal))
                 items.append(drawer.PaneHost(self.active_host_id, terminal))
             self._reconciler = Reconciler(items)
-            # Docked, `terminal` is pcode's own pane, not the tinted dock, and its
-            # replies reach `Dock.attach`'s reply filter, so this follows a
-            # light/dark switch there too (re-tinting the dock).
             self._appearance = AppearanceWatch(
                 terminal, active=lambda: self.transcript.theme == "auto"
             )
@@ -4203,8 +4105,6 @@ class PreviewApp:
                 # Queued like a typed message: it waits for the backend the same
                 # way, and Ctrl+C clears it the same way.
                 submit(self.initial_prompt)
-            if docked is not None:
-                docked.attach(session.app, on_theme=self.follow_appearance)
             if self.app_restart_requested and self._app_restart_task is None:
                 # Signalled before the editor ran: act on it now (once: the
                 # editor's future exists a moment before this runs).
@@ -4217,8 +4117,6 @@ class PreviewApp:
         finally:
             # Whatever is still unsent, without waiting for the next save.
             drafts.save()
-            if docked is not None:
-                docked.close()
             if stalls is not None:
                 stalls.stop()
             if self._progress is not None:
@@ -5455,10 +5353,6 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         return
     # A session runs in a background host when asked (--host, session_host on);
     # the canned preview (no model) has nothing to host and stays in-process.
-    # Pcode.app's editor-only panes are the exception: always hosted, they pick
-    # a model with /model in the host's preview.
-    from pcode.dock import editor_only_requested
-
     launch_workspace = args.workspace or Path.cwd()
     launch_prefs = load_preferences(workspace=launch_workspace)
     has_model = bool(
@@ -5466,7 +5360,7 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     )
     hosted = (
         args.attach is not None
-        or (args.host is True and (has_model or editor_only_requested()))
+        or (args.host is True and has_model)
         or (
             args.host is None
             and has_model

@@ -51,20 +51,6 @@ enum PCodeBrowserBrief {
         return "\(header)\n\(body)\n\(footer)\n"
     }
 
-    /// The draft for a terminal composer, on one line. Text reaches a terminal as a paste,
-    /// and if the program has bracketed paste off a newline arrives as Return and would
-    /// send the prompt, so line breaks (and tabs, which could trigger completion) become
-    /// spaces and nothing can submit by itself.
-    static func terminalText(for text: String) -> String? {
-        let body = sanitized(text)
-            .replacingOccurrences(of: "\t", with: " ")
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        guard !body.isEmpty else { return nil }
-        return "\(header) \(body) \(footer) "
-    }
 }
 
 // MARK: - Handoff button
@@ -153,13 +139,7 @@ private struct PCodeBrowserBriefReview: View {
         guard let pane = target else { return }
         dismiss()
         workspace.select(pane)
-        if let surface = pane.surface {
-            guard let draft = PCodeBrowserBrief.terminalText(for: text) else { return }
-            surface.surfaceModel?.sendText(draft)
-            DispatchQueue.main.async { Ghostty.moveFocus(to: surface) }
-        } else if let composer = pane.composer {
-            guard let draft = PCodeBrowserBrief.composerText(for: text) else { return }
-            composer.insert(draft)
-        }
+        guard let draft = PCodeBrowserBrief.composerText(for: text) else { return }
+        pane.composer.insert(draft)
     }
 }

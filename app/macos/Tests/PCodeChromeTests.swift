@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeChromeTests {
     @Test func destinationsOnlyReserveTitleBarSpaceWhenCollapsed() {

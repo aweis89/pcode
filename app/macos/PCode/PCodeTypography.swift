@@ -729,15 +729,15 @@ final class PCodeTypography: ObservableObject {
         discoverSystemFontFamilies().all
     }
 
-    /// Installed fixed-pitch (monospace) font families suitable for code blocks, diffs, and the docked editor.
+    /// Installed fixed-pitch (monospace) font families suitable for code blocks, diffs, and terminals.
     static func availableMonospaceFontFamilies() -> [String] {
         discoverSystemFontFamilies().monospace
     }
 
     // MARK: - Ghostty terminal typography override
 
-    /// Managed Ghostty config snippet loaded after user config so the docked editor's
-    /// terminal surface matches Pcode's code font family and base size.
+    /// Managed Ghostty config snippet loaded after user config so terminal
+    /// surfaces (the shell split) matches Pcode's code font family and base size.
     static var ghosttyOverrideFilePath: String {
         PCode.statePath("ghostty-typography.conf")
     }

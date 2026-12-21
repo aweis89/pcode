@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeSessionContextTests {
     private static var fullPayload: [String: Any] {

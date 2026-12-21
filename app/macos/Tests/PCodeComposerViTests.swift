@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// A plain string the vi engine edits, with a one-level-per-change undo stack.
 private final class FakeViBuffer: PCodeViBuffer {

@@ -2,7 +2,7 @@ import CodeEditSourceEditor
 import Foundation
 import LanguageServerProtocol
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeLSPCompletionTests {
     // MARK: - Snippet stripping

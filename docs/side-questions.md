@@ -157,8 +157,8 @@ its own composer, `@` file picker, model/effort pills, and **Summarize** /
 **Merge** buttons (see [the composer](app/composer.md)). Press `Ctrl+Q` or bare
 `/side` to toggle the drawer, and `Ctrl+\` to cycle between threads.
 
-In terminal-editor panes (`native_composer off`), opening a drawer routes the
-main editor to that side thread (Enter sends a follow-up rather than steering
+When pcode runs in one of Pcode.app's terminal splits, opening a drawer routes
+the main editor to that side thread (Enter sends a follow-up rather than steering
 main; `Ctrl+Enter` still interrupts main; `Esc` or `Ctrl+Q` returns to main).
 
 ## The popup

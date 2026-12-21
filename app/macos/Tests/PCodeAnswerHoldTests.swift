@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Following the bottom stops once the turn's answer reaches the top of the viewport.
 extension PCodeTranscriptTests {

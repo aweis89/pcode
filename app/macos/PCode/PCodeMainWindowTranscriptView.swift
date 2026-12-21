@@ -88,8 +88,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
     let controller: PCodeLiveTranscriptController
     var bottomContentInset: CGFloat = 0
     var extraBottomScrollPadding: CGFloat = 0
-    weak var composerSurface: Ghostty.SurfaceView?
-    /// A native-composer pane, which has no editor surface to find it by.
+    /// The session pane this transcript belongs to.
     weak var nativePane: PCodeSessionPane?
     /// Draw the session's result below the last row (`PCodeTranscriptResultFooter`).
     var showsResultFooter = false
@@ -106,15 +105,10 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         PCodeTranscriptResultFooter.install(in: document, pane: pane, workspace: workspace, theme: theme)
     }
 
-    /// The pane this transcript belongs to: the native one, else the one running `composerSurface`.
+    /// The pane this transcript belongs to, held weakly.
     private func paneResolver() -> () -> PCodeSessionPane? {
-        weak var composer = composerSurface
         weak var native = nativePane
-        return {
-            if let native { return native }
-            guard let composer else { return nil }
-            return PCodeWorkspaceController.existing?.workspace.pane(for: composer)
-        }
+        return { native }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -134,9 +128,8 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.extraBottomScrollPadding = extraBottomScrollPadding
         scrollView.transcriptDocumentView.holdsAtAnswers = true
         syncResultFooter(scrollView.transcriptDocumentView)
-        scrollView.followComposerToast(nativePane?.composer?.$toast.eraseToAnyPublisher())
+        scrollView.followComposerToast(nativePane?.composer.$toast.eraseToAnyPublisher())
         // So a live peek of this pane scrolls this transcript, not another pane's.
-        composerSurface?.pcodeTranscriptScrollView = scrollView
         nativePane?.transcriptScrollView = scrollView
         scrollView.followTurn(in: nativePane)
         // Opened with a response unread: mark where the new part starts once history lands.
@@ -219,22 +212,19 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
     }
 
     private func wireWorkspaceRecovery() {
-        weak var composer = composerSurface
         let paneFor = paneResolver()
-        controller.initialRelaunchAttempt = composer?.pcodeHostRelaunchAttempt ?? 0
         controller.maxRelaunchAttempts = PCodeWorkspace.maxHostRelaunchAttempts
         if let session = nativePane?.composer {
-            // The native composer spawned this host and owns relaunching it.
+            // The composer spawned this host and owns relaunching it.
             controller.onRequestRelaunch = { [weak session] isManual, _ in
                 session?.requestRelaunch(isManual: isManual) ?? .keepWaiting
             }
             controller.liveThinkingMode = { [weak session] in
                 session?.state.thinkingMode
             }
-            controller.onConnected = nil
         } else {
+            controller.onRequestRelaunch = { _, _ in .failed("The session host didn't start in time.") }
             controller.liveThinkingMode = nil
-            wireSurfaceRecovery(composer: composer)
         }
         paneFor()?.startDebugActivityFeed()
         controller.deferInspectorPreload = {
@@ -268,40 +258,16 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         }
     }
 
-    private func wireSurfaceRecovery(composer: Ghostty.SurfaceView?) {
-        weak var composer = composer
-        controller.onRequestRelaunch = { isManual, unavailableDuration in
-            guard let composer, let workspace = PCodeWorkspaceController.existing?.workspace else {
-                return .failed("The session host didn't start in time.")
-            }
-            guard let pane = workspace.pane(for: composer) else { return .keepWaiting }
-            return workspace.presentation(for: pane).handleHostUnavailable(
-                for: composer,
-                isManual: isManual,
-                unavailableDuration: unavailableDuration)
-        }
-        controller.onConnected = {
-            guard let composer, let workspace = PCodeWorkspaceController.existing?.workspace,
-                  let pane = workspace.pane(for: composer) else { return }
-            workspace.presentation(for: pane).noteHostConnected(for: composer)
-        }
-    }
-
     private func wireFocusHandlers(on scrollView: PCodeTranscriptScrollView) {
-        weak var composer = composerSurface
         let paneFor = paneResolver()
-        /// The view that takes typing: the editor surface, or the native composer's text view.
-        let input: () -> NSView? = { composer ?? paneFor()?.composer?.textView }
+        /// The view that takes typing: the composer's text view.
+        let input: () -> NSView? = { paneFor()?.composer.textView }
         scrollView.transcriptDocumentView.onReturnFocusToComposer = {
-            if let composer {
-                Ghostty.moveFocus(to: composer)
-            } else {
-                paneFor()?.focusInput()
-            }
+            paneFor()?.focusInput()
         }
-        // A file or image dropped on the scrollback goes to this pane's native composer.
-        scrollView.onDropFiles = nativePane?.composer == nil ? nil : { board in
-            paneFor()?.composer?.pasteImage(from: board) ?? false
+        // A file or image dropped on the scrollback goes to this pane's composer.
+        scrollView.onDropFiles = nativePane == nil ? nil : { board in
+            paneFor()?.composer.pasteImage(from: board) ?? false
         }
         scrollView.transcriptDocumentView.onUserScrolledToEnd = {
             guard let pane = paneFor() else { return }
@@ -393,14 +359,14 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                     guard let schedule = PCodeTranscriptEventTarget.schedule(
                         id, sessionID: pane.sessionID, in: workspace.schedules(for: path)
                     ) else {
-                        pane.composer?.showToast("Couldn't identify this schedule. Check Scheduled in the sidebar.")
+                        pane.composer.showToast("Couldn't identify this schedule. Check Scheduled in the sidebar.")
                         return
                     }
                     workspace.presentSchedule(schedule, projectPath: path)
                 case "conductor":
                     pane.commandWorkspace?.showConductor()
                 case "side":
-                    guard let composer = pane.composer else { return }
+                    let composer = pane.composer
                     if id.isEmpty {
                         PCodeSideThreadMenu(title: "Side chats").show(for: composer)
                     } else {
@@ -470,11 +436,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                             pane.refocusAfterTreeNavigation()
                         }
                     case .failure(let error):
-                        if let composer = pane.composer {
-                            composer.showToast(error.localizedDescription)
-                        } else {
-                            NSSound.beep()
-                        }
+                        pane.composer.showToast(error.localizedDescription)
                     }
                 }
             }
@@ -546,8 +508,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             }
         }
         scrollView.composerHasSelection = {
-            if let composer { return composer.surface.map(ghostty_surface_has_selection) ?? false }
-            guard let text = paneFor()?.composer?.textView else { return false }
+            guard let text = paneFor()?.composer.textView else { return false }
             return text.selectedRange().length > 0
         }
         scrollView.canHandleFindShortcut = { [weak scrollView] in
@@ -611,19 +572,15 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
     }
 }
 
-/// Main-window live AppKit transcript layer mounted over the Ghostty scrollback surface
-/// and underneath `PCodeDockCard` and the `/btw` drawer.
+/// A session pane's live AppKit transcript, above its composer.
 struct PCodeMainWindowTranscriptView: View {
     @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let sessionID: String?
     var hostID: String? = nil
     let bottomContentInset: CGFloat
-    var composerSurface: Ghostty.SurfaceView? = nil
-    /// The pane's boot card is showing: it already says the session is starting.
-    var booting = false
-    /// A native-composer pane: its composer owns the controller (to show prompts sent
-    /// before the host attached) and stands in for `composerSurface` everywhere.
-    var nativePane: PCodeSessionPane? = nil
+    /// The session pane: its composer owns the controller (to show prompts sent
+    /// before the host attached).
+    let nativePane: PCodeSessionPane
     /// Optional background override (e.g. Conductor's lifted side-card surface) so the
     /// transcript scroll view and dissolve gradients stay seamless with their card chrome.
     var surfaceBackground: NSColor? = nil
@@ -637,40 +594,32 @@ struct PCodeMainWindowTranscriptView: View {
         sessionID: String?,
         hostID: String? = nil,
         bottomContentInset: CGFloat,
-        composerSurface: Ghostty.SurfaceView? = nil,
-        booting: Bool = false,
-        nativePane: PCodeSessionPane? = nil,
+        nativePane: PCodeSessionPane,
         surfaceBackground: NSColor? = nil,
         showsResultFooter: Bool = false
     ) {
         self.sessionID = sessionID
         self.hostID = hostID
         self.bottomContentInset = bottomContentInset
-        self.composerSurface = composerSurface
-        self.booting = booting
         self.nativePane = nativePane
         self.surfaceBackground = surfaceBackground
         self.showsResultFooter = showsResultFooter
-        _controller = StateObject(wrappedValue: nativePane?.composer?.transcript ?? PCodeLiveTranscriptController())
+        _controller = StateObject(wrappedValue: nativePane.composer.transcript)
     }
     @State private var pendingOverlayHeight: CGFloat = 0
     /// Fade above the opaque inset band; below the Jump-to-bottom button's 14pt offset.
     static let insetFadeHeight: CGFloat = 12
 
-    /// A native pane says nothing while its host starts, restarts or reconnects: sent
+    /// The pane says nothing while its host starts, restarts or reconnects: sent
     /// messages wait in the composer, whose strip is the one sign of it. Only a failure,
     /// which needs the user, shows.
     private var showsConnectionCard: Bool {
         let state = controller.connectionState
         if state == .connected { return false }
-        if let composer = nativePane?.composer {
-            // The native composer renders its own host-failure notice (with Reopen + Dismiss)
-            // when `composer.connection` is `.failed`; avoid stacking a second error card.
-            if case .failed = composer.connection { return false }
-            return state.showsAction
-        }
-        if nativePane != nil { return state.showsAction }
-        return !(booting && state == .starting)
+        // The composer renders its own host-failure notice (with Reopen + Dismiss)
+        // when `composer.connection` is `.failed`; avoid stacking a second error card.
+        if case .failed = nativePane.composer.connection { return false }
+        return state.showsAction
     }
 
     private var pendingScrollPadding: CGFloat {
@@ -713,7 +662,6 @@ struct PCodeMainWindowTranscriptView: View {
                 controller: controller,
                 bottomContentInset: bottomContentInset,
                 extraBottomScrollPadding: extraScrollPadding,
-                composerSurface: composerSurface,
                 nativePane: nativePane,
                 showsResultFooter: showsResultFooter)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

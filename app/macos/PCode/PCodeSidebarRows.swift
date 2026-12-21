@@ -246,9 +246,9 @@ struct PCodePaneRow<Actions: View>: View {
     @ViewBuilder var actions: () -> Actions
 
     var body: some View {
-        if pane.isBlank, let composer = pane.composer {
+        if pane.isBlank {
             PCodeDraftPaneRow(
-                draft: composer.draftTitle,
+                draft: pane.composer.draftTitle,
                 folderName: folderName,
                 folderPath: folderPath,
                 flatSection: flatSection,
@@ -476,7 +476,7 @@ struct PCodeSessionRow<Actions: View>: View {
         if let browserPane, let onOpenBrowser,
            browserPane.browserStore.hasAnyTabAgentDriving
             || browserPane.browserStore.hasAnyTabPaused
-            || browserPane.composer?.state.browserPaneEnabled == true
+            || browserPane.composer.state.browserPaneEnabled == true
             || (browserPane.inspectorState.isOpen && browserPane.inspectorState.activeTab == .browser)
         {
             Button("Open Browser", action: onOpenBrowser)

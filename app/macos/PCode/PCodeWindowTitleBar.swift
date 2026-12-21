@@ -108,8 +108,8 @@ struct PCodeWindowTitleBar: View {
     /// this window's controls; Peek and snapshot callers keep their local controls.
     static func hasSessionControls(pane: PCodeSessionPane, workspace: PCodeWorkspace?) -> Bool {
         guard let workspace, workspace.spaceLayout.visible.contains(.sessions),
-              workspace.selectedPane === pane, pane.surface == nil, let session = pane.composer else { return false }
-        return !session.isConductor
+              workspace.selectedPane === pane else { return false }
+        return !pane.composer.isConductor
     }
 
     private var sessionVisible: Bool {
@@ -229,7 +229,7 @@ struct PCodeWindowTitleBar: View {
                         PaneToggles(
                             pane: pane,
                             inspector: pane.inspectorState,
-                            drawer: pane.composer?.btwDrawer ?? .empty,
+                            drawer: pane.composer.btwDrawer,
                             content: trailingToggles
                         )
                     } else {
@@ -745,7 +745,7 @@ private struct PCodeActivePaneUsageCard: View {
         self.workspace = workspace
         self.pane = pane
         self.inspectorState = pane.inspectorState
-        self.btwDrawer = pane.composer?.btwDrawer ?? pane.surface?.pcodeDrawer ?? PCodeDrawer.empty
+        self.btwDrawer = pane.composer.btwDrawer
         self.detailSize = detailSize
         self.conductorVisible = conductorVisible
         self.showingFullWidthOverlay = showingFullWidthOverlay
@@ -766,7 +766,7 @@ private struct PCodeActivePaneUsageCard: View {
     /// Conductor, or a full-width Browser or Board): the panel steps aside rather than block
     /// its header, and comes back when that panel closes, without being turned off.
     private func covered(inspectorReserve: CGFloat) -> Bool {
-        let btwOpen = (pane.composer != nil || pane.surface != nil) && btwDrawer.isOpen
+        let btwOpen = btwDrawer.isOpen
         let inspectorCovers = inspectorState.isOpen && inspectorReserve == 0
         // `/btw` takes over a split Inspector's column, so it only covers without one.
         let btwCovers = btwOpen && inspectorReserve == 0
@@ -985,30 +985,6 @@ private struct PCodeActiveSessionTitleContent: View {
         savedInfo?.worktreeName ?? pane.worktreeName
     }
 
-    private var modelParts: (provider: String?, name: String) {
-        PCodeSessionMetadataDisplay.splitModel(pane.modelName)
-    }
-
-    private var effortLabel: String? {
-        PCodeSessionMetadataDisplay.normalizedEffort(pane.modelEffort)
-    }
-
-    private var contextRatio: Double? {
-        PCodeSessionMetadataDisplay.contextFillRatio(pane.contextUsage)
-    }
-
-    private var contextAccentColor: Color {
-        guard let ratio = contextRatio else { return .secondary }
-        if ratio >= 0.90 { return .red.opacity(0.9) }
-        if ratio >= 0.75 { return .orange.opacity(0.9) }
-        return .secondary
-    }
-
-    private var usesNativeComposer: Bool { pane.composer != nil }
-    private var hasContext: Bool { !pane.contextUsage.isEmpty }
-    private var showTitlebarModel: Bool { !usesNativeComposer && !modelParts.name.isEmpty }
-    private var showTitlebarContext: Bool { !usesNativeComposer && hasContext }
-
     private var projectPill: some View {
         HStack(spacing: 4.5) {
             Text(projectName)
@@ -1058,104 +1034,6 @@ private struct PCodeActiveSessionTitleContent: View {
                 workspace.openInspectorChanges(in: pane)
             }
 
-            if showTitlebarModel {
-                let isRateLimitFallback = !pane.rateLimitFallbackFrom.isEmpty
-                let activeTeam = pane.team
-                HStack(spacing: 4) {
-                    if isRateLimitFallback {
-                        Image(systemName: "arrow.turn.down.right")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(Color.orange.opacity(0.9))
-                    }
-                    if activeTeam != nil {
-                        Image(systemName: "person.2")
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.secondary.opacity(0.75))
-                    } else if let provider = modelParts.provider {
-                        Text(provider)
-                            .font(.system(size: 10.5, weight: .regular))
-                            .foregroundStyle(.secondary.opacity(0.65))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    Text(modelParts.name)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .layoutPriority(1)
-                    if let activeTeam {
-                        Text("→")
-                            .font(.system(size: 10, weight: .regular))
-                            .foregroundStyle(.secondary.opacity(0.55))
-                        Text(activeTeam.shortWorker)
-                            .font(.system(size: 10.5, weight: .regular))
-                            .foregroundStyle(.secondary.opacity(0.85))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    if let effortLabel {
-                        Text("(\(effortLabel))")
-                            .font(.system(size: 10.5, weight: .regular))
-                            .foregroundStyle(.secondary.opacity(0.65))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2.5)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(isRateLimitFallback ? Color.orange.opacity(0.10) : Color.primary.opacity(0.06))
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            isRateLimitFallback ? Color.orange.opacity(0.58) : Color.clear,
-                            lineWidth: isRateLimitFallback ? 0.85 : 0
-                        )
-                )
-                .help(
-                    isRateLimitFallback
-                        ? (activeTeam.map {
-                            "Team \($0.spec) (\($0.lead) → \($0.worker)) — switched from \(pane.rateLimitFallbackFrom) due to rate limit"
-                        } ?? "Switched from \(pane.rateLimitFallbackFrom) due to rate limit")
-                        : (activeTeam.map { "Team \($0.spec): \($0.lead) → \($0.worker)" } ?? pane.modelName)
-                )
-                .allowsHitTesting(isRateLimitFallback || activeTeam != nil)
-            }
-
-            if showTitlebarContext {
-                HStack(spacing: 5) {
-                    if let ratio = contextRatio {
-                        let barWidth: CGFloat = 24
-                        let fillWidth: CGFloat = ratio > 0 ? max(2, barWidth * ratio) : 0
-                        ZStack(alignment: .leading) {
-                            Capsule(style: .continuous)
-                                .fill(Color.primary.opacity(0.10))
-                            if fillWidth > 0 {
-                                Capsule(style: .continuous)
-                                    .fill(contextAccentColor.opacity(0.8))
-                                    .frame(width: fillWidth)
-                            }
-                        }
-                        .frame(width: barWidth, height: 3.5)
-                    }
-                    Text(pane.contextUsage)
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(contextAccentColor)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2.5)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(0.06))
-                )
-                .allowsHitTesting(false)
-            }
-
             PCodeTitleBarUsageButton(
                 usageStore: usageStore,
                 activeModel: pane.modelName,
@@ -1181,7 +1059,8 @@ private struct PCodeActiveSessionTitleContent: View {
             titleCluster
                 .frame(minWidth: controls ? 0 : nil, maxWidth: controls ? .infinity : nil)
                 .clipped()
-            if controls, let session = pane.composer {
+            if controls {
+                let session = pane.composer
                 HStack(spacing: 6) {
                     if placement == .titleBar {
                         PCodeModelEffortControls(pane: pane, session: session)

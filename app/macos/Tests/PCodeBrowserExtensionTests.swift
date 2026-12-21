@@ -4,7 +4,7 @@ import Foundation
 import SwiftUI
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 /// A real `WKWebExtension` content script fills a login the way a password manager does
 /// (silent `.value` writes, no events), and the agent's tools must not read any of it back.

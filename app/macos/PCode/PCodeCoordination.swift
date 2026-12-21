@@ -700,7 +700,7 @@ struct PCodeCoordinationView: View {
                 guard !Task.isCancelled else { return }
                 if let result = next.first(where: { !$0.active && watching.contains($0.id) }),
                    workspace.selectedPane?.sessionID == result.session {
-                    workspace.selectedPane?.composer?.showToast("Request \(result.key.prefix(8)) \(result.status)")
+                    workspace.selectedPane?.composer.showToast("Request \(result.key.prefix(8)) \(result.status)")
                 }
                 let visible = detail ? next : next.filter(\.active)
                 if items != visible { items = visible }
@@ -1111,7 +1111,7 @@ struct PCodeCoordinationView: View {
         }) {
             _ = workspace.open(saved, select: true)
         } else {
-            workspace.conductorPane?.composer?.showToast("Session unavailable in this profile.")
+            workspace.conductorPane?.composer.showToast("Session unavailable in this profile.")
         }
     }
 

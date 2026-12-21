@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Bare `/browser` is the app's tab picker (share and stop); the host's modes still run
 /// when typed, but nothing in the app offers them.

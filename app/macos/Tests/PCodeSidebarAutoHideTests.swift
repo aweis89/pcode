@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 @MainActor
 final class PCodeSidebarAutoHideTests {

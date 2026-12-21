@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Language-server settings, editor hints, direnv and the "not installed" re-check.
 struct PCodeLSPSettingsTests {

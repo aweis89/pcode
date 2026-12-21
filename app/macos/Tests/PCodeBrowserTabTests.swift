@@ -3,7 +3,7 @@ import Foundation
 import Network
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 // Opt in with scripts/login_benchmark.py. This suite is outside the normal app-test list.
 struct PCodeLoginBenchmark {

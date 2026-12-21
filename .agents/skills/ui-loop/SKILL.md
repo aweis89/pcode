@@ -1,12 +1,11 @@
 ---
 name: ui-loop
-description: See and drive the Pcode macOS app (app/macos on patched upstream Ghostty, including the Swift workspace) while changing its UI. Use when working on the app's Swift code, popups, drawer, native composer, docked editor or any pcode rendering inside the app, to snapshot windows, send keys and clicks, check selection and focus, and catch one-frame flicker yourself instead of asking the user to look.
+description: See and drive the Pcode macOS app (app/macos/Pcode.xcodeproj, including the Swift workspace and its Ghostty shell split) while changing its UI. Use when working on the app's Swift code, popups, drawer, native composer or any pcode rendering inside the app, to snapshot windows, send keys and clicks, check selection and focus, and catch one-frame flicker yourself instead of asking the user to look.
 ---
 
 # UI loop
 
-The Pcode app (pcode's Swift in `app/macos`, built onto upstream Ghostty at
-`app/ghostty.lock` plus `app/ghostty/patches` by `app/scripts/build.sh`) has
+The Pcode app (`app/macos/Pcode.xcodeproj`, built by `app/scripts/build.sh`) has
 a debug socket (`app/macos/PCode/Ghostty/DebugSocket.swift`). Start
 the app with `GHOSTTY_DEBUG_SOCKET=<path>` and `scripts/gdbg.py` can then read
 and drive it:
@@ -32,8 +31,8 @@ look at it with `read_file`, then drive the interaction that broke.
 ```sh
 # From the pcode repo (any worktree). A separate bundle ID keeps the user's
 # Pcode.app untouched. Uses a fast incremental Debug build by default locally
-# (pass --release for ReleaseLocal, or --clean for a full reset). Add
-# GHOSTTY_SRC=<checkout> to try patch work in progress (make app-patches-checkout).
+# (pass --release for Release, or --clean for a full reset). Add
+# GHOSTTY_SRC=<checkout> to try Zig patch work in progress (make app-patches-checkout).
 # A fresh worktree needs its own Python host and debug client interpreter.
 test -x .venv/bin/pcode || uv sync --locked
 D=$(mktemp -d /tmp/pcode-ui.XXXXXX)
@@ -44,7 +43,7 @@ g() { .venv/bin/python -I scripts/gdbg.py --socket "$D/app.sock" "$@"; }
 (
   export XDG_STATE_HOME="$D/state" XDG_CONFIG_HOME="$D/config" PCODE_CONFIG_DIR="$D/config/pcode"
   export PCODE_HOST_DIR="$D/state/pcode/hosts" PCODE_SESSION_DIR="$D/state/pcode/sessions"
-  export PCODE_WORKSPACE=1 PCODE_NATIVE_COMPOSER=1 PCODE_COMMAND="$PWD/.venv/bin/pcode"
+  export PCODE_COMMAND="$PWD/.venv/bin/pcode"
   g launch --app "$D/PcodeMytest.app" --log "$D/app.log"
 )
 g dump
@@ -58,11 +57,9 @@ replaces.
 `launch` waits for a visible window, not a ready session. On a fresh launch,
 choose a throwaway project in the picker. Before judging session UI, verify
 `g dump` shows `responder=PCodeComposerTextView` with the composer focused,
-or find `PCodeComposerTextView` in `g views`. Zero terminal surfaces is normal.
-A Swift sidebar alone proves nothing: `PCODE_NATIVE_COMPOSER=0` keeps the
-Swift transcript but puts a Ghostty editor underneath. Use that only to test
-the legacy editor. For standalone Ghostty tests use `PCODE_WORKSPACE=0` with
-`launch --wait-terminal --command /tmp/run.sh`.
+or find `PCodeComposerTextView` in `g views`. Zero terminal surfaces is normal
+until you open the shell split (⌘J), which is a Ghostty surface `text -s ID`
+can read.
 
 Launching stays in the background (`PCODE_BACKGROUND_LAUNCH=1`): the window
 opens behind the user's windows and never takes focus (Restart Pcode keeps
@@ -124,11 +121,8 @@ launch. `--json` prints the raw reply.
   workspace (`pgrep -f 'pcode.host .*--workspace /private/tmp/<yours>'`).
 - **Keys assume a US layout.** Key codes are US ANSI; characters without a key
   are inserted as text.
-- **The Ghostty build has its own traps.** A one-off
-  `xcodebuild -create-xcframework` failure (exit 70) passes on rerun. Compile
-  errors are hidden behind zig's "exit 65"; see
-  [dev/dependencies.md](../../../dev/dependencies.md) for rerunning the failed
-  command to see them.
+- **The app build has its own traps**; see
+  [dev/dependencies.md](../../../dev/dependencies.md) (Pcode.app build).
 - **The workspace window ignores `--command`.** With workspace mode on (the
   default), the window starts each pane's host by running `$PCODE_COMMAND`,
   and `launch` passes your environment on. Run from inside a pcode session,
@@ -147,12 +141,11 @@ launch. `--json` prints the raw reply.
   `snap -w 0` takes them; a plain `snap` shows only the main window.
 - **Synthetic ⌘V doesn't paste** (not even text): test image paste with
   `/paste-image`, which takes the same save-and-insert path.
-- **`make app-test` syncs `app/macos` automatically.** It waits on
-  `tmp/ghostty.building` (and reclaims stale locks automatically), checks the
-  upstream lock/patch stamp, syncs `app/macos/{PCode,Tests,Deps}` incrementally,
-  and shares the `Debug` DerivedData cache with `app/scripts/build.sh --no-install`
-  and local `--out` builds (pass `ONLY=PCodeFooTests` to run a single test
-  class). You no longer need to run `build.sh --no-install` before `make app-test`.
+- **`make app-test` builds what it needs.** It builds the app and the
+  `PcodeTests` bundle in this checkout's own DerivedData, incrementally, and
+  shares it with `app/scripts/build.sh --no-install` and local `--out` builds
+  (pass `ONLY=PCodeFooTests` to run a single test class). You don't need to
+  run `build.sh --no-install` before `make app-test`.
 - **The preview model never plans, runs jobs or answers `/btw`.** Drive the
   task strip with `PCODE_DEBUG_PLAN_FILE=<json file>`, and the inspector's
   Activity tab with `PCODE_DEBUG_ACTIVITY_FILE=<json file>`: a list of

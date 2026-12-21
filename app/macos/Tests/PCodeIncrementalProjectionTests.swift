@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// `PCodeIncrementalProjector` must give exactly what a full projection gives, after every
 /// streamed change, whatever the presentation settings do in between.

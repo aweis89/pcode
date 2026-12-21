@@ -1,13 +1,13 @@
 import AppKit
 import ObjectiveC
 import XCTest
-@testable import Ghostty
+@testable import Pcode
 
 /// Where UI tests put their windows: Pcode's virtual display (`PCodeVirtualDisplay`), so
 /// a test run never pops windows up over the user's work.
 ///
 /// **This is automatic.** The test bundle's principal class (`PCodeTestBundle`, set as
-/// `NSPrincipalClass` by the GhosttyTests target) hooks `NSWindow`'s ordering methods
+/// `NSPrincipalClass` by the PcodeTests target) hooks `NSWindow`'s ordering methods
 /// before any test runs, so every window a test or the app code under test orders in
 /// (`orderFront`, `makeKeyAndOrderFront`, `orderFrontRegardless`, `showWindow`, panels,
 /// child windows) is first moved onto the virtual display. The test still gets a real,
@@ -188,7 +188,7 @@ extension NSWindow {
 }
 
 /// The test bundle's `NSPrincipalClass`: XCTest instantiates it when it loads the bundle,
-/// before any XCTest or Swift Testing test runs. Set by the GhosttyTests target's
+/// before any XCTest or Swift Testing test runs. Set by the PcodeTests target's
 /// `INFOPLIST_KEY_NSPrincipalClass` (app/ghostty/patches). XCTest loads bundles on the
 /// main thread.
 @objc(PCodeTestBundle)

@@ -656,7 +656,7 @@ final class PCodeOpenURLServer {
             if let paneID = request.paneID, let found = workspace.panes.first(where: { $0.id == paneID }) {
                 candidate = found
             } else if let hostID = request.hostID,
-                      let found = workspace.panes.first(where: { $0.launchHostID == hostID || $0.composer?.hostID == hostID }) {
+                      let found = workspace.panes.first(where: { $0.launchHostID == hostID || $0.composer.hostID == hostID }) {
                 candidate = found
             } else {
                 candidate = nil

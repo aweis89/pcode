@@ -14,8 +14,6 @@ struct PCodePeekTarget: Equatable {
     let paneID: UUID?
     let info: PCodeSessionInfo?
     var taskTarget: PCodeTaskEditTarget? = nil
-    /// True when an open pane renders a Ghostty terminal surface (never reads `PCodeJournalCache`).
-    var hasTerminalSurface: Bool = false
 
     /// True when `paneID` or `sessionID` refers to the same session this target peeks.
     func matches(paneID otherPaneID: UUID?, sessionID otherSessionID: String?) -> Bool {
@@ -923,7 +921,6 @@ struct PCodePeekPromotion: Equatable {
     let paneID: UUID?
     let sessionID: String?
     let wasLiveCard: Bool
-    let wasTerminalPane: Bool
     /// Preserve the card's position even if the promoted session has a different Inspector.
     var placement = PCodePeekPlacement()
 
@@ -1351,8 +1348,7 @@ final class PCodePeekController: ObservableObject {
     /// the session being selected/opened; otherwise performs a normal quiet dismiss.
     func promoteToActive(
         paneID: UUID? = nil,
-        sessionID: String? = nil,
-        isTerminalPane: Bool = false
+        sessionID: String? = nil
     ) -> PCodePeekPromotion? {
         guard let current = target,
               current.matches(paneID: paneID, sessionID: sessionID)
@@ -1365,7 +1361,6 @@ final class PCodePeekController: ObservableObject {
             paneID: paneID ?? current.paneID,
             sessionID: sessionID ?? current.sessionID,
             wasLiveCard: current.isOpen,
-            wasTerminalPane: current.isOpen && isTerminalPane,
             placement: placement
         )
         cancelPendingOpen()
@@ -1720,8 +1715,6 @@ final class PCodePeekController: ObservableObject {
     private func prefetch(_ rowTarget: PCodePeekTarget) {
         guard rowTarget.taskTarget == nil, let sessionID = rowTarget.sessionID, !sessionID.isEmpty else { return }
         if rowTarget.isOpen {
-            // Terminal panes render `Ghostty.SurfaceView` and never read `PCodeJournalCache`.
-            guard !rowTarget.hasTerminalSurface else { return }
             // An open native pane whose transcript isn't parked will preload its journal on Peek open;
             // warming `PCodeJournalCache` during dwell builds its `PCodePreparedHistory` off-thread.
             if let paneID = rowTarget.paneID, PCodeParkedTranscripts.shared.contains(paneID: paneID) {
@@ -1862,89 +1855,6 @@ final class PCodePeekController: ObservableObject {
     }
 }
 
-/// Transparent overlay that forwards scroll-wheel events to a live-peeked session's
-/// transcript scroll view while blocking mouse clicks from stealing focus or sending input.
-private struct PCodePeekScrollShield: NSViewRepresentable {
-    let pane: PCodeSessionPane
-
-    func makeNSView(context: Context) -> ShieldView {
-        let view = ShieldView()
-        view.targetSurface = pane.surface
-        view.pane = pane
-        return view
-    }
-
-    func updateNSView(_ nsView: ShieldView, context: Context) {
-        nsView.targetSurface = pane.surface
-        nsView.pane = pane
-    }
-
-    static func dismantleNSView(_ nsView: ShieldView, coordinator: ()) {
-        nsView.releaseTranscriptFocus()
-    }
-
-    final class ShieldView: NSView {
-        weak var targetSurface: Ghostty.SurfaceView?
-        /// A native-composer pane has no surface; its transcript is found through the pane.
-        weak var pane: PCodeSessionPane?
-
-        override func scrollWheel(with event: NSEvent) {
-            if let transcript = peekedTranscript {
-                transcript.scrollWheel(with: event)
-            } else {
-                targetSurface?.scrollWheel(with: event)
-            }
-        }
-
-        /// The peeked pane's own transcript, the one its view mounted under this
-        /// shield; never another pane's, which a search of the view tree could find.
-        private var peekedTranscript: PCodeTranscriptScrollView? {
-            guard let transcript = targetSurface?.pcodeTranscriptScrollView ?? pane?.transcriptScrollView,
-                  transcript.window === window,
-                  !transcript.isHiddenOrHasHiddenAncestor else { return nil }
-            return transcript
-        }
-
-        /// Clicks over the peeked transcript reach it, so its per-turn actions (copy, branch,
-        /// fork) work; clicks anywhere else in the pane stop here.
-        override func hitTest(_ point: NSPoint) -> NSView? {
-            if let transcript = peekedTranscript, let superview {
-                let local = transcript.convert(superview.convert(point, to: nil), from: nil)
-                if transcript.bounds.contains(local) {
-                    holdTranscriptFocus(transcript)
-                    return nil
-                }
-            }
-            return super.hitTest(point)
-        }
-
-        /// The transcript whose click-to-focus this shield turned off, to turn back on.
-        private weak var unfocusedTranscript: PCodeTranscriptScrollView?
-
-        private func holdTranscriptFocus(_ transcript: PCodeTranscriptScrollView) {
-            guard unfocusedTranscript !== transcript else { return }
-            releaseTranscriptFocus()
-            transcript.transcriptDocumentView.focusesOnClick = false
-            unfocusedTranscript = transcript
-        }
-
-        func releaseTranscriptFocus() {
-            unfocusedTranscript?.transcriptDocumentView.focusesOnClick = true
-            unfocusedTranscript = nil
-        }
-
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if newWindow == nil { releaseTranscriptFocus() }
-            super.viewWillMove(toWindow: newWindow)
-        }
-
-        override func mouseDown(with event: NSEvent) {}
-        override func mouseUp(with event: NSEvent) {}
-        override func rightMouseDown(with event: NSEvent) {}
-        override func otherMouseDown(with event: NSEvent) {}
-    }
-}
-
 /// Compute from the unsplit conversation width, never the resized transcript. Changing
 /// Peek targets or pinning the card must not feed a new width back into this decision.
 struct PCodePeekPlacement: Equatable {
@@ -1960,7 +1870,7 @@ struct PCodePeekPlacement: Equatable {
         canSplit: Bool, typography: PCodeTypographySnapshot
     ) -> Self {
         var placement = Self(trailingReserve: trailingReserve)
-        guard canSplit, let target, target.taskTarget == nil, !target.hasTerminalSurface else { return placement }
+        guard canSplit, let target, target.taskTarget == nil else { return placement }
         // Protect wide code, tables and diffs as well as prose from rewrapping on hover.
         let activeWidth = max(
             PCodeTranscriptDocumentView.readingMeasures(for: typography).wide
@@ -2007,8 +1917,6 @@ struct PCodePeekOverlay: View {
     /// Gap above and below the floating card. The docked Conductor card shares it so the two
     /// line up when shown side by side.
     static let cardVerticalInset: CGFloat = 14
-    /// Widest the name floating over a terminal Peek gets, to cover little of it.
-    static let terminalTitleMaxWidth: CGFloat = 300
     /// Space kept clear on each side of a centered Peek title: the open and close buttons
     /// (two 26pt buttons 6pt apart) plus a gap.
     static let peekButtonsClearance: CGFloat = 70
@@ -2061,9 +1969,7 @@ struct PCodePeekOverlay: View {
 
     private func showsBackdrop(for target: PCodePeekTarget) -> Bool {
         if target.taskTarget != nil { return true }
-        if target.isOpen, let paneID = target.paneID, let livePane = resolveLivePane(paneID) {
-            return livePane.surface == nil
-        }
+        if target.isOpen, let paneID = target.paneID, resolveLivePane(paneID) != nil { return true }
         return !target.isOpen
     }
 
@@ -2166,86 +2072,41 @@ struct PCodePeekOverlay: View {
             .padding(.trailing, split ? 0 : placement.trailingReserve)
     }
 
-    @ViewBuilder
     private func livePeekView(target: PCodePeekTarget, pane: PCodeSessionPane) -> some View {
-        if pane.surface == nil {
-            floatingCard {
-                livePeekCard(target: target, pane: pane)
-            }
-        } else {
-            // A terminal pane fills the detail area, at the size it was presized to.
+        floatingCard {
             livePeekCard(target: target, pane: pane)
-                .onHover { peek.overlayHoverChanged($0) }
         }
     }
 
     private func livePeekCard(target: PCodePeekTarget, pane: PCodeSessionPane) -> some View {
-        let isNativePane = pane.surface == nil
-        if isNativePane, !peek.pinned {
-            pane.composer?.clearPendingFocus()
+        if !peek.pinned {
+            pane.composer.clearPendingFocus()
         }
         let paneView = PCodeSessionPaneView(
             pane: pane,
             showInspector: false,
-            interactive: isNativePane,
-            onInteract: isNativePane ? { peek.engage() } : nil
+            interactive: true,
+            onInteract: { peek.engage() }
         )
         .id(pane.id)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(surfaceColors.background)
         .environment(\.pcodeTranscriptPausePolicy, .peek)
         .onAppear {
-            guard isNativePane else { return }
             // Wait for the parked transcript to move into the card. A quick promotion
             // may already have returned it to the main pane by then.
             DispatchQueue.main.async { [weak pane] in
                 guard let pane, let view = pane.transcriptScrollView, view.pausePolicy == .peek else { return }
-                view.transcriptDocumentView.openPeek(running: pane.composer?.isBusy == true || pane.activity == .running)
+                view.transcriptDocumentView.openPeek(running: pane.composer.isBusy || pane.activity == .running)
             }
         }
 
-        return Group {
-            if isNativePane {
-                // Native-composer panes are directly interactive in Peek (quick message without switching).
-                VStack(spacing: 0) {
-                    peekHeader(target: target) {
-                        PCodeLivePeekTitle(pane: pane, workspace: workspace)
-                    }
-                    paneView
-                }
-            } else {
-                // A header row would shrink the terminal and reflow its PTY, so the name floats
-                // over it, centered at the top, with the buttons at the trailing edge. The scroll
-                // shield keeps clicks from sending raw terminal input.
-                ZStack(alignment: .top) {
-                    paneView
-
-                    PCodePeekScrollShield(pane: pane)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    ZStack(alignment: .trailing) {
-                        PCodeLivePeekTitle(pane: pane, workspace: workspace)
-                            .padding(.horizontal, 9)
-                            .frame(height: 26)
-                            .background(
-                                cardBackground,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(0.13), lineWidth: 1)
-                            )
-                            // Cut off past this width, or sooner in a narrow detail area.
-                            .frame(maxWidth: Self.terminalTitleMaxWidth)
-                            .frame(maxWidth: .infinity)
-                            .padding(.horizontal, Self.peekButtonsClearance)
-                        peekActionButtons(target: target)
-                    }
-                    .environment(\.colorScheme, transcriptColorScheme)
-                    .padding(.top, 12)
-                    .padding(.horizontal, 16)
-                }
+        // Directly interactive in Peek (quick message without switching).
+        return VStack(spacing: 0) {
+            peekHeader(target: target) {
+                PCodeLivePeekTitle(pane: pane, workspace: workspace)
             }
+            paneView
         }
     }
 

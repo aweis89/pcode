@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 /// Camera/microphone permission decisions for Browser pages (getUserMedia).
 struct PCodeBrowserMediaPermissionTests {

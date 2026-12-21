@@ -38,7 +38,6 @@ def _probe(monkeypatch, *, term="xterm-ghostty", answer=b"", probe_drawer=True, 
     monkeypatch.setenv("TERM", term)
     monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.delenv("TERM_PROGRAM", raising=False)
-    monkeypatch.delenv("PCODE_EDITOR_ONLY", raising=False)
     monkeypatch.setattr(theme, "_drawer_protocol", None)
     monkeypatch.setattr(theme, "_popup_protocol", None)
     monkeypatch.setattr(theme, "_pending_input", bytearray())

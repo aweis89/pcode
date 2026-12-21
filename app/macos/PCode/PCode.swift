@@ -1,12 +1,12 @@
 import AppKit
 import GhosttyKit
 
-/// What pcode's drawer, popup and dock share: checks on what pcode sends,
+/// What pcode's drawer and popup share: checks on what pcode sends,
 /// the overlay terminals the popup runs, and how APCs are routed.
 ///
 /// pcode talks to us with APCs (`ESC _ pcode;<payload> ESC \`), which reach us
 /// as `GHOSTTY_ACTION_PCODE_EVENT`. A terminal of the window speaks to its own
-/// drawer, popup and dock card (`PCodeDrawer`, `PCodePopup`, `PCodeDock`); an
+/// drawer and popup (`PCodeDrawer`, `PCodePopup`); an
 /// overlay terminal the popup runs speaks only to its owner. Neither can use the other's
 /// verbs. The drawer is native and runs no terminal.
 enum PCode {
@@ -164,19 +164,9 @@ private var pcodeDrawerKey: UInt8 = 0
 private var pcodePopupKey: UInt8 = 0
 private var pcodeCompletionKey: UInt8 = 0
 private var pcodeToastKey: UInt8 = 0
-private var pcodeDockKey: UInt8 = 0
 private var pcodeOwnerKey: UInt8 = 0
 private var pcodeSessionKey: UInt8 = 0
 private var pcodeHostKey: UInt8 = 0
-private var pcodeSessionPaneKey: UInt8 = 0
-private var pcodeHostRelaunchAttemptKey: UInt8 = 0
-private var pcodeTranscriptKey: UInt8 = 0
-
-/// Holds an associated object without keeping it alive.
-private final class PCodeWeakBox {
-    weak var value: AnyObject?
-    init(_ value: AnyObject?) { self.value = value }
-}
 
 /// Holds the owner weakly: the owner holds its overlay's surface, not the other way round.
 private final class WeakOwner: NSObject {
@@ -227,20 +217,6 @@ extension Ghostty.SurfaceView {
         return toast
     }
 
-    /// This surface's editor card layout state, made the first time it is asked for.
-    var pcodeDock: PCodeDock {
-        if let dock = objc_getAssociatedObject(self, &pcodeDockKey) as? PCodeDock {
-            return dock
-        }
-        let dock = PCodeDock(surfaceView: self)
-        objc_setAssociatedObject(self, &pcodeDockKey, dock, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        return dock
-    }
-
-    var existingPCodeDock: PCodeDock? {
-        objc_getAssociatedObject(self, &pcodeDockKey) as? PCodeDock
-    }
-
     var existingPCodePopup: PCodePopup? {
         objc_getAssociatedObject(self, &pcodePopupKey) as? PCodePopup
     }
@@ -265,7 +241,6 @@ extension Ghostty.SurfaceView {
             objc_setAssociatedObject(self, &pcodeSessionKey, newValue, .OBJC_ASSOCIATION_COPY_NONATOMIC)
             // The window encodes its surface tree, so it is the window that is now stale.
             window?.invalidateRestorableState()
-            NotificationCenter.default.post(name: PCodeWorkspace.sessionChanged, object: self)
         }
     }
 
@@ -275,7 +250,6 @@ extension Ghostty.SurfaceView {
         set {
             guard newValue != pcodeHost else { return }
             objc_setAssociatedObject(self, &pcodeHostKey, newValue, .OBJC_ASSOCIATION_COPY_NONATOMIC)
-            NotificationCenter.default.post(name: PCodeWorkspace.sessionChanged, object: self)
         }
     }
 
@@ -302,19 +276,6 @@ extension Ghostty.SurfaceView {
     /// True if this surface is a pcode popup's overlay terminal, even a dropped one.
     var isPCodeOverlay: Bool { pcodeOwnerBox != nil }
 
-    /// True for a `PCodeSessionPane`'s primary surface, whose popup, completion
-    /// and toast layers are mounted at pane level in `PCodeSessionPaneView`.
-    var pcodeIsSessionPane: Bool {
-        get { (objc_getAssociatedObject(self, &pcodeSessionPaneKey) as? Bool) ?? false }
-        set { objc_setAssociatedObject(self, &pcodeSessionPaneKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
-    }
-
-    /// How many times the workspace has automatically relaunched this pane's host.
-    var pcodeHostRelaunchAttempt: Int {
-        get { (objc_getAssociatedObject(self, &pcodeHostRelaunchAttemptKey) as? Int) ?? 0 }
-        set { objc_setAssociatedObject(self, &pcodeHostRelaunchAttemptKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
-    }
-
     /// The popup this surface is the overlay terminal of, while it is still there.
     var pcodeOwner: PCodeOverlayOwner? { pcodeOwnerBox?.owner }
 
@@ -336,11 +297,6 @@ extension Ghostty.SurfaceView {
         case "session":
             let id = String(payload.dropFirst("session;".count))
             let valid = Self.pcodeResumeInput(id) == nil ? nil : id
-            // A resuming workspace pane's client says "no session" once before it
-            // attaches to its host; dropping the session the app opened the pane for
-            // would show it untitled until then. Once attached, an empty marker
-            // (`/new` before its first turn) is honored.
-            if valid == nil, pcodeIsSessionPane, pcodeHost == nil, pcodeSession != nil { return }
             pcodeSession = valid
         case "host":
             let id = String(payload.dropFirst("host;".count))
@@ -351,34 +307,9 @@ extension Ghostty.SurfaceView {
             pcodeCompletion.handle(payload)
         case "toast":
             pcodeToast.handle(payload)
-        case "ready", "dock-rows", "startup-input", "composer":
-            pcodeDock.handle(payload)
         default:
             pcodeDrawer.handle(payload)
         }
-    }
-
-    /// For a session pane's editor terminal, the height the card shows from its
-    /// bottom edge; the rest of the 40-row grid is clipped off and must not take
-    /// clicks. Nil (all of it) before pcode is ready, while it fills the pane.
-    var pcodeDockVisibleHeight: CGFloat? {
-        guard pcodeIsSessionPane, let dock = existingPCodeDock else { return nil }
-        return PCodeDock.visibleHeight(
-            ready: dock.ready,
-            rows: dock.rows,
-            cell: cellSize.height,
-            surfaceRows: surfaceSize.map { Int($0.rows) })
-    }
-
-    /// The native transcript a session pane's editor terminal sits under, most
-    /// recently mounted (a live peek mounts its own). Weak: the view owns it.
-    var pcodeTranscriptScrollView: PCodeTranscriptScrollView? {
-        get { (objc_getAssociatedObject(self, &pcodeTranscriptKey) as? PCodeWeakBox)?.value as? PCodeTranscriptScrollView }
-        set { objc_setAssociatedObject(self, &pcodeTranscriptKey, PCodeWeakBox(newValue), .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
-    }
-
-    func pcodeWillKeyDown(_ event: NSEvent) {
-        NotificationCenter.default.post(name: PCodeSessionPane.surfaceKeyPressed, object: pcodeWindowSurface)
     }
 
     /// This surface took the keyboard. While its popup is shown, the popup gets it back.

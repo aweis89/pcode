@@ -1,7 +1,6 @@
 #!/bin/sh
-# Turn a built Ghostty.app (copied to <app>) into Pcode.app in place: its own
-# name, bundle ID and icon, so it installs beside stock Ghostty, then ad-hoc
-# sign it. Shared by build.sh (local builds) and the app release workflow.
+# Brand a built Pcode.app (copied to <app>) in place: its name, bundle ID,
+# icon, fonts, URL and document types, then sign it. Shared by build.sh (local builds) and the app release workflow.
 #
 # Usage: app/scripts/brand.sh <app> [version]
 #
@@ -32,12 +31,6 @@ if [ -n "$version" ]; then
     pb "Set :CFBundleShortVersionString $version"
     pb "Set :CFBundleVersion $version"
 fi
-# Sparkle's feeds are upstream Ghostty's; keep automatic checks off for good
-# (the AppDelegate patch points checkForUpdates at Homebrew instead).
-pb "Set :SUEnableAutomaticChecks false" 2>/dev/null || pb "Add :SUEnableAutomaticChecks bool false"
-
-# Upstream's "New Ghostty Tab/Window Here" Finder services open stock Ghostty windows.
-pb "Delete :NSServices" 2>/dev/null || true
 
 # Default web browser: System Settings only lists an app that claims the
 # http/https schemes *and* HTML documents. The HTML type ranks Alternate so it
@@ -45,8 +38,8 @@ pb "Delete :NSServices" 2>/dev/null || true
 # PCodeAppHooksImpl.openDocument passes them on to the next browser.
 # PCodeSystemURLHandler receives the links. Test builds with their own
 # BUNDLE_ID declare these too, so they and the real app see each other as
-# "another browser". Appended (not replaced) so upstream entries survive;
-# skipped when already present so rerunning on the same bundle is harmless.
+# "another browser". Appended (not replaced) so Pcode-Info.plist's entries
+# survive; skipped when already present so rerunning on the same bundle is harmless.
 array_count() { plutil -extract "$1" raw "$plist" 2>/dev/null || echo; }
 if ! plutil -p "$plist" | grep -q '"https"'; then
     n=$(array_count CFBundleURLTypes)
@@ -115,20 +108,13 @@ pb "Add :NSAppTransportSecurity dict" 2>/dev/null || true
 pb "Set :NSAppTransportSecurity:NSAllowsArbitraryLoadsInWebContent true" 2>/dev/null \
     || pb "Add :NSAppTransportSecurity:NSAllowsArbitraryLoadsInWebContent bool true"
 
-# Icon. CFBundleIconName selects Ghostty's Icon Composer asset in Assets.car,
-# which beats any .icns, so drop it. The dock tile plugin repaints Ghostty's
-# icon on pre-Tahoe macOS (and only serves the `macos-icon` option), so drop
-# that too.
+# Icon.
 icns="$here/icon/AppIcon.icns"
 if [ -f "$icns" ]; then
     cp "$icns" "$app/Contents/Resources/Pcode.icns"
-    pb "Delete :CFBundleIconName" 2>/dev/null || true
-    pb "Set :CFBundleIconFile Pcode"
-    rm -rf "$app/Contents/PlugIns/DockTilePlugin.plugin"
-    rmdir "$app/Contents/PlugIns" 2>/dev/null || true
-    pb "Delete :NSDockTilePlugIn" 2>/dev/null || true
+    pb "Set :CFBundleIconFile Pcode" 2>/dev/null || pb "Add :CFBundleIconFile string Pcode"
 else
-    echo "warning: $icns missing; keeping Ghostty's icon" >&2
+    echo "warning: $icns missing; the app has no icon" >&2
 fi
 
 # Bundled fonts (e.g. JetBrains Mono) for app-owned SwiftUI typography.
@@ -182,7 +168,7 @@ if [ "$hardened_runtime" = "1" ]; then
         entitlements="$here/macos/PCodeRelease.entitlements"
         if [ "$identity" = "-" ]; then
             # Ad-hoc binaries carry no Team ID, so Hardened Runtime requires
-            # disable-library-validation to load bundled frameworks (Sparkle).
+            # disable-library-validation to load bundled frameworks.
             # Real certificate builds use PCodeRelease.entitlements directly
             # with library validation enabled.
             tmp_entitlements=$(mktemp "${TMPDIR:-/tmp}/pcode-entitlements.XXXXXX")

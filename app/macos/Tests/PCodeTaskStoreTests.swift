@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Verifies `PCodeTaskStore` against the shared `tests/data/task_cases.json` fixtures
 /// so Swift and Python never drift on project keys, frontmatter parsing, or formatting,

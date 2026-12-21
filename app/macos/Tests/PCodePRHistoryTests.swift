@@ -1,7 +1,7 @@
 import Foundation
 import os
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 @MainActor
 struct PCodePRHistoryTests {

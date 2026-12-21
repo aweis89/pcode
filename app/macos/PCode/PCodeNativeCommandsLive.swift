@@ -180,7 +180,8 @@ extension PCodeNativeCommands {
             guard let target = workspace.newSession(directory: pane?.projectPath ?? session.directory,
                                                     reuseDraft: false) else { return }
             // The new pane's composer queues it until its host is up.
-            guard let composer = target.composer, composer !== session || fromBlank else {
+            let composer = target.composer
+            guard composer !== session || fromBlank else {
                 return toast("Started a session; send the prompt there.")
             }
             _ = composer.submit(prompt)

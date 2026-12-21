@@ -535,7 +535,7 @@ extension PCodeWorkspace {
         present: (PCodeNativeCommands.Presentation) -> Void,
         toast: @escaping (String) -> Void
     ) {
-        guard let composer = pane.composer else { return }
+        let composer = pane.composer
         browserRegistry.sync(workspace: self)
         let list = composer.state.browserExternal.map(PCodeBrowserSharePicker.externalList)
             ?? PCodeBrowserSharePicker.list(browserShareCandidates(for: pane), status: composer.browserShareStatus)
@@ -550,7 +550,7 @@ extension PCodeWorkspace {
     /// Put the chosen tab in `pane`'s browser, show it there, and turn agent control on.
     /// The toast reports the host's answer, never an optimistic guess.
     func shareBrowser(_ choice: PCodeBrowserSharePicker.Choice, with pane: PCodeSessionPane, toast: @escaping (String) -> Void) {
-        guard let composer = pane.composer else { return }
+        let composer = pane.composer
         let id: UUID
         // A different client may have changed the browser while the picker was open.
         guard (choice == .disconnectExternal) == (composer.state.browserExternal != nil) else {

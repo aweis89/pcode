@@ -417,7 +417,6 @@ def test_trust_command_shows_status_toggles_skills_and_rebuilds_agent(tmp_path, 
         style == "class:bottom-toolbar.untrusted" and text == "untrusted"
         for style, text in fragments
     )
-    assert app.composer_state()["untrusted"] is True
     assert "/skill:deploy" not in app.skill_command_names
     assert "untrusted" in dict(app.controller.session_overview())["Trust"]
 
@@ -449,7 +448,6 @@ def test_trust_command_shows_status_toggles_skills_and_rebuilds_agent(tmp_path, 
     )
     assert local.authority == "operator"
     assert not any("untrusted" in text for _, text in _toolbar_text(app))
-    assert app.composer_state()["untrusted"] is False
 
     # /trust no reverts to untrusted, drops the skill, rebuilds to authority='none', restores pill.
     app.handle("/trust no")

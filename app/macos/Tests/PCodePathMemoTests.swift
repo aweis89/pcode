@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodePathMemoTests {
     /// A temp dir holding `real/` and `link -> real`, removed by the caller.

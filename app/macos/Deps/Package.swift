@@ -1,10 +1,8 @@
 // swift-tools-version:5.9
-// Every Swift library Pcode.app uses. The app build copies this package into
-// the Ghostty checkout as macos/PCodeDeps, and the pbxproj patch links its one
+// Every Swift library Pcode.app uses. Pcode.xcodeproj links this package's one
 // product, so a new library is a change here alone: add it below and to
-// PCodeDeps.swift, build, then copy the pins Xcode chose back as build.sh's
-// note says. Package.resolved beside this file is the whole app workspace's
-// (upstream's Sparkle too), not this package's own.
+// PCodeDeps.swift, build, then commit the Package.resolved Xcode updates in
+// Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm.
 import PackageDescription
 
 let package = Package(

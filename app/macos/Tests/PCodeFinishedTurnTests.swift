@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Once a turn has finished, nothing plays a streaming animation over what it wrote: no
 /// reveal waiting below the fold, no glide down through it on returning to the pane.

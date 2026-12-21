@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Verifies `PCodeScheduleStore` reads what `pcode.schedules` writes (the shared
 /// `tests/data/schedule_cases.json` fixtures), plus the pieces that are the app's own:
