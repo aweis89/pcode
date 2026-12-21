@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import SwiftUI
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// `PCodeSidebarRowProps`: what the list resolves for each sidebar row, and the equality
 /// that lets SwiftUI skip rows a selection or Peek change doesn't touch.

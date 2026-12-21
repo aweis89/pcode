@@ -2,7 +2,7 @@ import AppKit
 import Darwin
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeOpenURLServerTests {
     private static func sendJSON(_ payload: [String: Any], to socketPath: String) throws -> [String: Any] {

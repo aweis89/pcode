@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeNotificationsTests {
     @Test @MainActor func inboxCollectsAcrossProjectsAndNavigatesOnlyOnOpen() {

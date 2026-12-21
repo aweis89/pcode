@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 /// The side-pane browser's settings model and history (dev/agentic-browser-plan.md, v2.5).
 struct PCodeBrowserSettingsTests {

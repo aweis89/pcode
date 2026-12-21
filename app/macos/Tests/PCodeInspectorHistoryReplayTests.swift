@@ -3,7 +3,7 @@ import Combine
 import Foundation
 import SwiftUI
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeInspectorHistoryReplayTests {
     private static func edit(_ callID: String, path: String) -> PCodeHostEvent {

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// The rules behind what the Files tab's viewer shows before a session's first edit
 /// (`PCodeSessionStartView`).

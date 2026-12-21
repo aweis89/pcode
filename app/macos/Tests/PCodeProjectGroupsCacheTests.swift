@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// `PCodeProjectGroupsCache`: `projectGroups` is built once and every input change
 /// reaches the next read. The fixture stands in for `PCodeWorkspace` (which needs a

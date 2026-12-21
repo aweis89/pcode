@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// The native composer's host protocol: RPC framing, mirrored state, spawn output and keys.
 struct PCodeComposerTests {

@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 /// In-memory HTML only, with no credential provider, persistent website data, or real site.
 @MainActor

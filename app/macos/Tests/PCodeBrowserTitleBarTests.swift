@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Address display, ⌘L, and which controls fold into the browser toolbar's ⋯ menu.
 struct PCodeBrowserTitleBarTests {

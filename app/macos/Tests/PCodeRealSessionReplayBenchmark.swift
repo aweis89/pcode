@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Opt-in benchmark: replay a real session's `transcript.jsonl` through every main-thread
 /// path a large session takes, and write the timings to a report. Outside the normal

@@ -2,7 +2,7 @@ import CoreLocation
 import Foundation
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 /// Screen sharing, geolocation and web notification permissions for Browser pages.
 struct PCodeBrowserSitePermissionTests {

@@ -1,6 +1,6 @@
 import AppKit
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// A fake accessibility element.
 private final class FakeNode: PCodeGUIAXNode {

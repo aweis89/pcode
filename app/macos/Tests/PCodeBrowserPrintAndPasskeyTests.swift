@@ -3,7 +3,7 @@ import Foundation
 import PDFKit
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 @MainActor
 struct PCodeBrowserPrintAndPasskeyTests {

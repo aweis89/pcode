@@ -1,6 +1,6 @@
 import AppKit
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeNavigationHistoryTests {
     private func location(_ title: String, board: String? = nil) -> PCodeNavigationLocation {

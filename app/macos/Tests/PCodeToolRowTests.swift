@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Collapsed tool rows: left-hugging headers, one left edge with prose, capped group
 /// summaries, and the hover peek.

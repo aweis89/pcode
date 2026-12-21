@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// pcode's completion menu as it arrives, and where the list is laid out.
 @Suite

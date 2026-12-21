@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Recall and drafts must behave, and land on disk, as pcode's terminal
 /// editor's (`src/pcode/drafts.py`), which reads the same directory.

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Under memory pressure the app-wide caches shrink on a warning and empty on a critical one
 /// (`PCodeMemoryPressure`); the browser registry hears about it through the same listener.

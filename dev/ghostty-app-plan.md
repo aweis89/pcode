@@ -32,40 +32,51 @@ tool calls and diff widgets are not possible on a cell grid.
 
 ## Building Ghostty from source
 
-`app/scripts/build.sh` builds upstream Ghostty at `app/ghostty.lock` with the
-series in `app/ghostty/patches` applied and `app/macos` copied in (its header
-says what goes where). The fork it used to build, `aweis89/ghostty-smooth`
+Pcode.app is its own Xcode project, `app/macos/Pcode.xcodeproj`, built by
+`app/scripts/build.sh` (`make app`, `make app-build`, `make app-test`). Its
+folders are file-system synchronized groups, so a new Swift file needs no
+project edit:
+
+- `app/macos/App`: the app delegate, `main.swift`, `MainMenu.xib`, assets,
+  and `GhosttyAppShims.swift` (upstream window classes the vendored files
+  still name).
+- `app/macos/Ghostty`: upstream's terminal surface layer, vendored (see its
+  README). Bump it with `app/scripts/ghostty-vendor.sh <new commit>`.
+- `app/macos/PCode`: pcode's app code. `app/macos/Tests`: the unit tests
+  (target `PcodeTests`, hosted by the app).
+- `app/macos/Deps`: the local Swift package that pulls in every library.
+
+The one thing still built from upstream is libghostty itself.
+`app/scripts/ghosttykit.sh` builds it with zig from upstream at
+`app/ghostty.lock` with `app/ghostty/patches` applied, and caches the result
+(`GhosttyKit.xcframework` plus the `ghostty` and `terminfo` resources) in
+`tmp/ghosttykit/<key>`, linked as `app/macos/GhosttyKit`. Only a lock, patch
+or zig change rebuilds it. The fork it used to build, `aweis89/ghostty-smooth`
 (`~/p/ghostty-smooth`), is retired: don't build from or push to it.
 
-- **What's a patch.** Only what can't live in `app/macos`: the `pcode;` APC
-  handed to the app as `GHOSTTY_ACTION_PCODE_EVENT`, `PCODE_HUSH_LOGIN`, the
-  shared SYMROOT Swift packages need, the app's package
-  dependency and macOS 15 target, and upstream Swift call sites into
-  `PCodeHooks` (`app/macos/PCode/Ghostty/`). New app behavior goes behind a
-  hook there, so the Swift patch stays one-line call sites.
+- **What's a patch.** Only Zig and shell-integration changes: the `pcode;`
+  APC handed to the app as `GHOSTTY_ACTION_PCODE_EVENT`, `PCODE_HUSH_LOGIN`,
+  the open-URL shim on `PATH`, and the `top` terminfo fix. Swift changes go
+  in `app/macos` directly; in `app/macos/Ghostty` keep them to call sites
+  into `PCodeHooks` (`app/macos/PCode/Ghostty/`) so bumps merge cleanly.
 - **Editing a patch.** `make app-patches-checkout` clones upstream at the lock
   into `tmp/ghostty-patches-<checkout>` with the series as commits on branch
   `pcode`. Commit (or `git rebase -i`) there, try it with
   `GHOSTTY_SRC=<that dir> make app-build`, then `make app-patches-export` and
-  commit `app/ghostty/patches`. A `GHOSTTY_SRC` build copies pcode's
-  `Package.resolved` over the checkout's, which `app-patches-checkout` marks
-  skip-worktree so it stays out of patch commits.
-  Patches carry their author's email in `From:`: the checkout takes pcode's
-  `user.email`, but a `GIT_AUTHOR_EMAIL` from a parent `.envrc` still wins
-  there, so check the addresses export prints.
+  commit `app/ghostty/patches`. Patches carry their author's email in
+  `From:`: the checkout takes pcode's `user.email`, but a `GIT_AUTHOR_EMAIL`
+  from a parent `.envrc` still wins there, so check the addresses export
+  prints.
 - **Bumping upstream.** In the patches checkout,
   `git fetch origin <ref> && git rebase --onto FETCH_HEAD <old lock>` and
-  resolve; then here `make app-lock REF=<new sha>`, `make app-patches-export`,
-  build, and commit the lock and patches together.
+  resolve, then `make app-patches-export`. Here, run
+  `app/scripts/ghostty-vendor.sh <new sha>` and resolve its conflicts
+  *before* `make app-lock REF=<new sha>` (it merges from the old lock), then
+  build and commit the lock, patches and vendored files together.
 - **Adding a Swift library.** Add it to `app/macos/Deps/Package.swift` (and
-  `PCodeDeps.swift`), build, and copy the pins back as build.sh's note says.
-  The pbxproj patch links only the local `PCodeDeps` package, so it never
-  changes for a new library.
-
-Trap: Xcode 26 and later ship without the Metal compiler. `zig build` then
-fails at `metal Ghostty (Ghostty.ir)`, and the follow-on `xcodebuild` error
-(no `GhosttyKit.xcframework`) hides the cause. Fix it with
-`xcodebuild -downloadComponent MetalToolchain` (about 840 MB, no sudo needed).
+  `PCodeDeps.swift`), build, and commit the `Package.resolved` Xcode updates
+  in `Pcode.xcodeproj`. The project links only the local `PCodeDeps`
+  package, so it never changes for a new library.
 
 ## The app
 
@@ -120,17 +131,18 @@ native Swift pre-PTY launcher and per-action surface defaults
 
 ## Risks
 
-- **Patch upkeep.** A Zig and Swift terminal emulator, in languages this repo
-  does not use, rebased against a fast-moving upstream. Keeping the series
-  small (everything else in `app/macos`) is what keeps this cheap.
+- **Upstream upkeep.** Four Zig and shell patches to rebase, and about 90
+  vendored Swift files to three-way merge on each bump. Keeping pcode's edits
+  in the vendored files to `PCodeHooks` call sites is what keeps this cheap;
+  bump only when upstream has something worth taking.
 
 ## Alternatives
 
 - **No fork, launcher only.** `PCode.app` itself needs no patched source: a launcher
   around stock Ghostty with its own config gives the app, splits, tabs, and
   themes.
-- **Build on libghostty.** Ghostty's README describes `libghostty` as an
-  embeddable library with a minimal example app. A small app of our own on top
-  of it might be less to carry than a rebranded full Ghostty. Not investigated.
+- **Build on libghostty.** Done (2026-12): the app is its own project on
+  `GhosttyKit` plus upstream's vendored surface layer; see
+  [native-app-plan.md](native-app-plan.md) step 4.
 - **Electron client.** See [desktop-host-plan.md](desktop-host-plan.md). Pick
   that if rich blocks matter more than keeping one UI.

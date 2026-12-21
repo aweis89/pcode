@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Session state from the host's `observe_transcript` stream (`state`, `session_changed`).
 struct PCodeHostStateTests {

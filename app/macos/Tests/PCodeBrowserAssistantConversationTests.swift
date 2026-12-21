@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Saved Browser assistant conversations: the store on disk, resuming (with no permission
 /// carried over), the provider boundary for resumed chats, and the activity summary.

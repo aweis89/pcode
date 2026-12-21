@@ -71,7 +71,7 @@ def _registry(db: sqlite3.Connection, root: Path) -> dict[str, dict]:
     if (root / "app/scripts/build.sh").is_file() and (root / "app/ghostty.lock").is_file():
         entries["app-build"] = {
             "name": "app-build",
-            "aliases": ["pcode/app-build", "tmp/ghostty.building"],
+            "aliases": ["pcode/app-build", "tmp/ghosttykit.building"],
             "builtin": True,
         }
     for alias, name in db.execute(

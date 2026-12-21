@@ -1,7 +1,7 @@
 import Foundation
 import SQLite3
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Projecting quota windows from the local usage ledger between real syncs.
 struct PCodeUsageEstimateTests {

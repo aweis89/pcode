@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// The document view's projections, driven by host events, checked against a full
 /// projection on every pass (`PCodeIncrementalProjector.verifiesAgainstFullProjection`).

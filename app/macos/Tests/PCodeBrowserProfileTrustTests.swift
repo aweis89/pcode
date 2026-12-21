@@ -3,7 +3,7 @@ import Foundation
 import Network
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 /// Browser profiles on tabs, per-profile agent blocking, and the trusted-sites gate.
 /// Every store here gets its own settings in a throwaway `UserDefaults` suite and a stubbed

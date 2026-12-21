@@ -422,18 +422,11 @@ Inspect library source and package metadata, not credential stores, `.env`
 files, private keys, or token files. API discovery should not require live model
 requests or authentication.
 
-### Pcode.app build (upstream Ghostty plus patches)
+### Pcode.app build (own Xcode project, GhosttyKit from zig)
 
 How it's put together is in [ghostty-app-plan.md](ghostty-app-plan.md#building-ghostty-from-source).
 Traps:
 
-- `zig build` shows only the last lines of a failed `xcodebuild`. To see the
-  error, rerun its `failed command` by hand under the build lock, from
-  `$(realpath tmp/ghostty)/macos` and with its `SYMROOT` exactly as printed.
-  A `SYMROOT` spelled through a worktree's `tmp` symlink is the same
-  directory under another name: Xcode warns of stale files "outside of the
-  allowed root paths", and the next real build failed in a package module
-  (`SwiftDriver CodeEditLanguages`) until one more clean rerun.
 - "The following build commands failed: Running SwiftLint for
   CodeEditSourceEditor/CodeEditTextView" is noise from those packages' own
   lint plugins (`The folder "Output" doesn't exist`). `build.sh` sets
@@ -441,21 +434,23 @@ Traps:
   by hand needs it too, or it prints the noise again (the build still
   succeeds; look for `BUILD FAILED` or a nonzero exit).
 - Don't turn on Xcode's compilation cache (`COMPILATION_CACHE_ENABLE_CACHING`)
-  for Debug to soften worktrees re-syncing different Swift into the shared
-  tree. Tried on Xcode 27.3: after the first full build, a one-line change
-  to a single test file recompiled all ~190 GhosttyTests files (185s, against
+  for Debug. Tried on Xcode 27.3: after the first full build, a one-line
+  change to a single test file recompiled all ~190 test files (185s, against
   32s without the cache).
-- An edit that changes the Ghostty module's interface (a new member, a
-  changed signature) recompiles every GhosttyTests file, whatever `ONLY=`
-  says: about 150s at the local `-jobs 4`. A body-only edit costs about 30s.
-  A ReleaseLocal `make app` builds elsewhere (`macos/build`) and leaves the
-  Debug test build incremental. A long `make app-test` is usually waiting
-  for `tmp/ghostty.building`, or recompiling what another branch's sync
-  changed.
-- `app/macos/Deps/Package.resolved` must be the whole workspace file with
-  Xcode's own `originHash`. Merging our pins into upstream's file without a
-  matching hash makes Xcode re-resolve and quietly float every unpinned
-  transitive package.
+- An edit that changes the app module's interface (a new member, a changed
+  signature) recompiles every test file, whatever `ONLY=` says: about 150s at
+  the local `-jobs 4`. A body-only edit costs about 30s.
+- `Package.resolved` lives in
+  `app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/` and
+  must keep Xcode's own `originHash`. Editing pins by hand without a matching
+  hash makes Xcode re-resolve and quietly float every unpinned transitive
+  package (it once dropped SwiftTreeSitter from 0.25.0 to 0.10.0). After
+  adding a library, check the transitive versions in the diff Xcode writes.
+- A zig build of GhosttyKit fails at `metal Ghostty (Ghostty.ir)` when the
+  Metal toolchain is missing (Xcode 26+ ships without it, and an Xcode
+  update can drop it again). Builds that hit the GhosttyKit cache never see
+  this, so it shows up only after a lock or patch change. Fix it with
+  `xcodebuild -downloadComponent MetalToolchain` (about 840 MB, no sudo).
 
 ### Context indicator
 

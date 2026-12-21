@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeHumanReviewControlsTests {
     private let policy = PCodeCompletionPolicy(botLogin: "release-bot", humanLogin: "Reviewer")

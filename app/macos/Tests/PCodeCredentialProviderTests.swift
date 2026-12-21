@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeCredentialProviderTests {
     private func url(_ raw: String) -> URL { URL(string: raw)! }

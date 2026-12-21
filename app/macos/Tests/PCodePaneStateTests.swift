@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// A pane's title and activity from `hosts/<id>.json` or the terminal's OSC reports.
 struct PCodePaneStateTests {

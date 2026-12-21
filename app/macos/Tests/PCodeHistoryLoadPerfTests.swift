@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import os
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Session-switch hot paths: exit-code inference over large tool outputs, and nested-call
 /// inserts while replaying a history.

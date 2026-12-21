@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Focused tests for sub-agent worker selection in the composer: policy resolution order,
 /// lead → worker pairings, the model pill's worker label, the status-only Agents pill,

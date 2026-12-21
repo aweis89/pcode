@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// pcode's optional list `style` and the colors the picker derives from it.
 @Suite

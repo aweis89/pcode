@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Where a session's result shows (`dev/session-display.md`) and how a pane routes to it.
 struct PCodeSessionResultPlacementTests {

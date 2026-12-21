@@ -224,7 +224,7 @@ and <5% respectively. Treat these as investigative targets, not CI thresholds.
 ### Native composer, offline (macOS)
 
 For the app path without terminal clients or paid requests, build a disposable
-ReleaseLocal app and run a single phase against it:
+Release app and run a single phase against it:
 
 ```sh
 D=$(mktemp -d /tmp/pcbench.XXXXXX)

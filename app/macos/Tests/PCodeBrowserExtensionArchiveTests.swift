@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// `.zip`, `.xpi` and `.crx` extensions are unpacked into folders on install, so the compat shims can
 /// patch them, and nothing in an archive can land outside its folder.

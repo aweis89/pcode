@@ -1,6 +1,6 @@
 # Native app plan: making Ghostty a leaf in Pcode.app
 
-Status: steps 1, 2, 3a and 3b shipped (`native_composer` defaults to `on`; native transcript and composer live under `app/macos/PCode/`). Step 4 remains undecided; a spike of it is written up under step 4. Check the current code before extending.
+Status: steps 1, 2, 3a and 3b shipped (the native transcript and composer, under `app/macos/PCode/`, are the only session UI). Step 4 shipped in December 2026: the app is its own Xcode project, with Ghostty reduced to `GhosttyKit` and a vendored surface layer. Check the current code before extending.
 
 ## Goal
 
@@ -495,11 +495,16 @@ Still not native, or not verified natively:
   (`clickableHeight`, `clicksThroughOnFocus`, `didMouseUp`, `willKeyDown`); they
   stay until the patch series drops their call sites.
 
-### 4. Swap the container (only if 3b is done)
+### 4. Swap the container (done, 2026-12)
 
-Once nothing draws through a terminal, the app gets its own Xcode project. The
-APC protocol, `dock.py` and the popup bridge go away, and so do the Zig
-toolchain, `app/ghostty.lock`, the patch series and the copy-into-Ghostty build.
+Done: the app is `app/macos/Pcode.xcodeproj` with its own app delegate
+(`app/macos/App`), the flag-off terminal composer path is gone, and the
+copy-into-Ghostty build with its shared tree and lock is gone. What stays from
+upstream is libghostty (built by zig from `app/ghostty.lock` plus four Zig and
+shell patches, cached) and the vendored Swift surface layer in
+`app/macos/Ghostty`, for the shell split. See
+[ghostty-app-plan.md](ghostty-app-plan.md#building-ghostty-from-source).
+The original plan and the spike that sized it follow.
 
 Things the fork provides today that would need rebuilding:
 
@@ -510,16 +515,17 @@ Things the fork provides today that would need rebuilding:
 
 #### Spike (2026-12-21): the container swap is mostly build work
 
-`dev/ghostty-leaf-spike/run.sh` checks whether the app can own its container
-and keep Ghostty as a prebuilt `GhosttyKit.xcframework` plus a vendored copy of
-upstream's Swift surface layer. Against the lock at `6d244209`:
+A spike (since removed; it lived in `dev/ghostty-leaf-spike`) checked whether
+the app can own its container and keep Ghostty as a prebuilt
+`GhosttyKit.xcframework` plus a vendored copy of upstream's Swift surface
+layer. Against the lock at `6d244209`:
 
-- `run.sh leaf`: our own `main` and `NSWindow` around one
+- A standalone app: our own `main` and `NSWindow` around one
   `Ghostty.SurfaceView`, compiled with `swiftc` alone in about 10 seconds. No
   Xcode project and no zig. The shell starts, text typed into it arrives and
   it renders with Metal. It needs `zig-out/share/ghostty` and `terminfo` in
   the bundle's `Resources`.
-- `run.sh full`: all of `app/macos/PCode` (344 files) typechecks with no
+- The whole app: all of `app/macos/PCode` (344 files) typechecks with no
   errors against the vendored layer and a 34-line `Stubs.swift`, with the rest
   of upstream's Swift left out.
 

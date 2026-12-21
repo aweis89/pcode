@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// Demoted notes between tool calls, and finished sub-agents folding into their run's pill.
 extension PCodeTranscriptTests {

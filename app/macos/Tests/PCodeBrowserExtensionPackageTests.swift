@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 @MainActor
 @Suite(.serialized)

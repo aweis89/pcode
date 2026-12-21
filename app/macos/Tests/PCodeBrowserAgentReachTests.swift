@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 /// Native (trusted) input, cross-origin frames and closed shadow roots for the agent bridge.
 @MainActor

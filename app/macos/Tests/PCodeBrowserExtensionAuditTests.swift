@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 /// Opt-in real publisher packages, never the user's installed extensions. See dev/login-benchmark.md.
 @MainActor

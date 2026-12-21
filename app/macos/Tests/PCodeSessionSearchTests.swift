@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// The sidebar's session search: local title matching, merging in the helper's
 /// conversation matches, and reading its replies.

@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeInspectorBrowserTests {
     @Test @MainActor

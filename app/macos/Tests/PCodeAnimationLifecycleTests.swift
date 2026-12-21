@@ -1,7 +1,7 @@
 import AppKit
 import QuartzCore
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeAnimationLifecycleTests {
     @Test func windowActivityStateResolvesVisibilityAndFocus() {

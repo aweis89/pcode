@@ -3,7 +3,7 @@ import Foundation
 import Network
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 /// Accepts TCP connections on localhost and holds them open without replying, so a
 /// `navigate` stays in flight deterministically until stopped.

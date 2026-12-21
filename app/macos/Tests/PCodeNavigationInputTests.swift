@@ -1,6 +1,6 @@
 import AppKit
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 struct PCodeNavigationInputTests {
     typealias Direction = PCodeNavigationDirection

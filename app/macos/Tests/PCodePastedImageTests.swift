@@ -2,7 +2,7 @@ import AppKit
 import CryptoKit
 import Foundation
 import Testing
-@testable import Ghostty
+@testable import Pcode
 
 /// A pasted image is saved and named as pcode's `/paste-image` does it
 /// (`src/pcode/prompt_images.py`), so the host attaches it.

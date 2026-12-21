@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aaron Weisberg <aaronweisberg@gmail.com>
+Date: Fri, 18 Dec 2026 09:56:17 -0700
+Subject: [PATCH 4/4] pcode: run macOS's setuid top with a terminfo entry it
+ can read
+
+macOS makes setuid programs ignore $TERMINFO and ~/.terminfo, so
+/usr/bin/top can't find xterm-ghostty in the app bundle and exits with
+"Error opening terminal: xterm-ghostty." /usr/share/terminfo is under SIP,
+so no install location helps. Wrap top to run /usr/bin/top with
+TERM=xterm-256color, only on macOS when TERM is xterm-ghostty, top is
+setuid, the system lacks the entry, and the user hasn't defined their own
+top function or alias.
+---
+ src/shell-integration/bash/ghostty.bash              | 11 +++++++++++
+ .../vendor_conf.d/ghostty-shell-integration.fish     | 12 ++++++++++++
+ src/shell-integration/zsh/ghostty-integration        | 12 ++++++++++++
+ 3 files changed, 35 insertions(+)
+
+diff --git a/src/shell-integration/bash/ghostty.bash b/src/shell-integration/bash/ghostty.bash
+index a4a21e872..f2db152b7 100644
+--- a/src/shell-integration/bash/ghostty.bash
++++ b/src/shell-integration/bash/ghostty.bash
+@@ -128,6 +128,17 @@ if [[ "$GHOSTTY_SHELL_FEATURES" == *"sudo"* && -n "$TERMINFO" ]]; then
+   }
+ fi
+ 
++# Pcode: macOS runs the setuid /usr/bin/top with $TERMINFO and ~/.terminfo
++# ignored, so it can't find xterm-ghostty in the app bundle and exits with
++# "Error opening terminal". Run it with an entry the system ships.
++# Skipped when the user's rc already defined a `top` function or alias.
++if [[ "$OSTYPE" == darwin* && "$TERM" == "xterm-ghostty" && -u /usr/bin/top && \
++      ! -e /usr/share/terminfo/78/xterm-ghostty && "$(builtin type -t top)" == file ]]; then
++  function top {
++    builtin command env TERM=xterm-256color /usr/bin/top "$@"
++  }
++fi
++
+ # SSH Integration
+ #
+ # Wrap `ssh` with `ghostty +ssh` and translate the shell-integration
+diff --git a/src/shell-integration/fish/vendor_conf.d/ghostty-shell-integration.fish b/src/shell-integration/fish/vendor_conf.d/ghostty-shell-integration.fish
+index 50de829dc..6ecf567ac 100644
+--- a/src/shell-integration/fish/vendor_conf.d/ghostty-shell-integration.fish
++++ b/src/shell-integration/fish/vendor_conf.d/ghostty-shell-integration.fish
+@@ -119,6 +119,18 @@ function __ghostty_setup --on-event fish_prompt -d "Setup ghostty integration"
+         end
+     end
+ 
++    # Pcode: macOS runs the setuid /usr/bin/top with $TERMINFO and ~/.terminfo
++    # ignored, so it can't find xterm-ghostty in the app bundle and exits with
++    # "Error opening terminal". Run it with an entry the system ships.
++    if test "$TERM" = xterm-ghostty; and test -u /usr/bin/top
++        and not test -e /usr/share/terminfo/78/xterm-ghostty
++        and test file = (type -t top 2> /dev/null; or echo "x")
++        and test (uname) = Darwin
++        function top --wraps=top -d "Run macOS top with a terminfo entry it can read"
++            command env TERM=xterm-256color /usr/bin/top $argv
++        end
++    end
++
+     # SSH Integration
+     #
+     # Wrap `ssh` with `ghostty +ssh` and translate the shell-integration
+diff --git a/src/shell-integration/zsh/ghostty-integration b/src/shell-integration/zsh/ghostty-integration
+index fb23cb2d3..f335d53d4 100644
+--- a/src/shell-integration/zsh/ghostty-integration
++++ b/src/shell-integration/zsh/ghostty-integration
+@@ -339,6 +339,18 @@ _ghostty_deferred_init() {
+       }
+     fi
+ 
++    # Pcode: macOS runs the setuid /usr/bin/top with $TERMINFO and ~/.terminfo
++    # ignored, so it can't find xterm-ghostty in the app bundle and exits with
++    # "Error opening terminal". Run it with an entry the system ships.
++    # Skipped when the user's rc already defined a `top` function or alias.
++    if [[ "$OSTYPE" == darwin* && "$TERM" == "xterm-ghostty" && -u /usr/bin/top && \
++          ! -e /usr/share/terminfo/78/xterm-ghostty ]] && \
++          (( ! $+functions[top] && ! $+aliases[top] )); then
++      function top() {
++        builtin command env TERM=xterm-256color /usr/bin/top "$@"
++      }
++    fi
++
+     # SSH Integration
+     #
+     # Wrap `ssh` with `ghostty +ssh` and translate the shell-integration

@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import Testing
 import WebKit
-@testable import Ghostty
+@testable import Pcode
 
 /// The address bar's submit (URL vs search), history recording from real page loads, and the
 /// suggestion dropdown's model. Every store uses throwaway settings and a temp history.

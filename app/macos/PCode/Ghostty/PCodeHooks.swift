@@ -3,10 +3,11 @@ import SwiftUI
 
 /// Upstream Ghostty's whole coupling to pcode's app code.
 ///
-/// The patches in pcode's `app/ghostty/patches` make upstream files call
-/// `PCodeHooks.shared` and nothing else of pcode's, so they stay small and
-/// rebase easily. A new entry point into an upstream file is a new hook here,
-/// its implementation in `PCodeAppHooksImpl`, and a call site in the patch.
+/// The upstream Swift vendored in `app/macos/Ghostty` (and the app delegate in
+/// `app/macos/App`, which started as upstream's) call `PCodeHooks.shared` and
+/// nothing else of pcode's, so pcode's edits there stay small and upstream
+/// bumps merge cleanly. A new entry point into a vendored file is a new hook
+/// here, its implementation in `PCodeAppHooksImpl`, and a one-line call site.
 /// There are no default implementations on purpose: a mistyped signature in
 /// the implementation is then a compile error, not a hook that never runs.
 protocol PCodeAppHooks: AnyObject {
