@@ -25,6 +25,7 @@
 #       locally; Release when --release is passed or CI is set).
 #   app/scripts/build.sh --test [--clean] [-- <xcodebuild test args...>]
 #       Run `xcodebuild test` (the PcodeTests unit tests, hosted by the app).
+#       It runs in the slot, so paths in the args must be absolute.
 #
 # Builds from every checkout share a few build slots
 # (~/Library/Caches/pcode/build-slots/<n>), each a copy of the sources (src)
@@ -213,28 +214,41 @@ done
 # Before taking a slot: a zig build is long, and queues on a lock of its own.
 app/scripts/ghosttykit.sh
 
-slots_root="$HOME/Library/Caches/pcode/build-slots"
+cache_root="$HOME/Library/Caches/pcode"
+slots_root="$cache_root/build-slots"
 slot_count="${PCODE_BUILD_SLOTS:-2}"
 case "$slot_count" in
-    *[!0-9]* | 0) echo "error: PCODE_BUILD_SLOTS must be a positive integer" >&2; exit 2 ;;
+    *[!0-9]* | 0*) echo "error: PCODE_BUILD_SLOTS must be a positive integer" >&2; exit 2 ;;
 esac
-waiting=""
-# Xcode's python3: the one on PATH may be a version manager's shim that fails here.
-while :; do
-    rc=0
-    slot=$(/usr/bin/python3 app/scripts/build_slot.py "$slots_root" "$slot_count" $$ "$repo") || rc=$?
-    [ "$rc" = 0 ] && break
-    [ "$rc" = 75 ] || exit "$rc"
-    if [ "$slot" != "$waiting" ]; then
-        echo "waiting for a build slot ($slot)..." >&2
-        waiting=$slot
-    fi
-    sleep 2
-done
-slot_dir="$slots_root/$slot"
-trap 'rm -f "$slot_dir/owner"' EXIT
+install_owner=""
+slot_owner=""
+trap 'rm -f "$slot_owner" "$install_owner"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# wait_turn <root> <count> <what>: sets $slot once this build owns one of them.
+# Xcode's python3: the one on PATH may be a version manager's shim that fails here.
+wait_turn() {
+    waiting=""
+    while :; do
+        rc=0
+        slot=$(/usr/bin/python3 app/scripts/build_slot.py "$1" "$2" $$ "$repo") || rc=$?
+        [ "$rc" = 0 ] && break
+        [ "$rc" = 75 ] || exit "$rc"
+        if [ "$slot" != "$waiting" ]; then
+            echo "waiting for $3 ($slot)..." >&2
+            waiting=$slot
+        fi
+        sleep 2
+    done
+}
+# Installs replace the same bundles, so they go one at a time and in order.
+if [ "$mode" = "install" ]; then
+    wait_turn "$cache_root/install-turn" 1 "another install"
+    install_owner="$cache_root/install-turn/$slot/owner"
+fi
+wait_turn "$slots_root" "$slot_count" "a build slot"
+slot_dir="$slots_root/$slot"
+slot_owner="$slot_dir/owner"
 src="$slot_dir/src"
 derived="$slot_dir/derived"
 echo "building in slot $slot"
@@ -259,6 +273,11 @@ sync_sources() {
         ln -s "$kit" "$src/app/macos/GhosttyKit"
     fi
 }
+# Again, now that the wait is over: a merge may have moved the lock meanwhile.
+app/scripts/ghosttykit.sh
+# What this build is made of, before the checkout can move on.
+rev="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)-g$(cut -c1-9 app/ghostty.lock)"
+dirty=$(git status --porcelain -- app 2>/dev/null || true)
 sync_sources
 
 # in_slot <command...>: run it in the slot's sources. Errors name files there;
@@ -266,12 +285,13 @@ sync_sources
 sed_escape() { printf '%s' "$1" | sed 's/[\\&|.*^$[]/\\&/g'; }
 to_checkout="s|$(sed_escape "$src")/|$(sed_escape "$repo")/|g"
 in_slot() {
+    rm -f "$slot_dir/status"
     {
         rc=0
         (cd "$src" && "$@") 2>&1 || rc=$?
         echo "$rc" > "$slot_dir/status"
-    } | sed -l "$to_checkout"
-    return "$(cat "$slot_dir/status")"
+    } | LC_ALL=C sed -l "$to_checkout" # C: other locales stop at a byte that isn't UTF-8
+    return "$(cat "$slot_dir/status" 2>/dev/null || echo 1)"
 }
 
 # External compiler/SDK env vars can confuse xcodebuild.
@@ -420,11 +440,10 @@ fi
 # kill it when its code signature pages stop matching.
 name="${APP_NAME:-pcode}"
 bundle_id="${BUNDLE_ID:-com.pcode.terminal}"
-rev="$(git rev-parse --short HEAD)-g$(cut -c1-9 app/ghostty.lock)"
 if [ "$config" = "debug" ]; then
     rev="$rev-debug"
 fi
-if [ -n "$(git status --porcelain -- app)" ] || [ -n "${GHOSTTY_SRC:-}" ]; then
+if [ -n "$dirty" ] || [ -n "${GHOSTTY_SRC:-}" ]; then
     rev="$rev-dirty-$(date +%H%M%S)"
 fi
 dest="builds/${name}-${rev}.app"

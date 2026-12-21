@@ -86,10 +86,34 @@ def test_a_reused_pid_does_not_hold_a_slot(tmp_path, builds):
     assert claim(tmp_path, new, "/w/two", count=1) == 1
 
 
+def test_a_build_in_another_timezone_sees_the_same_owner(tmp_path, builds, monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    assert claim(tmp_path, builds(), "/w/one", count=1) == 1
+    monkeypatch.setenv("TZ", "America/Denver")
+    assert claim(tmp_path, builds(), "/w/two", count=1) == "0 ahead; building: one"
+
+
+def test_a_slot_stays_taken_until_its_xcodebuild_exits(tmp_path, builds):
+    assert claim(tmp_path, builds(), "/w/one", count=1) == 1
+    release(tmp_path, 1)
+    following = builds()
+    xcodebuild = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", "xcodebuild"]
+        + ["-derivedDataPath", tmp_path / "1/derived", "test"]
+    )
+    try:
+        assert claim(tmp_path, following, "/w/two", count=1) == "0 ahead; building: one"
+    finally:
+        xcodebuild.kill()
+        xcodebuild.wait()
+    assert claim(tmp_path, following, "/w/two", count=1) == 1
+
+
 FAKE_XCODEBUILD = """#!/bin/sh
 case "$*" in *-resolvePackageDependencies*) exit 0 ;; esac
 echo "$PWD" >> "$FAKE_LOG"
 echo "$PWD/app/macos/PCode/A.swift:1: error: nope"
+printf '\\377 not UTF-8\\n'
 while [ -e "$FAKE_HOLD" ]; do sleep 0.1; done
 exit "${FAKE_EXIT:-0}"
 """
@@ -111,6 +135,7 @@ class TestBuildScript:
         return env | {
             "HOME": str(tmp_path / "home"),
             "PATH": f"{fakes}:/usr/bin:/bin",
+            "LANG": "en_US.UTF-8",
             "FAKE_LOG": str(tmp_path / "log"),
             "FAKE_HOLD": str(tmp_path / "hold"),
         }
@@ -126,6 +151,7 @@ class TestBuildScript:
         for file in (
             "app/macos/PCode/A.swift",
             "app/macos/PCode/B.swift",
+            "app/ghostty.lock",
             "tests/data/x.json",
             PINS,
         ):
@@ -139,6 +165,7 @@ class TestBuildScript:
             env=env | extra,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=60,
         )
 

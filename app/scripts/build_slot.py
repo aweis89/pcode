@@ -33,7 +33,7 @@ def process(pid: str) -> tuple[str, bool]:
         ["ps", "-o", "stat=,lstart=", "-p", pid],
         capture_output=True,
         text=True,
-        env={**os.environ, "LC_ALL": "C"},
+        env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
     ).stdout.split(None, 1)
     if len(found) < 2 or found[0].startswith("Z"):
         return "", False
@@ -49,7 +49,14 @@ def lines(path: Path) -> list[str]:
 
 def owned(slot: Path) -> bool:
     owner = lines(slot / "owner")
-    return len(owner) == 2 and process(owner[0])[0] == owner[1]
+    return (len(owner) == 2 and process(owner[0])[0] == owner[1]) or still_building(slot)
+
+
+def still_building(slot: Path) -> bool:
+    """Whether an xcodebuild outlived the build that started it (which was stopped or killed)."""
+    commands = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True).stdout
+    derived = f"-derivedDataPath {slot / 'derived'} ".encode()
+    return any(b"xcodebuild " in line and derived in line for line in commands.splitlines())
 
 
 def waiting_before(queue: Path, pid: str, started: str) -> int:
