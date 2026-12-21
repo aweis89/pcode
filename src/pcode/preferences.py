@@ -979,7 +979,10 @@ SETTINGS = {
     "tool_output_preview_chars": Setting(
         "1000",
         positive_integer=True,
-        description="Characters of a spilled result shown inline beside its handle",
+        description=(
+            "Characters of a spilled result shown inline beside its handle; while unset,"
+            " command output fills the threshold instead"
+        ),
     ),
     "tool_output_max_chars": Setting(
         "4000",

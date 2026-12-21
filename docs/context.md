@@ -51,7 +51,7 @@ Large tool results (default `10,000` characters or more) are reduced **once befo
 
 - `spill` (default): saves raw output to `~/.local/state/pcode/tool-results` (owner-only, written even with `--no-save`, kept indefinitely unless `tool_output_retention_hours` is set) and gives the model a handle plus a `1,000`-character head/tail preview. The model reads slices back with `read_tool_result` (line or byte range) or searches them with `grep_tool_result`.
 - Command output: `shell` and the job tools show as much of the start and end as fits under the threshold rather than the short preview, unless you set `tool_output_preview_chars` yourself.
-- `read_file` returns as many whole lines as fit under the threshold (at most `50,000` characters) and says which `offset` continues, so reading a long file never needs a handle.
+- `read_file` returns as many whole lines as fit under the threshold (at most `50,000` characters) and says which `offset` continues, so reading a long file needs no handle. The window never goes below `4,000` characters, so under a smaller threshold long reads still spill.
 - `grep` clustering: a `grep` over the threshold with more than 50 matches returns inline match counts per file instead of spilling a giant list, so the model can narrow its query in one step.
 - `truncate` / `off`: lossy inline truncation (`head`, `tail`, or `head_tail`) with no new spill files, or no reduction. Existing spill handles still read back in both modes.
 

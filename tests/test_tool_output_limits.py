@@ -364,6 +364,13 @@ def test_oversized_shell_output_fills_the_limit_instead_of_collapsing(tmp_path, 
     assert f"line {count - 500:05}" in stored
 
 
+@pytest.mark.parametrize("tool", ["shell", "wait_for_job", "job_output"])
+def test_every_job_tool_previews_up_to_the_limit(tool):
+    (band,) = create_tool_output_limits().per_tool[tool]
+    assert band.over == 10000
+    assert 9000 < band.action.preview_chars < 10000
+
+
 def test_a_chosen_preview_size_holds_for_shell_too(tmp_path):
     save_preferences(tool_output_preview_chars="1000")
     part = tool_result(tmp_path, "shell", {"command": print_lines(950)})

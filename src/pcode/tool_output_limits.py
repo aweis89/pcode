@@ -30,7 +30,8 @@ SELF_PAGING_TOOLS = ("search_sessions", "read_session")
 # Tools whose result is a command's output above a job's control envelope.
 # Jobs already cut it to the last `jobs.OUTPUT_TAIL_BYTES` of the log, so an
 # oversized one is a few thousand characters over: its preview fills the limit
-# rather than dropping most of what would have fit.
+# rather than dropping most of what would have fit. A `!command` shares the
+# `shell` band without that cut, so only the limit bounds its preview.
 JOB_OUTPUT_TOOLS = ("shell", "wait_for_job", "job_output")
 # Left out of that preview for the spill's own header and elision marker.
 SPILL_NOTICE_CHARS = 500
