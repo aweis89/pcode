@@ -975,6 +975,15 @@ final class PCodeBrowserSettingsStore: ObservableObject {
         return settings.defaultProfile(forProject: projectPath)
     }
 
+    /// A link with a known project (including a closed session in Peek) uses
+    /// that project's identity. Only unscoped links inherit the Space's profile.
+    func profileForLink(projectPath: String?, spaceProfileID: UUID?) -> PCodeBrowserProfile {
+        if projectPath == nil, let spaceProfileID, let preferred = profile(id: spaceProfileID) {
+            return preferred
+        }
+        return defaultProfile(forProject: projectPath)
+    }
+
     /// Sets the profile new tabs in `projectPath` use; nil or Default clears it.
     func setDefaultProfile(_ id: UUID?, forProject projectPath: String) {
         if let profileStore {

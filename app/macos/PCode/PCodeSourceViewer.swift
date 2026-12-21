@@ -702,6 +702,7 @@ struct PCodeQuickOpenOverlay: View {
 /// Used by the Inspector Files tab (`.md` Reader view), the Task Detail sheet, and sub-agent
 /// reports in the Activity tab.
 struct PCodeMarkdownReaderView: View {
+    @Environment(\.openURL) private var openURL
     let markdown: String
     let typography: PCodeTypographySnapshot
     let surfaceBackground: Color
@@ -804,7 +805,7 @@ struct PCodeMarkdownReaderView: View {
             }
             return
         }
-        NSWorkspace.shared.open(url)
+        openURL(url)
     }
 
     @ViewBuilder
@@ -904,11 +905,8 @@ struct PCodeMarkdownReaderView: View {
             guard PCodeTranscriptMarkdown.isAllowedLinkURL(url) else {
                 return .discarded
             }
-            if url.scheme?.lowercased() == "file" {
-                handleLinkURL(url)
-                return .handled
-            }
-            return .systemAction
+            handleLinkURL(url)
+            return .handled
         })
     }
 

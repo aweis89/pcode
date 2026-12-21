@@ -75,6 +75,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
             rootView: PCodeWindowVisibilityReader(
                 visibility: workspace.windowVisibility,
                 content: PCodeWorkspaceView(workspace: workspace, sidebar: workspace.sidebar)
+                    .pcodeWebLinks(.init(workspace: workspace))
                     .frame(minWidth: 700, minHeight: 400)
                     .pcodeGhostty(ghostty)))
         // The window keeps its own size; by default the controller shrinks it

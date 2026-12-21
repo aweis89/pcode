@@ -60,7 +60,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
 
     func showHelp() -> Bool {
         if let url = URL(string: "https://aweis89.github.io/pcode/") {
-            _ = NSWorkspace.shared.open(url)
+            DispatchQueue.main.async { PCodeWebLinks().open(url) }
         }
         return true
     }

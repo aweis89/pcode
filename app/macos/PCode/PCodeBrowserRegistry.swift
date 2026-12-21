@@ -1161,17 +1161,18 @@ final class PCodeBrowserRegistry: ObservableObject {
         return tab
     }
 
-    /// Opens an external web link (e.g. from `pcode open-url` or a terminal CLI outside a
-    /// live session pane) in `global` using `profileID`, switching to and filing the tab
-    /// in the matching space for `profileID`.
+    /// Open a link without a live session in the requested Space, or the one matching
+    /// the profile. Background links leave both the selected Space and tab alone.
     @discardableResult
-    func openExternalLink(_ url: URL, profileID: UUID, in space: UUID? = nil) -> PCodeBrowserTab? {
+    func openExternalLink(
+        _ url: URL, profileID: UUID, in space: UUID? = nil, activate: Bool = true
+    ) -> PCodeBrowserTab? {
         guard global != nil, PCodeBrowserLinkTarget.isWebLink(url) else { return nil }
         if refreshPending { refresh() }
         let targetSpace = space ?? matchingSpaceID(forProfileID: profileID) ?? activeSpaceID
-        if space == nil { selectSpace(targetSpace) }
+        if activate, space == nil { selectSpace(targetSpace) }
         prepareContentBlockerIfEnabled(for: globalStore(for: targetSpace))
-        let tab = globalStore(for: targetSpace).newTab(profileID: profileID, activate: true)
+        let tab = globalStore(for: targetSpace).newTab(profileID: profileID, activate: activate)
         tab.open(url)
         clock += 1
         opened += 1

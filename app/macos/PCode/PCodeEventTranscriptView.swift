@@ -136,6 +136,7 @@ final class PCodeEventTranscriptHostView: NSView {
 /// content height so the caller can grow it up to a cap, and scrolls the outer view once
 /// it reaches its own top or bottom.
 struct PCodeEventTranscriptView: NSViewRepresentable {
+    @Environment(\.pcodeWebLinks) private var webLinks
     let feed: PCodeTranscriptEventFeed
     let theme: PCodeTranscriptTheme
     var typography: PCodeTypography = .shared
@@ -191,6 +192,7 @@ struct PCodeEventTranscriptView: NSViewRepresentable {
 
     private func wire(_ view: PCodeEventTranscriptHostView) {
         let doc = view.scrollView.transcriptDocumentView
+        doc.webLinks = webLinks
         doc.onInspectFile = onInspectFile
         if let onContentHeightChange {
             // Reported from inside AppKit layout: hand it to SwiftUI on the next turn.

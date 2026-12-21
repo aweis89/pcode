@@ -624,6 +624,7 @@ final class PCodeBtwTranscriptHostView: NSView {
 }
 
 struct PCodeBtwTranscriptRepresentable: NSViewRepresentable {
+    @Environment(\.pcodeWebLinks) private var webLinks
     /// The thread's questions, oldest first (`PCodeBtwThread.items` draws them).
     let asides: [PCodeAsideState]
     let docked: Bool
@@ -670,6 +671,7 @@ struct PCodeBtwTranscriptRepresentable: NSViewRepresentable {
         // (`q` is swallowed in the terminal drawer as in `btw_tail`, not in the native side chat).
         view.scrollView.transcriptDocumentView.swallowsQToReturnFocus = swallowsQToReturnFocus
         view.scrollView.transcriptDocumentView.onReturnFocusToComposer = onFocusTerminal
+        view.scrollView.transcriptDocumentView.webLinks = webLinks
         view.scrollView.transcriptDocumentView.onInspectFile = onInspectFile
     }
 

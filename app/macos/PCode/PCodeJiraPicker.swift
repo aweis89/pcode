@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct PCodeJiraChip: View {
+    @Environment(\.openURL) private var openURL
     let jira: PCodeJiraIssue
     var showStatus = false
 
@@ -22,7 +23,7 @@ struct PCodeJiraChip: View {
         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
 
         if let url = jira.link {
-            Button { NSWorkspace.shared.open(url) } label: { label }
+            Button { openURL(url) } label: { label }
                 .buttonStyle(.plain).help("Open \(jira.key) in Jira")
         } else {
             label.help(jira.status.isEmpty ? jira.key : "\(jira.key) · \(jira.status)")
