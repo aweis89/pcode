@@ -119,14 +119,14 @@ struct PCodeComposerModelPillDisplay: Equatable {
 /// Shared model pill label for both the live native composer and the dormant closed-session tray.
 struct PCodeComposerModelPillLabel: View {
     let display: PCodeComposerModelPillDisplay
-    let isRateLimitFallback: Bool
+    let isFallback: Bool
     let showsChevron: Bool
     let isDark: Bool
     var aboveEditor = false
 
     var body: some View {
         HStack(spacing: aboveEditor ? 5 : 3.5) {
-            if isRateLimitFallback {
+            if isFallback {
                 Image(systemName: "arrow.turn.down.right")
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(Color.orange.opacity(0.9))
@@ -176,7 +176,7 @@ struct PCodeComposerModelPillLabel: View {
         .background(
             Capsule(style: .continuous)
                 .fill(
-                    isRateLimitFallback
+                    isFallback
                         ? Color.orange.opacity(isDark ? 0.10 : 0.08)
                         : Color.clear
                 )
@@ -184,10 +184,10 @@ struct PCodeComposerModelPillLabel: View {
         .overlay(
             Capsule(style: .continuous)
                 .strokeBorder(
-                    isRateLimitFallback
+                    isFallback
                         ? Color.orange.opacity(isDark ? 0.62 : 0.55)
                         : Color.clear,
-                    lineWidth: isRateLimitFallback ? 0.85 : 0
+                    lineWidth: isFallback ? 0.85 : 0
                 )
         )
         .contentShape(Capsule())
@@ -867,6 +867,7 @@ struct PCodeComposerModelPill: View {
     let worker: PCodeEffectiveWorker?
     let display: PCodeComposerModelPillDisplay?
     let rateLimitFallbackFrom: String
+    let servedModel: String
     let interactive: Bool
     let isDark: Bool
     let layout: PCodeComposerToolbarLayout
@@ -876,16 +877,17 @@ struct PCodeComposerModelPill: View {
         if let display {
             let label = PCodeComposerModelPillLabel(
                 display: layout.modelDisplay(display),
-                isRateLimitFallback: !rateLimitFallbackFrom.isEmpty,
+                isFallback: !rateLimitFallbackFrom.isEmpty || !servedModel.isEmpty,
                 showsChevron: interactive,
                 isDark: isDark, aboveEditor: aboveEditor
             )
             .frame(maxWidth: layout.tier == .compact ? PCodeComposerToolbarLayout.compactModelCap : nil, alignment: .leading)
             let help = PCodeNativeSessionPaneContent.modelPillTooltip(
                 model: model, team: team, rateLimitFallbackFrom: rateLimitFallbackFrom,
-                interactive: interactive, worker: worker)
-            let accessibility = team.map { "\($0.lead) → \($0.worker)" }
+                interactive: interactive, worker: worker, servedModel: servedModel)
+            let chosen = team.map { "\($0.lead) → \($0.worker)" }
                 ?? worker.map { "\(model) → \($0.spec)" } ?? model
+            let accessibility = servedModel.isEmpty ? chosen : "\(servedModel), answering instead of \(chosen)"
             Group {
                 if interactive {
                     Button { session.openModelPicker() } label: { label }

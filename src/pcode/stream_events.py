@@ -254,6 +254,7 @@ class EventTranslator:
                             event.state,
                             event.provider,
                             event.model,
+                            event.requested,
                         ),
                     )
                 )

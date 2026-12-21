@@ -14,11 +14,12 @@ The CLI also answers with another model than the one asked for when the
 account's organization restricts it or a safeguard redirects the request.
 """
 
-import re
 import weakref
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from types import MethodType
+
+from pcode.models import is_swapped
 
 # A weak reference, so a controller that was replaced (/attach, /detach) is
 # not kept alive by having registered.
@@ -119,21 +120,13 @@ def report(info) -> None:
         notifier(text)
 
 
-def _exact(model: str) -> str:
-    """`model` without its context size (`[1m]`), snapshot date or `-0` minor version."""
-    return re.sub(r"[-@]\d{8}$", "", model.partition("[")[0]).removesuffix("-0")
-
-
 def report_model(requested: str, served: str | None) -> None:
     """Warn when `served` answers instead of `requested`, once for each such pair.
 
     A lead and its workers can share a model and be treated differently, so a
     normal answer in between is not news.
     """
-    # An alias (`opus`, `claude-opus-latest`) names no exact model to compare.
-    if not served or not requested.startswith("claude-") or requested.endswith("-latest"):
-        return
-    if _exact(served) == _exact(requested):
+    if not served or not is_swapped("claude", requested, served):
         return
     notifier = _model_notifier() if _model_notifier is not None else None
     if notifier is None or (requested, served) in _swapped:

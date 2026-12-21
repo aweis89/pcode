@@ -258,6 +258,8 @@ class PreviewApp:
             if saved_session is not None and saved_session.info.model == model
             else None
         )
+        if saved_session is not None:
+            self.controller.restore_served_model(saved_session.info)
         if (
             saved_session is not None
             and saved_session.info.model == model
@@ -3553,7 +3555,11 @@ class PreviewApp:
             segments.extend([("sep", " · "), ("activity", f"{running} btw running")])
         if unread := self.asides.unread:
             segments.extend([("sep", " · "), ("activity", f"{unread} btw ready")])
-        fallback_active = bool(self.rate_limit_fallback_from) and not btw_model_override
+        served = self.controller.served_model
+        fallback_active = bool(self.rate_limit_fallback_from or served) and not btw_model_override
+        if fallback_active and served:
+            # The model answering leads; the one chosen follows, with its effort.
+            model = f"{served}, not {model}"
         model_role = "model-fallback" if fallback_active else "model"
         model_text = f"↳ {model}" if fallback_active else model
         segments.extend([("sep", " · "), (model_role, plain(model_text, limit=None))])

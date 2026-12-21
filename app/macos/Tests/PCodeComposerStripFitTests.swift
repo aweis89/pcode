@@ -53,7 +53,7 @@ struct PCodeComposerStripFitTests {
             HStack(spacing: 4) {
                 PCodeModelEffortRow(
                     session: session, model: model, team: nil, effort: "medium", worker: nil,
-                    rateLimitFallbackFrom: "", interactive: true, aboveEditor: true)
+                    rateLimitFallbackFrom: "", servedModel: "", interactive: true, aboveEditor: true)
                     .layoutPriority(1)
                 PCodeNativeActivityStrip(
                     pane: pane, hasTitleControls: false, status: status, tasks: tasks, mcp: mcp,

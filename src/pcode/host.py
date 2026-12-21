@@ -2699,6 +2699,8 @@ def plan_startup(controller: SessionController, model: str | None, saved) -> Non
         if saved is not None and saved.info.model == model
         else None
     )
+    if saved is not None:
+        controller.restore_served_model(saved.info)
     controller.team = (
         Team.from_dict(saved.info.team) if saved is not None and saved.info.model == model else None
     )

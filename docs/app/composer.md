@@ -20,7 +20,7 @@ To switch the session's model across every connected provider (Claude Code, Open
 
 *Press ⌘L to switch across every connected provider (Antigravity, Claude Code, and OpenAI Codex) or type any provider:model-id directly.*
 
-When pcode falls back to a backup model after a rate limit, the model pill tints orange with an arrow; hover it to see what it switched from. For models with configurable thinking effort, click the effort pill or step with `⌥⌘N` / `⌥⌘P` (or run `/effort`).
+When pcode falls back to a backup model after a rate limit, the model pill tints orange with an arrow; hover it to see what it switched from. The same orange pill appears when the provider itself answers with a different model than the one you picked, for example because your organization restricts it: the pill names the model that answered, and hovering shows your choice. The terminal footer shows this too (`↳ claude:claude-haiku-5-5, not claude:claude-opus-5-6`). For models with configurable thinking effort, click the effort pill or step with `⌥⌘N` / `⌥⌘P` (or run `/effort`).
 
 ### Pairing a worker model with each lead
 

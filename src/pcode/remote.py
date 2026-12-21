@@ -304,6 +304,7 @@ class RemoteController:
         self.state: dict = {}
         self.model: str | None = None
         self.rate_limit_fallback_from: str | None = None
+        self.served_model: str | None = None
         self.team = None
         self.workspace = Path.cwd()
         self.session_dir: Path | None = None
@@ -519,6 +520,7 @@ class RemoteController:
 
         self.model = state.get("model")
         self.rate_limit_fallback_from = state.get("rate_limit_fallback_from") or None
+        self.served_model = state.get("served_model") or None
         self.team = Team.from_dict(state.get("team"))
         self.workspace = Path(state.get("workspace") or self.workspace)
         was_pending = self.startup_pending

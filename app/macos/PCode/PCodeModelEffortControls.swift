@@ -37,6 +37,7 @@ struct PCodeModelEffortHost<Content: View>: View {
                 session: session, model: activeModel, team: activeTeam, effort: activeEffort, worker: worker,
                 rateLimitFallbackFrom: session.state.model.isEmpty
                     ? pane.rateLimitFallbackFrom : session.state.rateLimitFallbackFrom,
+                servedModel: session.state.model.isEmpty ? "" : session.state.servedModel,
                 interactive: interactive, aboveEditor: aboveEditor))
         }
         .onDisappear {
@@ -62,6 +63,7 @@ struct PCodeModelEffortRow: View {
     let effort: String
     let worker: PCodeEffectiveWorker?
     let rateLimitFallbackFrom: String
+    let servedModel: String
     let interactive: Bool
     let aboveEditor: Bool
     @Environment(\.colorScheme) private var scheme
@@ -86,8 +88,10 @@ struct PCodeModelEffortRow: View {
         HStack(spacing: 0) {
             PCodeComposerModelPill(
                 session: session, model: model, team: team, worker: worker,
-                display: PCodeNativeSessionPaneContent.modelPillDisplay(model: model, team: team, worker: worker),
+                display: PCodeNativeSessionPaneContent.modelPillDisplay(
+                    model: model, team: team, worker: worker, servedModel: servedModel),
                 rateLimitFallbackFrom: rateLimitFallbackFrom,
+                servedModel: servedModel,
                 interactive: interactive, isDark: scheme == .dark,
                 layout: PCodeComposerToolbarLayout.preset(density.showsProvider ? .wide : .minimal, badge: .none),
                 aboveEditor: aboveEditor)

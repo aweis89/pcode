@@ -235,8 +235,11 @@ struct PCodeNativeSessionPaneContent: View {
     static func modelPillDisplay(
         model: String,
         team: PCodeModelTeamInfo?,
-        worker: PCodeEffectiveWorker? = nil
+        worker: PCodeEffectiveWorker? = nil,
+        servedModel: String = ""
     ) -> PCodeComposerModelPillDisplay? {
+        // The model answering, when the provider swapped the chosen one for another.
+        let model = servedModel.isEmpty ? model : servedModel
         let parts = PCodeSessionMetadataDisplay.splitModel(model)
         guard !parts.name.isEmpty else { return nil }
         if team == nil, let worker {
@@ -284,8 +287,16 @@ struct PCodeNativeSessionPaneContent: View {
         team: PCodeModelTeamInfo?,
         rateLimitFallbackFrom: String,
         interactive: Bool,
-        worker: PCodeEffectiveWorker? = nil
+        worker: PCodeEffectiveWorker? = nil,
+        servedModel: String = ""
     ) -> String {
+        if !servedModel.isEmpty {
+            let base = modelPillTooltip(
+                model: model, team: team, rateLimitFallbackFrom: rateLimitFallbackFrom,
+                interactive: interactive, worker: worker)
+            return "\(servedModel) is answering, not \(model). Your organization may restrict that model, "
+                + "or the provider redirected the request.\n\(base)"
+        }
         if team == nil, let worker {
             let base = modelPillTooltip(
                 model: model, team: nil, rateLimitFallbackFrom: rateLimitFallbackFrom, interactive: interactive)

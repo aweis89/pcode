@@ -28,6 +28,8 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
     let model: String?
     /// Model this session auto-switched away from after hitting a rate limit, if any.
     let rateLimitFallbackFrom: String?
+    /// Model that last answered when the provider swapped `model` for another.
+    let servedModel: String?
     /// Model team active for this session (`{"name", "lead", "worker"}`), if any.
     let team: PCodeModelTeamInfo?
     /// Last settled context meter label (e.g. "42k/200k"), when recorded by pcode.
@@ -49,6 +51,7 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, workspace, created, updated, name, title, turns, model, team, context, status, project
         case rateLimitFallbackFrom = "rate_limit_fallback_from"
+        case servedModel = "served_model"
         case forkedFrom = "forked_from"
         case archivedAt = "archived_at"
     }
@@ -65,6 +68,8 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
         model = (try c.decodeIfPresent(String.self, forKey: .model))
             .flatMap { $0.isEmpty ? nil : $0 }
         rateLimitFallbackFrom = (try c.decodeIfPresent(String.self, forKey: .rateLimitFallbackFrom))
+            .flatMap { $0.isEmpty ? nil : $0 }
+        servedModel = (try c.decodeIfPresent(String.self, forKey: .servedModel))
             .flatMap { $0.isEmpty ? nil : $0 }
         team = try? c.decodeIfPresent(PCodeModelTeamInfo.self, forKey: .team)
         context = (try c.decodeIfPresent(String.self, forKey: .context))
@@ -97,6 +102,7 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
         turns = row.turns
         model = row.model
         rateLimitFallbackFrom = row.rateLimitFallbackFrom
+        servedModel = row.servedModel
         team = row.team
         context = row.context
         status = row.status
@@ -491,6 +497,7 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
             let turns: Int
             let model: String?
             let rateLimitFallbackFrom: String?
+            let servedModel: String?
             let team: PCodeModelTeamInfo?
             let context: String?
             let status: String
@@ -512,6 +519,7 @@ final class PCodeSessionInfo: Identifiable, Hashable, Decodable, Sendable {
                 turns = info.turns
                 model = info.model
                 rateLimitFallbackFrom = info.rateLimitFallbackFrom
+                servedModel = info.servedModel
                 team = info.team
                 context = info.context
                 status = info.status

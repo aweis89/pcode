@@ -55,7 +55,7 @@ struct PCodeComposerToolbarLayout: Equatable {
     /// What the toolbar would show with unlimited room.
     struct Content: Equatable {
         var model: PCodeComposerModelPillDisplay?
-        var isRateLimitFallback = false
+        var isFallback = false
         var showsModelChevron = true
         var effort: String?
         /// The Agents pill stays inline while workers run; it is absent when idle.
@@ -132,10 +132,10 @@ struct PCodeComposerToolbarLayout: Equatable {
     /// are its own). `truncated` is its narrowest useful width.
     static func modelWidth(
         _ display: PCodeComposerModelPillDisplay, showsProvider: Bool, showsWorker: Bool,
-        isRateLimitFallback: Bool, showsChevron: Bool, truncated: Bool = false
+        isFallback: Bool, showsChevron: Bool, truncated: Bool = false
     ) -> CGFloat {
         var parts: [CGFloat] = []
-        if isRateLimitFallback { parts.append(9) }
+        if isFallback { parts.append(9) }
         if display.isTeam {
             parts.append(12)
         }
@@ -168,7 +168,7 @@ struct PCodeComposerToolbarLayout: Equatable {
         if let model = content.model {
             let full = modelWidth(
                 model, showsProvider: layout.showsProvider, showsWorker: layout.showsWorker,
-                isRateLimitFallback: content.isRateLimitFallback, showsChevron: content.showsModelChevron,
+                isFallback: content.isFallback, showsChevron: content.showsModelChevron,
                 truncated: layout.tier >= .narrow)
             items.append(layout.tier == .compact ? min(full, compactModelCap) : full)
         }

@@ -13,6 +13,9 @@ from pydantic_ai.messages import CapabilityEvent, ModelResponse, ToolCallPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import RunContext
 
+from pcode.fallback_chains import unwrap_failover
+from pcode.models import is_swapped
+
 
 @dataclass(kw_only=True)
 class ResponseEnded(CapabilityEvent, namespace="pcode_response", name="ended"):
@@ -21,6 +24,7 @@ class ResponseEnded(CapabilityEvent, namespace="pcode_response", name="ended"):
     state: str = "complete"
     provider: str = ""
     model: str = ""
+    requested: str = ""
 
 
 @dataclass
@@ -34,6 +38,8 @@ class ResponseBoundary(AbstractCapability):
         request_context: ModelRequestContext,
         response: ModelResponse,
     ) -> ModelResponse:
+        provider, served = response.provider_name or "", response.model_name or ""
+        requested = unwrap_failover(request_context.model).model_name
         await ctx.emit(
             ResponseEnded(
                 finish_reason=response.finish_reason or "",
@@ -43,8 +49,9 @@ class ResponseBoundary(AbstractCapability):
                 # it has already run by the time its response ends.
                 tool_calls=sum(isinstance(part, ToolCallPart) for part in response.parts),
                 state=response.state,
-                provider=response.provider_name or "",
-                model=response.model_name or "",
+                provider=provider,
+                model=served,
+                requested=requested if is_swapped(provider, requested, served) else "",
             )
         )
         # A filter, not a listener: returning None would replace the response.
