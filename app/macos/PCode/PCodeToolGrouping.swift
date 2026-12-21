@@ -1122,10 +1122,10 @@ enum PCodeToolGrouper {
             }
             let trailingSpacing = rawItems[members[members.count - 1].upperBound - 1].spacingAfter
             let groupID = "tool-group-\(rawItems[members[0].lowerBound].id)"
-            let isExpanded = expandedGroupIDs.contains(groupID) || expansion.opens(groupID, when: members.contains {
-                let head = rawItems[$0.lowerBound]
-                return !isActive(head) && expansion.matches(head)
-            })
+            let isExpanded = expandedGroupIDs.contains(groupID)
+            // Auto-expand lifts matching calls (edits by default) out as their own rows and
+            // leaves the rest of the run folded, rather than opening every row around one edit.
+            let liftsMatches = !isExpanded && expansion.opens(groupID, when: true)
 
             var settled: [Range<Int>] = []
             var active: [Range<Int>] = []
@@ -1147,17 +1147,21 @@ enum PCodeToolGrouper {
                 continue
             }
 
-            // Lone settled call, edit or finished parent: keep its own row (even while
-            // another tool runs below).
-            if settled.count == 1 {
-                appendMember(settled[0], depthShift: 0)
+            let lifted = liftsMatches ? settled.filter { expansion.matches(rawItems[$0.lowerBound]) } : []
+            let folded = lifted.isEmpty ? settled : settled.filter { !expansion.matches(rawItems[$0.lowerBound]) }
+
+            // At most one call left to fold (a lone settled call, edit or finished parent, or
+            // a run that is all lifted calls): every settled call keeps its own row, in order,
+            // even while another tool runs below.
+            if folded.count <= 1 {
+                for member in settled { appendMember(member, depthShift: 0) }
                 for member in active { appendMember(member, depthShift: 0) }
                 continue
             }
 
             var entries: [PCodeToolGroupEntry] = []
-            entries.reserveCapacity(settled.count)
-            for member in settled {
+            entries.reserveCapacity(folded.count)
+            for member in folded {
                 // A folded parent's nested rows belong to the pill too, so revealing one
                 // expands the pill first.
                 for index in member { groupMap[rawItems[index].id] = groupID }
@@ -1181,7 +1185,7 @@ enum PCodeToolGrouper {
             let groupSpacing: CGFloat
             if isExpanded {
                 groupSpacing = 4
-            } else if !active.isEmpty {
+            } else if !active.isEmpty || !lifted.isEmpty {
                 groupSpacing = 5
             } else {
                 groupSpacing = trailingSpacing
@@ -1205,12 +1209,17 @@ enum PCodeToolGrouper {
             } else if !narrationMap.isEmpty {
                 // A collapsed group's rows as an expanded work group flattens them. Run
                 // members are single rows (`memberEnd`), so each is just its raw row.
-                let lastIdx = settled.count - 1
-                toolGroupBodies[groupID] = settled.enumerated().map { idx, member in
+                let lastIdx = folded.count - 1
+                toolGroupBodies[groupID] = folded.enumerated().map { idx, member in
                     let row = rawItems[member.lowerBound]
-                    let spacing = (idx == lastIdx && active.isEmpty) ? trailingSpacing : 4
+                    let spacing = (idx == lastIdx && active.isEmpty && lifted.isEmpty) ? trailingSpacing : 4
                     return row.withDepth(row.depth + 1).withSpacingAfter(spacing)
                 }
+            }
+
+            for (idx, member) in lifted.enumerated() {
+                appendMember(member, depthShift: 0)
+                setLastSpacing(idx == lifted.count - 1 && active.isEmpty ? trailingSpacing : 5)
             }
 
             let activeShift = isExpanded ? 1 : 0

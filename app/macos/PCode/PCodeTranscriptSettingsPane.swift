@@ -50,7 +50,8 @@ struct PCodeTranscriptSettingsPane: View {
             } header: {
                 Text("Auto-expand tool groups")
             } footer: {
-                Text("Show rows in groups containing these tools. Edits and writes also opens short live diffs "
+                Text("Show these tools as their own rows; other calls in the same group stay folded. "
+                    + "Edits and writes also opens short live diffs "
                     + "while a turn runs; historical diffs and command output stay folded.")
             }
             .disabled(!transcriptPrefs.groupTools)

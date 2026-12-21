@@ -2220,7 +2220,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // it folds nowhere, so it has nothing to wait for or animate towards.
         var settlesLive = reveal && isGroupableItem && !isNested && wasActiveBefore && !isActiveAfter
             && PCodeToolGrouper.isGroupable(item)
-        let settlesInExpandedGroup = settlesLive && groupTools && isRawItemInExpandedGroup(rawIndex: existingRawIdx)
+        // Settling inside an expanded group, or as a row auto-expand lifts out of its run,
+        // leaves the row where it is: no hold, ghost or pulse.
+        let settlesInPlace = settlesLive && groupTools
+            && (isRawItemInExpandedGroup(rawIndex: existingRawIdx) || settlesAsLiftedRow(item, rawIndex: existingRawIdx))
         var foldingBatchIDs: [String] = []
         if !isActiveAfter {
             activeSinceByRawID.removeValue(forKey: item.id)
@@ -2230,7 +2233,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             // so those rows move once and at once.
             // When the group is already expanded, the row stays in place at the same depth so
             // it settles immediately with no hold, ghost, or pulse.
-            if settlesLive, groupTools, !settlesInExpandedGroup, minimumLiveCardSeconds > 0 {
+            if settlesLive, groupTools, !settlesInPlace, minimumLiveCardSeconds > 0 {
                 let inUse = existingRaw.map(isInUse(rawItem:)) ?? false
                 if isInTailRun(rawIndex: existingRawIdx) {
                     holdOpen(item.id, now: now)
@@ -2276,7 +2279,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         // Capture a visual snapshot right before a live active tool/diff (or waiting batch)
         // folds into a collapsed group.
-        let foldSnapshot: FoldSnapshot? = if groupTools, !settlesInExpandedGroup {
+        let foldSnapshot: FoldSnapshot? = if groupTools, !settlesInPlace {
             if !foldingBatchIDs.isEmpty {
                 captureFoldSnapshot(forRawItemIDs: foldingBatchIDs)
             } else if settlesLive {
@@ -2384,7 +2387,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
         // Grouped path: re-project and apply minimal diff.
         let revealIDs: Set<String> = (reveal && existingRawIdx == nil) ? [item.id] : []
-        let pulseRawID: String? = (settlesLive && !settlesInExpandedGroup && PCodeToolGrouper.isGroupable(item))
+        let pulseRawID: String? = (settlesLive && !settlesInPlace && PCodeToolGrouper.isGroupable(item))
             ? item.id
             : foldingBatchIDs.last
         let parentSettledWithChildren = reveal && hasRawNestedChildren && wasActiveBefore && !isActiveAfter
@@ -2395,7 +2398,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             revealNewIDs: revealIDs,
             foldSnapshot: foldSnapshot,
             pulseForRawItemID: pulseRawID,
-            animateShift: (settlesLive && !settlesInExpandedGroup) || !foldingBatchIDs.isEmpty || parentSettledWithChildren || nestedSettledLive
+            animateShift: (settlesLive && !settlesInPlace) || !foldingBatchIDs.isEmpty || parentSettledWithChildren || nestedSettledLive
                 // A listed row gliding from the running tail into its section.
                 || (reveal && listedRowChangedState && existingRawIdx != nil))
         return itemIndexByID[item.id] ?? (groupIDByRawItemID[item.id].flatMap { itemIndexByID[$0] } ?? max(0, items.count - 1))
@@ -2518,6 +2521,28 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// expanded, so settling keeps the row visible in place at `depth + 1` instead of folding.
     private func isRawItemInExpandedGroup(rawIndex: Int?) -> Bool {
         owningExpandedGroupIDForLiveSettle(rawIndex: rawIndex) != nil
+    }
+
+    /// True when auto-expand gives `item` its own row once settled (`PCodeToolGrouper.project`
+    /// lifts it out of its run), so it never folds and there is nothing to hold it open for.
+    private func settlesAsLiftedRow(_ item: PCodeTranscriptItem, rawIndex: Int?) -> Bool {
+        guard let idx = rawIndex, rawItems.indices.contains(idx), item.depth == 0,
+              PCodeGroupExpansion(automatic: autoExpand).matches(item)
+        else { return false }
+        // The run's group is named for its first member; collapsing it folds the call in too.
+        var firstID = item.id
+        var scan = idx - 1
+        while scan >= 0 {
+            let candidate = rawItems[scan]
+            if !showThinking && candidate.kind == .thinking {
+                scan -= 1
+                continue
+            }
+            guard candidate.depth == 0, PCodeToolGrouper.isGroupable(candidate) else { break }
+            firstID = candidate.id
+            scan -= 1
+        }
+        return !collapsedGroupIDs.contains("tool-group-\(firstID)")
     }
 
     private func projectRawItems() -> PCodeToolGrouper.Projection {
