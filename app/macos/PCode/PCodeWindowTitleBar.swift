@@ -590,17 +590,96 @@ enum PCodeTitleBarGeometry {
             trailingWidth: trailingWidth
         )
     }
+
+    /// A longer title truncates rather than costing the controls their labels.
+    static let labelledTitleCap: CGFloat = 300
+
+    /// Whether the trailing controls can spell themselves out: only with room to spare, so
+    /// labels never shorten the project or title. `trailingIdeal` is the width without
+    /// labels and `labelWidth` what they add, so the answer doesn't depend on whether
+    /// labels are showing now.
+    static func fitsLabels(
+        availableWidth: CGFloat, leadingIdeal: CGFloat, centerIdeal: CGFloat,
+        trailingIdeal: CGFloat, labelWidth: CGFloat, spacing: CGFloat = 12
+    ) -> Bool {
+        guard labelWidth > 0 else { return false }
+        let zones = [leadingIdeal, min(centerIdeal, labelledTitleCap), trailingIdeal + labelWidth].filter { $0 > 0 }
+        return zones.reduce(0, +) + CGFloat(zones.count - 1) * spacing <= availableWidth
+    }
+}
+
+/// A title-bar control's glyph, with its name beside it when the bar has room.
+struct PCodeTitleBarPillLabel: View {
+    let symbol: String
+    let title: String
+    @Environment(\.pcodeTitleBarShowsLabels) private var showsLabel
+
+    private static let glyphWidth: CGFloat = 15
+    private static let spacing: CGFloat = 4
+    private static let padding: CGFloat = 7
+    /// Between neighbouring pills; bare icons sit flush.
+    private static let gap: CGFloat = 3
+
+    /// What the name adds to the bare icon. Rounded up, so labels that just fit stay put.
+    static func labelWidth(_ title: String) -> CGFloat {
+        let text = PCodeComposerToolbarLayout.textWidth(title, size: PCodeChromeStyle.titleBarPillFontSize)
+        return glyphWidth + spacing + text + 1 + 2 * padding + gap - PCodeChromeStyle.titleBarIconWidth
+    }
+
+    var body: some View {
+        HStack(spacing: Self.spacing) {
+            Image(systemName: symbol)
+                .font(showsLabel ? .system(size: 11.5, weight: .medium) : PCodeChromeStyle.titleBarIconFont)
+                .frame(width: showsLabel ? Self.glyphWidth : PCodeChromeStyle.titleBarIconWidth)
+            if showsLabel {
+                Text(title).font(PCodeChromeStyle.titleBarPillFont).lineLimit(1).fixedSize()
+            }
+        }
+        .padding(.horizontal, showsLabel ? Self.padding : 0)
+        .frame(height: showsLabel ? 22 : PCodeChromeStyle.titleBarControlHeight)
+        .background {
+            RoundedRectangle(cornerRadius: PCodeChromeStyle.titleBarCornerRadius, style: .continuous)
+                .fill(Color.primary.opacity(showsLabel ? 0.05 : 0))
+        }
+        .contentShape(Rectangle())
+        .preference(key: PCodeTitleBarLabelWidthKey.self, value: Self.labelWidth(title))
+    }
+
+    static func rowSpacing(showsLabels: Bool) -> CGFloat { showsLabels ? gap : 0 }
+}
+
+/// What the trailing controls' names add up to, reported whether or not they are showing.
+private struct PCodeTitleBarLabelWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value += nextValue() }
+}
+
+private struct PCodeTitleBarShowsLabelsKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var pcodeTitleBarShowsLabels: Bool {
+        get { self[PCodeTitleBarShowsLabelsKey.self] }
+        set { self[PCodeTitleBarShowsLabelsKey.self] = newValue }
+    }
 }
 
 /// Three-zone horizontal SwiftUI Layout backed by `PCodeTitleBarGeometry`.
+///
+/// An optional fourth subview is a probe: it gets a width of 1 when the trailing controls
+/// have room for their labels and 0 when they don't. Layout can't write state, but the
+/// probe's geometry can, which avoids a second, hidden copy of the controls.
 private struct PCodeTitleBarLayout: Layout {
     let leadingInset: CGFloat
     let trailingInset: CGFloat
     var trailingReserve: CGFloat = 0
     var spacing: CGFloat = 12
+    var showsLabels = false
+    var labelWidth: CGFloat = 0
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let sizes = subviews.prefix(3).map { $0.sizeThatFits(.unspecified) }
         let height = sizes.map(\.height).max() ?? 0
         if let proposedWidth = proposal.width {
             return CGSize(width: proposedWidth, height: height)
@@ -611,7 +690,7 @@ private struct PCodeTitleBarLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard subviews.count == 3 else { return }
+        guard subviews.count >= 3 else { return }
         let leading = subviews[0]
         let center = subviews[1]
         let trailing = subviews[2]
@@ -650,6 +729,48 @@ private struct PCodeTitleBarLayout: Layout {
             anchor: .trailing,
             proposal: ProposedViewSize(width: p.trailingWidth, height: bounds.height)
         )
+
+        guard subviews.count > 3 else { return }
+        let fits = PCodeTitleBarGeometry.fitsLabels(
+            availableWidth: bounds.width,
+            leadingIdeal: leadingSize.width,
+            centerIdeal: centerSize.width,
+            trailingIdeal: trailingSize.width - (showsLabels ? labelWidth : 0),
+            labelWidth: labelWidth,
+            spacing: spacing
+        )
+        subviews[3].place(at: bounds.origin, proposal: ProposedViewSize(width: fits ? 1 : 0, height: 1))
+    }
+}
+
+/// The three zones, with the trailing controls named (`PCodeTitleBarPillLabel`) while there
+/// is room. The controls are drawn once and keep their identity when the names come and go,
+/// so a card open on one stays open.
+struct PCodeLabellingTitleBar<Zones: View>: View {
+    let leadingInset: CGFloat
+    let trailingInset: CGFloat
+    var trailingReserve: CGFloat = 0
+    /// Exactly three views: leading, center, trailing.
+    @ViewBuilder let zones: () -> Zones
+    @State private var showsLabels = false
+    @State private var labelWidth: CGFloat = 0
+
+    var body: some View {
+        PCodeTitleBarLayout(
+            leadingInset: leadingInset,
+            trailingInset: trailingInset,
+            trailingReserve: trailingReserve,
+            showsLabels: showsLabels,
+            labelWidth: labelWidth
+        ) {
+            zones()
+            Color.clear
+                .onGeometryChange(for: Bool.self) { $0.size.width > 0.5 } action: { showsLabels = $0 }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .environment(\.pcodeTitleBarShowsLabels, showsLabels)
+        .onPreferenceChange(PCodeTitleBarLabelWidthKey.self) { labelWidth = $0 }
     }
 }
 
@@ -828,6 +949,7 @@ private struct PCodeEmptyTitleContent: View {
                 activeModel: "",
                 clock: usageClock,
                 isPopoverPresented: $workspace.usagePopoverShown)
+                .environment(\.pcodeTitleBarShowsLabels, true)
         }
         .padding(.leading, leadingClearance)
         .padding(.trailing, trailingClearance)
@@ -859,6 +981,7 @@ private struct PCodeSessionTitleControls: View {
     @ObservedObject var drawer: PCodeDrawer
     @State private var sandboxShown = false
     @State private var mcpShown = false
+    @Environment(\.pcodeTitleBarShowsLabels) private var showsLabels
 
     private var access: String { session.sandboxState.enabled ? "Sandbox" : "Full access" }
     private var shield: String {
@@ -869,19 +992,14 @@ private struct PCodeSessionTitleControls: View {
     private var side: String { drawer.isOpen ? "Hide side thread" : "Open side thread" }
     private var mcp: PCodeMCPState { session.mcpState }
 
-    private func icon(_ symbol: String) -> some View {
-        Image(systemName: symbol)
-            .font(PCodeChromeStyle.titleBarIconFont)
-            .frame(width: PCodeChromeStyle.titleBarIconWidth, height: PCodeChromeStyle.titleBarControlHeight)
-            .contentShape(Rectangle())
-    }
-
     private var buttons: some View {
         let status = session.composerStatus
         let sideStatus = PCodeBtwStripPill.label(
             running: status.btwRunning, ready: status.btwReady, threadCount: session.btwThreadCount)
-        return HStack(spacing: 0) {
-            Button { sandboxShown.toggle() } label: { icon(shield) }
+        return HStack(spacing: PCodeTitleBarPillLabel.rowSpacing(showsLabels: showsLabels)) {
+            Button { sandboxShown.toggle() } label: {
+                PCodeTitleBarPillLabel(symbol: shield, title: access)
+            }
                 .buttonStyle(PCodeTitleBarButtonStyle(accented: session.sandboxState.enabled, tint: .green))
                 .help("\(access) — change session access (/sandbox)")
                 .accessibilityLabel("Access")
@@ -889,21 +1007,27 @@ private struct PCodeSessionTitleControls: View {
                 .floatingCard(isPresented: $sandboxShown, edge: .below, alignment: .trailing) {
                     PCodeSandboxPopover(session: session)
                 }
-            Button { session.toggleThinking() } label: { icon(pane.showsThinking ? "eye" : "eye.slash") }
+            Button { session.toggleThinking() } label: {
+                PCodeTitleBarPillLabel(symbol: pane.showsThinking ? "eye" : "eye.slash", title: "Thinking")
+            }
                 .buttonStyle(PCodeTitleBarButtonStyle(active: pane.showsThinking))
                 .help("\(thinking) (/show-thinking)")
                 .accessibilityLabel(thinking)
-            Button { session.toggleBtw() } label: { icon("arrow.turn.down.right") }
+            Button { session.toggleBtw() } label: {
+                PCodeTitleBarPillLabel(symbol: "arrow.turn.down.right", title: "Side")
+            }
                 .buttonStyle(PCodeTitleBarButtonStyle(
                     active: drawer.isOpen, accented: status.btwRunning > 0 || status.btwReady > 0, tint: .orange))
                 .help("\(side) (⌃Q) · \(sideStatus)")
                 .accessibilityLabel(side)
                 .accessibilityValue(sideStatus)
             if mcp.shouldShowIndicator {
-                Button { mcpShown.toggle() } label: { icon("server.rack") }
+                Button { mcpShown.toggle() } label: {
+                    PCodeTitleBarPillLabel(symbol: "server.rack", title: mcp.pillLabel)
+                }
                     .buttonStyle(PCodeTitleBarButtonStyle(
                         active: mcpShown, accented: mcp.tone == .warning || mcp.tone == .error,
-                        tint: mcp.tone == .error ? .red : .orange))
+                        tint: mcp.tone == .error ? .red : mcp.tone == .warning ? .orange : .accentColor))
                     .help(mcp.tooltipText)
                     .accessibilityLabel(mcp.accessibilityLabel)
                     .floatingCard(isPresented: $mcpShown, edge: .below, alignment: .trailing) {
@@ -921,7 +1045,12 @@ private struct PCodeSessionTitleControls: View {
             if mcp.shouldShowIndicator {
                 Button(mcp.pillLabel) { mcpShown = true }
             }
-        } label: { icon("ellipsis.circle") }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(PCodeChromeStyle.titleBarIconFont)
+                .frame(width: PCodeChromeStyle.titleBarIconWidth, height: PCodeChromeStyle.titleBarControlHeight)
+                .contentShape(Rectangle())
+        }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .frame(width: PCodeChromeStyle.titleBarIconWidth, height: PCodeChromeStyle.titleBarControlHeight)
@@ -1047,11 +1176,10 @@ private struct PCodeActiveSessionTitleContent: View {
         let controls = PCodeWindowTitleBar.hasSessionControls(pane: pane, workspace: workspace)
         // Allow for the four icons, two gaps and the compact model/effort pair.
         let reserve = 4 * PCodeWindowTitleBarMetrics.toggleWidth + 6 + (placement == .titleBar ? 116 : 0)
-        PCodeTitleBarLayout(
+        PCodeLabellingTitleBar(
             leadingInset: leadingClearance,
             trailingInset: trailingClearance,
-            trailingReserve: controls ? reserve : 0,
-            spacing: 12
+            trailingReserve: controls ? reserve : 0
         ) {
             projectPill
                 .frame(minWidth: controls ? 0 : nil, maxWidth: controls ? .infinity : nil, alignment: .leading)
