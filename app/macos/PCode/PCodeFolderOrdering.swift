@@ -11,7 +11,7 @@ enum PCodeFolderDropEdge: Equatable {
 /// One remembered position per project, independent of session activity.
 enum PCodeFolderOrdering {
     /// App-private UTType for internal sidebar folder drags so Finder `.fileURL` drops
-    /// never hit folder drop delegates and dragged folders never vend generic `public.data`.
+    /// never hit folder drop delegates and other `.data` drop targets never see dragged folders.
     /// Declared in Info.plist by `app/scripts/brand.sh`; an undeclared type never matches a drop.
     static let dragType = UTType(exportedAs: "com.pcode.sidebar-folder")
 
