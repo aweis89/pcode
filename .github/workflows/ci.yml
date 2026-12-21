@@ -30,6 +30,7 @@ jobs:
           python-version: "3.15"
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
+      - run: uv run --locked python scripts/swift_boundaries.py
 
   test:
     name: test (${{ matrix.os }}, py${{ matrix.python }})
