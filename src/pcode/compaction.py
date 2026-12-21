@@ -5,11 +5,18 @@ Harness 0.31's private counting helpers are isolated here. Unlike its default
 """
 
 import json
+import logging
 import math
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai.capabilities import (
+    AbstractCapability,
+    CapabilityOrdering,
+    CompactionModelRequest,
+    CompactionRequest,
+)
 from pydantic_ai.messages import (
     BinaryContent,
     CompactionPart,
@@ -25,6 +32,7 @@ from pydantic_ai.usage import RunUsage
 from pydantic_ai_harness.compaction import (
     ClampOversizedMessages,
     FallbackCompaction,
+    InContextCompaction,
     SummarizingCompaction,
     compact_now,
     drain_summary_events,
@@ -47,6 +55,13 @@ from pcode.output_limits import ModelOutputLimits
 # Harness's own default is 500 chars per tool return, too little to summarize from.
 TOOL_RETURN_CHARS = 16_000
 TIGHTENED_ATTEMPTS = ((2_000, 8_000), (500, 2_000))
+
+logger = logging.getLogger(__name__)
+
+# How recently the last response must have arrived for in-context compaction to
+# count on a warm prompt cache: inside Anthropic's 5-minute entry
+# (`ANTHROPIC_CACHE_SETTINGS`), the shortest of the providers pcode caches on.
+WARM_CACHE = timedelta(minutes=4)
 
 MARKER = "pcode.compaction.v1"
 SCHEMAS = "pcode.request-schemas.v1"
@@ -302,18 +317,7 @@ async def summarize(messages, *, model, focus=None, usage=None, window=None, par
     await refresh_context(model)
     window = window or effective_window(model)
     keep = min(20_000, window // 8) if window else 12_000
-    before = context_estimate(messages, parameters)
-    schemas = (
-        schema_tokens(parameters) if parameters is not None else known_schema_tokens(messages)
-    ) or 0
-    # The 4-chars-per-token heuristic can miss half of a real history: thinking
-    # is billed in full but only its summarized text is visible, and code or
-    # JSON is denser than prose. Measure how far off it is against the
-    # provider-anchored `before` and scale the kept messages by that, rather
-    # than carrying the whole gap forward as fixed overhead: that once reported
-    # a compaction to ~244k whose next request was billed 67k.
-    text, media = text_and_media(messages)
-    density = max(1.0, (before - schemas - media * MEDIA_TOKENS) / text) if text else 1.0
+    measured = measure(messages, parameters)
     # Harness keeps the shortest suffix holding at least `keep` tokens, whole
     # messages and tool batches included, so it overshoots by about its oldest
     # batch. Past twice the budget that batch alone is bigger than the budget.
@@ -380,42 +384,152 @@ async def summarize(messages, *, model, focus=None, usage=None, window=None, par
         session_pool.unbind_keep_warm(warm_token)
         session_pool.unbind_run(run_token)
         if usage is not None and before_usage is not None:
-            delta_in = usage.input_tokens - before_usage[0]
-            delta_out = usage.output_tokens - before_usage[1]
-            if delta_in > 0 or delta_out > 0:
-                import asyncio
+            from pydantic_ai.usage import RequestUsage
 
-                from pydantic_ai.usage import RequestUsage
-
-                from pcode.accounts import parse_model_spec
-                from pcode.fallback_chains import unwrap_failover
-                from pcode.usage_ledger import record_usage
-
-                resolved = unwrap_failover(model)
-                model_id = (
-                    resolved if isinstance(resolved, str) else getattr(resolved, "model_id", "")
-                )
-                parsed = parse_model_spec(str(model_id or ""))
-                provider, model_name = parsed.provider, parsed.model_id
-                if not provider and not isinstance(resolved, str):
-                    provider = getattr(resolved, "system", "") or ""
-                    model_name = getattr(resolved, "model_name", "") or ""
-                delta_usage = RequestUsage(
-                    input_tokens=max(0, delta_in),
-                    output_tokens=max(0, delta_out),
+            await record_in_ledger(
+                model,
+                RequestUsage(
+                    input_tokens=max(0, usage.input_tokens - before_usage[0]),
+                    output_tokens=max(0, usage.output_tokens - before_usage[1]),
                     cache_read_tokens=max(0, usage.cache_read_tokens - before_usage[2]),
                     cache_write_tokens=max(0, usage.cache_write_tokens - before_usage[3]),
                     cache_write_1h_tokens=max(
                         0, getattr(usage, "cache_write_1h_tokens", 0) - before_usage[4]
                     ),
-                )
-                try:
-                    await asyncio.to_thread(
-                        record_usage, provider=provider, model=model_name, usage=delta_usage
-                    )
-                except asyncio.CancelledError:
-                    record_usage(provider=provider, model=model_name, usage=delta_usage)
-                    raise
+                ),
+            )
+    return finish(messages, candidate, measured, parameters)
+
+
+@dataclass(frozen=True)
+class Measured:
+    """A history's size before compaction, and how to scale what a compaction keeps."""
+
+    before: int
+    schemas: int
+    density: float
+
+
+def measure(messages, parameters=None) -> Measured:
+    before = context_estimate(messages, parameters)
+    schemas = (
+        schema_tokens(parameters) if parameters is not None else known_schema_tokens(messages)
+    ) or 0
+    # The 4-chars-per-token heuristic can miss half of a real history: thinking
+    # is billed in full but only its summarized text is visible, and code or
+    # JSON is denser than prose. Measure how far off it is against the
+    # provider-anchored `before` and scale the kept messages by that, rather
+    # than carrying the whole gap forward as fixed overhead: that once reported
+    # a compaction to ~244k whose next request was billed 67k.
+    text, media = text_and_media(messages)
+    density = max(1.0, (before - schemas - media * MEDIA_TOKENS) / text) if text else 1.0
+    return Measured(before, schemas, density)
+
+
+async def record_in_ledger(model, usage) -> None:
+    """Record a compaction request's tokens in the usage ledger, which no run records for it."""
+    if usage.input_tokens <= 0 and usage.output_tokens <= 0:
+        return
+    import asyncio
+
+    from pcode.accounts import parse_model_spec
+    from pcode.fallback_chains import unwrap_failover
+    from pcode.usage_ledger import record_usage
+
+    resolved = unwrap_failover(model)
+    model_id = resolved if isinstance(resolved, str) else getattr(resolved, "model_id", "")
+    parsed = parse_model_spec(str(model_id or ""))
+    provider, model_name = parsed.provider, parsed.model_id
+    if not provider and not isinstance(resolved, str):
+        provider = getattr(resolved, "system", "") or ""
+        model_name = getattr(resolved, "model_name", "") or ""
+    try:
+        await asyncio.to_thread(record_usage, provider=provider, model=model_name, usage=usage)
+    except asyncio.CancelledError:
+        record_usage(provider=provider, model=model_name, usage=usage)
+        raise
+
+
+def warm_cache(messages, now: datetime | None = None) -> bool:
+    """Whether the history's last response is recent enough for its prompt cache to be warm."""
+    last = next((m for m in reversed(messages) if isinstance(m, ModelResponse)), None)
+    if last is None or last.timestamp is None:
+        return False
+    return (now or datetime.now(timezone.utc)) - last.timestamp < WARM_CACHE
+
+
+def serves_through_cli(model) -> bool:
+    """Whether `model`, or a model behind it, answers through an agent CLI rather than the API.
+
+    `claude:` and `antigravity:` requests go through a CLI session, so a request
+    built from the conversation's history is not sent as the bytes it cached.
+    """
+    pending, looked = [model], 0
+    while pending and looked < 16:
+        current = pending.pop()
+        looked += 1
+        if current is None or isinstance(current, str):
+            continue
+        if type(current).__module__.startswith(("pcode.claude_sdk", "pcode.antigravity")):
+            return True
+        pending.extend(getattr(current, "models", None) or ())
+        pending.append(getattr(current, "wrapped", None))
+    return False
+
+
+async def compact_in_context(ctx, request_context, messages, *, usage: RunUsage):
+    """Compact with the conversation's own request, so the summary reads its prompt cache.
+
+    Harness's `InContextCompaction` resends the prefix the last request cached,
+    with the conversation's model, settings and tools and one instruction after
+    it, so only that instruction and the summary are new tokens. It keeps only
+    the turn being answered verbatim. Returns `None` when it doesn't apply, the
+    cache is likely cold, or it declines or fails; the caller then summarizes as
+    before. Adds what a used summary cost to `usage`.
+    """
+    from pcode.preferences import SETTINGS, load_preferences
+
+    setting = load_preferences().get("autocompact_in_context")
+    if (setting or SETTINGS["autocompact_in_context"].default) != "on":
+        return None
+    model = request_context.model
+    if serves_through_cli(model) or not warm_cache(messages):
+        return None
+    parameters = request_context.model_request_parameters
+    measured = measure(messages, parameters)
+    request = CompactionRequest(
+        reason="threshold",
+        messages=list(messages),
+        conversation_request=CompactionModelRequest(
+            model=model, settings=request_context.model_settings, parameters=parameters
+        ),
+    )
+    # A model failure on an automatic compaction is recorded on its span and
+    # returns `None`; Harness counts the request, and any tokens it didn't use,
+    # on `ctx.usage`. Anything else it raises is no reason to fail the turn
+    # either while the separate summary can still run.
+    try:
+        result = await InContextCompaction().compact_history(ctx, request)
+    except Exception:
+        logger.warning("In-context compaction failed; summarizing instead", exc_info=True)
+        return None
+    if result is None:
+        return None
+    # A used summary's tokens ride the result for core to count; nothing else
+    # counts them here, as this is called outside core's compaction.
+    ctx.usage.incr(result.usage)
+    usage.requests += 1
+    usage.incr(result.usage)
+    await record_in_ledger(model, result.usage)
+    try:
+        return finish(messages, list(result.messages), measured, parameters)
+    except CompactionError:
+        return None
+
+
+def finish(messages, candidate, measured: Measured, parameters=None) -> "CompactionResult":
+    """Validate a compacted history and estimate its size, or raise `CompactionError`."""
+    before, schemas, density = measured.before, measured.schemas, measured.density
     if candidate == messages:
         return CompactionResult(messages, before, before, False)
     # Harness pairs only client tool calls across the cut, so a kept response
@@ -588,18 +702,26 @@ class AutoCompaction(AbstractCapability):
         if before < threshold:
             return request_context
         self.runtime.compaction_notice("Compacting context automatically…")
-        usage = RunUsage()
+        # First from the warm prompt cache; `compact_in_context` counts on
+        # `ctx.usage` itself, so its usage only joins the session's totals.
+        cached = RunUsage()
         try:
-            result = await summarize(
-                messages,
-                model=request_context.model,
-                usage=usage,
-                window=window,
-                parameters=request_context.model_request_parameters,
-            )
+            result = await compact_in_context(ctx, request_context, messages, usage=cached)
         finally:
-            ctx.usage.incr(usage)
-            self.context.compaction_usage.incr(usage)
+            self.context.compaction_usage.incr(cached)
+        if result is None or not result.changed or result.after >= threshold:
+            usage = RunUsage()
+            try:
+                result = await summarize(
+                    messages,
+                    model=request_context.model,
+                    usage=usage,
+                    window=window,
+                    parameters=request_context.model_request_parameters,
+                )
+            finally:
+                ctx.usage.incr(usage)
+                self.context.compaction_usage.incr(usage)
 
         if not result.changed or result.after >= threshold:
             raise CompactionError(

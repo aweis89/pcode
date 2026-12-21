@@ -35,6 +35,7 @@ Compaction replaces older conversation history with a structured summary (goals,
 
 - Manual (`/compact`): runs while idle using the current model (Ctrl+C cancels). Adds a `/tree` checkpoint on the current branch without deleting or redacting saved history; earlier tool output stays reachable via session recall and spill handles.
 - Automatic (`autocompact`): on by default; triggers before any request near 90% of the context window (saving a checkpoint first). Set a lower cap with `/autocompact 200k` (minimum 50k; works mid-turn) to keep large-window models fast and cheap; `/autocompact auto` removes the cap.
+- Cached summaries (`autocompact_in_context`): on by default. When the prompt cache is still warm (the last response arrived within a few minutes), automatic compaction asks the conversation's own model for the summary with the same instructions and tools, so the provider reads the history from its cache and only the request for a summary and the summary itself are new tokens. It keeps only the current turn verbatim, with a few quoted excerpts in the summary. If the cache is cold, the model runs through the `claude:` or `antigravity:` CLI, or the attempt fails, it falls back to the separate summary above. `/compact` always uses the separate summary.
 - Custom windows: if a deployment isn't in the model catalog, pass `PCODE_CONTEXT_WINDOW=128000` (applies to both the footer and automatic compaction). See [Context settings](configuration.md#context).
 
 ## Images

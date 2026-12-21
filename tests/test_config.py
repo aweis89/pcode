@@ -127,6 +127,7 @@ def test_defaults_and_path_do_not_create_files():
         "vi_key_prefix": "off",
         "autocompact": "on",
         "autocompact_tokens": None,
+        "autocompact_in_context": "on",
         "key_prefix": "ctrl",
         "popup_mouse": "on",
         "tips": "on",

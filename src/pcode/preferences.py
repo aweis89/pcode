@@ -904,6 +904,12 @@ SETTINGS = {
         description="Compact automatically by this many context tokens (e.g. 200k), even if "
         "the window has more room; unset uses about 90% of the window",
     ),
+    "autocompact_in_context": Setting(
+        "on",
+        ("on", "off"),
+        description="Write automatic compaction summaries with the conversation's own model "
+        "from its warm prompt cache, falling back to a separate summary",
+    ),
     # On by default so the wheel scrolls popups; plain drag-to-select then needs
     # a modifier. Read when a popup opens, so no restart is needed.
     # Read as each popup opens; the main prompt picks it up on the next launch.

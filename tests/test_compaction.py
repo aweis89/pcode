@@ -843,3 +843,126 @@ def test_compact_on_antigravity_that_never_saw_the_history_says_so(monkeypatch):
     assert "within the recent-context budget" in empty.description()
     assert not started_elsewhere.changed
     assert "hasn't seen this conversation" in started_elsewhere.description()
+
+
+IN_CONTEXT_RECORD = (
+    "<compaction>\n<summary>The assistant was fixing auth for the user; the tests still "
+    'fail.</summary>\n<quote source="user">Preserve test failures.</quote>\n</compaction>'
+)
+
+
+def in_context_runtime(records, summaries, main):
+    """A runtime whose model answers the record request (unstreamed) and turns (streamed)."""
+
+    def answer(messages, info):
+        records.append((deepcopy(messages), info))
+        return ModelResponse(parts=[TextPart(IN_CONTEXT_RECORD)])
+
+    async def stream(messages, info):
+        if "context summarization assistant" in (info.instructions or ""):
+            summaries.append(messages)
+            yield SUMMARY
+        else:
+            main.append((deepcopy(messages), info))
+            yield "continuing"
+
+    model = FunctionModel(function=answer, stream_function=stream)
+    runtime = AgentRuntime(Agent(model, instructions="Never push to main."))
+    runtime.auto_compact = True
+    return runtime
+
+
+def test_auto_compaction_writes_the_summary_from_the_warm_prompt_cache(monkeypatch):
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "16000")
+
+    async def run():
+        records, summaries, main = [], [], []
+        runtime = in_context_runtime(records, summaries, main)
+        runtime.history = history()
+        async for _ in runtime.stream("Continue"):
+            pass
+        # The conversation's own model wrote it; the separate summarizer never ran.
+        assert summaries == []
+        ((sent, info),) = records
+        # The prefix the last request cached, under the conversation's own
+        # instructions, then the one instruction asking for the record.
+        assert "important failure" in str(sent[:-1])
+        assert "Never push to main." in (info.instructions or "")
+        assert "<summary>" in sent[-1].parts[-1].content
+        # The next request continues from the record, not the old history.
+        ((after, _),) = main
+        assert "the tests still fail" in str(after)
+        assert "Preserve test failures." in str(after)
+        assert "important failure" not in str(after)
+        assert is_provider_valid(runtime.history)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("reason", ["cold cache", "setting off"])
+def test_auto_compaction_summarizes_separately_when_the_cache_cannot_help(monkeypatch, reason):
+    from datetime import datetime, timedelta, timezone
+
+    from pcode.preferences import save_preferences
+
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "16000")
+    source = history()
+    if reason == "cold cache":
+        source[-1].timestamp = datetime.now(timezone.utc) - timedelta(minutes=10)
+    else:
+        save_preferences(autocompact_in_context="off")
+
+    async def run():
+        records, summaries, main = [], [], []
+        runtime = in_context_runtime(records, summaries, main)
+        runtime.history = source
+        async for _ in runtime.stream("Continue"):
+            pass
+        assert records == []
+        assert len(summaries) == 1
+        assert "Tests failed; not yet fixed." in str(runtime.history)
+
+    asyncio.run(run())
+
+
+def test_auto_compaction_falls_back_when_the_model_writes_no_record(monkeypatch):
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "16000")
+
+    async def run():
+        summaries, main = [], []
+
+        def answer(messages, info):
+            return ModelResponse(parts=[TextPart("I'd rather keep working.")])
+
+        async def stream(messages, info):
+            if "context summarization assistant" in (info.instructions or ""):
+                summaries.append(messages)
+                yield SUMMARY
+            else:
+                main.append(messages)
+                yield "continuing"
+
+        runtime = AgentRuntime(Agent(FunctionModel(function=answer, stream_function=stream)))
+        runtime.auto_compact = True
+        runtime.history = history()
+        async for _ in runtime.stream("Continue"):
+            pass
+        assert len(summaries) == 1
+        assert "Tests failed; not yet fixed." in str(runtime.history)
+
+    asyncio.run(run())
+
+
+def test_cli_backed_models_never_compact_in_context():
+    from types import SimpleNamespace
+
+    from pcode.compaction import serves_through_cli
+
+    api = FunctionModel(function=lambda messages, info: ModelResponse(parts=[TextPart("x")]))
+    cli = type("ClaudeModel", (), {"__module__": "pcode.claude_sdk.model"})()
+    assert not serves_through_cli(api)
+    assert serves_through_cli(cli)
+    # Behind a fallback chain's candidates or a wrapper too.
+    assert serves_through_cli(SimpleNamespace(models=[api, cli]))
+    assert serves_through_cli(SimpleNamespace(wrapped=SimpleNamespace(models=[cli])))
+    assert not serves_through_cli(SimpleNamespace(models=[api], wrapped=api))
