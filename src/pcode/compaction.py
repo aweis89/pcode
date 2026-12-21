@@ -236,8 +236,10 @@ def reasoning_deadline(messages):
         if cutoff := (message.metadata or {}).get("pcode_deadline"):
             return cutoff
         if isinstance(message, ModelResponse):
-            for _, item in reversed((message.provider_details or {}).get("pcode_clock", ())):
-                if item["type"] == "reasoning_deadline":
+            for part in reversed(message.parts):
+                # Pydantic AI keeps the item on a part of its own.
+                item = (getattr(part, "provider_details", None) or {}).get("timing_item")
+                if item and item["type"] == "reasoning_deadline":
                     return {
                         "item": item,
                         "run_id": message.run_id,

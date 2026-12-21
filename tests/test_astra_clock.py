@@ -15,7 +15,6 @@ from pydantic_ai.providers.openai_codex import OpenAICodexCredentials, OpenAICod
 
 from pcode.agent import openai_model
 from pcode.compaction import reasoning_deadline
-from pcode.models import unlisted_openai_profile
 from pcode.persistent import AstraCodexModel, PersistentError
 
 NAME = "gpt-6.3-astra"
@@ -141,6 +140,8 @@ def test_clock_round_trip(failure):
             await m.request([compacted], settings, params)
             assert bodies[-1]["input"][-1] == DEADLINE
             history[1].provider_name = "other"
+            for part in history[1].parts:
+                part.provider_name = "other"
             compacted.metadata["pcode_deadline"] = reasoning_deadline(history)
             await m.request([compacted, *history], settings, params)
             assert "reasoning_deadline" not in json.dumps(bodies[-1])
@@ -321,9 +322,7 @@ def test_codex_uses_local_budget_instead_of_hosted_clock():
                 ),
                 http_client=client,
             )
-            model = AstraCodexModel(
-                NAME, provider=provider, profile=unlisted_openai_profile(OpenAICodexProvider, NAME)
-            )
+            model = AstraCodexModel(NAME, provider=provider)
             state = TurnContext()
             agent = Agent(model, capabilities=[ContextTracking(SimpleNamespace(), state)])
             apply_effort(agent, "openai-codex:" + NAME, "persistent")
@@ -352,3 +351,7 @@ def test_codex_uses_local_budget_instead_of_hosted_clock():
             assert len(bodies) == 2
 
     asyncio.run(run())
+
+
+def test_other_openai_models_stay_strings_for_pydantic_ai():
+    assert openai_model("openai:gpt-6.2-astra") == "openai:gpt-6.2-astra"

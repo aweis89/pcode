@@ -112,47 +112,17 @@ def anthropic_credential_hint() -> str:
 # separate SDK catalog, so expose every OpenAI model ID and let the provider
 # enforce account access; Claude Code fronts Anthropic models.
 CATALOG_SOURCES = {"openai-codex": "openai", "claude": "anthropic"}
-# Released OpenAI models the locked Pydantic AI and genai-prices don't know
-# yet: model ID -> (the known model it behaves and prices like, profile keys
-# that differ from it). Without this an unknown ID resolves to a profile with
-# reasoning, phase and stable instructions all off. Drop an entry once the
-# locked releases list the model.
-UNLISTED_OPENAI_MODELS: dict[str, tuple[str, dict[str, object]]] = {}
-# The same for Claude models, served by both `anthropic:` and `claude:`. Without
-# this an unknown ID gets Pydantic AI's generic Claude profile: thinking not
-# always on and thinking blocks not bound to their prompt, both wrong for 5.6.
+# Released Claude models the locked Pydantic AI and genai-prices don't know yet,
+# served by both `anthropic:` and `claude:`: model ID -> (the known model it
+# behaves and prices like, profile keys that differ from it). Without this an
+# unknown ID gets Pydantic AI's generic Claude profile: thinking not always on
+# and thinking blocks not bound to their prompt, both wrong for 5.6.
 # genai-prices supplies `context_window` for listed models, so it is set here.
+# Drop an entry once the locked releases list the model.
 UNLISTED_ANTHROPIC_MODELS: dict[str, tuple[str, dict[str, object]]] = {
     "claude-opus-5-6": ("claude-opus-5-5", {"context_window": 1_000_000}),
     "claude-sonnet-5-6": ("claude-sonnet-5-5", {"context_window": 1_000_000}),
 }
-# Released models Pydantic AI's KnownModelName doesn't list yet, by catalog
-# source. Drop an entry once the locked release lists it.
-UNLISTED_MODELS: dict[str, tuple[str, ...]] = {
-    "openai": tuple(UNLISTED_OPENAI_MODELS),
-    "anthropic": tuple(UNLISTED_ANTHROPIC_MODELS),
-}
-
-
-def unlisted_openai_model(model_id: str) -> tuple[str, dict[str, object]] | None:
-    """The `UNLISTED_OPENAI_MODELS` entry for `model_id` (or a dated snapshot of it).
-
-    Siblings such as `-mini` or `-pro` don't match: they may profile differently.
-    """
-    name = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model_id)
-    return UNLISTED_OPENAI_MODELS.get(name)
-
-
-def unlisted_openai_profile(provider_cls, model_id: str) -> dict | None:
-    """`provider_cls`'s profile for an unlisted OpenAI model, built from its known twin.
-
-    None for every model the locked Pydantic AI already knows.
-    """
-    entry = unlisted_openai_model(model_id)
-    if entry is None:
-        return None
-    twin, overrides = entry
-    return {**(provider_cls.model_profile(twin) or {}), **overrides}
 
 
 def unlisted_anthropic_model(model_id: str) -> tuple[str, dict[str, object]] | None:
@@ -271,8 +241,7 @@ def model_catalog(providers: set[str], current: str | None = None) -> list[str]:
         if isinstance(name, str):
             source, _, model = name.partition(":")
             by_source.setdefault(source, set()).add(model)
-    for source, extra in UNLISTED_MODELS.items():
-        by_source.setdefault(source, set()).update(extra)
+    by_source.setdefault("anthropic", set()).update(UNLISTED_ANTHROPIC_MODELS)
     models = set()
     if "antigravity" in providers:
         from pcode.antigravity import cached_models
@@ -436,6 +405,27 @@ def latest_models(names: list[str], keep: str | None = None) -> list[str]:
             best[family] = candidate
     chosen = {entry[-1] for entry in best.values()} | {keep}
     return [name for name in names if name in chosen]
+
+
+def resolve_latest(spec: str) -> str:
+    """`claude:claude-opus-latest` as the newest Opus in the catalog.
+
+    A provider's own `-latest` ID, or a family the catalog doesn't have, comes
+    back unchanged.
+    """
+    head, _, model = spec.partition(":")
+    if not model.endswith("-latest"):
+        return spec
+    provider = head.partition("@")[0]
+    catalog = model_catalog({provider})
+    alias = f"{provider}:{model}"
+    if alias in catalog:
+        return spec
+    family = _family_and_version(alias)[0]
+    for name in latest_models(catalog):
+        if _family_and_version(name)[0] == family:
+            return f"{head}:{name.partition(':')[2]}"
+    return spec
 
 
 def offered_models() -> list[str]:
