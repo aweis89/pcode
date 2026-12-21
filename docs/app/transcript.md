@@ -41,7 +41,7 @@ Automated messages use **event cards** instead of your prompt style. Click a car
 
 Progress notes the agent writes between tool calls render at full size in Activity so you can follow its investigation and decisions as they happen (final answers still stand out with their copy, branch, and fork actions). If you prefer quieter transcripts, turn on **Dim progress notes** in **Settings > Transcript** to clamp them to two dimmed lines and fold them into work groups. Final answers and direct replies to steering messages always stay full size.
 
-Model reasoning is shown by default in Activity, set slightly back from final answers beside a left hairline rail that pulses while streaming. Toggle reasoning per session with the **Thinking** pill above the composer or `/show-thinking`; hidden thoughts stay recorded and appear immediately when turned back on.
+Model reasoning is shown by default in Activity, set slightly back from final answers beside a left hairline rail that pulses while streaming. Toggle reasoning per session with the **Thinking** pill in the title bar (an eye icon in narrow windows; above the composer in Peek) or `/show-thinking`; hidden thoughts stay recorded and appear immediately when turned back on.
 
 When a turn spawns sub-agents, the editor toolbar shows the team without adding a row. Hover over a worker icon to see its task, progress and elapsed time. Click the icon or choose a worker from the menu to read its stream and reply. Click **Main** to return to your previous reading position. Use `⌃⌘[` and `⌃⌘]` to cycle through Main and the workers.
 

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The composer toolbar's microphone: starts dictation (`PCodeDictation`).
 struct PCodeDictationMicButton: View {
-    let session: PCodeComposerSession
+    let session: any PCodeDictationTarget
     var scale: CGFloat = 1
     var interactive = true
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared

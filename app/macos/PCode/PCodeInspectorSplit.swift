@@ -706,6 +706,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                             session: btwSession,
                             drawer: btwDrawer,
                             model: thread,
+                            input: btwSession.btwInput,
                             elevatedShadow: btwIsFloatingOverlay,
                             usesOverlayClamp: btwIsFloatingOverlay,
                             totalWidth: totalWidth,

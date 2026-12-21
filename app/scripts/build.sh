@@ -25,11 +25,14 @@
 #       locally; Release when --release is passed or CI is set).
 #   app/scripts/build.sh --test [--clean] [-- <xcodebuild test args...>]
 #       Run `xcodebuild test` (the PcodeTests unit tests, hosted by the app).
+#       It runs in the slot, so paths in the args must be absolute.
 #
-# Each checkout builds in its own DerivedData
-# (~/Library/Developer/Xcode/DerivedData/Pcode-<hash of the checkout path>),
-# so worktrees no longer take turns in one shared tree; Swift packages are
-# checked out once for all of them.
+# Builds from every checkout share a few build slots
+# (~/Library/Caches/pcode/build-slots/<n>), each a copy of the sources (src)
+# with its own DerivedData (derived). A build waits its turn for a slot, copies
+# in the files that differ, and compiles there. So only that many builds ever
+# compete for the machine, and a new worktree starts from a warm build instead
+# of compiling everything. Edits made while a build runs don't reach it.
 #
 # Env:
 #   APP_NAME, BUNDLE_ID      the bundle's name and ID (brand.sh): a test build
@@ -43,8 +46,10 @@
 #   PCODE_ENTITLEMENTS       optional entitlements plist forwarded to brand.sh
 #   GHOSTTY_SRC, GHOSTTY_URL, GHOSTTY_VERSION, ZIG_FLAGS
 #                            how GhosttyKit is built (see ghosttykit.sh)
-#   PCODE_CLEAN_BUILD        "1" to delete this checkout's DerivedData first
-#                            (same as --clean)
+#   PCODE_CLEAN_BUILD        "1" to delete the slot's DerivedData first (same
+#                            as --clean)
+#   PCODE_BUILD_SLOTS        how many builds may run at once on this machine
+#                            (default 2)
 #   PCODE_BUILD_JOBS         max concurrent jobs for xcodebuild/zig (default:
 #                            min(4, max(2, ncpu/2)) locally, unthrottled in CI;
 #                            "0" disables the cap)
@@ -61,6 +66,8 @@ set -eu
 caller=$(pwd)
 cd "$(dirname "$0")/../.."
 repo=$(pwd)
+# taskpolicy and sysctl live here, and agent shells can lack it.
+PATH="$PATH:/usr/sbin"
 
 usage() {
     cat >&2 <<'EOF'
@@ -96,8 +103,6 @@ while [ "$#" -gt 0 ]; do
         --release) [ -z "$config" ] || usage; config="release"; shift ;;
         --debug) [ -z "$config" ] || usage; config="debug"; shift ;;
         --clean) clean=1; shift ;;
-        # Accepted for compatibility: builds no longer queue on a shared tree.
-        --no-wait) shift ;;
         --) shift; break ;;
         *) usage ;;
     esac
@@ -193,65 +198,101 @@ run_throttled() {
     esac
 }
 
-xcode_root="$HOME/Library/Developer/Xcode/DerivedData"
-checkout_id=$(printf '%s' "$repo" | shasum -a 1 | cut -c1-12)
-derived="$xcode_root/Pcode-$checkout_id"
-
-# A DerivedData folder is 2-10 GB and worktrees come and go: drop those whose
-# checkout is gone, and those nothing built from in two weeks. Only folders
-# this script made (they carry pcode-checkout) are touched: Xcode's own
+# Before build slots, each checkout had a DerivedData folder of 2-10 GB here.
+# Drop those whose checkout is gone or that went unused for two weeks. Only
+# folders build.sh made (they carry pcode-checkout) are touched: Xcode's own
 # Pcode-<hash> folder from opening the project is left alone.
-prune_derived_data() {
-    [ -d "$xcode_root" ] || return 0
-    for dir in "$xcode_root"/Pcode-*; do
-        [ -f "$dir/pcode-checkout" ] || continue
-        [ "$dir" = "$derived" ] && continue
-        checkout=$(cat "$dir/pcode-checkout" 2>/dev/null || true)
-        if [ -n "$checkout" ] && [ ! -d "$checkout" ]; then
-            echo "Removing DerivedData of deleted checkout $checkout"
-            rm -rf "$dir"
-        elif [ -z "$(find "$dir" -maxdepth 1 -name pcode-checkout -mtime -14 2>/dev/null)" ]; then
-            echo "Removing DerivedData unused for two weeks (${checkout:-unknown checkout})"
-            rm -rf "$dir"
-        fi
-    done
-}
-prune_derived_data
-mkdir -p "$derived"
-printf '%s\n' "$repo" > "$derived/pcode-checkout"
-
-# Two xcodebuilds in one DerivedData fail on its locked build database, so
-# builds from this checkout (make app-build beside make app-test, or two agents
-# in one worktree) take turns. A lock left by a dead build is reclaimed.
-lockdir="$derived/pcode-build.lock"
-announced=0
-while ! mkdir "$lockdir" 2>/dev/null; do
-    holder=$(cat "$lockdir/pid" 2>/dev/null || true)
-    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
-        rm -rf "$lockdir"
-        continue
+for dir in "$HOME/Library/Developer/Xcode/DerivedData"/Pcode-*; do
+    [ -f "$dir/pcode-checkout" ] || continue
+    checkout=$(cat "$dir/pcode-checkout" 2>/dev/null || true)
+    if [ ! -d "$checkout" ] || [ -z "$(find "$dir" -maxdepth 1 -name pcode-checkout -mtime -14 2>/dev/null)" ]; then
+        echo "Removing old DerivedData of ${checkout:-unknown checkout}"
+        rm -rf "$dir"
     fi
-    if [ -z "$holder" ] && [ -z "$(find "$lockdir" -maxdepth 0 -mmin -1 2>/dev/null)" ]; then
-        rm -rf "$lockdir"
-        continue
-    fi
-    if [ "$announced" = 0 ]; then
-        echo "waiting for another build of this checkout (pid ${holder:-?})..." >&2
-        announced=1
-    fi
-    sleep 2
 done
-echo $$ > "$lockdir/pid"
-trap 'rm -rf "$lockdir"' EXIT
+
+# Before taking a slot: a zig build is long, and queues on a lock of its own.
+app/scripts/ghosttykit.sh
+
+cache_root="$HOME/Library/Caches/pcode"
+slots_root="$cache_root/build-slots"
+slot_count="${PCODE_BUILD_SLOTS:-2}"
+case "$slot_count" in
+    *[!0-9]* | 0*) echo "error: PCODE_BUILD_SLOTS must be a positive integer" >&2; exit 2 ;;
+esac
+install_owner=""
+slot_owner=""
+trap 'rm -f "$slot_owner" "$install_owner"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# wait_turn <root> <count> <what>: sets $slot once this build owns one of them.
+# Xcode's python3: the one on PATH may be a version manager's shim that fails here.
+wait_turn() {
+    waiting=""
+    while :; do
+        rc=0
+        slot=$(/usr/bin/python3 app/scripts/build_slot.py "$1" "$2" $$ "$repo") || rc=$?
+        [ "$rc" = 0 ] && break
+        [ "$rc" = 75 ] || exit "$rc"
+        if [ "$slot" != "$waiting" ]; then
+            echo "waiting for $3 ($slot)..." >&2
+            waiting=$slot
+        fi
+        sleep 2
+    done
+}
+# Installs replace the same bundles, so they go one at a time and in order.
+if [ "$mode" = "install" ]; then
+    wait_turn "$cache_root/install-turn" 1 "another install"
+    install_owner="$cache_root/install-turn/$slot/owner"
+fi
+wait_turn "$slots_root" "$slot_count" "a build slot"
+slot_dir="$slots_root/$slot"
+slot_owner="$slot_dir/owner"
+src="$slot_dir/src"
+derived="$slot_dir/derived"
+echo "building in slot $slot"
 
 if [ "$clean" = 1 ]; then
     echo "Emptying $derived (--clean)"
-    find "$derived" -mindepth 1 -maxdepth 1 ! -name pcode-build.lock ! -name pcode-checkout -exec rm -rf {} +
+    rm -rf "$derived"
 fi
+mkdir -p "$src/app" "$src/tests/data" "$derived"
+# Every worktree's test results land here; keep a few days of them.
+find "$derived/Logs" -name '*.xcresult' -prune -mtime +3 -exec rm -rf {} + 2>/dev/null || true
 
+# Compare contents, not dates, and don't copy dates: a file keeps its date in the
+# slot until its contents change, which is what tells Xcode to recompile it.
+sync_sources() {
+    rsync -rlpc --delete --exclude /macos/GhosttyKit --exclude xcuserdata \
+        --exclude .build --exclude .swiftpm --exclude .DS_Store "$repo/app/" "$src/app/"
+    rsync -rlpc --delete "$repo/tests/data/" "$src/tests/data/"
+    kit=$(readlink "$repo/app/macos/GhosttyKit")
+    if [ "$(readlink "$src/app/macos/GhosttyKit" 2>/dev/null || true)" != "$kit" ]; then
+        rm -f "$src/app/macos/GhosttyKit"
+        ln -s "$kit" "$src/app/macos/GhosttyKit"
+    fi
+}
+# Again, now that the wait is over: a merge may have moved the lock meanwhile.
 app/scripts/ghosttykit.sh
+# What this build is made of, before the checkout can move on.
+rev="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)-g$(cut -c1-9 app/ghostty.lock)"
+dirty=$(git status --porcelain -- app 2>/dev/null || true)
+sync_sources
+
+# in_slot <command...>: run it in the slot's sources. Errors name files there;
+# point them at this checkout, or whoever reads them edits the slot's copy.
+sed_escape() { printf '%s' "$1" | sed 's/[\\&|.*^$[]/\\&/g'; }
+to_checkout="s|$(sed_escape "$src")/|$(sed_escape "$repo")/|g"
+in_slot() {
+    rm -f "$slot_dir/status"
+    {
+        rc=0
+        (cd "$src" && "$@") 2>&1 || rc=$?
+        echo "$rc" > "$slot_dir/status"
+    } | LC_ALL=C sed -l "$to_checkout" # C: other locales stop at a byte that isn't UTF-8
+    return "$(cat "$slot_dir/status" 2>/dev/null || echo 1)"
+}
 
 # External compiler/SDK env vars can confuse xcodebuild.
 # DISABLE_SWIFTLINT: CodeEditTextView and CodeEditSourceEditor apply the
@@ -264,7 +305,7 @@ run_xcodebuild() {
     action=$1
     shift
     # shellcheck disable=SC2086
-    run_throttled env \
+    in_slot run_throttled env \
         -u CC -u CXX -u CFLAGS -u CXXFLAGS -u LDFLAGS \
         -u SDKROOT -u MACOSX_DEPLOYMENT_TARGET -u CONFIGURATION -u ARCHS \
         DISABLE_SWIFTLINT=1 \
@@ -299,7 +340,7 @@ pins=app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.
 packages_root="$HOME/Library/Caches/pcode/swift-packages"
 if [ "${PCODE_UPDATE_PACKAGES:-0}" = 1 ]; then
     pins_flag=""
-    packages="$packages_root/update-$checkout_id"
+    packages="$packages_root/update-$(printf '%s' "$repo" | shasum -a 1 | cut -c1-12)"
 else
     pins_flag="-onlyUsePackageVersionsFromResolvedFile"
     packages="$packages_root/$(shasum -a 1 < "$pins" | cut -c1-12)"
@@ -320,11 +361,12 @@ while ! mkdir "$pkglock" 2>/dev/null; do
 done
 echo $$ > "$pkglock/pid"
 # shellcheck disable=SC2086
-run_throttled env -u CC -u CXX -u SDKROOT DISABLE_SWIFTLINT=1 \
+in_slot run_throttled env -u CC -u CXX -u SDKROOT DISABLE_SWIFTLINT=1 \
     xcodebuild -resolvePackageDependencies -quiet $pins_flag \
     -project app/macos/Pcode.xcodeproj -scheme Pcode \
     -clonedSourcePackagesDirPath "$packages" || { rm -rf "$pkglock"; exit 1; }
 rm -rf "$pkglock"
+[ "${PCODE_UPDATE_PACKAGES:-0}" != 1 ] || cp "$src/$pins" "$pins"
 
 if [ "$mode" = "test" ]; then
     # xcodebuild passes only TEST_RUNNER_-prefixed variables (prefix stripped) to
@@ -398,11 +440,10 @@ fi
 # kill it when its code signature pages stop matching.
 name="${APP_NAME:-pcode}"
 bundle_id="${BUNDLE_ID:-com.pcode.terminal}"
-rev="$(git rev-parse --short HEAD)-g$(cut -c1-9 app/ghostty.lock)"
 if [ "$config" = "debug" ]; then
     rev="$rev-debug"
 fi
-if [ -n "$(git status --porcelain -- app)" ] || [ -n "${GHOSTTY_SRC:-}" ]; then
+if [ -n "$dirty" ] || [ -n "${GHOSTTY_SRC:-}" ]; then
     rev="$rev-dirty-$(date +%H%M%S)"
 fi
 dest="builds/${name}-${rev}.app"

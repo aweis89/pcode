@@ -149,9 +149,9 @@ Core tools include `read_file`, `write_file`, `edit_file`, `list_files`, `grep` 
 
 ### Shared resources
 
-For a command that must wait for exclusive access, the agent can pass `resource` to Pcode’s `shell` tool. For example, `shell(command="make app-test", resource="app-build")` gets a tracked job, waits its turn, and runs in that session’s own checkout. A busy resource returns a handle instead of tying up the turn. Stop a waiter with `/jobs stop ID` to remove it without running the command. Use the existing job’s result instead of launching a second copy.
+For a command that must wait for exclusive access, the agent can pass `resource` to Pcode’s `shell` tool. For example, `shell(command="make app", resource="app-build")` gets a tracked job, waits its turn, and runs in that session’s own checkout. A busy resource returns a handle instead of tying up the turn. Stop a waiter with `/jobs stop ID` to remove it without running the command. Use the existing job’s result instead of launching a second copy.
 
-`project_resources()` discovers names and `project_resources(name="build", aliases=["tmp/build.lock"])` registers a shared name for a lock. Queues are first-in, first-out across linked worktrees, not across unrelated clones. Simple app build and test commands in the Pcode checkout use `app-build` automatically. Specify the name for compound shell commands. Provider-native terminals and external processes don't acquire these reservations; keep the original filesystem lock.
+`project_resources()` discovers names and `project_resources(name="build", aliases=["tmp/build.lock"])` registers a shared name for a lock. Queues are first-in, first-out across linked worktrees, not across unrelated clones. A plain `make app` in the Pcode checkout uses `app-build` automatically. Specify the name for compound shell commands. Provider-native terminals and external processes don't acquire these reservations; keep the original filesystem lock.
 
 For shared outcomes rather than independent jobs, see [Conductor coordination](app/conductor.md#coordinate-work-across-sessions).
 

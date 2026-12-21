@@ -1,5 +1,7 @@
+import AppKit
 import Combine
 import Foundation
+import SwiftUI
 import Testing
 @testable import Pcode
 
@@ -1043,6 +1045,83 @@ struct PCodeHostStateTests {
         #expect(PCodeComposerStatus.formatElapsed(5) == "5s")
         #expect(PCodeComposerStatus.formatElapsed(60) == "1m")
         #expect(PCodeComposerStatus.formatElapsed(125) == "2m 5s")
+    }
+
+    @Test func titleBarLabelsShowOnlyWithRoomToSpare() {
+        func fits(_ width: CGFloat, title: CGFloat = 200, labels: CGFloat = 220) -> Bool {
+            PCodeTitleBarGeometry.fitsLabels(
+                availableWidth: width, leadingIdeal: 140, centerIdeal: title, trailingIdeal: 180, labelWidth: labels)
+        }
+        // 140 + 200 + (180 + 220) + two 12pt gaps.
+        #expect(fits(764))
+        #expect(!fits(763))
+        // A very long title gives way instead of hiding the labels at every width.
+        #expect(fits(864, title: 2000))
+        // Nothing reported yet, or the controls are in the overflow menu.
+        #expect(!fits(5000, labels: 0))
+        #expect(PCodeTitleBarPillLabel.labelWidth("Full access") > PCodeTitleBarPillLabel.labelWidth("MCP"))
+    }
+
+    /// The names come and go as the window resizes, settle rather than flap at the edge,
+    /// and never push the controls past the room they have.
+    @Test @MainActor func titleBarLabelsFollowTheWindowWidth() {
+        final class Probe {
+            var showsLabels = false
+            var changes = 0
+            var trailing: CGFloat = 0
+        }
+        struct Reader: View {
+            let probe: Probe
+            @Environment(\.pcodeTitleBarShowsLabels) private var showsLabels
+            var body: some View {
+                HStack(spacing: PCodeTitleBarPillLabel.rowSpacing(showsLabels: showsLabels)) {
+                    PCodeTitleBarPillLabel(symbol: "shield.slash", title: "Full access")
+                    PCodeTitleBarPillLabel(symbol: "eye", title: "Thinking")
+                    PCodeTitleBarPillLabel(symbol: "server.rack", title: "MCP")
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { probe.trailing = $0 }
+                .onChange(of: showsLabels, initial: true) {
+                    probe.showsLabels = showsLabels
+                    probe.changes += 1
+                }
+            }
+        }
+        let probe = Probe()
+        let host = NSHostingView(rootView: PCodeLabellingTitleBar(leadingInset: 0, trailingInset: 0) {
+            Color.clear.frame(width: 100, height: 10)
+            Color.clear.frame(width: 100, height: 10)
+            Reader(probe: probe)
+        })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 40),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        func settle(_ width: CGFloat) {
+            window.setContentSize(NSSize(width: width, height: 40))
+            for _ in 0..<4 {
+                window.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+        }
+        settle(800)
+        #expect(probe.showsLabels)
+        let icons = 3 * PCodeChromeStyle.titleBarIconWidth
+        #expect(probe.trailing > icons)
+        let labels = ["Full access", "Thinking", "MCP"].map(PCodeTitleBarPillLabel.labelWidth).reduce(0, +)
+        #expect(probe.trailing <= icons + labels)
+
+        var shown = true
+        for width in stride(from: 560 as CGFloat, through: 320, by: -10) {
+            let before = probe.changes
+            settle(width)
+            #expect(probe.changes - before <= 1, "labels flapped at \(width)")
+            #expect(shown || !probe.showsLabels, "labels came back at \(width)")
+            shown = probe.showsLabels
+        }
+        #expect(!shown && probe.trailing == icons)
+        settle(800)
+        #expect(probe.showsLabels)
     }
 
     @Test func resolvesThreeZoneTitleBarGeometry() {

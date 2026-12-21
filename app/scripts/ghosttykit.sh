@@ -81,6 +81,7 @@ assemble() {
 }
 
 point_link() {
+    [ "$(readlink "$link" 2>/dev/null || true)" != "$1" ] || return 0
     rm -f "$link"
     ln -s "$1" "$link"
     echo "$link -> $1"
