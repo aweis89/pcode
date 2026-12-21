@@ -969,7 +969,7 @@ struct PCodeHostStateTests {
           "lastUpdatedByProvider": {"claude": 800000000},
           "lastUsedByProvider": {"claude": 800000000},
           "lastModelByProvider": {"claude": "claude:claude-opus-5-5"},
-          "hiddenProviders": [],
+          "hiddenProviders": ["claude", "openai-codex", "antigravity"],
           "totalUsage": {"api_equivalent_usd": 412.37, "since": 1790000000, "by_provider": {"claude": 412.37}}
         }
         """
@@ -981,6 +981,17 @@ struct PCodeHostStateTests {
         )
         #expect(restored.usageByProvider["claude"]?.windows.first?.usedPercent == 25)
         #expect(restored.email(forProvider: "claude") == "dev@example.com")
+        // Title-bar-only hiding from before the slim panel must not empty the panel.
+        #expect(restored.popoverProviders == PCodeUsageStore.orderedProviders)
+
+        // Panel hiding persists under its own key.
+        restored.toggleHidden("openai-codex")
+        let reloaded = PCodeUsageStore(
+            cacheDefaults: scratch.defaults,
+            cacheKey: "legacy-cache",
+            fetcher: { _, _, done in done(.failure("offline")) }
+        )
+        #expect(reloaded.popoverProviders == ["claude", "antigravity"])
     }
 
     @Test func usageDrawerKeepsNarrowWidthAndClearsPanelHeaders() {

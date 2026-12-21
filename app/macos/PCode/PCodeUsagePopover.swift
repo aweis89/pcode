@@ -348,8 +348,13 @@ struct PCodeUsagePopoverView: View {
             }
             let providers = providers
             if providers.isEmpty {
-                caption("No plan usage")
-                    .help("No provider is signed in and shown. Log in with /login, or right-click to show hidden providers.")
+                if usageStore.popoverProviders.isEmpty {
+                    caption("All plans hidden")
+                        .help("Right-click to show providers again.")
+                } else {
+                    caption("No plan usage")
+                        .help("No shown provider is signed in. Log in with /login, or right-click to show hidden providers.")
+                }
             }
             ForEach(providers, id: \.self) { provider in
                 providerSection(provider)

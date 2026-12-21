@@ -897,7 +897,10 @@ final class PCodeUsageStore: ObservableObject {
         var lastUpdatedByProvider: [String: Date]
         var lastUsedByProvider: [String: Date]
         var lastModelByProvider: [String: String]
-        var hiddenProviders: Set<String>?
+        /// Providers hidden from the Plan Usage panel. The legacy `hiddenProviders` key meant
+        /// "hidden from the title-bar pill", which is gone, so it is deliberately not read:
+        /// carrying it over would empty the panel for anyone who had tidied the title bar.
+        var panelHiddenProviders: Set<String>?
         var baselines: [String: PCodeUsageBaseline]?
     }
 
@@ -1076,7 +1079,7 @@ final class PCodeUsageStore: ObservableObject {
         // Not seeded into `lastUsedByProviderByProfile`: the persisted map mixes every profile.
         self._lastUsedByProvider = Published(initialValue: initialLastUsed)
         self.lastModelByProvider = decoded?.lastModelByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:]
-        self._hiddenProviders = Published(initialValue: (decoded?.hiddenProviders ?? []).filter { Self.supportedProviders.contains($0) })
+        self._hiddenProviders = Published(initialValue: (decoded?.panelHiddenProviders ?? []).filter { Self.supportedProviders.contains($0) })
         if let savedBaselines = decoded?.baselines {
             let prefix = "\(PCodeProfile.defaultID.uuidString)|"
             self.baselines = savedBaselines.filter { $0.key.hasPrefix(prefix) }
@@ -1733,7 +1736,7 @@ final class PCodeUsageStore: ObservableObject {
             lastUpdatedByProvider: defaultUpdated,
             lastUsedByProvider: lastUsedByProvider,
             lastModelByProvider: lastModelByProvider,
-            hiddenProviders: hiddenProviders,
+            panelHiddenProviders: hiddenProviders,
             baselines: defaultBaselines.isEmpty ? nil : defaultBaselines)
         if let data = try? JSONEncoder().encode(payload) {
             defaults.set(data, forKey: cacheKey)
