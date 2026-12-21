@@ -4964,6 +4964,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard turnPhaseView !== view else { return }
         turnPhaseView?.removeFromSuperview()
         turnPhaseView = view
+        turnPhaseScreenFloor = nil
         if let view { addSubview(view) }
         // A result can finish measuring before the turn change reaches us, or vice versa.
         // Keep measuring it, but only ever show and reserve space for one footer.
@@ -5052,7 +5053,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             height: max(footerHeight, 1))
         if let footer = turnPhaseView {
             let phaseFrame = CGRect(
-                x: frame.minX, y: turnPhaseY, width: frame.width, height: Self.turnPhaseHeight)
+                x: frame.minX, y: nextTurnPhaseY(), width: frame.width, height: Self.turnPhaseHeight)
             if footer.frame != phaseFrame { footer.frame = phaseFrame }
         }
         if let footer = resultFooterView, footer.frame != frame { footer.frame = frame }
@@ -5066,20 +5067,45 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ///   slack rather than jumping up into it, and later growth fills the gap above it first.
     /// - Growth while a glide is catching up would push it below the viewport until the glide
     ///   brought it back; it waits at its resting spot instead, as long as that keeps clear
-    ///   of the last row (so only small growth is absorbed; a big chunk still carries it
-    ///   down until the glide catches up).
-    private var turnPhaseY: CGFloat {
+    ///   of the last row; a bigger chunk carries it down with the rows.
+    /// - Whatever else moves the rows (a row shrinking mid-glide, which the slack can't hold;
+    ///   a pane in the background, whose viewport stays frozen), it never goes higher on
+    ///   screen than it last was (`turnPhaseScreenFloor`), as long as it stays in view. The
+    ///   reader scrolling or resizing lets it go.
+    private func nextTurnPhaseY() -> CGFloat {
         let height = Self.turnPhaseHeight
         let atEnd = layoutEngine.totalHeight + bottomSlack - Self.baseBottomPadding - height
-        guard stickyBottom.shouldProgrammaticallyPin, let scrollView = enclosingScrollView else { return atEnd }
+        guard let scrollView = enclosingScrollView,
+              stickyBottom.mode != .userScrolledUp, !stickyBottom.isLiveScrolling,
+              !inLiveResize, !isWidthSettling
+        else {
+            turnPhaseScreenFloor = nil
+            return atEnd
+        }
         let clip = scrollView.contentView.bounds
         let viewportBottom = clip.maxY - scrollView.contentInsets.bottom
-        let lastRowBottom = layoutEngine.totalHeight - Self.baseBottomPadding - height - Self.resultFooterGap
-        let clearOfRows = lastRowBottom + Self.turnPhaseMinimumGap
-        // Wait where it rests once the glide lands, so landing (or a shrink resetting the
-        // slack mid-glide) never lifts it.
-        return min(atEnd, max(viewportBottom - Self.baseBottomPadding - height, clearOfRows))
+        var y = atEnd
+        if stickyBottom.shouldProgrammaticallyPin {
+            let lastRowBottom = layoutEngine.totalHeight - Self.baseBottomPadding - height - Self.resultFooterGap
+            let clearOfRows = lastRowBottom + Self.turnPhaseMinimumGap
+            // Wait where it rests once the glide lands, so landing (or a shrink resetting the
+            // slack mid-glide) never lifts it.
+            y = min(atEnd, max(viewportBottom - Self.baseBottomPadding - height, clearOfRows))
+        }
+        if let floor = turnPhaseScreenFloor, abs(floor.clipSize.height - clip.height) < 0.5,
+           abs(floor.clipSize.width - clip.width) < 0.5
+        {
+            // Moving down (clear of the rows) always wins; held, it stays in view and in the
+            // document.
+            let held = min(clip.minY + floor.y, viewportBottom - height, frame.height - height)
+            y = max(y, held)
+        }
+        turnPhaseScreenFloor = (y - clip.minY, clip.size)
+        return y
     }
+
+    /// The phase line's last offset from the top of the viewport, while it may not rise.
+    private var turnPhaseScreenFloor: (y: CGFloat, clipSize: CGSize)?
 
     /// Least gap kept between the last row and the phase while it waits for a glide.
     private static let turnPhaseMinimumGap: CGFloat = 2
