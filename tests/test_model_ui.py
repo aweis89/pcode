@@ -599,7 +599,8 @@ def test_filter_preserves_newest_first_catalog_order():
     current = "anthropic:claude-opus-4-5"
     catalog = model_catalog({"anthropic"}, current)
     found = ids("anthopus", catalog)
-    assert found[0] == "anthropic:claude-opus-5-5"
+    assert found[0] == "anthropic:claude-opus-5-6"
+    assert found.index("anthropic:claude-opus-5-5") < found.index("anthropic:claude-opus-4-8")
     assert found.index("anthropic:claude-opus-4-8") < found.index(current)
     assert [item.marker for item in model_items(catalog, current) if item.id == current] == [
         "current"
