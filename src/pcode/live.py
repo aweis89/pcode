@@ -2375,13 +2375,20 @@ def retry_ceiling(error: Exception) -> str | None:
     Name the tool and the fields that failed, never their values: a rejected
     argument is model-authored content that can quote a file or a secret.
     """
+    from pydantic_ai.exceptions import ToolRetriesExceeded
+
     cause = error.__cause__
-    if type(error).__name__ != "UnexpectedModelBehavior" or cause is None:
+    if cause is None:
         return None
-    match = RETRY_CEILING.match(str(error))
-    if match is None:
+    if isinstance(error, ToolRetriesExceeded):
+        # Pydantic AI 2.82 on: the tool and limit come structured.
+        tool, limit = error.tool_name, error.max_retries
+    elif type(error).__name__ == "UnexpectedModelBehavior" and (
+        match := RETRY_CEILING.match(str(error))
+    ):
+        tool, limit = match["tool"], int(match["limit"])
+    else:
         return None
-    tool, limit = match["tool"], int(match["limit"])
     fields = ""
     if callable(getattr(cause, "errors", None)):
         try:

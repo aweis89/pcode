@@ -1542,7 +1542,7 @@ dependencies = [
     { name = "openai" },
     { name = "prompt-toolkit" },
     { name = "psutil" },
-    { name = "pydantic-ai-harness", extra = ["codemode", "coder", "exa", "playwright"] },
+    { name = "pydantic-ai-harness", extra = ["codemode", "coder", "exa", "playwright", "skills"] },
     { name = "pydantic-ai-slim", extra = ["anthropic", "bedrock", "duckduckgo", "google", "groq", "mcp", "openai", "web-fetch", "xai"] },
     { name = "rich" },
     { name = "websockets" },
@@ -1577,7 +1577,7 @@ requires-dist = [
     { name = "openai", specifier = ">=3.70.0,<4" },
     { name = "prompt-toolkit", specifier = "==3.0.53" },
     { name = "psutil", specifier = ">=6,<8" },
-    { name = "pydantic-ai-harness", extras = ["codemode", "coder", "exa", "playwright"], specifier = ">=0.83.0,<0.84" },
+    { name = "pydantic-ai-harness", extras = ["codemode", "coder", "exa", "playwright", "skills"], specifier = ">=0.83.0,<0.84" },
     { name = "pydantic-ai-slim", extras = ["anthropic", "bedrock", "duckduckgo", "google", "groq", "mcp", "openai", "web-fetch", "xai"], specifier = ">=2.83.0,<3" },
     { name = "rich", specifier = ">=15,<16" },
     { name = "websockets", specifier = ">=15.0.1,<18" },
@@ -1968,6 +1968,9 @@ exa = [
 playwright = [
     { name = "idna" },
     { name = "playwright" },
+]
+skills = [
+    { name = "pyyaml" },
 ]
 
 [[package]]

@@ -38,7 +38,8 @@ def tree(tmp_path):
 
 def test_a_result_within_the_limit_is_returned_line_by_line(tree):
     result = grep(tree, "needle 1")
-    assert result.splitlines()[0] == "hot.py:2:needle 1"
+    # Harness leads with the counts since 0.81.
+    assert result.splitlines()[:2] == ["[11 matching lines in 1 file]", "hot.py:2:needle 1"]
 
 
 def test_a_result_over_the_limit_lists_counts_per_file_most_first(tree):
@@ -70,7 +71,9 @@ def test_a_few_long_matches_are_left_to_the_output_limits(tmp_path):
     # Narrowing cannot shrink them, and the lines say where they are.
     (tmp_path / "min.js").write_text(("needle" + "x" * 3000 + "\n") * 3)
     save_preferences(tool_output_threshold="500")
-    assert grep(tmp_path, "needle").startswith("min.js:1:needle")
+    lines = grep(tmp_path, "needle").splitlines()
+    assert lines[0] == "[3 matching lines in 1 file]"
+    assert lines[1].startswith("min.js:1:needle")
 
 
 def test_the_listed_files_fit_under_the_limit(tmp_path, monkeypatch):
@@ -120,7 +123,9 @@ def test_unreadable_paths_are_still_reported(tree):
 
 def test_reduction_off_keeps_the_whole_result(tree):
     save_preferences(tool_output_mode="off", tool_output_threshold="200")
-    assert len(grep(tree, "needle").splitlines()) == 64
+    lines = grep(tree, "needle").splitlines()
+    assert lines[0] == "[64 matching lines in 5 files]"
+    assert len(lines) == 1 + 64
 
 
 def test_ordinary_lines_that_look_like_a_summary_are_not_one():

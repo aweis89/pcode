@@ -964,7 +964,14 @@ def test_real_isolated_and_nested_delegations_enforce_limits_without_deadlock(tm
                     )
                 }
         elif can_delegate:
-            prompt_text = str(messages[0].parts[0].content)
+            # The task is a framed data body after a note since Pydantic AI 2.82.
+            prompt_text = "".join(
+                "".join(getattr(item, "content", str(item)) for item in part.content)
+                if isinstance(part.content, list)
+                else str(part.content)
+                for part in messages[0].parts
+                if hasattr(part, "content")
+            )
             if "ISO-L1" in prompt_text:
                 state["iso_seen"] = "isolated task worktree" in prompt_text
                 if has_return:

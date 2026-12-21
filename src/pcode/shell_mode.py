@@ -161,7 +161,11 @@ async def reduce_result(limits, *, call_id: str, command: str, result: str):
     from pydantic_ai.tools import ToolDefinition
     from pydantic_ai.usage import RunUsage
 
-    ctx = RunContext(deps=None, model=None, usage=RunUsage(), run_id=f"shell-mode-{call_id}")
+    # Harness keeps spill bookkeeping in capability state since 0.82, which a
+    # hand-built context only has once given it.
+    ctx = RunContext(
+        deps=None, model=None, usage=RunUsage(), run_id=f"shell-mode-{call_id}"
+    ).with_capability_state()
     call = ToolCallPart(TOOL_NAME, {"command": command}, tool_call_id=call_id)
     return await limits.after_tool_execute(
         ctx,

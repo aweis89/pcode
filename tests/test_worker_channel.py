@@ -24,10 +24,20 @@ def call(name, call_id, **args):
     return {0: DeltaToolCall(name=name, json_args=json.dumps(args), tool_call_id=call_id)}
 
 
+def text_of(part) -> str:
+    """A part's text, including a framed body's items (a delegated task since Pydantic AI 2.82)."""
+    content = part.content
+    if isinstance(content, list) and all(
+        isinstance(item, str) or isinstance(getattr(item, "content", None), str) for item in content
+    ):
+        return "".join(item if isinstance(item, str) else item.content for item in content)
+    return str(content)
+
+
 def request_text(messages) -> str:
     request = next(m for m in reversed(messages) if isinstance(m, ModelRequest))
     return "\n".join(
-        str(part.content)
+        text_of(part)
         for part in request.parts
         if isinstance(part, UserPromptPart | ToolReturnPart | RetryPromptPart | CapabilityPart)
     )
@@ -35,7 +45,7 @@ def request_text(messages) -> str:
 
 def all_text(messages) -> str:
     return "\n".join(
-        str(part.content)
+        text_of(part)
         for message in messages
         if isinstance(message, ModelRequest)
         for part in message.parts

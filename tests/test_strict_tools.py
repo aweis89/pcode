@@ -136,9 +136,10 @@ def test_property_and_definition_names_are_not_read_as_keywords(tmp_path):
 def test_reaches_the_anthropic_wire_format(tmp_path):
     """The flag is only useful if `AnthropicModel` agrees to send it.
 
-    Guards the two conditions in `_map_tool_definition`: a truthy `strict` and a
-    profile advertising structured-output support. Either one missing drops the
-    flag silently, leaving the schema unconstrained with nothing to notice.
+    Guards the conditions in `_map_tool_definition`: a truthy `strict` and a
+    profile advertising structured-output support (`_sends_strict_tools` since
+    Pydantic AI 2.82). Either one missing drops the flag silently, leaving the
+    schema unconstrained with nothing to notice.
     """
     from pydantic_ai.models.anthropic import AnthropicModel
     from pydantic_ai.profiles.anthropic import anthropic_model_profile
@@ -149,9 +150,9 @@ def test_reaches_the_anthropic_wire_format(tmp_path):
     # A real `ModelProfile`, not a dict, so the `.get` in the gate is exercised too.
     anthropic = SimpleNamespace(model=SimpleNamespace(system="anthropic", profile=profile))
     prepared = prepare_strict_tools(anthropic, [definition(schema=edit_file_schema(tmp_path))])[0]
-    param = AnthropicModel._map_tool_definition(
-        SimpleNamespace(profile=profile), prepared, {}, visibility="visible"
-    )
+    model = SimpleNamespace(profile=profile)
+    model._sends_strict_tools = lambda: AnthropicModel._sends_strict_tools(model)
+    param = AnthropicModel._map_tool_definition(model, prepared, {}, visibility="visible")
 
     assert param["strict"] is True
     assert param["input_schema"]["additionalProperties"] is False

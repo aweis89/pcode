@@ -1300,11 +1300,15 @@ def test_normalize_merges_turns_and_drops_cache_markers():
 
 
 def test_normalize_encodes_binary_sources_as_stable_base64():
-    from pydantic_ai.models.anthropic import AnthropicModel
+    import io
 
     def messages():
-        # Pydantic AI maps image bytes to an io.BytesIO the CLI's JSON cannot carry.
-        image = AnthropicModel._map_binary_data(b"png", "image/png")
+        # Pydantic AI before 2.82 mapped image bytes to an io.BytesIO the CLI's
+        # JSON cannot carry; histories it mapped can still hold one.
+        image = {
+            "type": "image",
+            "source": {"data": io.BytesIO(b"png"), "media_type": "image/png", "type": "base64"},
+        }
         return [{"role": "user", "content": [{"type": "text", "text": "look"}, image]}]
 
     normalized = claude.normalize(messages())

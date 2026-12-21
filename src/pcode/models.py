@@ -117,11 +117,7 @@ CATALOG_SOURCES = {"openai-codex": "openai", "claude": "anthropic"}
 # that differ from it). Without this an unknown ID resolves to a profile with
 # reasoning, phase and stable instructions all off. Drop an entry once the
 # locked releases list the model.
-UNLISTED_OPENAI_MODELS: dict[str, tuple[str, dict[str, object]]] = {
-    # Released 2026-12-11 for the API and Codex (no separate -codex model).
-    # Pydantic AI main profiles it as GPT-6.2 Astra minus `reasoning.mode`.
-    "gpt-6.3-astra": ("gpt-6.2-astra", {"openai_responses_supports_reasoning_mode": False}),
-}
+UNLISTED_OPENAI_MODELS: dict[str, tuple[str, dict[str, object]]] = {}
 # Released models Pydantic AI's KnownModelName doesn't list yet, by catalog
 # source. Drop an entry once the locked release lists it.
 UNLISTED_MODELS: dict[str, tuple[str, ...]] = {"openai": tuple(UNLISTED_OPENAI_MODELS)}
