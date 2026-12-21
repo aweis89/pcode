@@ -74,7 +74,7 @@ or zig change rebuilds it. The fork it used to build, `aweis89/ghostty-smooth`
   *before* `make app-lock REF=<new sha>` (it merges from the old lock), then
   build and commit the lock, patches and vendored files together.
 - **Adding a Swift library.** Add it to `app/macos/Deps/Package.swift` (and
-  `PCodeDeps.swift`), build, and commit the `Package.resolved` Xcode updates
+  `PCodeDeps.swift`), build with `PCODE_UPDATE_PACKAGES=1`, and commit the `Package.resolved` Xcode updates
   in `Pcode.xcodeproj`. The project links only the local `PCodeDeps`
   package, so it never changes for a new library.
 

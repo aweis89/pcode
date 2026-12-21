@@ -289,6 +289,12 @@ xcode_settings="COMPILER_INDEX_STORE_ENABLE=NO"
 # Every checkout shares one SwiftPM checkout directory, so resolve under a
 # lock (two first builds at once would collide on its git checkouts), then
 # build without resolving again.
+# The flag holds the committed pins: Package.resolved's originHash covers the
+# checkout's path (through the local Deps package), so anywhere but where it
+# was written Xcode would drop the pins and float transitive packages.
+# PCODE_UPDATE_PACKAGES=1 lets it re-resolve after a Deps/Package.swift edit.
+pins_flag="-onlyUsePackageVersionsFromResolvedFile"
+[ "${PCODE_UPDATE_PACKAGES:-0}" = 1 ] && pins_flag=""
 packages="$HOME/Library/Caches/pcode/SourcePackages"
 mkdir -p "$packages"
 pkglock="$packages.lock"
@@ -303,8 +309,9 @@ while ! mkdir "$pkglock" 2>/dev/null; do
     fi
 done
 echo $$ > "$pkglock/pid"
+# shellcheck disable=SC2086
 run_throttled env -u CC -u CXX -u SDKROOT DISABLE_SWIFTLINT=1 \
-    xcodebuild -resolvePackageDependencies -quiet \
+    xcodebuild -resolvePackageDependencies -quiet $pins_flag \
     -project app/macos/Pcode.xcodeproj -scheme Pcode \
     -clonedSourcePackagesDirPath "$packages" || { rm -rf "$pkglock"; exit 1; }
 rm -rf "$pkglock"
@@ -339,7 +346,7 @@ echo "built $built ($config)"
 
 pins=app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 if [ -n "$(git status --porcelain -- "$pins")" ]; then
-    echo "note: Xcode re-resolved the Swift packages (a new library?); review and commit $pins" >&2
+    echo "note: the Swift package pins changed; review the versions and commit $pins" >&2
 fi
 
 if [ "$mode" = "out" ]; then
