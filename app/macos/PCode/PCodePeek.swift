@@ -1913,7 +1913,8 @@ private struct PCodePeekScrollShield: NSViewRepresentable {
     }
 }
 
-/// Scrollable floating preview of a session, in a card centered over the detail area that is capped
+/// Scrollable floating preview of a session, in a card centered over the detail area (minus the
+/// selected session's split Inspector, so it stays near the sidebar) that is capped
 /// at `cardMaxWidth` so the selected session stays visible behind it. A session's card has a
 /// header row with its name and the open and close buttons:
 /// - For open (non-selected) sessions: mounts the live pane (does not switch selection or
@@ -1954,6 +1955,9 @@ struct PCodePeekOverlay: View {
     @ObservedObject private var typography = PCodeTypography.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var sideInset: CGFloat = Self.cardSideInset
+    /// Trailing width a floating card centers away from (the selected session's split
+    /// inspector), so it sits over the session rather than the whole detail area.
+    var trailingReserve: CGFloat = 0
     let resolveLivePane: (UUID) -> PCodeSessionPane?
     /// Fork a saved session into a new one from a turn (turn ID, turn number, prompt excerpt).
     let onForkFromTurn: (PCodePeekTarget, String, Int?, String) -> Void
@@ -2074,6 +2078,7 @@ struct PCodePeekOverlay: View {
             .onHover { peek.overlayHoverChanged($0) }
             .padding(.horizontal, sideInset)
             .padding(.vertical, Self.cardVerticalInset)
+            .padding(.trailing, trailingReserve)
     }
 
     @ViewBuilder

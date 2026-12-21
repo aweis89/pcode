@@ -481,6 +481,18 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         )
     }
 
+    /// Width the split inspector takes from the trailing edge of a `totalWidth` container,
+    /// including the channel before it; 0 when it is closed, suppressed, expanded or overlaid.
+    static func reservedSplitWidth(
+        state: PCodeInspectorState, in totalWidth: CGFloat, suppressInspector: Bool
+    ) -> CGFloat {
+        guard state.isOpen, !suppressInspector, !state.isExpanded,
+              !PCodeInspectorState.shouldUseOverlay(containerWidth: totalWidth)
+        else { return 0 }
+        return PCodeInspectorState.clampedWidth(in: totalWidth, fraction: state.splitFraction)
+            + PCodeChromeStyle.panelChannelWidth
+    }
+
     static func overlayDrawerWidth(in totalWidth: CGFloat, fraction: CGFloat) -> CGFloat {
         let minWidth = min(totalWidth, PCodeInspectorState.minSplitWidth)
         let maxWidth = max(minWidth, totalWidth * 0.85)

@@ -583,6 +583,29 @@ struct PCodeInspectorModelsTests {
         }
     }
 
+    @Test @MainActor func onlyASplitInspectorReservesTrailingWidth() {
+        // Peek and the usage panel center or anchor on the session, clear of this column.
+        typealias Split = PCodeInspectorSplit<EmptyView>
+        let wide: CGFloat = 1600
+        let state = PCodeInspectorState()
+        state.close()
+        #expect(Split.reservedSplitWidth(state: state, in: wide, suppressInspector: false) == 0)
+
+        state.selectTab(.activity)
+        let column = PCodeInspectorState.clampedWidth(in: wide, fraction: state.splitFraction)
+        #expect(Split.reservedSplitWidth(state: state, in: wide, suppressInspector: false)
+            == column + PCodeChromeStyle.panelChannelWidth)
+        #expect(Split.reservedSplitWidth(state: state, in: wide, suppressInspector: true) == 0)
+
+        let narrow = PCodeInspectorState.splitMinContainerWidth - 1
+        #expect(Split.reservedSplitWidth(state: state, in: narrow, suppressInspector: false) == 0)
+
+        state.toggleExpanded()
+        #expect(state.isExpanded)
+        #expect(Split.reservedSplitWidth(state: state, in: wide, suppressInspector: false) == 0)
+        state.close()
+    }
+
     @Test @MainActor func restoreTabAppliesTheMigratedFilters() {
         let state = PCodeInspectorState()
         state.restoreTab(rawValue: "files")

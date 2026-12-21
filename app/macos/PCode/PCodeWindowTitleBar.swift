@@ -751,18 +751,33 @@ private struct PCodeActivePaneUsageCard: View {
         self.showingFullWidthOverlay = showingFullWidthOverlay
     }
 
-    /// A right-side panel (Inspector, `/btw`, Conductor, or a full-width Browser or Board)
-    /// opens over the panel's spot: the panel steps aside rather than block its header, and
-    /// comes back when that panel closes, without being turned off.
-    private var covered: Bool {
+    /// Width of the split Inspector column at the trailing edge, when the session fills the
+    /// detail area: the panel moves to the session's own corner, left of that column.
+    private var inspectorReserve: CGFloat {
+        guard !workspace.spaceLayout.isSplit, workspace.alongsideID == nil else { return 0 }
+        // The detail area includes the window's trailing margin; the sessions pane doesn't.
+        let sessionsWidth = detailSize.width - PCodeChromeStyle.panelOuterInset
+        let reserve = PCodeInspectorSplit<EmptyView>.reservedSplitWidth(
+            state: inspectorState, in: sessionsWidth, suppressInspector: conductorVisible)
+        return reserve > 0 ? reserve + PCodeChromeStyle.panelOuterInset : 0
+    }
+
+    /// A right-side panel over the panel's spot (an overlaid or expanded Inspector, `/btw`,
+    /// Conductor, or a full-width Browser or Board): the panel steps aside rather than block
+    /// its header, and comes back when that panel closes, without being turned off.
+    private func covered(inspectorReserve: CGFloat) -> Bool {
         let btwOpen = (pane.composer != nil || pane.surface != nil) && btwDrawer.isOpen
-        return conductorVisible || showingFullWidthOverlay || inspectorState.isOpen || btwOpen
+        let inspectorCovers = inspectorState.isOpen && inspectorReserve == 0
+        // `/btw` takes over a split Inspector's column, so it only covers without one.
+        let btwCovers = btwOpen && inspectorReserve == 0
+        return conductorVisible || showingFullWidthOverlay || inspectorCovers || btwCovers
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let covered = covered
+        let reserve = inspectorReserve
+        let covered = covered(inspectorReserve: reserve)
         ZStack(alignment: .topTrailing) {
             if !covered {
                 let layout = PCodeUsagePanelLayout.resolve(detailSize: detailSize)
@@ -773,10 +788,12 @@ private struct PCodeActivePaneUsageCard: View {
                     width: layout.width,
                     maxBodyHeight: layout.maxBodyHeight,
                     dismiss: { workspace.usagePopoverShown = false })
+                    .padding(.trailing, reserve)
                     .transition(PCodeUsageCardHost.transition(reduceMotion: reduceMotion))
             }
         }
         .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: covered)
+        .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: reserve)
     }
 }
 
