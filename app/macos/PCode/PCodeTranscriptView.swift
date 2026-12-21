@@ -5070,42 +5070,51 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ///   of the last row; a bigger chunk carries it down with the rows.
     /// - Whatever else moves the rows (a row shrinking mid-glide, which the slack can't hold;
     ///   a pane in the background, whose viewport stays frozen), it never goes higher on
-    ///   screen than it last was (`turnPhaseScreenFloor`), as long as it stays in view. The
-    ///   reader scrolling or resizing lets it go.
+    ///   screen than it last was (`turnPhaseScreenFloor`), as long as it stays in view. Rows
+    ///   carrying it into the bottom padding can so leave it up to that padding low for the
+    ///   rest of the turn, which beats bobbing. The reader scrolling or resizing lets it go.
     private func nextTurnPhaseY() -> CGFloat {
         let height = Self.turnPhaseHeight
         let atEnd = layoutEngine.totalHeight + bottomSlack - Self.baseBottomPadding - height
-        guard let scrollView = enclosingScrollView,
-              stickyBottom.mode != .userScrolledUp, !stickyBottom.isLiveScrolling,
-              !inLiveResize, !isWidthSettling
-        else {
+        guard let scrollView = enclosingScrollView else {
             turnPhaseScreenFloor = nil
             return atEnd
         }
         let clip = scrollView.contentView.bounds
-        let viewportBottom = clip.maxY - scrollView.contentInsets.bottom
+        let bottomInset = scrollView.contentInsets.bottom
+        let viewportBottom = clip.maxY - bottomInset
+        let restY = viewportBottom - Self.baseBottomPadding - height
         var y = atEnd
         if stickyBottom.shouldProgrammaticallyPin {
             let lastRowBottom = layoutEngine.totalHeight - Self.baseBottomPadding - height - Self.resultFooterGap
             let clearOfRows = lastRowBottom + Self.turnPhaseMinimumGap
             // Wait where it rests once the glide lands, so landing (or a shrink resetting the
             // slack mid-glide) never lifts it.
-            y = min(atEnd, max(viewportBottom - Self.baseBottomPadding - height, clearOfRows))
+            y = min(atEnd, max(restY, clearOfRows))
+        }
+        // The reader scrolling or resizing (the composer too) moves everything: start afresh.
+        let readerMoved = stickyBottom.mode == .userScrolledUp || stickyBottom.isLiveScrolling
+            || inLiveResize || isWidthSettling
+        if readerMoved {
+            turnPhaseScreenFloor = nil
+            return y
         }
         if let floor = turnPhaseScreenFloor, abs(floor.clipSize.height - clip.height) < 0.5,
-           abs(floor.clipSize.width - clip.width) < 0.5
+           abs(floor.clipSize.width - clip.width) < 0.5, abs(floor.bottomInset - bottomInset) < 0.5
         {
             // Moving down (clear of the rows) always wins; held, it stays in view and in the
             // document.
             let held = min(clip.minY + floor.y, viewportBottom - height, frame.height - height)
             y = max(y, held)
         }
-        turnPhaseScreenFloor = (y - clip.minY, clip.size)
+        // Out of view it has no spot on screen to keep: coming back, it rests where it would.
+        let recorded = y + height > viewportBottom + 0.5 ? min(y, restY) : y
+        turnPhaseScreenFloor = (recorded - clip.minY, clip.size, bottomInset)
         return y
     }
 
     /// The phase line's last offset from the top of the viewport, while it may not rise.
-    private var turnPhaseScreenFloor: (y: CGFloat, clipSize: CGSize)?
+    private var turnPhaseScreenFloor: (y: CGFloat, clipSize: CGSize, bottomInset: CGFloat)?
 
     /// Least gap kept between the last row and the phase while it waits for a glide.
     private static let turnPhaseMinimumGap: CGFloat = 2

@@ -622,6 +622,9 @@ extension PCodeTranscriptTests {
         }
         checkClearOfRows()
         #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
+        // At most the bottom padding below where it rests, never stuck further down.
+        #expect(phaseScreenY() <= lowestVisible + 0.5)
+        #expect(phaseScreenY() >= lowestVisible - 16.5)
     }
 
     @Test @MainActor func turnPhaseNeverMovesUpInABackgroundPane() throws {
