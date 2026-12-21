@@ -138,7 +138,8 @@ class AutomaticRepoContext(RepoContext):
     # Named `workspace_authority` (not `authority`) so it never shadows
     # `AbstractCapability.authority`, which governs this capability's own voice.
     workspace_authority: Authority = field(default="operator", kw_only=True)
-    expose_inventory_tool: bool = field(default=False, init=False)
+    # No inventory tool: the inventory rides the instructions instead.
+    tools: Sequence[str] = field(default=(), init=False)
     _inventory_context: str | None = field(default=None, init=False, repr=False, compare=False)
     _unloaded_files: list[ContextFile] = field(
         default_factory=list, init=False, repr=False, compare=False
@@ -207,7 +208,7 @@ class AutomaticRepoContext(RepoContext):
         )
         # Upstream notes only the last lowered working-directory file; note them all.
         # A side effect, but upstream's other caller (`_inventory_loaded_files`)
-        # needs `expose_inventory_tool`, which this class forces off.
+        # needs the inventory tool, which this class forces off (`tools=()`).
         self._unloaded_files = [
             item.file
             for item in discovered

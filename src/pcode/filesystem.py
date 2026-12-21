@@ -156,16 +156,12 @@ class DisplayFileSystemToolset(FileSystemToolset):
             notes=[line for line in result.splitlines() if _UNREADABLE_NOTE.match(line)],
         )
 
-    def _match_line(self, scope, cwd, record, *, include_hidden=False):
-        line = super()._match_line(scope, cwd, record, include_hidden=include_hidden)
+    def _match_line(self, scope, cwd, record, **kwargs):
+        hit = super()._match_line(scope, cwd, record, **kwargs)
         hits = _grep_hits.get()
-        if line is not None and hits is not None:
-            # Rebuilt as `<entry><sep><digits><sep><text>`; `:` marks a match, `-` context.
-            digits = len(record.text) - len(record.text.lstrip("0123456789"))
-            hits.append(
-                (line[: len(line) - len(record.text) - 1], record.text[digits : digits + 1] == ":")
-            )
-        return line
+        if hit is not None and hits is not None:
+            hits.append((hit.path, hit.match))
+        return hit
 
     async def _emit_change(self, ctx, path, before, after, **kwargs):
         change = completed_change(path, before, after, call_id=ctx.tool_call_id or "", **kwargs)

@@ -154,7 +154,8 @@ def test_steering_reaches_the_parent_while_its_delegate_keeps_working():
         assert len(h.requests) == 3 and not task.done()
         h.second_gate.set()
         await asyncio.wait_for(task, 5)
-        assert '<tool_result tool_name="delegate_task" tool_call_id="call-1"' in h.requests[3]
+        framed = 'kind="background_tools.tool_result" tool_name="delegate_task" tool_call_id="call-1"'
+        assert framed in h.requests[3]
         assert [e.markdown for e in events if isinstance(e, Message)] == [
             "Still working on it",
             "Second answer",
@@ -176,7 +177,7 @@ def test_without_steering_a_delegation_returns_in_the_foreground():
         events = await asyncio.wait_for(task, 5)
         assert len(h.requests) == 2
         assert "CHILD REPORT" in h.requests[1]
-        assert "<tool_result" not in h.requests[1]
+        assert "background_tools.tool_result" not in h.requests[1]
         (end,) = [e for e in events if isinstance(e, ToolSummary) and e.call_id == "call-1"]
         assert end.outcome == "ok"
 
@@ -261,12 +262,10 @@ async def _collect(stream):
 
 def test_upstream_internals_this_relies_on():
     """`BackgroundDelegation` reaches into these; a Harness upgrade must fail here first."""
-    assert {"_task_group", "_live", "_send", "_outcomes"} <= {
-        f for f in BackgroundTools.__dataclass_fields__
-    }
-    assert callable(BackgroundTools._arrived)
     assert callable(BackgroundTools._background_mode)
-    assert callable(BackgroundTools._deliver)
+    # `_deliver` queues and settles a result through these.
+    assert callable(BackgroundTools._enqueue)
+    assert {"_unsettled", "_queued"} <= set(BackgroundTools.__dataclass_fields__)
     for name in (
         "_Completion",
         "_format_background_failure",

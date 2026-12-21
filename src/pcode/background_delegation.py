@@ -11,14 +11,18 @@ carries on, and its result is enqueued for a later request. Harness then keeps
 the run alive until every detached child has reported: the model can answer the
 user, do other work, or end its response and be woken by the result.
 
-Reaches into `BackgroundTools`' private task group, outcome stream, live count
-and result framing; `tests/test_background_delegation.py` pins them.
+The task group, outcome stream and live count are this class's own: Harness 0.81
+moved `BackgroundTools` onto the run's in-flight registry, which has no way to
+detach a call that is already running here. It still reaches into Harness's
+result framing and retry settling (`_Completion`, `_enqueue`, `_unsettled`);
+`tests/test_background_delegation.py` pins them.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 from dataclasses import dataclass, field
 from time import monotonic
 from typing import Any
@@ -317,6 +321,12 @@ class BackgroundDelegation(BackgroundTools):
 
     id: str | None = "background_delegation"
     _node: Any = field(default=None, init=False, repr=False, compare=False)
+    # Set per run by `wrap_run`: detached children run in `_task_group`, report
+    # through `_send`/`_outcomes`, and `_live` counts those still running.
+    _task_group: Any = field(default=None, init=False, repr=False, compare=False)
+    _send: Any = field(default=None, init=False, repr=False, compare=False)
+    _outcomes: Any = field(default=None, init=False, repr=False, compare=False)
+    _live: int = field(default=0, init=False, repr=False, compare=False)
 
     def get_instructions(self):
         # The detach message explains itself; nothing else needs to know.
@@ -327,17 +337,46 @@ class BackgroundDelegation(BackgroundTools):
         return None
 
     async def wrap_run(self, ctx, *, handler):
-        # Upstream's task group wraps whatever the run raises in an exception
-        # group; turn retries, error reports and every `except` around a run
-        # expect the error itself, so a lone one is unwrapped.
+        # The task group wraps whatever the run raises in an exception group;
+        # turn retries, error reports and every `except` around a run expect
+        # the error itself, so a lone one is unwrapped.
         try:
-            return await super().wrap_run(ctx, handler=handler)
+            return await self._run_with_children(ctx, handler)
         except BaseExceptionGroup as group:
             if len(group.exceptions) != 1:
                 raise
             error = group.exceptions[0]
         # Raised outside the handler, so its own cause and context are kept.
         raise error
+
+    async def _run_with_children(self, ctx, handler):
+        # As Harness 0.79's `BackgroundTools.wrap_run`, which this used to inherit.
+        self._send, self._outcomes = anyio.create_memory_object_stream[Any](math.inf)
+        self._live = 0
+        result = None
+        with self._send, self._outcomes:
+            async with anyio.create_task_group() as self._task_group:
+                result = await super().wrap_run(ctx, handler=handler)
+                # Children still live after `run_stream()` or an early stop are dropped.
+                self._task_group.cancel_scope.cancel()
+            # A crash in a child that finished after the last node boundary still ends the run.
+            errors = [outcome for outcome in self._arrived() if isinstance(outcome, BaseException)]
+            if errors:
+                raise errors[0]
+        return result
+
+    def _arrived(self):
+        """Outcomes that have arrived so far, in completion order."""
+        with contextlib.suppress(anyio.WouldBlock):
+            while True:
+                yield self._outcomes.receive_nowait()
+
+    def _deliver(self, ctx, outcome) -> None:
+        """Queue a child's result for the next request, settled as upstream settles its own."""
+        if isinstance(outcome, BaseException):
+            raise outcome
+        self._enqueue(ctx, outcome)
+        self._unsettled.append(outcome)
 
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
         if call.tool_name != DELEGATE:

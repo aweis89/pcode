@@ -88,10 +88,10 @@ def test_external_walkers_return_reusable_paths(paths, style):
         # A returned path, relative to the workspace, reads the same file back.
         assert "outside marker" in await fs.read_file(found)
         searched = await fs.grep("outside", path=selected)
-        assert searched.splitlines()[0].endswith("outside.txt:1:outside marker")
+        assert searched.splitlines()[-1].endswith("outside.txt:1:outside marker")
         # Default traversal stays workspace-local, not host-wide.
         assert "outside.txt" not in await fs.list_files()
-        assert await fs.grep("inside") == "inside.txt:1:inside marker"
+        assert await fs.grep("inside") == "[1 matching line in 1 file]\ninside.txt:1:inside marker"
 
     asyncio.run(run())
 

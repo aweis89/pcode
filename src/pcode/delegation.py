@@ -10,6 +10,7 @@ import asyncio
 import logging
 import random
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from time import monotonic
@@ -41,6 +42,7 @@ from pydantic_ai.messages import (
     ThinkingPartDelta,
     repair_messages,
 )
+from pydantic_ai_harness.sub_agents import DelegatedTask
 
 from pcode import change_events, retries
 from pcode.antigravity_tools import BridgedToolFinished, BridgedToolStarted
@@ -412,6 +414,7 @@ class ResumableAgent(WrapperAgent):
                             handle.messages = kept
                     raise error
                 user_prompt, message_history = None, checkpoint.messages
+                capabilities = _resending(capabilities)
                 if handle is not None:
                     # A stop or timeout during the wait below must not lose this run.
                     handle.messages = message_history
@@ -434,6 +437,22 @@ class ResumableAgent(WrapperAgent):
                 retire = getattr(ephemeral, "retire", None)
                 if callable(retire):
                     retire()
+
+
+def _resending(capabilities):
+    """The child's capabilities for a resend from history, which has no prompt.
+
+    Harness's `DelegatedTask` swaps the task prompt for its framed parts on the
+    first request; the resent history already holds them, so as on any resume
+    from history it gets no prompt to deliver.
+    """
+    resent = []
+    for capability in capabilities or ():
+        if isinstance(capability, DelegatedTask) and capability.prompt is not None:
+            capability = copy(capability)
+            capability.prompt = None
+        resent.append(capability)
+    return resent
 
 
 async def stream_child_activity(_ctx, events):

@@ -108,6 +108,14 @@ def test_real_parallel_children_are_correlated_streamed_and_inspectable(tmp_path
 DROPPED = "API Error: Connection dropped (ECONNRESET) secret-body"
 
 
+def task_of(messages) -> str:
+    """A child's delegated task text, however the framework frames it (a data body since 2.82)."""
+    content = messages[0].parts[-1].content
+    if isinstance(content, str):
+        return content
+    return "".join(getattr(item, "content", item) for item in content)
+
+
 def worker_runtime(tmp_path, child, session=None):
     """A real coder whose delegated workers answer from `child(messages, info)`."""
 
@@ -166,7 +174,7 @@ def test_a_dropped_child_request_is_resent_without_rerunning_its_tools(tmp_path,
     sent = []
 
     async def child(messages, info):
-        if "(1)" in messages[0].parts[-1].content:
+        if "(1)" in task_of(messages):
             yield "Sibling answer"
             return
         sent.append(deepcopy(messages))
@@ -208,7 +216,7 @@ def test_a_crashed_worker_leaves_the_turn_and_its_siblings_running(tmp_path):
     attempts = []
 
     async def child(messages, info):
-        if "(0)" in messages[0].parts[-1].content:
+        if "(0)" in task_of(messages):
             attempts.append(1)
             crashed.set()
             raise RuntimeError(f"private crash {DROPPED}")
@@ -242,7 +250,7 @@ def test_a_drop_is_resent_only_from_the_request_and_only_so_often(tmp_path, monk
         raise ClaudeConnectionError("test", DROPPED)
 
     async def child(messages, info):
-        if "(1)" in messages[0].parts[-1].content:
+        if "(1)" in task_of(messages):
             yield "Sibling answer"
             return
         attempts.append(1)
@@ -1264,7 +1272,7 @@ def test_resumable_agent_resets_retry_budgets_after_progress(tmp_path, monkeypat
         )
 
     async def child(messages, info):
-        if "(1)" in messages[0].parts[-1].content:
+        if "(1)" in task_of(messages):
             yield "Sibling answer"
             return
         step = len(returns(messages))
@@ -1316,7 +1324,7 @@ def test_resumable_agent_still_caps_consecutive_rate_limits_without_progress(tmp
 
     async def child(messages, info):
         nonlocal attempts
-        if "(1)" in messages[0].parts[-1].content:
+        if "(1)" in task_of(messages):
             yield "Sibling answer"
             return
         attempts += 1

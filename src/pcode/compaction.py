@@ -26,7 +26,6 @@ from pydantic_ai_harness.compaction import (
     ClampOversizedMessages,
     FallbackCompaction,
     SummarizingCompaction,
-    TieredCompaction,
     compact_now,
     drain_summary_events,
     estimate_context_tokens,
@@ -243,6 +242,31 @@ def summary_index(messages) -> int | None:
     return None
 
 
+class ClampedSummary(AbstractCapability):
+    """Clamp oversized response parts, then summarize the clamped history.
+
+    Since Harness 0.82 `ClampOversizedMessages` clamps before each request on its
+    own trigger and is no compaction strategy: as a `TieredCompaction` tier it
+    never clamps, so this applies it directly.
+    """
+
+    def __init__(self, clamp: ClampOversizedMessages, summarizer: SummarizingCompaction):
+        super().__init__()
+        self.clamp = clamp
+        self.summarizer = summarizer
+
+    async def compact_history(self, ctx, request):
+        messages = await self.clamp.compact(list(request.messages), ctx)
+        result = await self.summarizer.compact_history(ctx, replace(request, messages=messages))
+        if result is None or result.kept_from is None:
+            return result
+        # Core requires the kept tail to be the given history's own last messages,
+        # unchanged; clamping maps message to message, so the originals line up.
+        kept = len(result.messages) - result.kept_from
+        tail = list(request.messages[len(request.messages) - kept :]) if kept else []
+        return replace(result, messages=[*result.messages[: result.kept_from], *tail])
+
+
 def summary_settings(model, window: int | None) -> dict:
     """The summary request's settings: a bounded answer, and on Gemini little thinking.
 
@@ -312,16 +336,13 @@ async def summarize(messages, *, model, focus=None, usage=None, window=None, par
             event_stream_handler=drain_summary_events,
         )
 
-    def tightened(tool_chars: int, part_chars: int) -> TieredCompaction:
+    def tightened(tool_chars: int, part_chars: int) -> ClampedSummary:
         # Capping tool returns is not enough: `_format_messages` renders text
         # parts and tool-call arguments whole, so one runaway generation can
         # carry the request over the limit on its own. Clamp any oversized part
-        # first. `target_tokens=1` is never satisfied, which is how both tiers
-        # are made to run rather than stopping at the cheap one.
-        return TieredCompaction(
-            [ClampOversizedMessages(max_part_chars=part_chars), summarizer(tool_chars)],
-            target_tokens=1,
-        )
+        # first.
+        clamp = ClampOversizedMessages(max_part_chars=part_chars)
+        return ClampedSummary(clamp, summarizer(tool_chars))
 
     # Nothing upstream bounds the summary request itself, so a history that is
     # already too large can produce a summary request that is also too large, and
