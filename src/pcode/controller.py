@@ -6237,7 +6237,9 @@ class SessionController:
     def model_swap_warning(self, text: str) -> None:
         """Leave a warning in the transcript when another Claude model answered."""
         if self.running and not self.superseded:
-            self.view.warning(text)
+            # A headless command counts a warning as its own failure (`/compact`).
+            show = self.view.warning if self.turn_running() else self.view.note
+            show(text)
 
     def start_naming(self, prompt: str | None = None) -> None:
         """Ask for a title in the background, once, for a saved session that has none.

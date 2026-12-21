@@ -504,8 +504,7 @@ class ClaudeSession:
                             # A request of its own (a nudge after a thinking-only
                             # reply, output-limit recovery, a retried tool call).
                             self._diverge("a message pcode did not ask for")
-                        else:
-                            self._report_model(event)
+                        self._report_model(event)
                     elif kind == "content_block_start":
                         block = event.get("content_block") or {}
                         if block.get("type") == "tool_use":

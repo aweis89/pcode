@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pcode.fallback_chains import validate_model_member
-from pcode.models import resolve_latest, session_provider
+from pcode.models import resolve_latest, session_provider, with_latest
 from pcode.preferences import config_dir
 from pcode.profiles import active_profile_id
 
@@ -311,9 +311,16 @@ def select_route_for_model(
             )
             return None
         decision = _select_auto(model, policy, models, now, path, mtime_ns)
-        if decision is not None and allowed_models and decision.worker not in allowed_models:
-            logger.debug(
-                "Implementation routing skipping %s: not in allowed_models",
+        if (
+            decision is not None
+            and allowed_models
+            and decision.worker not in with_latest(allowed_models)
+        ):
+            _warn_once(
+                path,
+                mtime_ns,
+                "Implementation routing %s: skipping %s, which is not in allowed_models",
+                path,
                 decision.worker,
             )
             return None

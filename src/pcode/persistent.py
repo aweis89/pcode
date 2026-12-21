@@ -42,6 +42,19 @@ def _from_model(item):
     )
 
 
+def _paired_clocks(items):
+    """`items` without hosted clock calls whose output never came, or the reverse.
+
+    A stream cut between the two leaves a half on the saved response.
+    """
+    ids = {
+        kind: {x.get("call_id") for x in items if x.get("type") == kind}
+        for kind in ("clock_call", "clock_call_output")
+    }
+    paired = ids["clock_call"] & ids["clock_call_output"]
+    return [x for x in items if x.get("type") not in ids or x.get("call_id") in paired]
+
+
 class PersistentError(RuntimeError):
     sanitized = True
 
@@ -95,14 +108,20 @@ class AstraResponsesModel(OpenAIResponsesModel):
             params = await build(messages, settings, model_request_parameters, profile)
         finally:
             _opening.reset(opened)
+        # The prompt's index is only a fallback, so find it before filtering moves it.
         items = list(params.input or [])
+        if opening["item"] is None and opening["index"] is not None:
+            opening["index"] = len(_paired_clocks(items[: opening["index"]]))
+        items = params.input = _paired_clocks(items)
         start = next((i for i, x in enumerate(items) if _from_model(x)), len(items))
         if start == len(items) or any(x.get("type") == "reasoning_deadline" for x in items[:start]):
             return params
         # The switch carries the deadline and clock instead of the request.
         reasoning = {k: v for k, v in params.reasoning.items() if k != "experimental"}
         params.reasoning = reasoning or omit
-        params.tools = [tool for tool in params.tools if tool != _CLOCK] or omit
+        params.tools = [tool for tool in params.tools if tool != _CLOCK]
+        if not params.tools:
+            params.tools = params.tool_choice = omit
         # Earlier runs' deadlines would precede the switch, so they go. Every
         # request of a run puts the switch where its first request did.
         # Upstream can still add leading system items after mapping, so find

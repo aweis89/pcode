@@ -14,6 +14,7 @@ The CLI also answers with another model than the one asked for when the
 account's organization restricts it or a safeguard redirects the request.
 """
 
+import re
 import weakref
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -23,8 +24,8 @@ from types import MethodType
 # not kept alive by having registered.
 _notifier: Callable[[], Callable[[str], None] | None] | None = None
 _model_notifier: Callable[[], Callable[[str], None] | None] | None = None
-# The other model last answering for each requested one.
-_swapped: dict[str, str] = {}
+# (requested, served) pairs already warned about.
+_swapped: set[tuple[str, str]] = set()
 _last: dict[str | None, tuple[str, int | None]] = {}
 
 _WINDOWS = {
@@ -118,19 +119,26 @@ def report(info) -> None:
         notifier(text)
 
 
+def _exact(model: str) -> str:
+    """`model` without its context size (`[1m]`), snapshot date or `-0` minor version."""
+    return re.sub(r"[-@]\d{8}$", "", model.partition("[")[0]).removesuffix("-0")
+
+
 def report_model(requested: str, served: str | None) -> None:
-    """Warn once when `served` answers instead of `requested`, and again if that changes."""
-    requested = requested.partition("[")[0]  # `[1m]` is a context size, not a model
-    # An alias such as `opus` names no exact model to compare.
-    if not served or not requested.startswith("claude-"):
+    """Warn when `served` answers instead of `requested`, once for each such pair.
+
+    A lead and its workers can share a model and be treated differently, so a
+    normal answer in between is not news.
+    """
+    # An alias (`opus`, `claude-opus-latest`) names no exact model to compare.
+    if not served or not requested.startswith("claude-") or requested.endswith("-latest"):
         return
-    if served == requested or served.startswith(f"{requested}-20"):  # a dated snapshot
-        _swapped.pop(requested, None)
+    if _exact(served) == _exact(requested):
         return
     notifier = _model_notifier() if _model_notifier is not None else None
-    if notifier is None or _swapped.get(requested) == served:
+    if notifier is None or (requested, served) in _swapped:
         return
-    _swapped[requested] = served
+    _swapped.add((requested, served))
     notifier(
         f"Claude Code answered with {served}, not {requested}. Your organization's settings "
         "may restrict that model, or a safeguard redirected the request. "

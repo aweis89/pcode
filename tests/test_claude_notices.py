@@ -90,8 +90,13 @@ def test_model_swaps_ignore_aliases_snapshots_and_context_sizes():
     claude_notices.report_model("opus", "claude-opus-5-6")
     claude_notices.report_model("claude-haiku-4-5", "claude-haiku-4-5-20251001")
     claude_notices.report_model("claude-opus-5-6[1m]", "claude-opus-5-6")
+    claude_notices.report_model("claude-opus-5-6", "claude-opus-5-6[1m]")
+    claude_notices.report_model("claude-opus-latest", "claude-opus-5-6")
+    claude_notices.report_model("claude-opus-4-0", "claude-opus-4-20250514")
     assert seen == []
     claude_notices.report_model("claude-opus-5-6", "claude-opus-5-5")
     claude_notices.report_model("claude-opus-5-6", "claude-opus-5-6")
     claude_notices.report_model("claude-opus-5-6", "claude-opus-5-5")
+    assert len(seen) == 1
+    claude_notices.report_model("claude-opus-5-6", "claude-haiku-5-5")
     assert len(seen) == 2

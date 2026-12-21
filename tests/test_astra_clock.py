@@ -355,3 +355,26 @@ def test_codex_uses_local_budget_instead_of_hosted_clock():
 
 def test_other_openai_models_stay_strings_for_pydantic_ai():
     assert openai_model("openai:gpt-6.2-astra") == "openai:gpt-6.2-astra"
+
+
+def test_a_clock_call_cut_off_before_its_output_is_not_replayed():
+    bodies = []
+
+    def handle(request):
+        bodies.append(json.loads(request.content))
+        return reply(bodies[-1]["stream"], output=OUTPUT[:4])
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+            m = openai_model(
+                "openai:" + NAME, lambda _: OpenAIProvider(api_key="test", http_client=client)
+            )
+            settings, params = {"pcode_persistent": True}, ModelRequestParameters()
+            history = [ModelRequest(parts=[UserPromptPart("check")])]
+            history.append(await m.request(history, settings, params))
+            history.append(ModelRequest(parts=[UserPromptPart("go on")]))
+            await m.request(history, settings, params)
+
+    asyncio.run(run())
+    assert DEADLINE in bodies[-1]["input"]
+    assert "clock_call" not in json.dumps(bodies[-1]["input"])

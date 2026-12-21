@@ -4,6 +4,7 @@ import importlib.util
 import os
 import re
 import shutil
+from collections.abc import Iterable
 from pathlib import Path
 from typing import get_args
 
@@ -426,6 +427,12 @@ def resolve_latest(spec: str) -> str:
         if _family_and_version(name)[0] == family:
             return f"{head}:{name.partition(':')[2]}"
     return spec
+
+
+def with_latest(specs: Iterable[str]) -> set[str]:
+    """`specs`, plus the model each `-latest` one means now."""
+    specs = set(specs)
+    return specs | {resolve_latest(spec) for spec in specs}
 
 
 def offered_models() -> list[str]:

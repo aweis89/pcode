@@ -18,6 +18,7 @@ from pcode.implementation_routing import (
     USABILITY_CACHE_TTL_SECONDS,
     clear_caches,
     routing_path,
+    select_route_for_model,
 )
 from pcode.live import AgentRuntime
 from pcode.teams import REMINDER_TAG as TEAM_REMINDER_TAG
@@ -111,6 +112,10 @@ def test_spill_to_latest_runs_the_newest_model_of_the_family(monkeypatch):
     latest = "claude:claude-opus-latest"
     _spill(latest, models=[latest])
     assert asyncio.run(_route(TeamCapability(TEAM))) == "claude:claude-opus-5-10"
+    # An allowlist may name the alias too; one pinned to an older version still wins.
+    lead = TEAM.lead
+    assert select_route_for_model(lead, allowed_models=[latest]).worker.endswith("5-10")
+    assert select_route_for_model(lead, allowed_models=["claude:claude-opus-5-9"]) is None
 
 
 @pytest.mark.parametrize("expires_at", [None, 10001, 9999, "soon"])
