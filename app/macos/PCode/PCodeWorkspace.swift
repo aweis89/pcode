@@ -5965,6 +5965,8 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     @discardableResult
     func peekNotificationSession(_ sessionID: String) -> Bool {
+        // Peek isn't drawn under session search, so it would pop up only once search closed.
+        if sessionSearchActive { endSessionSearch() }
         if !spaceLayout.visible.contains(.sessions) { activateSurface(.sessions) }
         if let pane = panes.first(where: { $0.sessionID == sessionID }) { return peekSession(pane) }
         guard let info = notificationInfo(sessionID: sessionID) else { return false }

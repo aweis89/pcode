@@ -328,7 +328,7 @@ struct PCodeSpaceSwitcher: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var swipe: PCodeSpaceSwipeProgress
     @AppStorage(PCodeSurface.orderKey) private var order = ""
-    @State private var dragging: PCodeSurface?
+    @State private var switcherID = UUID()
 
     init(workspace: PCodeWorkspace, spaces: [PCodeSurface], compact: Bool) {
         self.workspace = workspace
@@ -421,9 +421,9 @@ struct PCodeSpaceSwitcher: View {
         .accessibilityAddTraits(focused ? .isSelected : [])
         .help(focused ? name : "\(name) · Option-click or drag to split; drag along the tabs to reorder")
         .onDrop(of: [PCodeSurface.dragType], delegate: PCodeSpaceReorderDrop(
-            target: space, dragging: $dragging, order: $order, animated: !reduceMotion))
+            target: space, switcherID: switcherID, order: $order, animated: !reduceMotion))
         .onDrag {
-            dragging = space
+            PCodeSpaceReorderDrop.active = (space, switcherID)
             let provider = NSItemProvider()
             let data = Data(space.rawValue.utf8)
             provider.registerDataRepresentation(forTypeIdentifier: PCodeSurface.dragType, visibility: .ownProcess) { completion in
@@ -435,13 +435,23 @@ struct PCodeSpaceSwitcher: View {
     }
 }
 
-/// Live reorder while a tab icon is dragged across its neighbours. Drags from another
-/// window's switcher carry no local `dragging` and are ignored here.
+/// Live reorder while a tab icon is dragged across its neighbours. Every tab drag records
+/// its source here when it starts, and drag sessions never overlap, so a stale value is
+/// always replaced before the next tab drag arrives: a drag from another window's switcher
+/// (or one that ended in a split or was cancelled) never reorders this switcher.
 private struct PCodeSpaceReorderDrop: DropDelegate {
+    @MainActor static var active: (space: PCodeSurface, switcher: UUID)?
+
     let target: PCodeSurface
-    @Binding var dragging: PCodeSurface?
+    let switcherID: UUID
     @Binding var order: String
     let animated: Bool
+
+    private var dragging: PCodeSurface? {
+        MainActor.assumeIsolated {
+            Self.active.flatMap { $0.switcher == switcherID ? $0.space : nil }
+        }
+    }
 
     func validateDrop(info: DropInfo) -> Bool { dragging != nil }
 
@@ -455,7 +465,7 @@ private struct PCodeSpaceReorderDrop: DropDelegate {
     func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
 
     func performDrop(info: DropInfo) -> Bool {
-        dragging = nil
+        MainActor.assumeIsolated { Self.active = nil }
         return true
     }
 }
