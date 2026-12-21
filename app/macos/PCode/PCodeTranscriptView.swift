@@ -519,8 +519,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var deferredSettles: [String: DeferredSettle] = [:]
     private var nextDeferToken: UInt64 = 0
     /// What a sub-agent row's ticker (or a nested group's one-row window) shows, and since
-    /// when: it changes at most once per `minimumRunningLookSeconds`, skipping calls that
+    /// when: it changes at most once per `minimumTickerSeconds`, skipping calls that
     /// came and went meanwhile, rather than rewriting itself for every call.
+    /// Longer than the running look: the ticker is the only place these calls are named, and
+    /// the next one overwrites it, so each has to stay up long enough to be read.
+    var minimumTickerSeconds: CFTimeInterval = 1.2
     private struct TickerDwell {
         var shown: String
         var since: CFTimeInterval
@@ -528,8 +531,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var tickerDwellByRowID: [String: TickerDwell] = [:]
     private var tickerRefreshToken: UInt64 = 0
     /// Settled cards still shown on their own below their group, waiting to fold into it
-    /// together (`holdOpen`).
-    private var heldOpenIDs: Set<String> = []
+    /// together (`holdOpen`), and when each settled.
+    private var heldOpenSince: [String: CFTimeInterval] = [:]
+    private var heldOpenIDs: Set<String> { Set(heldOpenSince.keys) }
     /// When the first card of the waiting batch was held, which bounds how long it waits.
     private var heldBatchStartedAt: CFTimeInterval?
     /// The one fold timer still standing; arming another retires it.
@@ -541,9 +545,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Cards fold as a batch, in one motion: each settle pushes the fold back to
     /// `foldQuietSeconds` after it, but never past this long after the batch's first card,
     /// so a steady stream of calls still folds every few seconds rather than piling up.
-    var minimumLiveCardSeconds: CFTimeInterval = 3
-    /// How long after its last call settles a run waits before its settled cards fold.
-    static let foldQuietSeconds: CFTimeInterval = 1.5
+    /// A card that settled less than `foldQuietSeconds` before that deadline sits it out and
+    /// starts the next batch, so the last calls of a burst are as readable as the first.
+    var minimumLiveCardSeconds: CFTimeInterval = 4
+    /// How long after its last call settles a run waits before its settled cards fold, and
+    /// the least time any one card stays up (unless prose or the turn's end folds it).
+    static let foldQuietSeconds: CFTimeInterval = 2
+    private var cardQuietSeconds: CFTimeInterval { min(minimumLiveCardSeconds, Self.foldQuietSeconds) }
     private var groupIDByRawItemID: [String: String] = [:]
     /// Rows kept taller than their content so answer text below never moves up (see
     /// "Answers never jump upward").
@@ -897,7 +905,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             syncLiveRunningTimer()
             if !heldOpenIDs.isEmpty && heldFoldToken == 0 && minimumLiveCardSeconds > 0 {
-                armHeldFoldTimer(after: max(0.05, min(minimumLiveCardSeconds, Self.foldQuietSeconds)))
+                armHeldFoldTimer(after: max(0.05, cardQuietSeconds))
             }
             // Parked rows were let go (`releaseCachesForParking`): mount them again where they
             // were. Heights and scroll origin were kept, so each row remeasures to the height it
@@ -1275,7 +1283,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         toggledEventIDs.removeAll()
         absorbPulseByGroupID.removeAll(keepingCapacity: false)
         activeSinceByRawID.removeAll(keepingCapacity: false)
-        heldOpenIDs.removeAll(keepingCapacity: false)
+        heldOpenSince.removeAll(keepingCapacity: false)
         heldBatchStartedAt = nil
         heldFoldToken = 0
         deferredSettles.removeAll(keepingCapacity: false)
@@ -2124,7 +2132,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func removeHeldOpen(_ id: String) {
-        heldOpenIDs.remove(id)
+        heldOpenSince.removeValue(forKey: id)
         if heldOpenIDs.isEmpty {
             heldBatchStartedAt = nil
             heldFoldToken = 0
@@ -2150,11 +2158,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// batch: `foldQuietSeconds` after the run's latest settle, and no later than
     /// `minimumLiveCardSeconds` after the batch's first.
     private func holdOpen(_ rawItemID: String, now: CFTimeInterval) {
-        heldOpenIDs.insert(rawItemID)
+        heldOpenSince[rawItemID] = now
         let batchStart = heldBatchStartedAt ?? now
         heldBatchStartedAt = batchStart
-        let quiet = min(minimumLiveCardSeconds, Self.foldQuietSeconds)
-        let deadline = min(now + quiet, batchStart + minimumLiveCardSeconds)
+        let deadline = min(now + cardQuietSeconds, batchStart + minimumLiveCardSeconds)
         armHeldFoldTimer(after: max(0, deadline - now))
     }
 
@@ -2164,7 +2171,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         heldFoldToken = token
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.heldFoldToken == token else { return }
-            self.flushHeldOpenToolFolds()
+            self.foldHeldOpenCards(sparingRecent: true)
         }
     }
 
@@ -2242,7 +2249,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     if inUse {
                         holdOpen(item.id, now: now)
                     } else {
-                        heldOpenIDs.insert(item.id)
+                        heldOpenSince[item.id] = now
                         if heldFoldToken == 0 {
                             armHeldFoldTimer(after: max(0.05, minimumRunningLookSeconds))
                         }
@@ -2693,11 +2700,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// True while a `Commands` section over the limit is kept as a list (for tests).
     func isHoldingSectionFold(id: String) -> Bool { listedSectionIDs.contains(id) }
 
-    /// Fold every held-open card into its group, in one motion: the batch's fold timer ran
-    /// out, or prose is about to stream below (which must not jump upward seconds later) or
-    /// the turn ended. A card the reader has expanded or selected text in stays, and is
-    /// looked at again later, rather than vanishing into the pill under them.
+    /// Fold every held-open card into its group, in one motion: prose is about to stream below
+    /// (which must not jump upward seconds later) or the turn ended.
     func flushHeldOpenToolFolds() {
+        foldHeldOpenCards(sparingRecent: false)
+    }
+
+    /// Fold held-open cards into their group, in one motion. A card the reader has expanded or
+    /// selected text in stays, and is looked at again later, rather than vanishing into the
+    /// pill under them. With `sparingRecent` (the batch's fold timer ran out), so does one
+    /// that settled too recently to have been read.
+    private func foldHeldOpenCards(sparingRecent: Bool) {
         heldFoldToken = 0
         guard !heldOpenIDs.isEmpty else {
             heldBatchStartedAt = nil
@@ -2705,17 +2718,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         flushPendingProjection()
         guard groupTools else {
-            heldOpenIDs.removeAll(keepingCapacity: false)
+            heldOpenSince.removeAll(keepingCapacity: false)
             heldBatchStartedAt = nil
             return
         }
+        let now = CACurrentMediaTime()
         var foldingIDs: [String] = []
-        for rawItemID in Array(heldOpenIDs) {
+        var sparedSince: [CFTimeInterval] = []
+        for (rawItemID, since) in heldOpenSince {
             if let rawIdx = rawItemIndexByID[rawItemID],
                rawItems.indices.contains(rawIdx)
             {
                 if isRawItemInExpandedGroup(rawIndex: rawIdx) {
-                    heldOpenIDs.remove(rawItemID)
+                    heldOpenSince.removeValue(forKey: rawItemID)
                     continue
                 }
                 if isInUse(rawItem: rawItems[rawIdx]) {
@@ -2726,18 +2741,29 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 if foldWouldMoveVisibleAnswer(rawItemID) {
                     continue
                 }
+                // Cards settling within a frame or two of each other still fold together. Off
+                // the tail, waiting would only pull up more of what follows.
+                if sparingRecent, now - since < cardQuietSeconds - 0.05, isInTailRun(rawIndex: rawIdx) {
+                    sparedSince.append(since)
+                    continue
+                }
             }
-            heldOpenIDs.remove(rawItemID)
+            heldOpenSince.removeValue(forKey: rawItemID)
             foldingIDs.append(rawItemID)
         }
         if heldOpenIDs.isEmpty {
             heldBatchStartedAt = nil
+        } else if let oldest = sparedSince.min(), let newest = sparedSince.max() {
+            // The spared cards are the next batch, on the same terms as any other.
+            heldBatchStartedAt = oldest
+            let deadline = min(newest + cardQuietSeconds, oldest + minimumLiveCardSeconds)
+            armHeldFoldTimer(after: max(0.05, deadline - now))
         } else if minimumLiveCardSeconds > 0 {
             // Cards in use: a new batch of their own, checked again in a while.
-            heldBatchStartedAt = CACurrentMediaTime()
-            armHeldFoldTimer(after: max(0.05, min(minimumLiveCardSeconds, Self.foldQuietSeconds)))
+            heldBatchStartedAt = now
+            armHeldFoldTimer(after: max(0.05, cardQuietSeconds))
         } else {
-            heldOpenIDs.removeAll(keepingCapacity: false)
+            heldOpenSince.removeAll(keepingCapacity: false)
             heldBatchStartedAt = nil
         }
         guard !foldingIDs.isEmpty else { return }
@@ -3509,12 +3535,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     /// Keep each one-line ticker (a sub-agent row's, a nested group's window) on what it
-    /// shows until that has been up for `minimumRunningLookSeconds`, then let it jump to
+    /// shows until that has been up for `minimumTickerSeconds`, then let it jump to
     /// whatever is current. A sub-agent can make a dozen calls a second, and a line
     /// rewritten that fast cannot be read; counts and state on the row stay current.
     /// Returns the first row overridden by dwell, if any.
     private func holdTickers(in projected: inout [PCodeTranscriptItem]) -> Int? {
-        guard window != nil, minimumRunningLookSeconds > 0 else {
+        guard window != nil, minimumTickerSeconds > 0 else {
             tickerDwellByRowID.removeAll(keepingCapacity: false)
             return nil
         }
@@ -3541,7 +3567,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 continue
             }
             guard dwell.shown != current else { continue }
-            let until = dwell.since + minimumRunningLookSeconds
+            let until = dwell.since + minimumTickerSeconds
             guard now < until, let held = Self.row(row, holdingTicker: dwell.shown) else {
                 tickerDwellByRowID[row.id] = TickerDwell(shown: current, since: now)
                 continue

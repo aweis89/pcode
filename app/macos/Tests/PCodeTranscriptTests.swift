@@ -8426,6 +8426,36 @@ struct PCodeTranscriptTests {
         }
     }
 
+    @Test @MainActor func cardSettlingLateInABatchGetsItsOwnTimeOnScreen() async throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.groupTools = true
+        doc.minimumRunningLookSeconds = 0
+        // Longer than `foldQuietSeconds`, so only the batch deadline can cut a card short.
+        doc.minimumLiveCardSeconds = 2.5
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        func call(_ id: String) {
+            reducer.apply(.toolStarted(callID: id, parentCallID: "", name: "read_file", detail: "\(id).swift", command: "", purpose: ""), reveal: true)
+            reducer.apply(.toolSummary(callID: id, parentCallID: "", name: "read_file", detail: "\(id).swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        }
+
+        reducer.apply(.turnStarted(prompt: "Read", isSide: false, runID: "r1"), reveal: false)
+        call("t1")
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        call("t2")
+        let lateSettledAt = CACurrentMediaTime()
+
+        // The deadline folds the first card but leaves the one that only just settled.
+        try await waitForMainCondition { doc.items.contains { $0.kind == .toolGroup } }
+        #expect(doc.items.map(\.id).contains("call-t2"))
+        #expect(!doc.items.map(\.id).contains("call-t1"))
+
+        // It folds by itself once it has had its time.
+        try await waitForMainCondition { !doc.items.map(\.id).contains("call-t2") }
+        #expect(CACurrentMediaTime() - lateSettledAt >= PCodeTranscriptDocumentView.foldQuietSeconds - 0.1)
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup])
+    }
+
     @Test @MainActor func proseArrivingSettlesAndFoldsTheBatchFirstSoTheAnswerNeverJumps() async throws {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
@@ -8566,7 +8596,7 @@ struct PCodeTranscriptTests {
 
         let doc = scrollView.transcriptDocumentView
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0.25
+        doc.minimumTickerSeconds = 0.25
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Delegate work", isSide: false, runID: "r1"), reveal: false)
@@ -8779,7 +8809,7 @@ struct PCodeTranscriptTests {
 
         let doc = scrollView.transcriptDocumentView
         doc.groupTools = true
-        doc.minimumRunningLookSeconds = 0.25
+        doc.minimumTickerSeconds = 0.25
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Run workflow", isSide: false, runID: "r1"), reveal: false)
