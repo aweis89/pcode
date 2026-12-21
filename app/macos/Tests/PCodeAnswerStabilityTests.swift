@@ -1332,25 +1332,108 @@ extension PCodeTranscriptTests {
         #expect(try #require(Self.screenY(answerID, doc, scrollView)) >= answerY - 0.5)
     }
 
-    @Test @MainActor func closingAnAutoOpenedGroupDuringAnEditHoldKeepsTheEditInside() throws {
+    @Test @MainActor func autoExpandedEditsGetTheirOwnRowsBelowTheFoldedRest() throws {
         let (scroll, doc) = Self.stabilityDoc()
         defer { withExtendedLifetime(scroll) {} }
         doc.groupTools = true
         doc.autoExpand = [.edits]
-        doc.minimumLiveCardSeconds = 3
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
-        reducer.apply(.toolSummary(callID: "r", parentCallID: "", name: "read_file", detail: "a.swift",
-                                   command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil,
-                                   isBackgroundJob: false), reveal: false)
-        reducer.apply(.toolStarted(callID: "e", parentCallID: "", name: "edit_file", detail: "a.swift",
-                                   command: "", purpose: ""), reveal: true)
-        reducer.apply(.editCompleted(callID: "e", parentCallID: "", path: "a.swift", operation: "edit",
-                                     patch: "+line", added: 1, removed: 0, truncated: false), reveal: true)
-        let id = try #require(doc.items.first(where: { $0.kind == .toolGroup })?.id)
-        #expect(doc.isItemExpanded(id: id))
-        doc.toggleExpansionForAccessibility(id: id)
-        #expect(doc.items.map(\.kind) == [.toolGroup])
-        #expect(!doc.isItemExpanded(id: id))
+        func shell(_ id: String) {
+            reducer.apply(.toolSummary(callID: id, parentCallID: "", name: "shell", detail: "rg \(id)",
+                                       command: "rg \(id)", failed: false, elapsedSeconds: 0.1, error: "",
+                                       result: "ok", isBackgroundJob: false), reveal: false)
+        }
+        func edit(_ id: String) {
+            reducer.apply(.editCompleted(callID: id, parentCallID: "", path: "\(id).swift", operation: "edit",
+                                         patch: "+line", added: 1, removed: 0, truncated: false), reveal: false)
+        }
+        shell("s1"); shell("s2"); edit("e1"); shell("s3"); edit("e2")
+
+        let group = try #require(doc.items.first)
+        #expect(doc.items.map(\.id) == [group.id, "call-e1", "call-e2"])
+        #expect(!doc.isItemExpanded(id: group.id))
+        guard case .toolGroup(let pill) = group.payload else { Issue.record("expected a tool group"); return }
+        #expect(pill.entries.map(\.id) == ["call-s1", "call-s2", "call-s3"])
+
+        // Opening the pill shows the whole run in order; closing it folds the edits back in.
+        doc.toggleExpansionForAccessibility(id: group.id)
+        #expect(doc.items.map(\.id) == [group.id, "call-s1", "call-s2", "call-e1", "call-s3", "call-e2"])
+        doc.toggleExpansionForAccessibility(id: group.id)
+        #expect(doc.items.map(\.id) == [group.id])
+    }
+
+    @Test @MainActor func settlingAfterALiftedEditNeverMovesTheAnswerUpward() async throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.groupTools = true
+        doc.autoExpand = [.edits]
+        doc.minimumRunningLookSeconds = 0
+        doc.minimumLiveCardSeconds = 0.2
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        for n in 0..<8 {
+            reducer.apply(.turnStarted(prompt: "Old \(n)", isSide: false, runID: "old-\(n)"), reveal: false)
+            reducer.apply(.message(markdown: "Old answer \(n)."), reveal: false)
+            reducer.apply(.turnEnded(status: .complete), reveal: false)
+        }
+        reducer.apply(.turnStarted(prompt: "Fix", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolSummary(callID: "s1", parentCallID: "", name: "shell", detail: "rg s1",
+                                   command: "rg s1", failed: false, elapsedSeconds: 0.1, error: "",
+                                   result: "ok", isBackgroundJob: false), reveal: false)
+        reducer.apply(.editCompleted(callID: "e1", parentCallID: "", path: "a.swift", operation: "edit",
+                                     patch: "+1", added: 1, removed: 0, truncated: false), reveal: false)
+        reducer.apply(.toolStarted(callID: "s3", parentCallID: "", name: "shell", detail: "make test",
+                                   command: "make test", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "s3", parentCallID: "", name: "shell", detail: "make test",
+                                   command: "make test", failed: false, elapsedSeconds: 0.1, error: "",
+                                   result: "ok", isBackgroundJob: false), reveal: true)
+        doc.scrollToBottomAndPin()
+        doc.layoutSubtreeIfNeeded()
+        // `s3` is held open below the edit: with one shell left to fold there is no pill yet.
+        let ids = doc.items.map(\.id)
+        #expect(Array(ids.suffix(3)) == ["call-s1", "call-e1", "call-s3"])
+
+        // The answer folds `s3` in before it lands: `s1` turns into the pill above the edit.
+        doc.beginStreamingMessage(id: "ans-1")
+        doc.appendStreamingDelta("Fixed it.\n\n", reveal: false)
+        doc.scrollToBottomAndPin()
+        doc.layoutSubtreeIfNeeded()
+        let answerID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        let tail = doc.items.suffix(3)
+        guard case .toolGroup(let pill) = tail.first?.payload else { Issue.record("expected a pill"); return }
+        #expect(pill.entries.map(\.id) == ["call-s1", "call-s3"])
+        #expect(tail.dropFirst().map(\.id) == ["call-e1", answerID])
+
+        let answerY = try #require(Self.screenY(answerID, doc, scroll))
+        try await Task.sleep(nanoseconds: 600_000_000)
+        doc.layoutSubtreeIfNeeded()
+        #expect(try #require(Self.screenY(answerID, doc, scroll)) >= answerY - 0.5)
+        #expect(doc.items.suffix(3).map(\.id) == tail.map(\.id))
+    }
+
+    @Test @MainActor func dimmedNotesWorkGroupShowsLiftedEditsInTheirPlace() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.autoExpand = [.edits]
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Fix", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "Checking first."), reveal: false)
+        for (kind, id) in [("shell", "s1"), ("shell", "s2"), ("edit", "e1"), ("shell", "s3")] {
+            if kind == "edit" {
+                reducer.apply(.editCompleted(callID: id, parentCallID: "", path: "\(id).swift", operation: "edit",
+                                             patch: "+1", added: 1, removed: 0, truncated: false), reveal: false)
+            } else {
+                reducer.apply(.toolSummary(callID: id, parentCallID: "", name: "shell", detail: "rg \(id)",
+                                           command: "rg \(id)", failed: false, elapsedSeconds: 0.1, error: "",
+                                           result: "ok", isBackgroundJob: false), reveal: false)
+            }
+        }
+        reducer.apply(.message(markdown: "Done."), reveal: false)
+        // The open work group lists the run in order, each call once.
+        let calls = doc.items.map(\.id).filter { $0.hasPrefix("call-") }
+        #expect(calls == ["call-s1", "call-s2", "call-e1", "call-s3"])
     }
 
     @Test @MainActor func autoExpandedEditRowsKeepDiffsFoldedAndRespectManualCollapse() throws {
@@ -1404,7 +1487,8 @@ extension PCodeTranscriptTests {
         reducer.apply(.toolStarted(callID: "e2", parentCallID: "", name: "edit_file", detail: "host.py", command: "", purpose: ""), reveal: true)
         reducer.apply(.editCompleted(callID: "e2", parentCallID: "", path: "host.py", operation: "edit", patch: "+1", added: 1, removed: 0, truncated: false), reveal: true)
 
-        // Start streaming answer while `e2`'s hold timer is still active, then let the hold flush.
+        // Start streaming the answer right after `e2` settles, then let any hold timer run out.
+        // Auto-expand lifts edits onto their own rows, so `e2` settles in place with no hold.
         doc.beginStreamingMessage(id: "ans-1")
         doc.appendStreamingDelta("Updated both tests.\n\n", reveal: false)
         doc.scrollToBottomAndPin()
