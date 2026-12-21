@@ -332,6 +332,8 @@ final class PCodePicker: ObservableObject {
     // MARK: Filtering and selection
 
     private func queryChanged() {
+        // A layer's message (a refused pick) is about the last search, not the new one.
+        if layer != nil { status = "" }
         pendingFilter?.cancel()
         pendingFilter = nil
         guard let payload, payload.items.count >= Self.instantFilterLimit else {
@@ -372,7 +374,9 @@ final class PCodePicker: ObservableObject {
             let row = Row(
                 id: item.id, label: item.label, detail: item.detail, marker: item.marker,
                 guide: nested ? guides[index] : "", confirm: item.confirm)
-            if !terms.isEmpty, let preferredPrefix, !item.id.hasPrefix(preferredPrefix), item.id != trimmed {
+            // A layer orders its own rows (the Workers tab puts the lead's provider first).
+            if layer == nil, !terms.isEmpty, let preferredPrefix, !item.id.hasPrefix(preferredPrefix),
+               item.id != trimmed {
                 otherProviders.append(row)
             } else {
                 shown.append(row)
