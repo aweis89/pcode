@@ -1183,6 +1183,10 @@ final class PCodeUsageStore: ObservableObject {
         }
     }
 
+    /// Whether any plan has usage on the active profile. A logged-out provider's usage is
+    /// evicted, so false means no subscription is signed in.
+    var hasSignedInPlan: Bool { !usageByProvider.isEmpty }
+
     /// Providers the Plan Usage panel may show, in canonical order (hidden ones left out).
     var popoverProviders: [String] {
         Self.orderedProviders.filter { !hiddenProviders.contains($0) }

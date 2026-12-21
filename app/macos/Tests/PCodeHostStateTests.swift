@@ -614,6 +614,12 @@ struct PCodeHostStateTests {
         #expect(store.windows(forProvider: "openai-codex").isEmpty)
         #expect(store.recentProviders(activeModel: "claude:claude-sonnet", now: t0.addingTimeInterval(400)) == ["claude"])
         #expect(store.errorByProvider["openai-codex"] == codexError)
+        // Claude is still signed in, so the title-bar gauge stays.
+        #expect(store.hasSignedInPlan)
+        let empty = PCodeUsageStore(cacheDefaults: nil, cacheKey: "none", fetcher: { _, _, done in
+            done(.failure("No Codex login; run /login openai-codex."))
+        })
+        #expect(!empty.hasSignedInPlan)
 
         // Hiding a provider excludes it from titlebar and skips background polling, and persists.
         store.toggleHidden("claude")

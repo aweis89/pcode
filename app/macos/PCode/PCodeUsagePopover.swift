@@ -162,7 +162,9 @@ private struct UsageTrack: View {
 }
 
 /// Title-bar toggle for the Plan Usage panel. The panel is the meter; the icon only
-/// takes the warning color while the active plan runs ahead of pace.
+/// takes the warning color while the active plan runs ahead of pace. With no subscription
+/// signed in it steps aside (⇧⌘U still opens the panel), staying while the panel is open
+/// so it can close it.
 struct PCodeTitleBarUsageButton: View {
     @ObservedObject var usageStore: PCodeUsageStore
     let activeModel: String
@@ -176,6 +178,15 @@ struct PCodeTitleBarUsageButton: View {
     }
 
     var body: some View {
+        if usageStore.hasSignedInPlan || isPopoverPresented {
+            gauge
+        } else {
+            // A zero-size stand-in keeps the title bar layout's slots in place.
+            Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+        }
+    }
+
+    private var gauge: some View {
         // Stale numbers neither raise nor clear a warning.
         let summary = summary.flatMap { $0.isStale ? nil : $0 }
         let tint: Color? = switch summary?.pace ?? .onTrack {
@@ -183,7 +194,7 @@ struct PCodeTitleBarUsageButton: View {
         case .over: .orange
         case .onTrack: nil
         }
-        Button {
+        return Button {
             isPopoverPresented.toggle()
         } label: {
             Image(systemName: "gauge.medium")
