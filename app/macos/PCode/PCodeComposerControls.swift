@@ -724,7 +724,7 @@ struct PCodeComposerAgentsButton: View {
     @ObservedObject var session: PCodeComposerSession
     @ObservedObject var agentsStore: PCodeInspectorAgentsStore
     let interactive: Bool
-    let canOpenInspector: Bool
+    let canSwitchAgents: Bool
     let accent: NSColor
     let isDark: Bool
     let workspace: PCodeWorkspace?
@@ -752,7 +752,7 @@ struct PCodeComposerAgentsButton: View {
     }
 
     var body: some View {
-        let clickable = interactive && canOpenInspector
+        let clickable = interactive && canSwitchAgents
         let model = PCodeActiveAgents.build(
             agents: agentsStore.agents, currentTurnIndex: agentsStore.currentTurnIndex,
             mainBusy: session.composerStatus.busy, finishedExpanded: true)

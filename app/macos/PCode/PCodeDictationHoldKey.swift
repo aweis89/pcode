@@ -375,6 +375,9 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
     private func engage(global: Bool) {
         let dictation = PCodeDictation.shared
         guard PCodeSpeechPreferences.shared.enabled, PCodeDictation.isSupported, dictation.phase == .idle else { return }
+        if !global, Self.workerSelected(
+            responder: NSApp.keyWindow?.firstResponder,
+            pane: PCodeWorkspaceController.existing?.workspace.selectedPane) { return }
         // The microphone prompt would outlast the hold: ask now, dictate on the next hold.
         if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
             AVCaptureDevice.requestAccess(for: .audio) { _ in }
@@ -386,6 +389,12 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
         } else {
             PCodeDictationPanel.shared.present(dictate: true)
         }
+    }
+
+    /// A worker editor (possibly Alongside) must never fall through to Main's saved draft.
+    static func workerSelected(responder: NSResponder?, pane: PCodeSessionPane?) -> Bool {
+        if let editor = responder as? PCodeComposerTextView { return editor.composerSession == nil }
+        return pane?.activeAgentsUI.selectedAgentID != nil
     }
 
     /// The composer that has the keyboard, else the selected session's in the front window.

@@ -36,14 +36,22 @@ private struct PCodeActiveAgentStream: View {
         if let agent = store.agents.first(where: { $0.id == id }) {
             VStack(spacing: 0) {
                 if agent.isActive, let question = agent.pendingQuestion, !question.isEmpty {
-                    ScrollView {
+                    let prompt = VStack(alignment: .leading, spacing: 4) {
                         Label(question, systemImage: "questionmark.bubble.fill")
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
+                        if let fallback = agent.fallback, !fallback.isEmpty {
+                            Text("If unanswered: \(fallback)").font(.caption).foregroundStyle(.secondary)
+                        }
                     }
-                    .frame(maxHeight: 106)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    ViewThatFits(in: .vertical) {
+                        prompt
+                        ScrollView { prompt }
+                    }
                     .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+                    .frame(maxHeight: 106, alignment: .top)
                     .padding(.horizontal, 16).padding(.top, 8)
                 }
                 PCodeEventTranscriptView(
@@ -136,7 +144,7 @@ private struct PCodeWorkerDraftEditor: View {
                     contentHeight: $height, isFocused: $isFocused, placeholder: placeholder)
                     .frame(height: max(44, min(height, maxHeight)))
                     .onAppear { connect() }
-                    .onChange(of: input.draft) { syncDraft($0) }
+                    .onChange(of: input.draft) { _, draft in syncDraft(draft) }
                 Button { pane.submitWorkerDraft(id: agent.id) } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 11.5, weight: .bold))
@@ -169,6 +177,7 @@ private struct PCodeWorkerDraftEditor: View {
         let text = storage.editor.textView
         let id = agent.id
         syncDraft(input.draft)
+        pane.workerEditor = text
         text.onTextChange = { [weak input] draft, _ in input?.draft = draft }
         text.onAction = { [weak pane, weak input] action in
             switch action {
@@ -203,6 +212,10 @@ struct PCodeAgentSwitcher: View {
                 }
             }
             Divider()
+            Button("Previous agent") { pane.showActiveAgent(model.adjacentID(forward: false)) }
+                .keyboardShortcut("[", modifiers: [.control, .command])
+            Button("Next agent") { pane.showActiveAgent(model.adjacentID(forward: true)) }
+                .keyboardShortcut("]", modifiers: [.control, .command])
             Button("Show sub-agent overview") {
                 pane.showAgentOverview(in: pane.commandWorkspace, callID: model.selectedWorkerID)
             }

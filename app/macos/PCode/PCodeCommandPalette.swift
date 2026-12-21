@@ -413,8 +413,11 @@ extension PCodeWorkspace {
         case .navigateForward: return canNavigateForward
         case .conversationTree, .quickOpenFile:
             return selectedPane != nil && !showingDirectoryPicker && !isGlobalBrowserFullWidth
+        case .insertFile, .dictate:
+            return selectedPane != nil && selectedPane?.activeAgentsUI.selectedAgentID == nil
+                && !PCodeDictationHoldKeyMonitor.workerSelected(responder: window?.firstResponder, pane: selectedPane)
         case .forkSession, .openInEditor, .modelPicker, .effortUp, .effortDown, .togglePlan,
-             .insertFile, .dictate, .toggleShell, .toggleInspector, .expandInspector, .inspectorFiles, .inspectorActivity,
+             .toggleShell, .toggleInspector, .expandInspector, .inspectorFiles, .inspectorActivity,
              .toggleUnread:
             return selectedPane != nil
         default: return true
@@ -449,8 +452,10 @@ extension PCodeWorkspace {
         case .effortUp: adjustEffortForActiveOrPeek(1)
         case .effortDown: adjustEffortForActiveOrPeek(-1)
         case .togglePlan: togglePlanForActiveOrPeek()
-        case .insertFile: selectedPane?.composer?.openFilePicker()
-        case .dictate: if let composer = selectedPane?.composer { PCodeDictation.shared.toggle(composer) }
+        case .insertFile, .dictate:
+            guard canPerform(action), let composer = selectedPane?.composer else { return }
+            if action == .insertFile { composer.openFilePicker() }
+            else { PCodeDictation.shared.toggle(composer) }
         case .commandPalette: toggleCommandPalette()
         case .toggleShell: toggleShell()
         case .toggleSidebarAutoHide: sidebar.toggleAutoHide()

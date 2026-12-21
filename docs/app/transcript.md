@@ -43,7 +43,7 @@ Progress notes the agent writes between tool calls render at full size in Activi
 
 Model reasoning is shown by default in Activity, set slightly back from final answers beside a left hairline rail that pulses while streaming. Toggle reasoning per session with the **Thinking** pill above the composer or `/show-thinking`; hidden thoughts stay recorded and appear immediately when turned back on.
 
-When a turn spawns sub-agents, the editor toolbar shows the team without adding a row. Hover over a worker icon to see its task, progress and elapsed time. Click the icon or choose a worker from the menu to read its stream and reply. Click **Main** to return to your previous reading position.
+When a turn spawns sub-agents, the editor toolbar shows the team without adding a row. Hover over a worker icon to see its task, progress and elapsed time. Click the icon or choose a worker from the menu to read its stream and reply. Click **Main** to return to your previous reading position. Use `⌃⌘[` and `⌃⌘]` to cycle through Main and the workers.
 
 ## Expandable tool calls, diffs, and hover peek
 

@@ -123,6 +123,8 @@ struct PCodeActiveAgentsTests {
             selection: past.id, finishedExpanded: true, includeHistoricalSelection: true)
         #expect(model.entries.map(\.id) == ["main", "new", "old"])
         #expect(model.selectedWorkerID == "old")
+        #expect(model.adjacentID(forward: true) == "main")
+        #expect(model.adjacentID(forward: false) == "new")
         #expect(model.entries.last?.tooltip(now: Date()).contains("Done") == true)
         let state = PCodeActiveAgentsUIState()
         state.position(for: past.id).offset = 50
@@ -169,6 +171,10 @@ struct PCodeActiveAgentsTests {
         #expect(editors(host).count == 1)
         let text = try #require(editors(host).first)
         #expect(text.string == "From grid")
+        #expect(pane.ownsInput(text))
+        // Hold-to-talk must not fall through to Main, even with Alongside focused.
+        #expect(PCodeDictationHoldKeyMonitor.workerSelected(responder: text, pane: nil))
+        #expect(PCodeDictationHoldKeyMonitor.workerSelected(responder: nil, pane: pane))
         text.insertText("!", replacementRange: text.selectedRange())
         #expect(input.draft == "From grid!")
         pane.showAgentOverview()
@@ -176,6 +182,7 @@ struct PCodeActiveAgentsTests {
         pane.submitWorkerDraft(id: "nested")
         #expect(input.draft == "From grid!")
         #expect(session.editor.textView.string == "Main draft")
+        #expect(!PCodeDictationHoldKeyMonitor.workerSelected(responder: nil, pane: pane))
         pane.showActiveAgent("nested")
         #expect(text.onAction?(.submit) == true)
         #expect(input.draft.isEmpty)

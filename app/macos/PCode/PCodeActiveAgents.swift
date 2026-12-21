@@ -47,6 +47,12 @@ struct PCodeActiveAgents: Equatable {
     var selectedID = PCodeActiveAgents.mainID
 
     var isVisible: Bool { !entries.isEmpty }
+
+    func adjacentID(forward: Bool) -> String {
+        guard let index = entries.firstIndex(where: { $0.id == selectedID }) else { return Self.mainID }
+        let step = forward ? 1 : entries.count - 1
+        return entries[(index + step) % entries.count].id
+    }
     /// The worker whose stream covers the transcript, if one is selected.
     var selectedWorkerID: String? { selectedID == Self.mainID ? nil : selectedID }
     var questionCount: Int { entries.reduce(0) { $0 + ($1.question == nil ? 0 : 1) } }
@@ -164,8 +170,7 @@ struct PCodeActiveAgents: Equatable {
     }
 }
 
-/// What the active agents strip remembers per pane (`pane.activeAgentsUI`): whose stream
-/// the reader is looking at, and whether the finished workers are listed.
+/// Per-pane selection and worker reading positions.
 final class PCodeActiveAgentsUIState: ObservableObject {
     /// Nil is Main, the session's own transcript.
     @Published var selectedAgentID: String?

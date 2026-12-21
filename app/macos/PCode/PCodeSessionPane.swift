@@ -204,6 +204,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let treeStore: PCodeConversationTreeStore
     /// Whose stream the pane shows (Main or one worker) and whether finished workers are listed.
     let activeAgentsUI = PCodeActiveAgentsUIState()
+    weak var workerEditor: PCodeComposerTextView?
     @Published var browserPreviewID: UUID?
     let browserStore: PCodeInspectorBrowserStore
     /// `PCODE_DEBUG_ACTIVITY_FILE`'s poller (`startDebugActivityFeed`).
@@ -1216,6 +1217,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     func focusInput() {
         if let surface {
             Ghostty.moveFocus(to: surface)
+        } else if activeAgentsUI.selectedAgentID != nil, let workerEditor, let window = workerEditor.window {
+            window.makeFirstResponder(workerEditor)
         } else {
             composer?.focus()
         }
@@ -1224,6 +1227,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// Whether `view` is (inside) one of the views that take this pane's typing.
     func ownsInput(_ view: NSView) -> Bool {
         if surfaces.contains(where: { view === $0 || view.isDescendant(of: $0) }) { return true }
+        if let workerEditor, view === workerEditor || view.isDescendant(of: workerEditor) { return true }
         guard let text = composer?.textView else { return false }
         return view === text || view.isDescendant(of: text)
     }

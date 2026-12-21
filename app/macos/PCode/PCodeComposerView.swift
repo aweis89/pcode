@@ -448,7 +448,7 @@ struct PCodeNativeSessionPaneContent: View {
                                     PCodeWorkerDestination(pane: pane, store: pane.agentsStore, id: workerID)
                                         .layoutPriority(1)
                                 } else if !hideComposer {
-                                    paneControls(width: cardWidth)
+                                    paneControls(width: cardWidth, canSwitchAgents: showsResult)
                                 }
                                 PCodeNativeActivityStrip(
                                     pane: pane,
@@ -771,7 +771,7 @@ struct PCodeNativeSessionPaneContent: View {
                     if inlineAgents {
                         PCodeComposerAgentsButton(
                             pane: pane, session: session, agentsStore: pane.agentsStore, interactive: true,
-                            canOpenInspector: canOpenInspector, accent: theme.accent, isDark: theme.isDark,
+                            canSwitchAgents: true, accent: theme.accent, isDark: theme.isDark,
                             workspace: workspace, compact: true)
                     }
                 }
@@ -863,7 +863,7 @@ struct PCodeNativeSessionPaneContent: View {
     }
 
     @ViewBuilder
-    private func paneControls(width: CGFloat) -> some View {
+    private func paneControls(width: CGFloat, canSwitchAgents: Bool) -> some View {
         let status = session.composerStatus
         let localModel = placement.showsAboveEditor(hasTitleControls: hasTitleControls)
         if let draftProject {
@@ -880,7 +880,7 @@ struct PCodeNativeSessionPaneContent: View {
         if !session.isConductor {
             PCodeComposerAgentsButton(
                 pane: pane, session: session, agentsStore: pane.agentsStore, interactive: interactive,
-                canOpenInspector: canOpenInspector, accent: theme.accent, isDark: theme.isDark, workspace: workspace)
+                canSwitchAgents: canSwitchAgents, accent: theme.accent, isDark: theme.isDark, workspace: workspace)
             if !hasTitleControls { sandboxButton(iconOnly: true) }
         } else if interactive, let workspace {
             conductorNewButton(workspace: workspace, iconOnly: width < 500)
