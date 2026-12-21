@@ -389,3 +389,80 @@ def test_pairing_beats_spill_at_runtime():
     assert asyncio.run(_delegate(cap, FABLE))["model"] == SPILL
     set_pairing(FABLE, OPUS)
     assert asyncio.run(_delegate(cap, FABLE))["model"] == OPUS
+
+
+# --- Worker effort ---
+
+
+def test_worker_effort_parses_and_applies_only_to_the_paired_worker(caplog):
+    _write_global(
+        {
+            "workers": {FABLE: OPUS},
+            "worker_efforts": {
+                FABLE: "low",
+                SONNET: "xhigh",
+                "antigravity:claude-sonnet-5": "default",
+                OPUS: "max",
+                "bad": "low",
+            },
+        }
+    )
+    with caplog.at_level(logging.WARNING, logger="pcode.agent_policy"):
+        policy = load_policy(None)
+    # Unknown levels and malformed leads are dropped, the rest kept.
+    assert dict(policy.worker_efforts) == {
+        FABLE: "low",
+        SONNET: "xhigh",
+        "antigravity:claude-sonnet-5": "default",
+    }
+    assert "Ignoring malformed worker effort" in caplog.text
+    # Fable's workers run on Opus at low; not on anything else Fable might delegate to.
+    assert agent_policy.worker_effort(FABLE, OPUS, policy=policy) == "low"
+    assert agent_policy.worker_effort(FABLE, None, policy=policy) is None
+    assert agent_policy.worker_effort(FABLE, SONNET, policy=policy) is None
+    # Sonnet has no pairing, so its workers run on Sonnet itself, at xhigh.
+    assert agent_policy.worker_effort(SONNET, None, policy=policy) == "xhigh"
+    assert agent_policy.worker_effort(SONNET, SONNET, policy=policy) == "xhigh"
+    assert agent_policy.worker_effort(OPUS, None, policy=policy) is None
+    # A provider can pin "default" so another provider's entry for the model doesn't apply.
+    assert agent_policy.worker_effort("antigravity:claude-sonnet-5", None, policy=policy) is None
+    assert agent_policy.worker_effort("claude:claude-opus-5-5", None, policy=policy) is None
+    # The same model under another provider matches, as a pairing does.
+    assert agent_policy.worker_effort("google:claude-fable-5-2", OPUS, policy=policy) == "low"
+    status = format_policy_status(FABLE, policy=policy)
+    assert "Worker effort: low" in status
+
+
+def test_set_pairing_keeps_worker_efforts():
+    _write_global({"worker_efforts": {FABLE: "high"}})
+    set_pairing(FABLE, OPUS)
+    data = json.loads(global_policy_path().read_text())
+    assert data["worker_efforts"] == {FABLE: "high"}
+    assert data["workers"] == {FABLE: OPUS}
+
+
+def test_worker_runs_with_the_leads_worker_effort(monkeypatch):
+    from pydantic_ai_harness.sub_agents import SubAgentToolset
+
+    from pcode.isolated_delegation import WorkspaceSubAgentToolset
+
+    _write_global({"workers": {FABLE: OPUS}, "worker_efforts": {FABLE: "low"}})
+    monkeypatch.setattr(
+        SubAgentToolset, "_run_model", lambda self, ctx, sub_agent, *, key, is_self: (key, {"a": 1})
+    )
+    monkeypatch.setattr(
+        "pcode.agent.with_effort",
+        lambda spec, model, settings, effort: {**settings, "spec": spec, "effort": effort},
+    )
+    toolset = object.__new__(WorkspaceSubAgentToolset)
+    ctx = SimpleNamespace(model=FABLE)
+
+    def run(name: str, key: str | None, *, is_self: bool = False):
+        sub_agent = SimpleNamespace(name=name, agent=SimpleNamespace(name=name))
+        return toolset._run_model(ctx, sub_agent, key=key, is_self=is_self)
+
+    assert run("worker", OPUS) == (OPUS, {"a": 1, "spec": OPUS, "effort": "low"})
+    # Another model, a specialized agent, or the running agent keep their own settings.
+    assert run("worker", SONNET) == (SONNET, {"a": 1})
+    assert run("reviewer", OPUS) == (OPUS, {"a": 1})
+    assert run("worker", OPUS, is_self=True) == (OPUS, {"a": 1})

@@ -14,6 +14,7 @@ the layer below when omitted or null)::
         "token_budget": 0,
         "allowed_models": ["provider:model", ...],
         "workers": {"<lead spec>": "<worker spec>", ...},   # global file only
+        "worker_efforts": {"<lead spec>": "low", ...},       # global file only
         "teams_migrated": true                             # global file only
     }
 
@@ -22,6 +23,12 @@ Defaults when unset:
 - `model`: `"same"` (`"auto"` is accepted for backward compatibility and means
   "no explicit choice at this layer")
 - `workers`: `{}` (per-lead worker pairings; malformed entries are dropped)
+- `worker_efforts`: `{}` (per-lead effort for its default workers, one of
+  `WORKER_EFFORTS`; unset or `"default"` means the worker model's own /effort,
+  and an explicit `"default"` stops another provider's entry for the same model
+  from matching, as a `lead -> lead` pairing does). It applies only
+  while the worker runs on the paired model (or on the lead, for "same as lead"),
+  so switching the pairing never carries an effort onto an unrelated model.
 
 A default worker (no explicit `model` on `delegate_task`) resolves in this order
 (`configured_worker` for steps 1-3, `fallback_worker` for step 4), the same for
@@ -73,7 +80,9 @@ USAGE_VALUES = ("off", "auto", "prefer")
 MODEL_MODES = ("same", "auto")
 POLICY_KEYS = ("usage", "model", "max_concurrent", "token_budget", "allowed_models")
 # Global-only keys kept verbatim whenever pcode rewrites `agents.json`.
-EXTRA_KEYS = ("workers", "teams_migrated")
+EXTRA_KEYS = ("workers", "worker_efforts", "teams_migrated")
+# `worker_efforts` values: `/effort` levels a worker can be pinned to (unset is "default").
+WORKER_EFFORTS = ("low", "medium", "high", "xhigh")
 
 DEFAULT_USAGE = "auto"
 DEFAULT_MODEL = "same"
@@ -123,6 +132,8 @@ class AgentPolicy:
     allowed_models: tuple[str, ...] = ()
     # Per-lead worker pairings (`lead spec -> worker spec`), from the global file only.
     workers: Mapping[str, str] = field(default_factory=dict)
+    # Per-lead effort for its default workers (`lead spec -> effort`), global file only.
+    worker_efforts: Mapping[str, str] = field(default_factory=dict)
     sources: Mapping[str, str] = field(
         default_factory=lambda: {
             "usage": "default",
@@ -393,6 +404,8 @@ def _parse_layer(path: Path) -> dict[str, Any]:
 
     if (raw_workers := data.get("workers")) is not None:
         parsed["workers"] = _parse_workers(raw_workers, path, mtime_ns)
+    if (raw_efforts := data.get("worker_efforts")) is not None:
+        parsed["worker_efforts"] = _parse_worker_efforts(raw_efforts, path, mtime_ns)
     parsed["_teams_migrated"] = data.get("teams_migrated") is True
 
     return parsed
@@ -420,6 +433,30 @@ def _parse_workers(raw: Any, path: Path, mtime_ns: int) -> dict[str, str]:
                 error,
             )
     return pairs
+
+
+def _parse_worker_efforts(raw: Any, path: Path, mtime_ns: int) -> dict[str, str]:
+    """Valid `lead -> effort` entries; malformed ones are dropped, never fail closed."""
+    if not isinstance(raw, dict):
+        _warn_once(path, mtime_ns, "Ignoring malformed worker_efforts %r in %s", raw, path)
+        return {}
+    efforts: dict[str, str] = {}
+    for lead, effort in raw.items():
+        try:
+            if not isinstance(lead, str) or effort not in (*WORKER_EFFORTS, "default"):
+                raise ValueError(f"effort must be one of {', '.join(WORKER_EFFORTS)}")
+            efforts[_validate_model_spec(lead)] = effort
+        except ValueError as error:
+            _warn_once(
+                path,
+                mtime_ns,
+                "Ignoring malformed worker effort %r -> %r in %s (%s)",
+                lead,
+                effort,
+                path,
+                error,
+            )
+    return efforts
 
 
 def _legacy_max_concurrent() -> int | None:
@@ -474,6 +511,7 @@ def load_policy(directory: Path | None = None) -> AgentPolicy:
         sources["model"] = "session" if model_layer is session_layer else "global"
     workers = dict(global_layer.get("workers") or {})
     sources["workers"] = "global" if "workers" in global_layer else "default"
+    worker_efforts = dict(global_layer.get("worker_efforts") or {})
     if "max_concurrent" in session_layer:
         max_concurrent = session_layer["max_concurrent"]
         sources["max_concurrent"] = "session"
@@ -506,6 +544,7 @@ def load_policy(directory: Path | None = None) -> AgentPolicy:
         token_budget=token_budget,
         allowed_models=allowed_models,
         workers=workers,
+        worker_efforts=worker_efforts,
         sources=sources,
         invalid_model=invalid_model,
         invalid_allowed_models=invalid_allowed,
@@ -620,6 +659,25 @@ def pairing_for(lead: Any, *, policy: AgentPolicy | None = None) -> str | None:
     resolved = policy if policy is not None else load_policy(None)
     key = pairing_key(lead, policy=resolved)
     return resolved.workers[key] if key is not None else None
+
+
+def worker_effort(
+    lead: Any, worker: str | None, *, policy: AgentPolicy | None = None
+) -> str | None:
+    """The saved effort for a default worker of `lead` running on `worker`, or None.
+
+    `worker` is the spec the worker runs on, None for the lead itself. The lead's
+    `worker_efforts` entry (matched like a pairing) applies only while that is the
+    paired worker, or the lead when it has no pairing or is paired with itself.
+    """
+    resolved = policy if policy is not None else load_policy(None)
+    lead_spec = resolve_model_spec(lead)
+    if (key := _match_pairing(resolved.worker_efforts, lead_spec)) is None:
+        return None
+    effort = resolved.worker_efforts[key]
+    paired = pairing_for(lead_spec, policy=resolved) or lead_spec
+    runs_on = worker or lead_spec
+    return effort if runs_on == paired and effort != "default" else None
 
 
 def set_pairing(lead: str, worker: str | None) -> AgentPolicy:
@@ -1027,10 +1085,18 @@ def format_policy_status(
         f"Sub-agents usage: {pol.usage} ({usage_src})",
         f"Configured model: {pol.model} ({model_src})",
     ]
-    if (key := _match_pairing(pol.workers, resolve_model_spec(session_model))) is not None:
+    lead_spec = resolve_model_spec(session_model)
+    effort = (
+        worker_effort(lead_spec, pairing_for(lead_spec, policy=pol), policy=pol)
+        if lead_spec
+        else None
+    )
+    if (key := _match_pairing(pol.workers, lead_spec)) is not None:
         lines.append(f"Pairing: {key} → {pol.workers[key]} (global)")
     else:
         lines.append("Pairing: none for this lead")
+    if effort:
+        lines.append(f"Worker effort: {effort} (global, for this lead)")
     if eff.source == "off":
         lines.append("Effective worker model: none (delegation off)")
     else:

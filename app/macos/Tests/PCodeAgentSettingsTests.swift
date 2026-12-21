@@ -342,6 +342,51 @@ struct PCodeAgentSettingsTests {
         #expect(PCodeAgentSettings.read(directory: dir)["teams_migrated"] as? Bool == true)
     }
 
+    @Test @MainActor func workerEffortsRoundTripAndApplyOnlyToThePairedWorker() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fable = "claude:claude-fable-5-2"
+        let opus = "claude:claude-opus-5-5"
+        let agFable = "antigravity:claude-fable-5-2"
+
+        try PCodeAgentSettings.setPairing(lead: fable, worker: opus, directory: dir)
+        try PCodeAgentSettings.setWorkerEffort(lead: fable, effort: "low", directory: dir)
+        var raw = PCodeAgentSettings.read(directory: dir)
+        #expect(raw["worker_efforts"] as? [String: String] == [fable: "low"])
+        var settings = PCodeAgentSettings(raw: raw)
+        // On the paired worker only, as the core's `worker_effort`; another provider matches.
+        #expect(settings.workerEffort(lead: fable, worker: opus) == "low")
+        #expect(settings.workerEffort(lead: fable, worker: nil) == nil)
+        #expect(settings.workerEffort(lead: agFable, worker: opus) == "low")
+
+        // Clearing pins "default" where another provider's entry would still match.
+        try PCodeAgentSettings.setWorkerEffort(lead: agFable, effort: nil, directory: dir)
+        settings = PCodeAgentSettings(raw: PCodeAgentSettings.read(directory: dir))
+        #expect(settings.workerEfforts == [fable: "low", agFable: "default"])
+        #expect(settings.workerEffort(lead: agFable, worker: opus) == nil)
+        try PCodeAgentSettings.setWorkerEffort(lead: fable, effort: nil, directory: dir)
+        raw = PCodeAgentSettings.read(directory: dir)
+        #expect(raw["worker_efforts"] as? [String: String] == [agFable: "default"])
+
+        // Unknown levels never reach the file, nor survive a read.
+        #expect(throws: PCodeAgentSettingsError.self) {
+            try PCodeAgentSettings.setWorkerEffort(lead: fable, effort: "max", directory: dir)
+        }
+        #expect(PCodeAgentSettings.parseWorkerEfforts([fable: "max", "bad": "low", opus: "high"]) == [opus: "high"])
+
+        // Stepping: from Auto up is High and down Low; the ends clamp.
+        #expect(PCodeAgentSettings.steppedWorkerEffort(nil, up: true) == "high")
+        #expect(PCodeAgentSettings.steppedWorkerEffort(nil, up: false) == "low")
+        #expect(PCodeAgentSettings.steppedWorkerEffort("low", up: false) == "low")
+        #expect(PCodeAgentSettings.steppedWorkerEffort("high", up: true) == "xhigh")
+
+        // Settings' remove drops the lead's effort with its pairing.
+        try PCodeAgentSettings.setWorkerEffort(lead: fable, effort: "high", directory: dir)
+        let store = PCodeAgentSettingsStore(directory: dir)
+        store.removePairing(lead: fable)
+        #expect(store.settings.workers[fable] == nil && store.settings.workerEfforts[fable] == nil)
+    }
+
     @Test func legacyRoutingTabNormalizesToAgents() {
         #expect(PCodeAgentSettings.normalizedSettingsTab("routing") == PCodeAgentsSettingsPane.tab)
         #expect(PCodeAgentSettings.normalizedSettingsTab("agents") == "agents")

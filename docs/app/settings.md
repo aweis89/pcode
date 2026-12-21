@@ -57,7 +57,7 @@ Open **Settings → Agents** (`⌘,`) to configure global defaults for [sub-agen
   - **Off:** disable sub-agent delegation.
 - **Worker Models:** which model sub-agents run on, depending on the lead.
   - **Default:** workers for any lead without a pairing. **Automatic** (the default) keeps workers on the session's own model, or lets quota spill move them when you've turned it on. **Same as lead** always keeps them on the session's model, even when spill is on. Or pick a model. Pcode never moves workers to another provider unless you choose to.
-  - **Pairings:** one row per lead, such as `Fable 5.2 → Opus 5.5`; a lead pinned to itself shows **Same as lead**. Add, change, or remove rows here, or set them on the fly from the **Workers** tab in the `⌘L` model picker (see [the composer](composer.md#pairing-a-worker-model-with-each-lead)). A pairing matches the exact model first, then the same model from any provider.
+  - **Pairings:** one row per lead, such as `Fable 5.2 → Opus 5.5`; a lead pinned to itself shows **Same as lead**. Add, change, or remove rows here, or set them on the fly from the **Workers** tab in the `⌘L` model picker (see [the composer](composer.md#pairing-a-worker-model-with-each-lead)). A pairing matches the exact model first, then the same model from any provider. Each row also has an effort menu for those workers; **Auto** uses the worker model's own effort.
 - **Limits:** `max_concurrent` (default `10`, `0` for unlimited) and an optional worker `token_budget` (`0` for unlimited).
 - **Advanced:** click to reveal quota spill, **Allowed Worker Models** (an optional list of exact `provider:model` specs that delegated workers are limited to), and legacy **Model Teams**.
 

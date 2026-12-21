@@ -131,6 +131,9 @@ final class PCodePicker: ObservableObject {
     /// Tab (`false`) or Shift-Tab (`true`) in the search field, for a list with a secondary
     /// control (the model picker's Workers tab). Without one, the search line keeps the keys.
     var onTab: ((_ backward: Bool) -> Void)?
+    /// A key the search field has, before the picker's own: true when it was taken (the model
+    /// picker's Workers tab takes the effort chords).
+    var onKey: ((NSEvent) -> Bool)?
 
     /// The list's title, for the popup's header; called on each list.
     var onList: ((String) -> Void)?
@@ -221,6 +224,9 @@ final class PCodePicker: ObservableObject {
         show(decoded, notify: false)
         return true
     }
+
+    /// pcode's list under a layer, nil while it is the one on show.
+    var layerBase: Payload? { layer?.base }
 
     /// Back to pcode's list from a layer, with the search and row it had.
     func endLayer() {
@@ -491,6 +497,7 @@ final class PCodePicker: ObservableObject {
     private func handleKey(_ event: NSEvent) -> NSEvent? {
         guard let field, field.hasKeyboard, event.window === field.window,
               let key = event.charactersIgnoringModifiers?.lowercased() else { return event }
+        if onKey?(event) == true { return nil }
         // Not `.deviceIndependentFlagsMask`, which has Caps Lock and the function key.
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if let closeChord, key == closeChord.key, modifiers == closeChord.modifiers {
