@@ -298,7 +298,6 @@ async def summarize(messages, *, model, focus=None, usage=None, window=None, par
 
     def summarizer(tool_return_max_chars: int) -> SummarizingCompaction:
         return SummarizingCompaction(
-            max_tokens=1,  # compact_now bypasses triggers; a trigger is required by Harness.
             # A single recent tool batch can exceed the entire tail budget. In that
             # case summarize the settled batch too; never split its call/return pair.
             # A zero token floor summarizes everything (`keep_messages=0` would

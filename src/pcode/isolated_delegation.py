@@ -339,9 +339,10 @@ class WorkspaceSubAgents(SubAgents):
         # to attach the active `StepPersistence` and `TokenAccounting`.
         if self._delegation_off:
             return None
+        # `_counted` wraps it so `max_calls` is charged per run, as upstream does.
         if self._per_run:
-            return lambda _ctx: self._run_toolset
-        return self._make_toolset()
+            return lambda _ctx: self._counted(self._run_toolset)
+        return self._counted(self._make_toolset())
 
     def _make_toolset(self):
         if not self._has_delegates():
@@ -359,9 +360,9 @@ class WorkspaceSubAgents(SubAgents):
             shared_capabilities=self.shared_capabilities,
             event_stream_handler=self.event_stream_handler,
             tool_name=self.tool_name,
-            tool_retries=self.tool_retries,
+            tool_retries=self.max_retries,
             contain_errors=self.contain_errors,
-            call_counts=self._call_counts,
+            _charged_by_capability=True,
             models=self._menu,
             suggested_models=self.suggested_models or (),
             max_depth=self.max_depth,

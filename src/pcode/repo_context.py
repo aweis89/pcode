@@ -390,6 +390,8 @@ def create_repo_context(
         workspace_authority=resolved_authority,
         filenames=INSTRUCTION_FILENAMES,
         home_dir=boundary,
+        # Harness defaults to 'repo_root' since 0.82; "off" means no walk-up at all.
+        walk_up=None,
         nested_traversal=nested != "off",
         nested_inject="contents" if nested == "contents" else "pointer",
     )
