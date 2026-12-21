@@ -11,7 +11,7 @@ struct PCodeEarlierQuestionsView: View {
     let theme: PCodeTranscriptTheme
     let directory: String
     var openFile: @MainActor (_ path: String, _ line: Int?, _ endLine: Int?) -> Void = { _, _, _ in }
-    let loadAnswer: @MainActor (PCodeSessionResults.Question) async -> PCodeSessionResults.Answer?
+    let loadAnswer: @MainActor (PCodeSessionResults.Question) async -> PCodeEarlierAnswer
 
     @State private var showsAll = false
 
@@ -53,24 +53,31 @@ struct PCodeEarlierQuestionsView: View {
     }
 }
 
+enum PCodeEarlierAnswer {
+    case loading
+    case found(PCodeSessionResults.Answer)
+    /// The turn ended without one.
+    case missing
+    /// The journal couldn't be read; opening the question again retries.
+    case unreadable
+
+    init(to question: PCodeSessionResults.Question, in tree: PCodeConversationTree) {
+        self = PCodeSessionResults.answer(to: question, in: tree).map { .found($0) } ?? .missing
+    }
+}
+
 private struct PCodeEarlierQuestionRow: View {
     static let indent: CGFloat = 16
-
-    private enum Lookup {
-        case loading
-        case found(PCodeSessionResults.Answer)
-        case missing
-    }
 
     let question: PCodeSessionResults.Question
     let theme: PCodeTranscriptTheme
     let directory: String
     let openFile: @MainActor (_ path: String, _ line: Int?, _ endLine: Int?) -> Void
-    let loadAnswer: @MainActor (PCodeSessionResults.Question) async -> PCodeSessionResults.Answer?
+    let loadAnswer: @MainActor (PCodeSessionResults.Question) async -> PCodeEarlierAnswer
 
     @ObservedObject private var typography = PCodeTypography.shared
     @State private var expanded = false
-    @State private var lookup = Lookup.loading
+    @State private var lookup = PCodeEarlierAnswer.loading
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -101,10 +108,14 @@ private struct PCodeEarlierQuestionRow: View {
                     .padding(.leading, Self.indent)
                     .padding(.bottom, 8)
                     .task {
-                        guard case .loading = lookup else { return }
+                        switch lookup {
+                        case .found, .missing: return
+                        case .loading, .unreadable: break
+                        }
+                        lookup = .loading
                         let answer = await loadAnswer(question)
                         guard !Task.isCancelled else { return }
-                        lookup = answer.map { .found($0) } ?? .missing
+                        lookup = answer
                     }
             }
         }
@@ -123,11 +134,17 @@ private struct PCodeEarlierQuestionRow: View {
                 background: theme.background, foreground: theme.foreground,
                 isDark: theme.isDark, directory: directory, openFile: openFile)
                 .equatable()
-        case .missing:
-            Text("This turn ended without a final answer.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+        case .missing: note("This turn ended without a final answer.")
+        case .unreadable: note("Couldn't read this session's transcript.")
         }
+    }
+}
+
+private extension PCodeEarlierQuestionRow {
+    func note(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
     }
 }
 
@@ -145,7 +162,7 @@ struct PCodePaneEarlierQuestions: View {
                 pane?.openFileInInspector(path: path, line: line, endLine: endLine)
             }
         ) { [weak treeStore] question in
-            treeStore.flatMap { PCodeSessionResults.answer(to: question, in: $0.tree) }
+            treeStore.map { PCodeEarlierAnswer(to: question, in: $0.tree) } ?? .unreadable
         }
     }
 }
@@ -178,8 +195,8 @@ struct PCodeClosedPeekResultView: View {
                 theme: theme, directory: directory
             ) { [sessionID] question in
                 // The digest leaves earlier answers out: read them once one is asked for.
-                guard let tree = await PCodePeekDigestCache.shared.loadFullTree(sessionID) else { return nil }
-                return PCodeSessionResults.answer(to: question, in: tree)
+                guard let tree = await PCodePeekDigestCache.shared.loadFullTree(sessionID) else { return .unreadable }
+                return PCodeEarlierAnswer(to: question, in: tree)
             }
             PCodeResultCard(
                 results: results, showsAnswer: true, theme: theme, directory: directory, actions: actions)

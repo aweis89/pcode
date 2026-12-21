@@ -142,6 +142,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// Off screen with its rows kept and still connected (`park()`): a session that was working
     /// goes on updating its rows, unmounted, so showing the view again has nothing to load.
     private(set) var isWarm = false
+    /// Rows were drawn since it went warm, so the scroll position it left is out of date.
+    private(set) var drewWhileWarm = false
     /// The session journal's size and mtime when parked: if it changed, the rows are stale.
     private var parkedJournalStamp: PCodeJournalStamp?
     private var isHydratingInspectorFromJournal = false
@@ -421,6 +423,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
             dismissFindBar()
             PCodeHangWatchdog.shared.record(.parkTranscript)
             documentView.releaseCachesForParking()
+            drewWhileWarm = false
             isWarm = true
             return true
         }
@@ -859,6 +862,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 PCodeThinkingVisibility.isShown(mode: mode),
                 forHostID: connectedHostID ?? attachedHostID)
         }
+        if isWarm, Self.drawsRows(event) { drewWhileWarm = true }
         applySessionEvent(event)
         if let documentView {
             documentView.coalescingProjection {

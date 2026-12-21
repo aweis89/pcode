@@ -66,6 +66,14 @@ struct PCodePeekDigestTests {
         #expect(results.pending == .noAnswer(.completed))
     }
 
+    @Test func aBlankMessageAfterToolsIsNotAnAnswer() {
+        let digest = Self.expectMatches(Self.twoTurns + [
+            Self.start("c", parent: "b", "more"), Self.message("c", "Let me check"), Self.tool("c", "3"),
+            Self.message("c", #"\n"#), Self.end("c"),
+        ])
+        #expect(PCodeSessionResults.build(tree: digest.tree).latest?.id == "b")
+    }
+
     @Test func nestedCallsAndSideQuestionsDoNotHideTheAnswer() {
         _ = Self.expectMatches(Self.twoTurns + [
             Self.start("side", parent: "b", "btw", extra: #", "side": true"#),

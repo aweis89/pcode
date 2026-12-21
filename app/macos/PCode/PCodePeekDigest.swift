@@ -103,7 +103,9 @@ struct PCodePeekDigest: Equatable, Sendable {
             for index in lower..<upper where lines[index].kind == .message {
                 guard let object = own(lines[index]) else { continue }
                 tree.consume(record: object)
-                lastMessage = index
+                // A blank message is no answer, so tools before it still count (as in `consume`).
+                let text = object["markdown"] as? String ?? ""
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lastMessage = index }
             }
             guard let lastMessage else { continue }
             for index in lastMessage..<upper where lines[index].kind == .toolLike {
@@ -173,6 +175,7 @@ final class PCodePeekDigestCache {
     private var digests = Store<PCodePeekDigest>(capacity: PCodePeekDigestCache.capacity)
     private var fullTrees = Store<PCodeConversationTree>(capacity: PCodePeekDigestCache.fullTreeCapacity)
     private var inFlight: [String: Task<PCodePeekDigest?, Never>] = [:]
+    private var inFlightTrees: [String: Task<PCodeConversationTree?, Never>] = [:]
 
     init(root: URL = PCodeSessionInfo.root) {
         self.root = root
@@ -207,18 +210,25 @@ final class PCodePeekDigestCache {
         return await task.value
     }
 
-    /// Every turn with its answer, for opening an earlier question.
+    /// Every turn with its answer, for opening an earlier question. Nil when it can't be read.
+    /// Questions opened together share one read.
     func loadFullTree(_ sessionID: String) async -> PCodeConversationTree? {
         if let stamp = stamp(sessionID), let cached = fullTrees.value(sessionID, stamp: stamp) { return cached }
+        if let running = inFlightTrees[sessionID] { return await running.value }
         let root = root
-        let read = await Task.detached(priority: .userInitiated) {
-            PCodeConversationTree.readJournal(sessionID: sessionID, root: root).map {
-                (tree: PCodeConversationTree.parse(journalData: $0.data), stamp: $0.stamp)
-            }
-        }.value
-        guard let read else { return nil }
-        fullTrees.insert(read.tree, id: sessionID, stamp: read.stamp)
-        return read.tree
+        let task = Task { [weak self] () -> PCodeConversationTree? in
+            let read = await Task.detached(priority: .userInitiated) {
+                PCodeConversationTree.readJournal(sessionID: sessionID, root: root).map {
+                    (tree: PCodeConversationTree.parse(journalData: $0.data), stamp: $0.stamp)
+                }
+            }.value
+            self?.inFlightTrees[sessionID] = nil
+            guard let read else { return nil }
+            self?.fullTrees.insert(read.tree, id: sessionID, stamp: read.stamp)
+            return read.tree
+        }
+        inFlightTrees[sessionID] = task
+        return await task.value
     }
 
     func trim(for level: PCodeMemoryPressure.Level) {
