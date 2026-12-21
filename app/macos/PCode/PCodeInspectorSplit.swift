@@ -354,7 +354,7 @@ enum PCodeHostControlRPC {
 /// Full-height right-side Session Inspector split (or slide-over drawer on narrow windows)
 /// wrapping a session pane's main content (transcript, docked composer, and optional bottom shell).
 struct PCodeInspectorSplit<MainContent: View>: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.pcodeWorkspace) private var workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pcodeDetailCovered) private var detailCovered
@@ -402,11 +402,11 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     }
 
     private var colorScheme: ColorScheme {
-        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+        NSColor(surfaceColors.background).isLightColor ? .light : .dark
     }
 
     private var inspectorBackground: Color {
-        ghostty.config.backgroundColor
+        surfaceColors.background
     }
 
     private func actions(isOverlay: Bool) -> PCodeInspectorActions {
@@ -576,11 +576,11 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     PCodeAgentOverviewSplit(
                         pane: pane, state: agentsStore.overview, store: agentsStore,
                         actions: actions(isOverlay: isOverlay), background: inspectorBackground,
-                        foreground: ghostty.config.foregroundColor, inspectorOverlays: useOverlay, covered: transcriptCovered,
+                        foreground: surfaceColors.foreground, inspectorOverlays: useOverlay, covered: transcriptCovered,
                         conversation: mainContent)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .pcodeInsetPanel(
-                            background: ghostty.config.backgroundColor,
+                            background: surfaceColors.background,
                             isDark: colorScheme == .dark
                         )
                         .allowsHitTesting(!isExpanded)
@@ -1013,8 +1013,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 typography: typography.snapshot,
                 codeFont: typography.snapshot.diffCodeNSFont(),
                 surfaceBackground: inspectorBackground,
-                foregroundColor: NSColor(ghostty.config.foregroundColor),
-                dividerColor: ghostty.config.splitDividerColor
+                foregroundColor: NSColor(surfaceColors.foreground),
+                dividerColor: surfaceColors.divider
             )
             .id(pane.id)
         case .activity:
@@ -1026,7 +1026,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 actions: resolvedActions,
                 // The Files tab's dense size, not the transcript's: this sits beside 10-11pt chrome.
                 codeFont: typography.snapshot.diffCodeNSFont(),
-                foregroundColor: NSColor(ghostty.config.foregroundColor),
+                foregroundColor: NSColor(surfaceColors.foreground),
                 surfaceBackground: inspectorBackground,
                 sessionDirectory: filesStore.sessionDirectory
             )

@@ -50,7 +50,7 @@ struct PCodeProjectLauncher: View {
         case overlay
     }
 
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var workspace: PCodeWorkspace
     let mode: Mode
 
@@ -113,7 +113,7 @@ struct PCodeProjectLauncher: View {
     }
 
     private var cardBackground: Color {
-        Color(nsColor: NSColor(ghostty.config.backgroundColor).blended(
+        Color(nsColor: NSColor(surfaceColors.background).blended(
             withFraction: 0.08, of: .white) ?? .windowBackgroundColor)
     }
 

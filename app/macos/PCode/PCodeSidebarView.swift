@@ -6,7 +6,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct PCodeSidebarView: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var folderHeights: PCodeFolderHeights
     /// Redraw the hints that name a shortcut when the user rebinds it.
@@ -21,7 +21,7 @@ struct PCodeSidebarView: View {
 
     private var sidebarBackground: Color {
         // Solid, a shade off the terminal's background: no vibrancy behind it.
-        PCodeChromeStyle.frameBackground(for: NSColor(ghostty.config.backgroundColor))
+        PCodeChromeStyle.frameBackground(for: NSColor(surfaceColors.background))
     }
 
     /// Keep workspace destinations separate from controls that change the session list.

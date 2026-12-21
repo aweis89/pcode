@@ -76,7 +76,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
                 visibility: workspace.windowVisibility,
                 content: PCodeWorkspaceView(workspace: workspace, sidebar: workspace.sidebar)
                     .frame(minWidth: 700, minHeight: 400)
-                    .environmentObject(ghostty)))
+                    .pcodeGhostty(ghostty)))
         // The window keeps its own size; by default the controller shrinks it
         // to SwiftUI's ideal size, which for a split view is tiny.
         hosting.sizingOptions = [.minSize]

@@ -402,7 +402,7 @@ private struct PCodeBtwInputEditor: NSViewRepresentable {
 /// live transcript streaming, one-click summarize/merge, dedicated follow-up
 /// mini-composer, and a subtle `>>` close button.
 struct PCodeBtwSideChatCard: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var session: PCodeComposerSession
     @ObservedObject var drawer: PCodeDrawer
@@ -440,17 +440,17 @@ struct PCodeBtwSideChatCard: View {
     @State private var transcriptHeight: CGFloat = 0
 
     private var isDark: Bool {
-        !NSColor(ghostty.config.backgroundColor).isLightColor
+        !NSColor(surfaceColors.background).isLightColor
     }
 
     private var colorScheme: ColorScheme { isDark ? .dark : .light }
-    private var foreground: Color { ghostty.config.foregroundColor }
+    private var foreground: Color { surfaceColors.foreground }
     private var muted: Color { foreground.opacity(PCodePickTheme.mutedOpacity) }
 
     /// Surface slightly lifted from the main window background (like Peek / composer),
     /// shared by both the card chrome and the transcript scroll view so there is no seam.
     private var cardSurfaceNSColor: NSColor {
-        let base = NSColor(ghostty.config.backgroundColor)
+        let base = NSColor(surfaceColors.background)
         return base.blended(withFraction: isDark ? 0.04 : 0.02, of: isDark ? .white : .black) ?? base
     }
 
@@ -461,7 +461,7 @@ struct PCodeBtwSideChatCard: View {
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
             background: cardSurfaceNSColor,
-            foreground: NSColor(ghostty.config.foregroundColor)
+            foreground: NSColor(surfaceColors.foreground)
         )
     }
 

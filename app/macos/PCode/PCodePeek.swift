@@ -1948,6 +1948,7 @@ struct PCodePeekOverlay: View {
     static let peekButtonsClearance: CGFloat = 70
 
     @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let workspace: PCodeWorkspace
     @ObservedObject var peek: PCodePeekController
     @ObservedObject private var typography = PCodeTypography.shared
@@ -1961,20 +1962,20 @@ struct PCodePeekOverlay: View {
     let onOpen: (PCodePeekTarget) -> Void
 
     private var cardBackground: Color {
-        let base = NSColor(ghostty.config.backgroundColor)
+        let base = NSColor(surfaceColors.background)
         let target: NSColor = base.isLightColor ? .white : .white
         let fraction: CGFloat = base.isLightColor ? 0.04 : 0.05
         return Color(nsColor: base.blended(withFraction: fraction, of: target) ?? .windowBackgroundColor)
     }
 
     private var transcriptColorScheme: ColorScheme {
-        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+        NSColor(surfaceColors.background).isLightColor ? .light : .dark
     }
 
     private var transcriptTheme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
-            background: NSColor(ghostty.config.backgroundColor),
-            foreground: NSColor(ghostty.config.foregroundColor))
+            background: NSColor(surfaceColors.background),
+            foreground: NSColor(surfaceColors.foreground))
     }
 
     private func showsBackdrop(for target: PCodePeekTarget) -> Bool {
@@ -2053,7 +2054,7 @@ struct PCodePeekOverlay: View {
                 onEngage: { peek.engage() }
             )
             .id(taskTarget.id)
-            .environmentObject(ghostty)
+            .pcodeGhostty(ghostty)
         }
         .environment(\.colorScheme, transcriptColorScheme)
     }
@@ -2066,7 +2067,7 @@ struct PCodePeekOverlay: View {
             .clipShape(shape)
             .background(
                 shape
-                    .fill(ghostty.config.backgroundColor)
+                    .fill(surfaceColors.background)
                     .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
             )
             .contentShape(Rectangle())
@@ -2101,7 +2102,7 @@ struct PCodePeekOverlay: View {
         )
         .id(pane.id)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ghostty.config.backgroundColor)
+        .background(surfaceColors.background)
         .environment(\.pcodeTranscriptPausePolicy, .peek)
         .onAppear {
             guard isNativePane else { return }
@@ -2179,7 +2180,7 @@ struct PCodePeekOverlay: View {
 
             Divider().overlay(Color.primary.opacity(isDark ? 0.11 : 0.09))
         }
-        .background(ghostty.config.backgroundColor)
+        .background(surfaceColors.background)
         .environment(\.colorScheme, transcriptColorScheme)
     }
 
@@ -2230,7 +2231,7 @@ struct PCodePeekOverlay: View {
                 workspace: workspace
             )
             .id(target.sessionID ?? target.title)
-            .environmentObject(ghostty)
+            .pcodeGhostty(ghostty)
         }
     }
 }
@@ -2239,7 +2240,7 @@ struct PCodePeekOverlay: View {
 /// `PCodeTranscriptScrollView` + `PCodeTranscriptEventReducer` pipeline as live panes, plus
 /// a disk-seeded `PCodeClosedSessionComposerTray` that lazily wakes `pcode` on interaction.
 private struct PCodeClosedSessionPeekCard<Header: View>: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let target: PCodePeekTarget
     let state: PCodePeekController.LoadState
     let theme: PCodeTranscriptTheme
@@ -2286,8 +2287,8 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
 
                 LinearGradient(
                     colors: [
-                        ghostty.config.backgroundColor.opacity(0),
-                        ghostty.config.backgroundColor,
+                        surfaceColors.background.opacity(0),
+                        surfaceColors.background,
                     ],
                     startPoint: .top,
                     endPoint: .bottom)
@@ -2310,7 +2311,7 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
             .zIndex(1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ghostty.config.backgroundColor)
+        .background(surfaceColors.background)
         .environment(\.colorScheme, colorScheme)
     }
 

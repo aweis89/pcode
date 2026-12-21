@@ -10,7 +10,7 @@ import SwiftUI
 /// it reads as the message it will become: it rises from the editor when submitted and
 /// lifts upward into scrollback when delivered.
 struct PCodePendingPromptsOverlay: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject private var preferences = PCodeTranscriptPreferences.shared
     let prompts: [PCodePendingPrompt]
     let theme: PCodeTranscriptTheme
@@ -55,17 +55,17 @@ struct PCodePendingPromptsOverlay: View {
     private func overflowLabel(count: Int) -> some View {
         Text("+\(count) more waiting")
             .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(ghostty.config.foregroundColor.opacity(0.62))
+            .foregroundStyle(surfaceColors.foreground.opacity(0.62))
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
             .background(
                 Capsule()
-                    .fill(ghostty.config.backgroundColor)
+                    .fill(surfaceColors.background)
                     .shadow(color: .black.opacity(theme.isDark ? 0.28 : 0.08), radius: 6, x: 0, y: 2)
             )
             .overlay(
                 Capsule()
-                    .strokeBorder(ghostty.config.foregroundColor.opacity(theme.isDark ? 0.14 : 0.10), lineWidth: 1)
+                    .strokeBorder(surfaceColors.foreground.opacity(theme.isDark ? 0.14 : 0.10), lineWidth: 1)
             )
     }
 
@@ -93,7 +93,7 @@ struct PCodePendingPromptsOverlay: View {
 /// subtle live pulse; queued next-turn ones stay neutral. Every frame is opaque, since
 /// it floats over scrolling transcript text.
 private struct PCodePendingPromptBubble: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.displayScale) private var displayScale
     @Environment(\.pcodeWindowOnScreen) private var onScreen
     let prompt: PCodePendingPrompt
@@ -108,7 +108,7 @@ private struct PCodePendingPromptBubble: View {
         Color(nsColor: theme.accent)
     }
 
-    private var foreground: Color { ghostty.config.foregroundColor }
+    private var foreground: Color { surfaceColors.foreground }
 
     private var hairlineHeight: CGFloat {
         1.0 / max(1.0, displayScale)
@@ -198,7 +198,7 @@ private struct PCodePendingPromptBubble: View {
             .modifier(PCodeTranscriptColumn(alignment: .leading, width: columnWidth, enabled: true))
             .background(
                 ZStack {
-                    ghostty.config.backgroundColor
+                    surfaceColors.background
                     surfaceFill
                 }
             )
@@ -220,7 +220,7 @@ private struct PCodePendingPromptBubble: View {
         .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(ghostty.config.backgroundColor)
+                .fill(surfaceColors.background)
                 .shadow(color: shadowColor, radius: 6, x: 0, y: 2)
         )
         .frame(maxWidth: 540, alignment: .leading)
@@ -234,7 +234,7 @@ private struct PCodePendingPromptBubble: View {
             .background(
                 ZStack {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(ghostty.config.backgroundColor)
+                        .fill(surfaceColors.background)
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .fill(surfaceFill)
                 }
@@ -251,7 +251,7 @@ private struct PCodePendingPromptBubble: View {
 /// Native status card shown in the transcript pane when a session host failed and, in
 /// terminal panes only, while it is starting, relaunching or waiting to reconnect.
 struct PCodeHostConnectionCard: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let state: PCodeLiveTranscriptController.ConnectionState
     var onReopen: (() -> Void)? = nil
 
@@ -316,12 +316,12 @@ struct PCodeHostConnectionCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(isError ? Color.red : ghostty.config.foregroundColor.opacity(0.88))
+                    .foregroundStyle(isError ? Color.red : surfaceColors.foreground.opacity(0.88))
                     .lineLimit(1)
                 if let detail, !detail.isEmpty {
                     Text(detail)
                         .font(.system(size: 11))
-                        .foregroundStyle(ghostty.config.foregroundColor.opacity(0.58))
+                        .foregroundStyle(surfaceColors.foreground.opacity(0.58))
                         .lineLimit(4)
                 }
             }
@@ -335,13 +335,13 @@ struct PCodeHostConnectionCard: View {
         .padding(.vertical, 8)
         .background(
             RoundedRectangle(cornerRadius: 9)
-                .fill(ghostty.config.backgroundColor)
+                .fill(surfaceColors.background)
                 .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 3)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 9)
                 .strokeBorder(
-                    isError ? Color.red.opacity(0.45) : ghostty.config.splitDividerColor,
+                    isError ? Color.red.opacity(0.45) : surfaceColors.divider,
                     lineWidth: 1)
         )
     }

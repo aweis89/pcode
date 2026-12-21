@@ -208,13 +208,13 @@ struct PCodeComposerControl: ViewModifier {
 /// short note and an optional Settings link. Long text scrolls; short text is only as
 /// tall as it is.
 struct PCodeApprovalCard: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let approval: PCodePendingApproval
     let choose: (PCodePendingApproval.Choice) -> Void
 
     @State private var codeOverflows = false
 
-    private var foreground: Color { ghostty.config.foregroundColor }
+    private var foreground: Color { surfaceColors.foreground }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -265,7 +265,7 @@ struct PCodeApprovalCard: View {
         .padding(.vertical, 12)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(ghostty.config.backgroundColor)
+                .fill(surfaceColors.background)
                 .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 3))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)

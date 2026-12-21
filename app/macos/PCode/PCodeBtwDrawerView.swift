@@ -446,7 +446,7 @@ final class PCodeBtwThreadModel: ObservableObject {
 /// The drawer's content: the thread's heading, its rows, any connection note
 /// and the editor's key hints.
 struct PCodeBtwDrawerContent: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var model: PCodeBtwThreadModel
     @ObservedObject private var typography = PCodeTypography.shared
     var docked: Bool
@@ -520,7 +520,7 @@ struct PCodeBtwDrawerContent: View {
                 }
             }
             Spacer(minLength: 0)
-            PCodeBtwCloseButton(color: ghostty.config.foregroundColor, isDark: colorScheme == .dark) {
+            PCodeBtwCloseButton(color: surfaceColors.foreground, isDark: colorScheme == .dark) {
                 onClose()
             }
         }
@@ -537,14 +537,14 @@ struct PCodeBtwDrawerContent: View {
 
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
-            background: NSColor(ghostty.config.backgroundColor),
-            foreground: NSColor(ghostty.config.foregroundColor))
+            background: NSColor(surfaceColors.background),
+            foreground: NSColor(surfaceColors.foreground))
     }
 
-    private var muted: Color { ghostty.config.foregroundColor.opacity(PCodePickTheme.mutedOpacity) }
+    private var muted: Color { surfaceColors.foreground.opacity(PCodePickTheme.mutedOpacity) }
 
     private var colorScheme: ColorScheme {
-        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+        NSColor(surfaceColors.background).isLightColor ? .light : .dark
     }
 }
 

@@ -17,7 +17,7 @@ enum PCodePeekWakeAction: Equatable {
 /// Matches `PCodeNativeSessionPaneContent`'s layout and pills without spawning a `pcode` host;
 /// clicking the editor or any toolbar pill wakes the session in place and forwards the action.
 struct PCodeClosedSessionComposerTray: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let seed: PCodeSessionSeed
     var sessionID: String? = nil
     /// The session's name, shown on the strip's left as the open editor does when idle.
@@ -36,8 +36,8 @@ struct PCodeClosedSessionComposerTray: View {
 
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
-            background: NSColor(ghostty.config.backgroundColor),
-            foreground: NSColor(ghostty.config.foregroundColor))
+            background: NSColor(surfaceColors.background),
+            foreground: NSColor(surfaceColors.foreground))
     }
 
     private var colorScheme: ColorScheme {
@@ -45,7 +45,7 @@ struct PCodeClosedSessionComposerTray: View {
     }
 
     private var cardSurfaceColor: Color {
-        let base = NSColor(ghostty.config.backgroundColor)
+        let base = NSColor(surfaceColors.background)
         let lifted = theme.isDark
             ? base.blended(withFraction: 0.065, of: .white)
             : base.blended(withFraction: 0.035, of: theme.foreground)
@@ -53,7 +53,7 @@ struct PCodeClosedSessionComposerTray: View {
     }
 
     private var cardBorderColor: Color {
-        ghostty.config.foregroundColor.opacity(theme.isDark ? 0.12 : 0.13)
+        surfaceColors.foreground.opacity(theme.isDark ? 0.12 : 0.13)
     }
 
     /// What the live toolbar would show for this seed, so the tray picks the tier the
@@ -138,7 +138,7 @@ struct PCodeClosedSessionComposerTray: View {
                     .lineLimit(1)
                     .help(PCodeComposerEditorView.newlineHint)
                     .font(Font(PCodeTypography.shared.snapshot.proseNSFont()))
-                    .foregroundStyle(ghostty.config.foregroundColor.opacity(0.38))
+                    .foregroundStyle(surfaceColors.foreground.opacity(0.38))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(.horizontal, PCodeComposerEditorView.horizontalInset + 5)
                     .padding(.vertical, PCodeComposerEditorView.verticalInset)
@@ -172,7 +172,7 @@ struct PCodeClosedSessionComposerTray: View {
         .padding(.top, 6)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity)
-        .background(ghostty.config.backgroundColor)
+        .background(surfaceColors.background)
         .environment(\.colorScheme, colorScheme)
         .onAppear { refreshAgentsPolicy() }
         .onChange(of: sessionID) { _, _ in refreshAgentsPolicy() }

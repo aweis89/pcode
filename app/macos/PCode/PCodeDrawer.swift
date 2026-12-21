@@ -192,7 +192,7 @@ final class PCodeDrawer: NSObject, ObservableObject {
 /// and stops several rows above the bottom so the editor and status bar stay
 /// uncovered.
 struct PCodeDrawerSurface: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var surfaceView: Ghostty.SurfaceView
     @ObservedObject var drawer: PCodeDrawer
     var isSplit: Bool
@@ -284,7 +284,7 @@ struct PCodeDrawerSurface: View {
             HStack(spacing: 0) {
                 // The left edge: a thin line to see, a wider strip to drag.
                 Rectangle()
-                    .fill(ghostty.config.splitDividerColor)
+                    .fill(surfaceColors.divider)
                     .frame(width: 1)
                     .overlay(
                         Color.clear
@@ -335,7 +335,7 @@ struct PCodeDrawerSurface: View {
             if dockFootprint == nil {
                 // Bottom edge above the uncovered inline editor rows.
                 Rectangle()
-                    .fill(ghostty.config.splitDividerColor)
+                    .fill(surfaceColors.divider)
                     .frame(height: 1)
             }
         }
@@ -344,7 +344,7 @@ struct PCodeDrawerSurface: View {
             // Shadow the drawer's backdrop rather than its VStack, or SwiftUI
             // casts a separate drop shadow from the terminal surface, dividers
             // and every keycap in the hint footer.
-            ghostty.config.backgroundColor
+            surfaceColors.background
                 .shadow(color: .black.opacity(0.35), radius: 8, x: -2, y: 2)
         )
     }
@@ -368,7 +368,7 @@ struct PCodeDrawerSurface: View {
 
     /// The drawer's own scheme: its background is the terminal's, not the system's.
     private var colorScheme: ColorScheme {
-        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+        NSColor(surfaceColors.background).isLightColor ? .light : .dark
     }
 }
 

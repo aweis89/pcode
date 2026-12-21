@@ -33,7 +33,7 @@ struct PCodeTurnPhaseView: View {
 
 /// Pane-local controls remain available even when the transcript tail is off screen.
 struct PCodeNativeActivityStrip: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let pane: PCodeSessionPane
     let hasTitleControls: Bool
     let status: PCodeComposerStatus
@@ -67,7 +67,7 @@ struct PCodeNativeActivityStrip: View {
     var onOpenJobsPill: (() -> Void)? = nil
 
     private var stripColorScheme: ColorScheme {
-        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+        NSColor(surfaceColors.background).isLightColor ? .light : .dark
     }
 
     /// Always offered in interactive panes so `/btw` is discoverable; a static picture

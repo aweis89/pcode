@@ -1520,7 +1520,7 @@ enum PCodeConductorWorkspaceRPC {
 
 /// Header inside the Conductor side card (compact, `/btw`-styled) and pop-out window.
 struct PCodeConductorHeader: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject private var profileStore = PCodeProfileStore.shared
@@ -1528,7 +1528,7 @@ struct PCodeConductorHeader: View {
     let isDark: Bool
     let cardBackground: Color
 
-    private var foreground: Color { ghostty.config.foregroundColor }
+    private var foreground: Color { surfaceColors.foreground }
 
     private var activeProfileName: String {
         profileStore.profile(id: workspace.conductorProfileID)?.name
@@ -2237,7 +2237,7 @@ private struct PCodeConductorQuickActionRow: View {
 /// and interact with sessions on the left while Conductor stays open), and falls back to
 /// a floating right-aligned card with a light dismiss scrim on narrower windows.
 struct PCodeConductorSidePanel: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var workspace: PCodeWorkspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let totalWidth: CGFloat
@@ -2250,7 +2250,7 @@ struct PCodeConductorSidePanel: View {
     @State private var cardShown = false
 
     private var isDark: Bool {
-        !NSColor(ghostty.config.backgroundColor).isLightColor
+        !NSColor(surfaceColors.background).isLightColor
     }
 
     private var colorScheme: ColorScheme {
@@ -2282,7 +2282,7 @@ struct PCodeConductorSidePanel: View {
     /// Surface slightly lifted from the main window background (matching `PCodeBtwSideChatCard`),
     /// shared by both the card chrome and the transcript/composer so there is no seam.
     private var cardSurfaceNSColor: NSColor {
-        let base = NSColor(ghostty.config.backgroundColor)
+        let base = NSColor(surfaceColors.background)
         return base.blended(withFraction: isDark ? 0.04 : 0.02, of: isDark ? .white : .black) ?? base
     }
 
@@ -2534,7 +2534,7 @@ private struct PCodeConductorCardBorder: View {
 
 private struct PCodeConductorCardBody: View {
     @ObservedObject private var profileStore = PCodeProfileStore.shared
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var pane: PCodeSessionPane
     let isPoppedOut: Bool
@@ -2556,7 +2556,7 @@ private struct PCodeConductorCardBody: View {
                 cardBackground: cardBackground
             )
             Rectangle()
-                .fill(isPoppedOut ? ghostty.config.splitDividerColor.opacity(0.7) : dividerColor)
+                .fill(isPoppedOut ? surfaceColors.divider.opacity(0.7) : dividerColor)
                 .frame(height: 1)
                 .allowsHitTesting(false)
 
@@ -2592,12 +2592,12 @@ private struct PCodeConductorCardBody: View {
 // MARK: - Pop-Out Window
 
 private struct PCodeConductorWindowView: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
 
     private var isDark: Bool {
-        !NSColor(ghostty.config.backgroundColor).isLightColor
+        !NSColor(surfaceColors.background).isLightColor
     }
 
     var body: some View {
@@ -2608,7 +2608,7 @@ private struct PCodeConductorWindowView: View {
                     pane: pane,
                     isPoppedOut: true,
                     isDark: isDark,
-                    cardBackground: ghostty.config.backgroundColor
+                    cardBackground: surfaceColors.background
                 )
             } else {
                 Color.clear
@@ -2671,7 +2671,7 @@ final class PCodeConductorWindowController: NSWindowController, NSWindowDelegate
             visibility: windowVisibility,
             content: PCodeConductorWindowView(workspace: workspace)
                 .frame(minWidth: 520, minHeight: 420)
-                .environmentObject(ghostty)
+                .pcodeGhostty(ghostty)
         )
         let hosting = NSHostingController(rootView: rootView)
         hosting.sizingOptions = [.minSize]

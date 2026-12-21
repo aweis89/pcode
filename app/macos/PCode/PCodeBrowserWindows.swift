@@ -43,7 +43,7 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         if store.settings.isBitwardenIsolated { window.isRestorable = false }
         window.title = Self.title(for: store)
-        let hosting = NSHostingController(rootView: PCodeBrowserWindowView(store: store).environmentObject(ghostty))
+        let hosting = NSHostingController(rootView: PCodeBrowserWindowView(store: store).pcodeGhostty(ghostty))
         hosting.sizingOptions = [.minSize]
         window.contentViewController = hosting
         window.setContentSize(NSSize(width: 1100, height: 760))
@@ -166,13 +166,13 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
 }
 
 private struct PCodeBrowserWindowView: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var store: PCodeInspectorBrowserStore
 
     var body: some View {
         PCodeBrowserWindowContent(store: store)
-            .background(ghostty.config.backgroundColor)
-            .environment(\.colorScheme, NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark)
+            .background(surfaceColors.background)
+            .environment(\.colorScheme, NSColor(surfaceColors.background).isLightColor ? .light : .dark)
     }
 }
 

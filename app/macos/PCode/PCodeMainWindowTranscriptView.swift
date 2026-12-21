@@ -617,7 +617,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
 /// Main-window live AppKit transcript layer mounted over the Ghostty scrollback surface
 /// and underneath `PCodeDockCard` and the `/btw` drawer.
 struct PCodeMainWindowTranscriptView: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let sessionID: String?
     var hostID: String? = nil
     let bottomContentInset: CGFloat
@@ -689,7 +689,7 @@ struct PCodeMainWindowTranscriptView: View {
     }
 
     private var baseBackgroundNSColor: NSColor {
-        surfaceBackground ?? NSColor(ghostty.config.backgroundColor)
+        surfaceBackground ?? NSColor(surfaceColors.background)
     }
 
     private var baseBackgroundColor: Color {
@@ -699,7 +699,7 @@ struct PCodeMainWindowTranscriptView: View {
     private var transcriptTheme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
             background: baseBackgroundNSColor,
-            foreground: NSColor(ghostty.config.foregroundColor))
+            foreground: NSColor(surfaceColors.foreground))
     }
 
     private var colorScheme: ColorScheme {

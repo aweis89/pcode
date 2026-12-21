@@ -320,6 +320,7 @@ struct PCodeSurfaceOverlay: View {
 /// size but unseen and passes clicks through.
 struct PCodePopupLayer: View {
     @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var popup: PCodePopup
     @ObservedObject private var typography = PCodeTypography.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -355,7 +356,7 @@ struct PCodePopupLayer: View {
                                 PCodeHintBar(
                                     hints: popup.hints,
                                     fonts: slot.fonts,
-                                    muted: ghostty.config.foregroundColor.opacity(PCodePickTheme.mutedOpacity))
+                                    muted: surfaceColors.foreground.opacity(PCodePickTheme.mutedOpacity))
                                 .padding(.bottom, 6)
                                 .environment(\.colorScheme, colorScheme)
                             }
@@ -401,7 +402,7 @@ struct PCodePopupLayer: View {
 
     /// The panel's own scheme: its background is the terminal's, not the system's.
     private var colorScheme: ColorScheme {
-        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+        NSColor(surfaceColors.background).isLightColor ? .light : .dark
     }
 
     private static func size(_ layout: PCodePopup.Layout, in total: CGSize) -> CGSize {

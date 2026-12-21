@@ -773,13 +773,13 @@ struct PCodeSessionAttentionHost: View {
 /// Persistent, dismissible banner shown inside a session pane when `notify_user`
 /// flagged it as needing attention, with one-click suggested answer buttons.
 struct PCodeSessionAttentionBanner: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let attention: PCodeSessionAttention
     let onSelectOption: (String) -> Void
     let onDismiss: () -> Void
 
     private var isDark: Bool {
-        !NSColor(ghostty.config.backgroundColor).isLightColor
+        !NSColor(surfaceColors.background).isLightColor
     }
 
     var body: some View {
