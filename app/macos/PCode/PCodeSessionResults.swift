@@ -533,17 +533,18 @@ struct PCodeSessionResults: Equatable {
                         added: $0.added,
                         removed: $0.removed)
                 },
-                mergeState: mergedPullRequestBase(review).map { .merged(base: $0, pushed: nil) } ?? mergeState)
+                mergeState: resolvedMergeState(mergeState, review: review))
         }
         guard work.pullRequest != nil || work.changes != nil || work.canReview else { return nil }
         return work
     }
 
-    /// A squash or rebase merge leaves the session's commits outside the base branch, so
-    /// GitHub's word that the pull request merged beats the local ancestry check.
-    private static func mergedPullRequestBase(_ review: PCodeWorkSnapshot?) -> String? {
+    /// GitHub's word that the pull request merged beats local refs nobody fetched since, but
+    /// never files still uncommitted: those aren't in any pull request.
+    private static func resolvedMergeState(_ local: PCodeMergeState?, review: PCodeWorkSnapshot?) -> PCodeMergeState? {
+        if case .uncommitted? = local { return local }
         guard let review, review.source == .pullRequest, review.prState?.uppercased() == "MERGED",
-              !review.base.isEmpty else { return nil }
-        return review.base
+              !review.base.isEmpty else { return local }
+        return .merged(base: review.base, pushed: nil)
     }
 }

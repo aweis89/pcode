@@ -401,9 +401,18 @@ enum PCodeMergeState: Equatable, Sendable {
     case uncommitted(base: String)
     /// Committed, but `HEAD` is not in the default branch.
     case unmerged(base: String)
-    /// `HEAD` is in the default branch. `pushed` is whether `origin/<base>` has it too,
-    /// nil when there is no such remote branch.
+    /// `HEAD` is in the default branch, or the branch has the same content for these files (a
+    /// squash merge). `pushed` is whether `origin/<base>` has it, nil when there is no such branch.
     case merged(base: String, pushed: Bool?)
+
+    /// Orders states so the one furthest from merged wins across repositories.
+    var distanceFromMerged: Int {
+        switch self {
+        case .uncommitted: return 3
+        case .unmerged: return 2
+        case .merged(_, let pushed): return pushed == false ? 1 : 0
+        }
+    }
 }
 
 /// Async git diff provider that executes `/usr/bin/git` off the main thread with task cancellation
@@ -657,40 +666,66 @@ struct PCodeGitDiffProvider: Sendable {
     }
 
     /// Whether the given files' changes are in the default branch: uncommitted, committed on a
-    /// branch the default branch doesn't contain, or merged. Nil outside a repository, when no
-    /// tracked file is among `absolutePaths`, or when there is no default branch to compare with.
+    /// branch the default branch doesn't contain, or merged. Each file is judged in its own
+    /// repository (a session in the main checkout can edit a nested worktree), and the furthest
+    /// from merged wins. Nil when no file is tracked by Git, or a repository holding tracked
+    /// changes has no default branch to compare with.
     func mergeState(in directory: String, absolutePaths: [String]) async -> PCodeMergeState? {
         guard isExistingDirectory(directory) else { return nil }
         do {
-            guard let repoRoot = try await resolveRepoRoot(in: directory),
-                  try await hasHeadCommit(in: repoRoot) else { return nil }
-            let root = Self.canonicalPath(repoRoot)
-            let pathspecs = Set(absolutePaths.compactMap { path -> String? in
-                let resolved = Self.canonicalPath(path)
-                guard resolved.hasPrefix(root + "/") else { return nil }
-                return ":(literal)" + resolved.dropFirst(root.count + 1)
-            }).sorted()
-            guard !pathspecs.isEmpty, let base = try await defaultBranch(in: repoRoot) else { return nil }
-
-            let status = try await runGit(
-                ["-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "-uall", "--ignored=matching", "--"]
-                    + pathspecs,
-                in: repoRoot)
-            guard status.status == 0 else { return nil }
-            let (dirty, ignored) = Self.statusCounts(status.stdout)
-            if dirty > 0 { return .uncommitted(base: base.name) }
-            // Nothing Git tracks (every file is ignored), so nothing to have merged.
-            if ignored >= pathspecs.count { return nil }
-
-            func contains(_ ref: String) async throws -> Bool {
-                try await runGit(["merge-base", "--is-ancestor", "HEAD", ref], in: repoRoot).status == 0
+            var pathspecsByRoot: [String: [String]] = [:]
+            var rootByDirectory: [String: String?] = [:]
+            for path in Set(absolutePaths.map(Self.canonicalPath)) {
+                guard let parent = Self.nearestExistingDirectory(of: path) else { continue }
+                if rootByDirectory[parent] == nil {
+                    rootByDirectory[parent] = try await resolveRepoRoot(in: parent).map(Self.canonicalPath)
+                }
+                guard let root = rootByDirectory[parent] ?? nil, path.hasPrefix(root + "/") else { continue }
+                pathspecsByRoot[root, default: []].append(":(literal)" + path.dropFirst(root.count + 1))
             }
-            let local = base.hasLocal ? try await contains("refs/heads/\(base.name)") : false
-            let pushed: Bool? = base.hasRemote ? try await contains("refs/remotes/origin/\(base.name)") : nil
-            return local || pushed == true ? .merged(base: base.name, pushed: pushed) : .unmerged(base: base.name)
+            var states: [PCodeMergeState] = []
+            for (root, pathspecs) in pathspecsByRoot {
+                switch try await repositoryMergeState(root: root, pathspecs: pathspecs.sorted()) {
+                case .untracked: continue
+                case .unknown: return nil
+                case .state(let state): states.append(state)
+                }
+            }
+            return states.max { $0.distanceFromMerged < $1.distanceFromMerged }
         } catch {
             return nil
         }
+    }
+
+    private enum RepositoryMergeState {
+        /// Git tracks none of the files (ignored, or deleted before ever being committed).
+        case untracked
+        /// No commit or no default branch to compare with.
+        case unknown
+        case state(PCodeMergeState)
+    }
+
+    private func repositoryMergeState(root: String, pathspecs: [String]) async throws -> RepositoryMergeState {
+        guard try await hasHeadCommit(in: root), let base = try await defaultBranch(in: root) else { return .unknown }
+        // Ignored files are left out; anything listed differs from HEAD or is untracked.
+        let status = try await runGit(
+            ["-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "-uall", "--"] + pathspecs, in: root)
+        guard status.status == 0 else { return .unknown }
+        if !status.stdout.isEmpty { return .state(.uncommitted(base: base.name)) }
+        let tracked = try await runGit(["ls-files", "-z", "--"] + pathspecs, in: root)
+        guard tracked.status == 0 else { return .unknown }
+        if tracked.stdout.isEmpty { return .untracked }
+
+        func contains(_ ref: String) async throws -> Bool {
+            if try await runGit(["merge-base", "--is-ancestor", "HEAD", ref], in: root).status == 0 { return true }
+            // A squash or rebase merge leaves HEAD outside `ref`, with the same content in it.
+            return try await runGit(
+                ["diff", "--quiet", "--no-ext-diff", "--no-textconv", ref, "HEAD", "--"] + pathspecs, in: root
+            ).status == 0
+        }
+        let local = base.hasLocal ? try await contains("refs/heads/\(base.name)") : false
+        let pushed: Bool? = base.hasRemote ? try await contains("refs/remotes/origin/\(base.name)") : nil
+        return .state(local || pushed == true ? .merged(base: base.name, pushed: pushed) : .unmerged(base: base.name))
     }
 
     /// The repository's default branch: `origin/HEAD`'s target, else `main`, else `master`,
@@ -721,21 +756,18 @@ struct PCodeGitDiffProvider: Sendable {
             .appendingPathComponent(url.lastPathComponent).path
     }
 
-    /// Entries in `git status --porcelain=v1 -z` output that differ from `HEAD`, and ignored ones.
-    static func statusCounts(_ data: Data) -> (dirty: Int, ignored: Int) {
-        var dirty = 0, ignored = 0, skipNext = false
-        for token in data.split(separator: 0) {
-            if skipNext { skipNext = false; continue }  // A rename's or copy's original path.
-            let code = Array(token.prefix(2))
-            guard code.count == 2 else { continue }
-            if code == Array("!!".utf8) {
-                ignored += 1
-            } else {
-                dirty += 1
-                skipNext = code.contains(UInt8(ascii: "R")) || code.contains(UInt8(ascii: "C"))
+    /// The closest directory at or above `path`'s parent that exists (a deleted file's parent may not).
+    private static func nearestExistingDirectory(of path: String) -> String? {
+        var directory = (path as NSString).deletingLastPathComponent
+        var isDirectory: ObjCBool = false
+        while !directory.isEmpty {
+            if FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue {
+                return directory
             }
+            if directory == "/" { return nil }
+            directory = (directory as NSString).deletingLastPathComponent
         }
-        return (dirty, ignored)
+        return nil
     }
 
     // MARK: - Git helpers

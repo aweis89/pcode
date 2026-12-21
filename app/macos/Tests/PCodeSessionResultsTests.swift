@@ -398,6 +398,12 @@ struct PCodeSessionResultsTests {
             mergeState: .unmerged(base: "main"))
         #expect(merged.work?.changes?.mergeState == .merged(base: "main", pushed: nil))
 
+        // Files edited after the merge aren't in it.
+        let editedSince = PCodeSessionResults.build(
+            tree: PCodeConversationTree(), review: snapshot, changes: changes,
+            mergeState: .uncommitted(base: "main"))
+        #expect(editedSince.work?.changes?.mergeState == .uncommitted(base: "main"))
+
         snapshot.prState = "OPEN"
         let open = PCodeSessionResults.build(
             tree: PCodeConversationTree(), review: snapshot, changes: changes,
@@ -410,11 +416,11 @@ struct PCodeSessionResultsTests {
             .appendingPathComponent("pcode-merge-state-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: repo) }
-        func git(_ arguments: String...) throws {
+        func git(_ arguments: String..., in directory: URL? = nil) throws {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
             process.arguments = ["-c", "user.email=test@example.com", "-c", "user.name=Test"] + arguments
-            process.currentDirectoryURL = repo
+            process.currentDirectoryURL = directory ?? repo
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
             try process.run()
@@ -422,9 +428,9 @@ struct PCodeSessionResultsTests {
             #expect(process.terminationStatus == 0, "git \(arguments.joined(separator: " "))")
         }
         let file = repo.appendingPathComponent("a.txt")
-        let ignored = repo.appendingPathComponent("build.log")
+        let build = repo.appendingPathComponent("build")
         try git("init", "-q", "-b", "master")
-        try "build.log\n".write(to: repo.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+        try "build/\n".write(to: repo.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
         try "one\n".write(to: file, atomically: true, encoding: .utf8)
         try git("add", ".")
         try git("commit", "-q", "-m", "initial")
@@ -446,10 +452,36 @@ struct PCodeSessionResultsTests {
         try git("checkout", "-q", "feature")
         #expect(await state() == .merged(base: "master", pushed: nil))
 
-        // Files Git doesn't track say nothing about merging; files outside the repo neither.
-        try "log\n".write(to: ignored, atomically: true, encoding: .utf8)
-        #expect(await state([ignored]) == nil)
-        #expect(await state([URL(fileURLWithPath: "/tmp/elsewhere.txt")]) == nil)
+        // Files Git doesn't track say nothing about merging, even where Git reports their
+        // whole ignored folder as one entry; files outside any repo neither.
+        try FileManager.default.createDirectory(at: build, withIntermediateDirectories: true)
+        let logs = ["a.log", "b.log"].map { build.appendingPathComponent($0) }
+        for log in logs { try "log\n".write(to: log, atomically: true, encoding: .utf8) }
+        #expect(await state(logs) == nil)
+        #expect(await state([file] + logs) == .merged(base: "master", pushed: nil))
+        #expect(await state([URL(fileURLWithPath: "/nonexistent-pcode-dir/elsewhere.txt")]) == nil)
+
+        // A squash merge leaves HEAD outside master with the same content.
+        try "three\n".write(to: file, atomically: true, encoding: .utf8)
+        try git("commit", "-q", "-am", "another")
+        #expect(await state() == .unmerged(base: "master"))
+        try git("checkout", "-q", "master")
+        try git("merge", "-q", "--squash", "feature")
+        try git("commit", "-q", "-m", "squashed")
+        try git("checkout", "-q", "feature")
+        #expect(await state() == .merged(base: "master", pushed: nil))
+
+        // Files in a nested repository (a worktree under the session's checkout) are judged
+        // there, and the one furthest from merged wins.
+        let inner = repo.appendingPathComponent("inner")
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        let innerFile = inner.appendingPathComponent("b.txt")
+        try git("init", "-q", "-b", "master", in: inner)
+        try "one\n".write(to: innerFile, atomically: true, encoding: .utf8)
+        try git("add", ".", in: inner)
+        try git("commit", "-q", "-m", "initial", in: inner)
+        try "two\n".write(to: innerFile, atomically: true, encoding: .utf8)
+        #expect(await state([file, innerFile]) == .uncommitted(base: "master"))
     }
 
 

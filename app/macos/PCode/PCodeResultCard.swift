@@ -473,6 +473,7 @@ struct PCodeResultCard: View {
                         Text(verbatim: "−\(changes.removed)").foregroundStyle(Color.red.opacity(0.9))
                     }
                     .font(.system(size: 11.5).monospacedDigit())
+                    .lineLimit(1)
                     .foregroundStyle(.secondary)
                     .contentShape(Rectangle())
                 }
@@ -1077,7 +1078,7 @@ extension PCodeMergeState {
         case .unmerged(let base): return "Committed on a branch that \(base) doesn't contain yet"
         case .merged(let base, let pushed):
             switch pushed {
-            case true?: return "\(base) and origin/\(base) contain these changes"
+            case true?: return "origin/\(base) contains these changes"
             case false?: return "Local \(base) contains these changes; origin/\(base) doesn't yet"
             case nil: return "\(base) contains these changes"
             }
