@@ -617,7 +617,6 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                         foreground: surfaceColors.foreground, inspectorOverlays: useOverlay, covered: transcriptCovered,
                         conversation: mainContent)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .padding(.trailing, placement.balanceInset)
                         .pcodeInsetPanel(
                             background: surfaceColors.background,
                             isDark: colorScheme == .dark

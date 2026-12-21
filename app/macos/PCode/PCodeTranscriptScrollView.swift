@@ -7,37 +7,46 @@ import SwiftUI
 /// The live counterpart of Jump to bottom, outside the scrollback so it cannot cover text.
 struct PCodeTranscriptLatestButton: View {
     let pane: PCodeSessionPane
+    @Environment(\.pcodeStripDensity) private var density
+
+    var body: some View {
+        Button {
+            pane.transcriptScrollView?.jumpToBottomPressed()
+        } label: {
+            HStack(spacing: 5) {
+                PCodeMinimalArcSpinner(primary: .accentColor, secondary: .purple)
+                    .frame(width: 12, height: 12)
+                Text(density.showsLabels ? "Latest ↓" : "↓").lineLimit(1)
+            }
+            .fixedSize()
+        }
+        .buttonStyle(.plain)
+        .help("Follow the live transcript")
+        .accessibilityLabel("Latest")
+    }
+}
+
+/// The pane's scroll view is weak and can change without remounting the strip. Read the
+/// current one after the SwiftUI update, never a previous mount's queued visibility.
+private let pcodeTranscriptLatestChanged = PassthroughSubject<ObjectIdentifier, Never>()
+
+/// Whether `pane`'s transcript has scrolled away from its live end.
+struct PCodeTranscriptLatestReader<Content: View>: View {
+    let pane: PCodeSessionPane
+    @ViewBuilder let content: (Bool) -> Content
     @State private var visible = false
-    // The pane's scroll view is weak and can change without remounting the strip. Read the
-    // current one after the SwiftUI update, never a previous mount's queued visibility.
-    fileprivate static let changed = PassthroughSubject<ObjectIdentifier, Never>()
 
     private func refresh() {
         visible = pane.transcriptScrollView?.showsLatest == true
     }
 
     var body: some View {
-        ZStack {
-            if visible {
-                Button {
-                    pane.transcriptScrollView?.jumpToBottomPressed()
-                } label: {
-                    HStack(spacing: 5) {
-                        PCodeMinimalArcSpinner(primary: .accentColor, secondary: .purple)
-                            .frame(width: 12, height: 12)
-                        Text("Latest ↓").lineLimit(1)
-                    }
-                    .fixedSize()
-                }
-                .buttonStyle(.plain)
-                .help("Follow the live transcript")
-            }
-        }
-        .onAppear(perform: refresh)
-        .onChange(of: pane.id) { _, _ in refresh() }
-        .onReceive(Self.changed.filter { $0 == ObjectIdentifier(pane) }.receive(on: DispatchQueue.main)) { _ in
-            refresh()
-        }
+        content(visible)
+            .onAppear(perform: refresh)
+            .onChange(of: pane.id) { _, _ in refresh() }
+            .onReceive(
+                pcodeTranscriptLatestChanged.filter { $0 == ObjectIdentifier(pane) }.receive(on: DispatchQueue.main)
+            ) { _ in refresh() }
     }
 }
 
@@ -477,7 +486,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
 
     private func notifyLatestChanged() {
         guard let pane = turnPane, pane.transcriptScrollView === self else { return }
-        PCodeTranscriptLatestButton.changed.send(ObjectIdentifier(pane))
+        pcodeTranscriptLatestChanged.send(ObjectIdentifier(pane))
     }
 
     private func applyJumpToBottomVisibility() {

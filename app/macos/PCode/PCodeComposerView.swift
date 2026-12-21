@@ -266,6 +266,12 @@ struct PCodeNativeSessionPaneContent: View {
         return used.isEmpty ? text : "\(used) tokens"
     }
 
+    /// Just the tokens used, for a narrow row: the bar under them still shows the share.
+    static func compactContextLabel(_ text: String) -> String {
+        let used = text.prefix { $0 != "/" }.trimmingCharacters(in: .whitespaces)
+        return used.isEmpty ? text : used
+    }
+
     /// The context indicator's tooltip, spelling out its token counts.
     static func contextUsageHelp(_ raw: String) -> String {
         let parts = raw.replacingOccurrences(of: "·", with: "")
@@ -332,9 +338,7 @@ struct PCodeNativeSessionPaneContent: View {
             let maxEditor = max(40, geometry.size.height * 0.36)
             let editorHeight = min(maxEditor, contentHeight)
             let cardWidth = min(max(0, geometry.size.width - 2 * Self.horizontalPadding), Self.cardWidth(for: typography.snapshot))
-            let fallbackCardHeight = editorHeight
-                + (destination.showsTag ? 24 : 0)
-            let measuredCardHeight = composerCardHeight > 0 ? composerCardHeight : fallbackCardHeight
+            let measuredCardHeight = composerCardHeight > 0 ? composerCardHeight : editorHeight
             let completionMaxHeight: CGFloat? = geometry.size.height > 0
                 ? Self.completionMaxHeight(
                     paneHeight: geometry.size.height,
@@ -455,12 +459,14 @@ struct PCodeNativeSessionPaneContent: View {
                     let joined = !hideComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls)
                     VStack(spacing: joined ? 0 : Self.stripCardSpacing) {
                         if showStrip {
-                            HStack(spacing: 4) {
+                            fittedStrip(ownsModel: workerID == nil && joined) { modelControls, showsLatest in
                                 if let workerID {
                                     PCodeWorkerDestination(pane: pane, store: pane.agentsStore, id: workerID)
+                                        .pcodeIdealWidth(atMost: 260)
                                         .layoutPriority(1)
                                 } else if !hideComposer {
-                                    paneControls(width: cardWidth, canSwitchAgents: showsResult)
+                                    paneControls(
+                                        width: cardWidth, canSwitchAgents: showsResult, modelControls: modelControls)
                                 }
                                 PCodeNativeActivityStrip(
                                     pane: pane,
@@ -495,7 +501,8 @@ struct PCodeNativeSessionPaneContent: View {
                                         pane.inspectorState.openCommand(callID: targetID)
                                     } : nil,
                                     context: contextAboveEditor ? activeContext : "",
-                                    controlScale: controlScale)
+                                    controlScale: controlScale,
+                                    showsLatest: showsLatest)
                             }
                             .padding(.horizontal, joined ? 8 : 4)
                             .padding(.top, joined ? 5 : Self.stripShelfTopPadding)
@@ -771,12 +778,6 @@ struct PCodeNativeSessionPaneContent: View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         let destination = self.destination
         return VStack(spacing: 0) {
-            if destination.showsTag {
-                PCodeComposerDestinationTag(destination: destination, focused: isFocused, accent: theme.accent)
-                    .padding(.horizontal, 14)
-                    .padding(.top, 7)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
             HStack(spacing: 0) {
                 if interactive && !dictation.isActive(for: session) {
                     messageMenu.padding(.leading, 9)
@@ -874,20 +875,38 @@ struct PCodeNativeSessionPaneContent: View {
         interactive && speechPrefs.enabled && PCodeDictation.isSupported
     }
 
+    /// The row above the editor at the widest density that fits. What its width depends on
+    /// is read out here, above the candidates (see `PCodeComposerStripFit`).
+    private func fittedStrip<Row: View>(
+        ownsModel: Bool, @ViewBuilder row: @escaping (PCodeModelEffortRow?, Bool) -> Row
+    ) -> some View {
+        PCodeTranscriptLatestReader(pane: pane) { showsLatest in
+            if ownsModel {
+                PCodeModelEffortHost(
+                    pane: pane, session: session, interactive: interactive, aboveEditor: true
+                ) { modelControls in
+                    PCodeComposerStripFit { HStack(spacing: 4) { row(modelControls, showsLatest) } }
+                }
+            } else {
+                PCodeComposerStripFit { HStack(spacing: 4) { row(nil, showsLatest) } }
+            }
+        }
+    }
+
     @ViewBuilder
-    private func paneControls(width: CGFloat, canSwitchAgents: Bool) -> some View {
+    private func paneControls(
+        width: CGFloat, canSwitchAgents: Bool, modelControls: PCodeModelEffortRow?
+    ) -> some View {
         let status = session.composerStatus
-        let localModel = placement.showsAboveEditor(hasTitleControls: hasTitleControls)
         if let draftProject {
             // Yield the checkout label before truncating the model name.
-            draftProject
-            if localModel && (!session.state.model.isEmpty || !pane.modelName.isEmpty) {
+            draftProject.pcodeIdealWidth(atMost: 220)
+            if modelControls != nil && (!session.state.model.isEmpty || !pane.modelName.isEmpty) {
                 Divider().frame(height: 14)
             }
         }
-        if localModel {
-            PCodeModelEffortControls(pane: pane, session: session, interactive: interactive, aboveEditor: true)
-                .layoutPriority(1)
+        if let modelControls {
+            modelControls.layoutPriority(1)
         }
         if !session.isConductor {
             PCodeComposerAgentsButton(
@@ -903,6 +922,7 @@ struct PCodeNativeSessionPaneContent: View {
             PCodeComposerCommandBadge(
                 draft: session.draftCommand, recognized: draftMode == .command,
                 catalog: session.completion.catalog, accent: theme.accent, isDark: theme.isDark)
+                .pcodeIdealWidth(atMost: 140)
         }
         if status.sendModeOnce || status.sendMode != "steering" { sendModeButton(status: status) }
     }
