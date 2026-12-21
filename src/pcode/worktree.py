@@ -233,7 +233,7 @@ def mainline_branch(main: Path) -> str:
     return result.stdout.strip()
 
 
-def _tracking_ref(main: Path, branch: str) -> tuple[str, str] | None:
+def tracking_ref(main: Path, branch: str) -> tuple[str, str] | None:
     """The remote and the local copy of `branch` as that remote has it, if there is one.
 
     The branch's own upstream when it is the same branch elsewhere (a fork's
@@ -261,7 +261,7 @@ def mainline_refs(main: Path) -> list[str]:
     merged pull request before anyone pulls it.
     """
     branch = mainline_branch(main)
-    tracked = _tracking_ref(main, branch)
+    tracked = tracking_ref(main, branch)
     return [f"refs/heads/{branch}", *([tracked[1]] if tracked else [])]
 
 
@@ -299,7 +299,7 @@ def _start_point(main: Path, branch: str) -> tuple[str, str]:
     change files under whoever is using it. Local commits the remote lacks win,
     since new work may build on them.
     """
-    tracked = _tracking_ref(main, branch)
+    tracked = tracking_ref(main, branch)
     if tracked is None:
         return branch, ""
     remote, ref = tracked
@@ -343,7 +343,6 @@ def create(repo: Path, name: str, base: str | None = None) -> Worktree:
     path = main / WORKTREES_DIR / name
     if path.exists():
         raise WorktreeError(f"{path} already exists")
-    mainline = mainline_branch(main)
     path.parent.mkdir(exist_ok=True)
     _exclude_worktrees_dir(main)
     exists = _git(main, "show-ref", "--quiet", "--verify", f"refs/heads/{name}", check=False)
@@ -351,11 +350,11 @@ def create(repo: Path, name: str, base: str | None = None) -> Worktree:
         note = ""
         _git(main, "worktree", "add", str(path), name)
     else:
-        start, note = (base, "") if base else _start_point(main, mainline)
+        start, note = (base, "") if base else _start_point(main, mainline_branch(main))
         # Untracked: its upstream would be the mainline, and a plain push would aim there.
         _git(main, "worktree", "add", "--no-track", "-b", name, str(path), start)
     created = Worktree(path=path, branch=name, main=main, note=note)
-    _record_base(created, base, mainline)
+    _record_base(created, base)
     return created
 
 
@@ -446,20 +445,22 @@ def _owner_path(worktree: Worktree) -> Path | None:
     return Path(result.stdout.strip()) / OWNER_FILE if result.returncode == 0 else None
 
 
-def _record_base(worktree: Worktree, base: str | None, mainline: str) -> None:
+def _record_base(worktree: Worktree, base: str | None) -> None:
     """Save the branch this worktree's work is meant for, which Pcode.app compares it with.
 
     `origin/HEAD` is no substitute: a repository can default to `master` and
     land its work on `dev`. A commit given as `base` is no branch to land on.
     """
-    if base:
-        known = _git(
-            worktree.main, "show-ref", "--quiet", "--verify", f"refs/heads/{base}", check=False
-        )
-        mainline = base if known.returncode == 0 else mainline
-    if path := _owner_path(worktree):
-        with contextlib.suppress(OSError):
-            path.with_name(BASE_FILE).write_text(mainline + "\n")
+    ref = f"refs/heads/{base}"
+    known = (
+        base
+        and not _git(worktree.main, "show-ref", "--quiet", "--verify", ref, check=False).returncode
+    )
+    # A detached mainline (a rebase, a bisect) has no branch to record.
+    with contextlib.suppress(WorktreeError, OSError):
+        target = base if known else mainline_branch(worktree.main)
+        if path := _owner_path(worktree):
+            path.with_name(BASE_FILE).write_text(f"{target}\n")
 
 
 def claim(worktree: Worktree, owner: str) -> None:
@@ -604,11 +605,18 @@ def unmerged_commits(worktree: Worktree) -> int:
     """Commits on the worktree's branch whose work the mainline does not have.
 
     Neither locally nor on its remote as last fetched. A squash-merged branch
-    has none, although its own commits are nowhere on the mainline.
+    has none, although its own commits are nowhere on the mainline. Without a
+    branch to keep those they still count. Raises when git can't compare.
     """
     refs = mainline_refs(worktree.main)
-    count = _commits_past(worktree.path, "HEAD", refs) or 0
-    if count and any(_squashed_into(worktree.path, ref) for ref in refs):
+    count = _commits_past(worktree.path, "HEAD", refs)
+    if count is None:
+        raise WorktreeError(f"could not compare {worktree.path} with the mainline")
+    if (
+        count
+        and worktree.branch != DETACHED
+        and any(_squashed_into(worktree.path, ref) for ref in refs)
+    ):
         return 0
     return count
 
@@ -771,7 +779,10 @@ def keep_reason(worktree: Worktree) -> str:
         return "git status failed"
     if status.stdout.strip() and not half_removed(worktree, status.stdout):
         return "uncommitted or untracked files"
-    count = unmerged_commits(worktree)
+    try:
+        count = unmerged_commits(worktree)
+    except WorktreeError as error:
+        return str(error)
     return f"{count} unmerged commit{'s' if count != 1 else ''}" if count else ""
 
 
@@ -863,11 +874,12 @@ def fork_untouched(worktree: Worktree, base: str) -> bool:
 
 
 def delete_branch(worktree: Worktree, *, force: bool = False) -> None:
-    """Drop a fully merged branch; `-d` refuses anything unmerged, which is the point.
+    """Drop a branch whose every commit the mainline has, locally or on its remote.
 
-    `force` is for a branch whose commits another branch is known to hold. `-d`
-    only looks at the mainline checkout, so commits its remote holds are checked
-    here. A squash-merged branch stays: nothing else has its own commits.
+    `force` is for a branch whose commits another branch is known to hold. A
+    squash-merged branch stays: nothing else has its own commits. Not left to
+    `git branch -d`, which is content with the branch's own pushed copy, and
+    that goes away once its pull request is merged.
     """
     from pcode.task_worktrees import records
 
@@ -882,7 +894,8 @@ def delete_branch(worktree: Worktree, *, force: bool = False) -> None:
         branch = f"refs/heads/{worktree.branch}"
         with contextlib.suppress(WorktreeError):  # The mainline is on no branch.
             force = force or _commits_past(worktree.main, branch, mainline_refs(worktree.main)) == 0
-        _git(worktree.main, "branch", "-D" if force else "-d", worktree.branch, check=False)
+        if force:
+            _git(worktree.main, "branch", "-D", worktree.branch, check=False)
 
 
 def finish(worktree: Worktree) -> str:

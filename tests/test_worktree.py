@@ -1040,3 +1040,43 @@ def test_branch_diff_leaves_out_what_the_remote_already_has(repo, cloned):
     commit(tree.path, "mine")
     base, _, _ = git_diff._branch_base(tree)
     assert git(tree.path, "diff", "--name-only", base) == "mine"
+
+
+def test_squash_merged_branch_survives_losing_its_pushed_copy(repo, cloned):
+    tree = worktree.create(repo, "pcode-topic")
+    commit(tree.path, "one")
+    head = git(tree.path, "rev-parse", "HEAD")
+    git(tree.path, "push", "-q", "-u", "origin", "pcode-topic")
+    git(cloned, "fetch", "-q")
+    git(cloned, "merge", "-q", "--squash", "origin/pcode-topic")
+    git(cloned, "commit", "-q", "-m", "squashed")
+    git(cloned, "push", "-q", "origin", "HEAD:main", ":pcode-topic")
+    git(repo, "fetch", "-q", "origin")
+    assert worktree.clean(repo) == [f"removed {tree.path}"]
+    git(repo, "fetch", "-q", "--prune", "origin")
+    assert git(repo, "rev-parse", "pcode-topic") == head
+
+
+def test_detached_squash_merged_worktree_is_kept(repo, tmp_path):
+    path = tmp_path / "detached"
+    git(repo, "worktree", "add", "-q", "--detach", str(path))
+    commit(path, "one")
+    git(repo, "merge", "-q", "--squash", git(path, "rev-parse", "HEAD"))
+    git(repo, "commit", "-q", "-m", "squashed")
+    assert worktree.clean(repo) == [f"kept {path.resolve()} (1 unmerged commit)"]
+
+
+def test_create_from_a_base_while_the_mainline_is_detached(repo):
+    git(repo, "branch", "release")
+    start = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "--detach")
+    assert worktree.create(repo, "a", start).path.exists()
+    assert worktree.create(repo, "b", "release").path.exists()
+    with pytest.raises(worktree.WorktreeError, match="not on a branch"):
+        worktree.create(repo, "c")
+
+
+def test_a_worktree_git_cannot_compare_is_kept(repo, monkeypatch):
+    tree = worktree.create(repo, "pcode-topic")
+    monkeypatch.setattr(worktree, "_commits_past", lambda *args: None)
+    assert worktree.keep_reason(tree).startswith("could not compare")

@@ -386,29 +386,6 @@ struct PCodeSessionResultsTests {
             tree: PCodeConversationTree(), changes: changes, mergeState: .unmerged(base: "master"))
         #expect(unmerged.work?.changes?.mergeState == .unmerged(base: "master"))
         #expect(unmerged.work?.changes?.mergeState?.label == "Not merged into master")
-
-        // GitHub's merged state wins over local ancestry, which misses squash merges.
-        var snapshot = PCodeWorkSnapshot(sessionID: "s", status: .done, reason: "")
-        snapshot.source = .pullRequest
-        snapshot.number = 7
-        snapshot.base = "main"
-        snapshot.prState = "MERGED"
-        let merged = PCodeSessionResults.build(
-            tree: PCodeConversationTree(), review: snapshot, changes: changes,
-            mergeState: .unmerged(base: "main"))
-        #expect(merged.work?.changes?.mergeState == .merged(base: "main", pushed: nil))
-
-        // Files edited after the merge aren't in it.
-        let editedSince = PCodeSessionResults.build(
-            tree: PCodeConversationTree(), review: snapshot, changes: changes,
-            mergeState: .uncommitted(base: "main"))
-        #expect(editedSince.work?.changes?.mergeState == .uncommitted(base: "main"))
-
-        snapshot.prState = "OPEN"
-        let open = PCodeSessionResults.build(
-            tree: PCodeConversationTree(), review: snapshot, changes: changes,
-            mergeState: .unmerged(base: "main"))
-        #expect(open.work?.changes?.mergeState == .unmerged(base: "main"))
     }
 
     private static func branchPR(
@@ -436,9 +413,7 @@ struct PCodeSessionResultsTests {
         #expect(open?.canReview == false)
         #expect(open?.changes?.mergeState == .unmerged(base: "dev"))
 
-        #expect(work(.merged, .unmerged(base: "dev"))?.changes?.mergeState == .merged(base: "dev", pushed: nil))
-        #expect(work(.merged, .uncommitted(base: "dev"))?.changes?.mergeState == .uncommitted(base: "dev"))
-        #expect(work(.closed, .unmerged(base: "dev"))?.changes?.mergeState == .unmerged(base: "dev"))
+        #expect(work(.merged, .merged(base: "dev", pushed: nil))?.pullRequest?.state == .merged)
     }
 
     @Test func theBranchsPullRequestSettlesAnOutdatedReview() {
@@ -456,6 +431,17 @@ struct PCodeSessionResultsTests {
         #expect(shown(Self.branchPR(69, .merged))?.state == .merged)
         #expect(shown(Self.branchPR(70, .open))?.number == 70)
         #expect(shown(Self.branchPR(70, .open))?.status == nil)
+
+        // A finished review doesn't speak for a commit made since; an open one is updated.
+        func applies(_ head: String?) -> Bool {
+            PCodeSessionResults.pullRequest(review: review, branchPR: nil, head: head) != nil
+        }
+        review.head = "aaa"
+        #expect(applies("bbb"))
+        review.prState = "MERGED"
+        #expect(applies("aaa"))
+        #expect(applies(nil))
+        #expect(!applies("bbb"))
     }
 
     @MainActor @Test func branchPullRequestsAreAskedForOncePerCheckoutAndKeptOnFailure() async throws {
@@ -535,6 +521,22 @@ struct PCodeSessionResultsTests {
         try "dev\n".write(
             to: repo.appendingPathComponent(".git/worktrees/tree/pcode-base"), atomically: true, encoding: .utf8)
         #expect(await provider.mergeState(in: tree.path, absolutePaths: mine) == .unmerged(base: "dev"))
+        // GitHub knows of a merge before anyone fetches it. It speaks for this branch's
+        // commits only, not for another repository's or for edits made since.
+        func merged(_ paths: [String]) async -> PCodeMergeState? {
+            await provider.mergeState(in: tree.path, absolutePaths: paths, base: "dev", pullRequestMerged: true)
+        }
+        #expect(await merged(mine) == .merged(base: "dev", pushed: nil))
+        let other = root.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try git("init", "-q", "-b", "main", in: other)
+        try write("b.txt", in: other)
+        try git("checkout", "-q", "-b", "side", in: other)
+        try write("c.txt", in: other)
+        #expect(await merged(mine + [other.appendingPathComponent("c.txt").path]) == .unmerged(base: "main"))
+        try "edited\n".write(toFile: mine[0], atomically: true, encoding: .utf8)
+        #expect(await merged(mine) == .uncommitted(base: "dev"))
+        try git("checkout", "-q", "--", "mine.txt", in: tree)
         // A pull request can aim elsewhere.
         #expect(await provider.mergeState(in: tree.path, absolutePaths: mine, base: "master") == .unmerged(base: "master"))
         let branch = await provider.fetchBranchDiff(in: tree.path)

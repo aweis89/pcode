@@ -686,6 +686,8 @@ struct PCodePaneResultView: View {
     var onShowTranscript: (() -> Void)?
     @State private var mergeState: PCodeMergeState?
     @State private var branchPR: PCodeBranchPRs.Entry?
+    /// The commit checked out in the session's own worktree.
+    @State private var head: String?
 
     init(
         pane: PCodeSessionPane, session: PCodeComposerSession, workspace: PCodeWorkspace,
@@ -721,6 +723,7 @@ struct PCodePaneResultView: View {
             reviewable: review?.showsChange ?? false,
             branchPR: branchPR?.pr,
             branchPRCheckedAt: branchPR?.checkedAt,
+            head: head,
             changes: changesStore.sessionFiles,
             mergeState: mergeState,
             commands: commandsStore.commands,
@@ -733,6 +736,7 @@ struct PCodePaneResultView: View {
         let directory: String
         let paths: [String]
         let base: String?
+        let pullRequestMerged: Bool
         let isRunning: Bool
     }
 
@@ -741,15 +745,20 @@ struct PCodePaneResultView: View {
             if let absolute = file.absolutePath { return absolute }
             return file.path.hasPrefix("/") ? file.path : (pane.directory as NSString).appendingPathComponent(file.path)
         }
+        let pr = PCodeSessionResults.pullRequest(
+            review: reviewItem?.snapshot, branchPR: branchPR?.pr, head: head)?.pr
         return MergeCheck(
-            directory: pane.directory, paths: paths, base: branchPR?.pr?.base, isRunning: pane.isTurnInFlight)
+            directory: pane.directory, paths: paths, base: pr.flatMap { $0.base.isEmpty ? nil : $0.base },
+            pullRequestMerged: pr?.prState?.uppercased() == "MERGED", isRunning: pane.isTurnInFlight)
     }
 
     private func watchMergeState(_ check: MergeCheck) async {
         guard !check.isRunning, !check.paths.isEmpty else { return }
         let provider = PCodeGitDiffProvider()
         while !Task.isCancelled {
-            let state = await provider.mergeState(in: check.directory, absolutePaths: check.paths, base: check.base)
+            let state = await provider.mergeState(
+                in: check.directory, absolutePaths: check.paths, base: check.base,
+                pullRequestMerged: check.pullRequestMerged)
             guard !Task.isCancelled else { return }
             if state != mergeState { mergeState = state }
             try? await Task.sleep(for: .seconds(60))
@@ -789,6 +798,8 @@ struct PCodePaneResultView: View {
     private func showBranchPR(_ check: PRCheck, _ checkout: String?) {
         let entry = checkout.flatMap { PCodeBranchPRs.shared.entry(for: check.directory, checkout: $0) }
         if entry != branchPR { branchPR = entry }
+        let commit = checkout?.split(separator: " ").last.map(String.init)
+        if commit != head { head = commit }
     }
 
     private func refreshBranchPR(_ check: PRCheck) async throws {

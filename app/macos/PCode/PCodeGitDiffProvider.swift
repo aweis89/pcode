@@ -672,7 +672,13 @@ struct PCodeGitDiffProvider: Sendable {
     /// repository (a session in the main checkout can edit a nested worktree), and the furthest
     /// from merged wins. Nil when no file is tracked by Git, or a repository holding tracked
     /// changes has no branch to compare with.
-    func mergeState(in directory: String, absolutePaths: [String], base: String? = nil) async -> PCodeMergeState? {
+    ///
+    /// `pullRequestMerged` is GitHub's word that what is checked out in `directory` is in
+    /// `base`. That beats local refs nobody fetched since, but says nothing about files still
+    /// uncommitted, or in another repository.
+    func mergeState(
+        in directory: String, absolutePaths: [String], base: String? = nil, pullRequestMerged: Bool = false
+    ) async -> PCodeMergeState? {
         guard isExistingDirectory(directory) else { return nil }
         do {
             var pathspecsByRoot: [String: [String]] = [:]
@@ -692,6 +698,8 @@ struct PCodeGitDiffProvider: Sendable {
                     root: root, pathspecs: pathspecs.sorted(), base: root == ownRoot ? base : nil) {
                 case .untracked: continue
                 case .unknown: return nil
+                case .state(.unmerged) where pullRequestMerged && root == ownRoot && base != nil:
+                    states.append(.merged(base: base ?? "", pushed: nil))
                 case .state(let state): states.append(state)
                 }
             }
@@ -853,7 +861,12 @@ struct PCodeGitDiffProvider: Sendable {
         // Against the local and origin copies together: the worktree may start from either.
         if let recorded = try await recordedBase(in: repoRoot), recorded != currentBranch {
             var refs: [String] = []
+            // The branch's own upstream too: in a fork that isn't `origin`.
+            let upstream = try await runGit(
+                ["rev-parse", "--symbolic-full-name", "\(recorded)@{upstream}"], in: repoRoot
+            ).stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
             for ref in ["refs/heads/\(recorded)", "refs/remotes/origin/\(recorded)"]
+                + (upstream.hasPrefix("refs/remotes/") && upstream.hasSuffix("/\(recorded)") ? [upstream] : [])
             where try await runGit(["rev-parse", "--verify", "--quiet", "\(ref)^{commit}"], in: repoRoot).status == 0 {
                 refs.append(ref)
             }

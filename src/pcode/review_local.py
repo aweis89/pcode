@@ -37,6 +37,23 @@ def _landed_base(checks: _Checks, verified: list[str]) -> str:
     return parents[0] if set(extra.splitlines()) <= set(verified) else head
 
 
+def _remote_start(checks: _Checks, evidence: Evidence, base: str) -> list[str]:
+    """The commit the session started from, if the remote's `base` already had it.
+
+    A worktree starts from the remote's copy, which the local baseline may not
+    have pulled. That much is not the session's work. Whatever reached the
+    remote later still is: it would land locally, so the review must show it.
+    """
+    start = evidence.start_commit
+    if not start or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", start):
+        return []
+    tracked = worktree.tracking_ref(checks.project, base)
+    try:
+        return [start] if tracked and checks.contains(tracked[1], [start]) else []
+    except _Blocked:
+        return []  # The commit is gone.
+
+
 def resolve_change(
     checks: _Checks, session_id: str, evidence: Evidence, policy: dict[str, object]
 ) -> Change:
@@ -78,11 +95,7 @@ def resolve_change(
     if checks.contains(base_oid, [head]):
         diff_base = _landed_base(checks, verified)
     else:
-        # A worktree starts from origin's copy, which the local baseline may not
-        # have pulled yet. What origin already has is not this branch's work.
-        remote = f"refs/remotes/origin/{base}"
-        known = checks.git("for-each-ref", "--format=%(objectname)", remote)
-        landed = [base_oid, *known.splitlines()]
+        landed = [base_oid, *_remote_start(checks, evidence, base)]
         try:
             bases = checks.git("merge-base", "--all", head, *landed).splitlines()
         except _Blocked as exc:
