@@ -65,6 +65,9 @@ struct PCodeNativeActivityStrip: View {
     var onOpenWaitingWorker: ((String) -> Void)? = nil
     /// Opens a background job in the Session Inspector's Activity tab.
     var onOpenJobsPill: (() -> Void)? = nil
+    /// Context window usage (`42k/200k`) when the composer shows it on this row; empty otherwise.
+    var context = ""
+    var controlScale: CGFloat = 1
 
     private var stripColorScheme: ColorScheme {
         NSColor(surfaceColors.background).isLightColor ? .light : .dark
@@ -194,6 +197,12 @@ struct PCodeNativeActivityStrip: View {
                 }
                 .allowsHitTesting(interactive)
                 .layoutPriority(0.85)
+            }
+
+            // Also left of Thinking: the count's width changes as a turn streams.
+            if !context.isEmpty {
+                PCodeContextUsageIndicator(raw: context, scale: controlScale)
+                    .layoutPriority(0.85)
             }
 
             if showsThinkingToggle ?? interactive {

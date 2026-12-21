@@ -479,11 +479,9 @@ struct PCodeNativeSessionPaneContent: View {
                                             ?? pane.commandsStore.commands.first(where: { $0.isRunning && $0.isBackgroundJob })?.id
                                         pane.commandsStore.clearPostTurnFailedJobs()
                                         pane.inspectorState.openCommand(callID: targetID)
-                                    } : nil)
-                                if contextAboveEditor, !activeContext.isEmpty {
-                                    PCodeContextUsageIndicator(raw: activeContext, scale: controlScale)
-                                        .layoutPriority(1)
-                                }
+                                    } : nil,
+                                    context: contextAboveEditor ? activeContext : "",
+                                    controlScale: controlScale)
                             }
                             .padding(.horizontal, joined ? 8 : 4)
                             .padding(.top, joined ? 5 : Self.stripShelfTopPadding)
@@ -810,7 +808,7 @@ struct PCodeNativeSessionPaneContent: View {
 
                 if !dictation.isActive(for: session) {
                     HStack(spacing: 5) {
-                        if !contextAboveEditor, !activeContext.isEmpty, width >= 330 {
+                        if !contextAboveEditor, !activeContext.isEmpty {
                             PCodeContextUsageIndicator(raw: activeContext, scale: controlScale)
                         }
                         if showsMic {
