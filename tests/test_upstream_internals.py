@@ -71,7 +71,7 @@ OWN_HELPERS = {
     },
     "pcode.teams.TeamCapability": {"_fallback_slots", "_policy", "_slots"},
     "pcode.agent.SandboxFileGuard": {"_active_workspace"},
-    "pcode.antigravity.AntigravityModel": {
+    "pcode.antigravity.AcpModel": {
         "_apply_effort",
         "_arm_expiry",
         "_arm_main_expiry",
@@ -95,7 +95,7 @@ OWN_HELPERS = {
         "_title_update",
         "_usage_update",
     },
-    "pcode.antigravity.AntigravityStream": {
+    "pcode.antigravity.AcpStream": {
         "_cancel",
         "_events",
         "_finish",

@@ -1,7 +1,7 @@
 # Providers and models
 
-pcode connects to personal subscriptions (Claude, Antigravity/Gemini, and
-ChatGPT/Codex) alongside 25+ API providers in one session. You can switch models
+pcode connects to personal subscriptions (Claude, Antigravity/Gemini,
+ChatGPT/Codex, and Grok Build) alongside 25+ API providers in one session. You can switch models
 mid-turn without losing history, override a single prompt inline, roll over
 automatically on rate limits with fallback chains, and delegate workers across
 providers in any direction.
@@ -26,8 +26,9 @@ For API providers, export the provider's key (`OPENAI_API_KEY`,
 Secrets** in [Pcode.app](app/settings.md), or save named profiles with
 `/login PROVIDER@PROFILE`. Use exact model IDs; pcode does not remap aliases.
 Every provider below works out of the box except `claude:` (needs the
-[`claude` extra](#claude-code-provider)) and `antigravity:` (needs the
-[`agy` CLI](#antigravity-provider)).
+[`claude` extra](#claude-code-provider)), `antigravity:` (needs the
+[`agy` CLI](#antigravity-provider)), and `grok:` (needs the
+[`grok` CLI](#grok-build-provider)).
 
 ## Supported providers
 
@@ -43,6 +44,7 @@ below exists (it never reads values or makes network calls when opening).
 | `openai`, `openai-chat`, `openai-responses` | `OPENAI_API_KEY` | yes |
 | `claude` | Claude Code config (`~/.claude`, `~/.claude.json`, or `CLAUDE_CONFIG_DIR`) or `claude` on `PATH` | yes (Anthropic IDs) |
 | `antigravity` | `agy` CLI on `PATH` (sign in with `/login antigravity`) | yes (models offered by your Google AI Pro/Ultra subscription) |
+| `grok` | `grok` CLI on `PATH` (sign in with `/login grok`) | yes (models your Grok Build account offers) |
 | `google` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | yes |
 | `google-cloud` | `GOOGLE_CLOUD_PROJECT` or `GOOGLE_APPLICATION_CREDENTIALS` | yes |
 | `bedrock` | `AWS_BEARER_TOKEN_BEDROCK`, `AWS_ACCESS_KEY_ID`, or `AWS_PROFILE` | yes |
@@ -130,7 +132,7 @@ supported for compatibility. See [Sub-agents](subagents.md) and
 
 ## Reasoning effort
 
-For OpenAI/Codex, Anthropic, Claude Code, Gemini, and Antigravity models,
+For OpenAI/Codex, Anthropic, Claude Code, Gemini, Antigravity, and Grok Build models,
 `Ctrl+N` raises effort and `Ctrl+P` lowers it, or run
 `/effort low|medium|high|xhigh` (`/effort default` clears the override). Each
 model remembers its own level, and changes apply from the next request
@@ -159,8 +161,8 @@ also ends persistent mode.
   thinking level the model offers (`xhigh` maps to `high` on Vertex AI) and
   returns thinking summaries; non-thinking models like Gemma have no effort
   control.
-- On Antigravity (`antigravity:`), effort sets the ACP session's nearest
-  supported thinking level.
+- On Antigravity (`antigravity:`) and Grok Build (`grok:`), effort sets the
+  nearest level the chosen model offers.
 
 ## Claude Code provider
 
@@ -274,6 +276,39 @@ stopped after 10 idle minutes (`antigravity_idle_minutes`) or memory pressure
 (never while background work is running). Rewinding, branching in `/tree`, or
 switching from another provider replays the conversation as text into a fresh
 Antigravity session once. Interrupting a turn cancels it in Antigravity too.
+
+## Grok Build provider
+
+A `grok:` model uses your Grok Build account through xAI's own
+[`grok` CLI](https://docs.grok.com/build), with pcode as the front end:
+
+```sh
+curl -fsSL https://x.ai/cli/install.sh | bash
+pcode -m grok:grok-4.7   # then /login grok if not signed in
+```
+
+If you already use `grok` in a terminal, there is nothing to set up: pcode uses
+the same sign-in, and `/login grok` just runs `grok login`. pcode never reads or
+stores the credential. `/model` lists the models your account offered last time.
+
+Grok works with its own file, shell, search, and web tools, and pcode shows its
+edits, commands, and answers like any other session's. Messages you send while it
+works join the running turn. `/compact`, `/effort`, plan mode, `/btw`, and
+`--continue` work as usual, and a background command that finishes later opens a
+follow-up turn.
+
+It also gets pcode's own tools (`delegate_task`, `/advisor`, `/browser`, and your
+enabled MCP servers), so Grok can hand work to a Claude or Codex worker, and
+sessions on other providers can delegate to `grok:` models.
+
+- `grok:` always uses your account: `XAI_API_KEY` is hidden from the CLI, so a
+  key can't be billed by accident. To pay by API key, use `xai:` models instead.
+- pcode runs Grok without permission prompts, as it does its own tools. pcode's
+  guardrails don't cover Grok's built-in tools.
+- Questions and plans arrive as text in the answer, and you reply in the prompt.
+- `/usage` doesn't show Grok Build limits, and pcode profiles share one Grok
+  sign-in.
+- Idle processes stop after `antigravity_idle_minutes`, which covers both CLIs.
 
 ## Model-only HTTP proxy
 

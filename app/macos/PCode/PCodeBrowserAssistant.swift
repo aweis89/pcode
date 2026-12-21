@@ -715,8 +715,8 @@ final class PCodeBrowserAssistant: ObservableObject {
         PCodeModelTeamInfo.shortModelName(spec)
     }
 
-    /// Whether `spec` names a backend Browser Assistant cannot run (`antigravity:` runs its
-    /// own agent loop outside the scoped browser tools; `team:` is rejected by `side_model`).
+    /// Whether `spec` names a backend Browser Assistant cannot run (`antigravity:` and `grok:` run
+    /// their own agent loop outside the scoped browser tools; `team:` is rejected by `side_model`).
     nonisolated static func isUnsupportedModelSpec(_ spec: String) -> Bool {
         let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else { return false }
@@ -724,7 +724,7 @@ final class PCodeBrowserAssistant: ObservableObject {
         guard let colon = trimmed.firstIndex(of: ":") else { return false }
         let head = trimmed[..<colon]
         let provider = head.split(separator: "@", maxSplits: 1).first.map(String.init) ?? String(head)
-        return provider == "antigravity"
+        return provider == "antigravity" || provider == "grok"
     }
 
     /// Returns a user-facing error when `raw` is not a valid Browser Assistant model override,
@@ -745,7 +745,7 @@ final class PCodeBrowserAssistant: ObservableObject {
             return "Model teams can't be used in Browser Assistant. Pick a single model or chain:NAME."
         }
         if isUnsupportedModelSpec(trimmed) {
-            return "Antigravity models can't be used in Browser Assistant because they run outside its scoped browser tools."
+            return "Antigravity and Grok Build models can't be used in Browser Assistant because they run outside its scoped browser tools."
         }
         if trimmed.hasPrefix("chain:") {
             let name = String(trimmed.dropFirst("chain:".count))

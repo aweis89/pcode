@@ -17,6 +17,7 @@ from rich.spinner import SPINNERS as RICH_SPINNERS
 
 from pcode.delta import LAYOUTS as DIFF_LAYOUTS
 from pcode.kitty_spinner import SMOOTH_NAMES as SMOOTH_SPINNERS
+from pcode.models import OWN_LOOP_PROVIDERS
 from pcode.profiling import PROFILE_MODES
 from pcode.transcript_log import CHAR_BUDGET
 
@@ -547,7 +548,7 @@ SETTINGS = {
     "antigravity_idle_minutes": Setting(
         "10",
         positive_integer=True,
-        description="antigravity: models: minutes a session's idle agy process is kept "
+        description="antigravity: and grok: models: minutes a session's idle CLI process is kept "
         "(~150 MB); background work keeps it longer",
     ),
     "claude_rate_limit_notices": Setting(
@@ -1501,21 +1502,20 @@ def anthropic_profile(model: str | None, resolved=None) -> dict:
 # In-memory mirror of Antigravity's per-model `thought_levels` cache so
 # `effort_setting` never imports `pcode.antigravity` (or `pydantic_ai`) on startup
 # and footer rendering does not reread JSON on every frame. Stored as one
-# immutable `(stat_key, mapping)` pair so worker threads never see a torn cache.
-_antigravity_cache: tuple[tuple[Path, int, int, int], dict[str, tuple[str, ...]]] | None = None
+# immutable `(stat_key, mapping)` pair per provider so worker threads never see a torn cache.
+_antigravity_cache: dict[str, tuple[tuple[Path, int, int, int], dict[str, tuple[str, ...]]]] = {}
 
 
-def _cached_antigravity_thought_levels(model_name: str) -> tuple[str, ...] | None:
-    global _antigravity_cache
+def _cached_antigravity_thought_levels(model_name: str, provider: str) -> tuple[str, ...] | None:
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    path = state / "pcode" / "antigravity-models.json"
+    path = state / "pcode" / f"{provider}-models.json"
     try:
         info = path.stat()
     except OSError:
-        _antigravity_cache = None
+        _antigravity_cache.pop(provider, None)
         return None
     key = (path, info.st_ino, info.st_mtime_ns, info.st_size)
-    cached = _antigravity_cache
+    cached = _antigravity_cache.get(provider)
     if cached is not None and cached[0] == key:
         return cached[1].get(model_name)
     try:
@@ -1536,7 +1536,7 @@ def _cached_antigravity_thought_levels(model_name: str) -> tuple[str, ...] | Non
         if isinstance(stored, dict)
         else {}
     )
-    _antigravity_cache = (key, mapping)
+    _antigravity_cache[provider] = (key, mapping)
     return mapping.get(model_name)
 
 
@@ -1550,7 +1550,7 @@ def _antigravity_thought_levels(model: str | None, resolved=None) -> tuple[str, 
             return tuple(levels)
         target = getattr(target, "wrapped", None)
     name = (model or "").split(":", 1)[-1].strip()
-    return _cached_antigravity_thought_levels(name) if name else None
+    return _cached_antigravity_thought_levels(name, _provider_of(model)) if name else None
 
 
 def _provider_of(model: str | None) -> str:
@@ -1583,7 +1583,7 @@ def effort_setting(model: str | None, resolved=None) -> str | None:
             return "anthropic_effort"
     if provider in GOOGLE_PROVIDERS and google_profile(model, resolved).get("supports_thinking"):
         return "thinking"
-    if provider == "antigravity" and _antigravity_thought_levels(model, resolved) != ():
+    if provider in OWN_LOOP_PROVIDERS and _antigravity_thought_levels(model, resolved) != ():
         return "antigravity_effort"
     return None
 
@@ -1598,10 +1598,11 @@ def effort_unavailable(model: str | None) -> str:
         )
     if provider in GOOGLE_PROVIDERS:
         return f"{model} has no effort control; it does not think."
-    if provider == "antigravity":
-        return f"{model} has no effort control; Antigravity does not offer a thinking level for it."
+    if provider in OWN_LOOP_PROVIDERS:
+        return f"{model} has no effort control; its agent offers no thinking level for it."
     base = (
-        "Effort control requires an OpenAI/Codex, Anthropic, Claude, Gemini, or Antigravity model"
+        "Effort control requires an OpenAI/Codex, Anthropic, Claude, Gemini, "
+        "Antigravity, or Grok model"
     )
     return f"{base}; {model} is not one." if model else f"{base}."
 
@@ -1643,7 +1644,7 @@ def apply_effort(agent, model: str, effort: str | None) -> None:
         # any `antigravity_effort` left on the agent from before its first turn.
         if (
             effort == "default"
-            and (model or "").split(":", 1)[0] == "antigravity"
+            and (model or "").split(":", 1)[0] in OWN_LOOP_PROVIDERS
             and "antigravity_effort" in (agent.model_settings or {})
         ):
             settings = dict(agent.model_settings or {})

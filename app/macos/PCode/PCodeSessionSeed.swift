@@ -210,7 +210,7 @@ struct PCodeSessionSeed: Equatable {
         switch provider {
         case "openai", "openai-chat", "openai-responses", "openai-codex":
             return true
-        case "antigravity":
+        case "antigravity", "grok":
             return true
         case "anthropic", "claude":
             if name.contains("haiku") { return false }

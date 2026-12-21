@@ -139,6 +139,11 @@ final class PCodeLiveTranscriptController: ObservableObject {
     private var hostHistoryDrawn = false
     /// Off screen with its rows kept (`park()`): showing the same view again only reconnects.
     private(set) var isParked = false
+    /// Off screen with its rows kept and still connected (`park()`): a session that was working
+    /// goes on updating its rows, unmounted, so showing the view again has nothing to load.
+    private(set) var isWarm = false
+    /// Rows were drawn since it went warm, so the scroll position it left is out of date.
+    private(set) var drewWhileWarm = false
     /// The session journal's size and mtime when parked: if it changed, the rows are stale.
     private var parkedJournalStamp: PCodeJournalStamp?
     private var isHydratingInspectorFromJournal = false
@@ -226,7 +231,15 @@ final class PCodeLiveTranscriptController: ObservableObject {
 
     /// Whether attaching the parked view to `sessionID`/`hostID` would resume it as it is:
     /// the same session and host, and a journal that hasn't moved on since it parked.
+    /// A warm one followed the journal, so it only has to still be connected.
     func canResume(sessionID: String?, hostID: String?) -> Bool {
+        if isWarm {
+            guard reducer != nil, isConnectedOrConnecting,
+                  let session = Self.normalizedSessionID(sessionID), attachedSessionID == session
+            else { return false }
+            let host = Self.normalizedHostID(hostID)
+            return host == attachedHostID || (host != nil && host == connectedHostID)
+        }
         guard isParked, reducer != nil,
               let session = Self.normalizedSessionID(sessionID),
               attachedSessionID == session,
@@ -239,6 +252,17 @@ final class PCodeLiveTranscriptController: ObservableObject {
     func attach(sessionID: String?, hostID: String? = nil, documentView: PCodeTranscriptDocumentView) {
         let normalizedSession = Self.normalizedSessionID(sessionID)
         let normalizedHost = Self.normalizedHostID(hostID)
+        if isWarm {
+            let resumes = self.documentView === documentView
+                && canResume(sessionID: normalizedSession, hostID: normalizedHost)
+            isWarm = false
+            PCodeHangWatchdog.shared.record(resumes ? .resumeTranscript : .reloadTranscript)
+            if resumes {
+                attachedHostID = normalizedHost
+                return
+            }
+            detach()
+        }
         if isParked {
             if self.documentView === documentView,
                canResume(sessionID: normalizedSession, hostID: normalizedHost),
@@ -381,15 +405,26 @@ final class PCodeLiveTranscriptController: ObservableObject {
 
     /// The view left the screen but is kept for coming back to (`PCodeParkedTranscripts`):
     /// stop listening to the host, as `detach()` does, but keep the rows, the reducer and
-    /// what they show. Only a view showing a saved session's settled history and nothing
-    /// since (`shownHistory`) parks, so the welcome on `resume` finds the same history and
-    /// redraws nothing; returns false (nothing changed) otherwise, and the caller detaches.
+    /// what they show. A view showing a saved session's settled history and nothing since
+    /// (`shownHistory`) does that, so the welcome on `resume` finds the same history and
+    /// redraws nothing. One that drew live rows would have to be rebuilt from the journal, so
+    /// it stays connected instead (`isWarm`). Returns false (nothing changed) when it can do
+    /// neither, and the caller detaches.
     @discardableResult
     func park() -> Bool {
         // Still parked: its view was taken back but left again before `attach` resumed it.
         // Rejoining the window remounted its rows, so let them go again.
-        if isParked {
+        if isParked || isWarm {
             documentView?.releaseCachesForParking()
+            return true
+        }
+        if shownHistory == nil || sessionState.busy, reducer != nil,
+           let documentView, !documentView.rawItems.isEmpty, attachedSessionID != nil, isConnectedOrConnecting {
+            dismissFindBar()
+            PCodeHangWatchdog.shared.record(.parkTranscript)
+            documentView.releaseCachesForParking()
+            drewWhileWarm = false
+            isWarm = true
             return true
         }
         guard documentView != nil, reducer != nil, shownHistory != nil,
@@ -419,6 +454,10 @@ final class PCodeLiveTranscriptController: ObservableObject {
         return true
     }
 
+    private var isConnectedOrConnecting: Bool {
+        isConnectingSocket || connectionState == .connected
+    }
+
     /// A parked view is back: reconnect to its host over the rows already drawn.
     private func resume(documentView: PCodeTranscriptDocumentView, reducer: PCodeTranscriptEventReducer) {
         attachGeneration &+= 1
@@ -433,6 +472,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
 
     func detach() {
         isParked = false
+        isWarm = false
         parkedJournalStamp = nil
         attachGeneration &+= 1
         hostRetryTimer?.invalidate()
@@ -731,7 +771,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 var finalizedInterrupted = false
                 self.replayInspectorEvents {
                     if let inspectorHistory { self.onHostEvent?(.history(inspectorHistory)) }
-                    documentView.coalescingProjection {
+                    documentView.coalescingProjection(deferringMounts: true) {
                         for event in welcome.catchUpCalls {
                             state.apply(event)
                             self.consumeEcho(event)
@@ -781,6 +821,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
             },
             onError: { [weak self, weak documentView] message in
                 guard let self, let documentView, self.attachGeneration == generation else { return }
+                // Nobody is looking: let go rather than retry or relaunch the host for it.
+                if self.isWarm { return self.detach() }
                 self.isConnectingSocket = false
                 self.connectedHostID = nil
                 self.connectedSocketPath = nil
@@ -792,6 +834,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
             },
             onClosed: { [weak self, weak documentView] in
                 guard let self, let documentView, self.attachGeneration == generation else { return }
+                if self.isWarm { return self.detach() }
                 self.isConnectingSocket = false
                 self.connectedHostID = nil
                 self.connectedSocketPath = nil
@@ -819,11 +862,13 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 PCodeThinkingVisibility.isShown(mode: mode),
                 forHostID: connectedHostID ?? attachedHostID)
         }
+        if isWarm, Self.drawsRows(event) { drewWhileWarm = true }
         applySessionEvent(event)
         if let documentView {
             documentView.coalescingProjection {
                 let matchedEcho = consumeEcho(event)
-                reducer.apply(event, reveal: !matchedEcho, isLive: true)
+                // Off screen there is nothing to animate in.
+                reducer.apply(event, reveal: !matchedEcho && !isWarm, isLive: true)
             }
         } else {
             _ = consumeEcho(event)

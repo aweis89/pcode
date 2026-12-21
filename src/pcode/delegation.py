@@ -53,6 +53,7 @@ from pcode.error_report import error_message
 from pcode.filesystem import FileChangeEvent
 from pcode.inspection import capture
 from pcode.jobs import registry
+from pcode.models import OWN_LOOP_PROVIDERS, runs_own_loop
 from pcode.planning import PlanSnapshot
 from pcode.preferences import SETTINGS, load_preferences
 from pcode.retries import RequestCheckpoint
@@ -179,11 +180,11 @@ def _resolve_worker_backup(spec: str):
     from pcode.cache_settings import model_settings
     from pcode.preferences import effort_for
 
-    if spec.startswith("antigravity:"):
-        from pcode.antigravity import antigravity_model
+    if runs_own_loop(spec):
+        from pcode.antigravity import own_loop_model
         from pcode.openai_region import track
 
-        candidate_model = track(antigravity_model(spec, worker=True))
+        candidate_model = track(own_loop_model(spec, worker=True))
     else:
         candidate_model = resolve_candidate_model(spec, side=False)
     settings = with_effort(spec, candidate_model, model_settings(spec), effort_for(spec))
@@ -732,7 +733,10 @@ async def stream_child_activity(_ctx, events):
             activity = "Working" if tools else "Waiting for model"
         elif isinstance(event, PartEndEvent) and isinstance(event.part, NativeToolCallPart):
             part = event.part
-            if part.provider_name == "antigravity" and part.tool_name == "mcp_pcode_delegate_task":
+            if (
+                part.provider_name in OWN_LOOP_PROVIDERS
+                and part.tool_name == "mcp_pcode_delegate_task"
+            ):
                 # `BridgedToolStarted` carries the real `delegate_task` call.
                 continue
             try:
@@ -773,7 +777,10 @@ async def stream_child_activity(_ctx, events):
             activity = "Working"
         elif isinstance(event, PartStartEvent) and isinstance(event.part, NativeToolReturnPart):
             part = event.part
-            if part.provider_name == "antigravity" and part.tool_name == "mcp_pcode_delegate_task":
+            if (
+                part.provider_name in OWN_LOOP_PROVIDERS
+                and part.tool_name == "mcp_pcode_delegate_task"
+            ):
                 continue
             name, args, started = tools.pop(part.tool_call_id, (part.tool_name, {}, monotonic()))
             provider = part.provider_name or ""

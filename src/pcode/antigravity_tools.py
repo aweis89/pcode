@@ -64,7 +64,8 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.tools import ToolDenied
 
-from pcode.antigravity import PREFIX, unwrap
+from pcode.acp_backend import AcpBackend
+from pcode.antigravity import ANTIGRAVITY, unwrap
 from pcode.conductor_tools import PARENT_ONLY_TOOLS as WORKSPACE_MUTATING_TOOLS
 from pcode.models import offered_models
 
@@ -641,21 +642,30 @@ def _bridge_instructions(
     return "\n\n".join(dict.fromkeys(parts))
 
 
-def repo_context_instructions(ctx: RunContext[Any] | None) -> str | None:
-    """Repository instruction files pcode discovered that `agy` does not load natively."""
+def repo_context_instructions(ctx: RunContext[Any] | None, *, native: bool = True) -> str | None:
+    """Repository instruction files pcode discovered that the agent does not load itself.
+
+    `native` is False for an agent that may load none (see `loads_repo_instructions`).
+    """
     if ctx is None:
         return None
     from pcode.context_breakdown import REPO_CONTEXT
 
     capability = (ctx.capabilities or {}).get(REPO_CONTEXT)
-    render = getattr(capability, "instructions_for_antigravity", None)
+    render = getattr(
+        capability, "instructions_for_antigravity" if native else "loaded_instructions", None
+    )
     return render() if callable(render) else None
 
 
 def _system_prompt_append(
-    ctx: RunContext[Any] | None, *, side: bool = False, worker: bool = False
+    ctx: RunContext[Any] | None,
+    *,
+    side: bool = False,
+    worker: bool = False,
+    backend: AcpBackend = ANTIGRAVITY,
 ) -> str:
-    """Concise pcode-specific instructions appended to `agy`'s system prompt on `session/new`."""
+    """Concise pcode-specific instructions for the agent's system prompt on `session/new`."""
     from pcode.agent import PCODE_CLIENT_INSTRUCTIONS
 
     if _is_operation_worker_ctx(ctx):
@@ -665,7 +675,7 @@ def _system_prompt_append(
             and (cap := (ctx.capabilities or {}).get("conductor_operation")) is not None
         ):
             parts.extend(_capability_instructions(cap, ctx))
-        return "\n\n".join(dict.fromkeys(parts))
+        return backend.phrase("\n\n".join(dict.fromkeys(parts)))
     conductor = _is_conductor_ctx(ctx)
     effective_worker = worker or _in_worker_ctx(ctx)
     if conductor:
@@ -678,8 +688,9 @@ def _system_prompt_append(
         )
     else:
         parts = [] if (side or effective_worker) else [PCODE_CLIENT_INSTRUCTIONS]
+    repo = repo_context_instructions(ctx, native=backend.loads_repo_instructions())
     if ctx is not None:
-        if repo := repo_context_instructions(ctx):
+        if repo:
             parts.append(repo)
         if ctx.tool_manager is not None:
             exposed = _exposed_names(ctx, side=side, worker=effective_worker)
@@ -696,7 +707,9 @@ def _system_prompt_append(
                 for cap_id, capability in (ctx.capabilities or {}).items():
                     if cap_id in ("advisor", "advisor_guidance"):
                         parts.extend(_capability_instructions(capability, ctx))
-    return "\n\n".join(dict.fromkeys(parts))
+    # Never the user's own files, which may name another agent on purpose.
+    phrased = (part if part == repo else backend.phrase(part) for part in parts)
+    return "\n\n".join(dict.fromkeys(phrased))
 
 
 class ToolBridge:
@@ -709,7 +722,9 @@ class ToolBridge:
         wake_starting: Callable[[], bool] = lambda: False,
         side: bool = False,
         worker: bool = False,
+        backend: AcpBackend = ANTIGRAVITY,
     ) -> None:
+        self._backend = backend
         # The turn calls run in, and its context variables (sandbox, deadline,
         # tracing); set while a turn streams. Tasks would otherwise copy the
         # context of whichever turn first started the server.
@@ -920,7 +935,7 @@ class ToolBridge:
             text = self._context.run(_bridge_instructions, ctx, exposed, worker=effective_worker)
         else:
             text = _bridge_instructions(ctx, exposed, worker=effective_worker)
-        self._instructions_text = text
+        self._instructions_text = text = self._backend.phrase(text)
         return text
 
     def system_prompt_append(self) -> str:
@@ -929,6 +944,7 @@ class ToolBridge:
             self.run_context,
             side=self._side,
             worker=self._effective_worker(self.run_context),
+            backend=self._backend,
         )
 
     def _build_tools(self, ctx: RunContext[Any]) -> list[dict]:
@@ -951,7 +967,10 @@ class ToolBridge:
                     intro = CONDUCTOR_INTRO
                 else:
                     intro = INTRO
-                schema, description = _delegation_schema(schema, ctx), intro + description
+                schema, description = (
+                    _delegation_schema(schema, ctx),
+                    self._backend.phrase(intro) + description,
+                )
             elif name == "navigate" and has_browser:
                 description += BROWSER_NAVIGATE_NOTE
             tools.append({"name": name, "description": description, "inputSchema": schema})
@@ -1057,7 +1076,7 @@ def _session_model(ctx: RunContext[Any] | None) -> str:
     if ctx is None:
         return ""
     native = unwrap(getattr(ctx, "model", None))
-    return f"{PREFIX}{native.model_name}" if native is not None and native.model_name else ""
+    return f"{native.system}:{native.model_name}" if native and native.model_name else ""
 
 
 def _subagent_names(ctx: RunContext[Any] | None) -> list[str]:

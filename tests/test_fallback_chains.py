@@ -617,7 +617,7 @@ async def collect_runtime(runtime: AgentRuntime):
 
 
 def test_failover_model_retire_and_lazy_entry_and_aside_isolation(monkeypatch):
-    from pcode.antigravity import AntigravityModel
+    from pcode.antigravity import AcpModel
 
     # 1. FailoverModel.retire() retires all unique inner models (models + prebound_models).
     retired: list[str] = []
@@ -656,8 +656,8 @@ def test_failover_model_retire_and_lazy_entry_and_aside_isolation(monkeypatch):
     runtime.close()
     assert retired == ["primary", "backup"]
 
-    # 3. AgentRuntime.aside isolates non-side AntigravityModel inside FailoverModel.
-    main_ag = AntigravityModel("gemini-4-neon", side=False)
+    # 3. AgentRuntime.aside isolates non-side AcpModel inside FailoverModel.
+    main_ag = AcpModel("gemini-4-neon", side=False)
     backup_ok = _ok_model("fallback")
     ag_failover = FailoverModel.from_models(
         "chain:ag",
@@ -666,7 +666,7 @@ def test_failover_model_retire_and_lazy_entry_and_aside_isolation(monkeypatch):
     assert ag_failover.has_non_side_antigravity() is True
     side_clone = ag_failover.side_copy()
     assert side_clone is not ag_failover
-    assert isinstance(side_clone.models[0], AntigravityModel)
+    assert isinstance(side_clone.models[0], AcpModel)
     assert side_clone.models[0] is not main_ag
     assert side_clone.models[0]._side is True
     assert side_clone.models[1] is backup_ok
@@ -684,7 +684,7 @@ def test_failover_model_retire_and_lazy_entry_and_aside_isolation(monkeypatch):
         raise RuntimeError("stop-after-capture")
         yield  # pragma: no cover
 
-    monkeypatch.setattr(AntigravityModel, "request_stream", fake_side_stream)
+    monkeypatch.setattr(AcpModel, "request_stream", fake_side_stream)
     ag_runtime = AgentRuntime(Agent(ag_failover))
     with pytest.raises(RuntimeError, match="stop-after-capture"):
         asyncio.run(ag_runtime.aside("quick question"))
@@ -831,7 +831,7 @@ def test_expand_failover_plan_dedups_bare_provider_and_default_profile(tmp_path,
 
 
 def test_is_rate_limit_error_covers_claude_antigravity_and_codex():
-    from pcode.antigravity import AntigravityError
+    from pcode.antigravity import AcpError
     from pcode.claude_sdk.errors import ClaudeHTTPError
     from pcode.fallback_chains import is_rate_limit_error
 
@@ -851,23 +851,21 @@ def test_is_rate_limit_error_covers_claude_antigravity_and_codex():
     )
 
     # Antigravity
+    assert is_rate_limit_error(AcpError("Antigravity: RESOURCE_EXHAUSTED: quota limit reached"))
     assert is_rate_limit_error(
-        AntigravityError("Antigravity: RESOURCE_EXHAUSTED: quota limit reached")
-    )
-    assert is_rate_limit_error(
-        AntigravityError(
+        AcpError(
             "Antigravity: Individual quota reached. Please upgrade your subscription. Resets in 1h."
         )
     )
     assert is_rate_limit_error(
-        AntigravityError(
+        AcpError(
             "Antigravity: Third-party quota reached. Please switch to Gemini models. Resets in 4h."
         )
     )
     assert is_rate_limit_error(
-        AntigravityError("Antigravity: You have exhausted your capacity on this model.")
+        AcpError("Antigravity: You have exhausted your capacity on this model.")
     )
-    assert is_rate_limit_error(AntigravityError("Antigravity: 429 Too Many Requests"))
+    assert is_rate_limit_error(AcpError("Antigravity: 429 Too Many Requests"))
 
     # Codex / OpenAI
     assert is_rate_limit_error(
@@ -892,12 +890,12 @@ def test_is_rate_limit_error_covers_claude_antigravity_and_codex():
         )
     )
     assert not is_rate_limit_error(ValueError("rate_limit exceeded locally"))
-    assert not is_rate_limit_error(AntigravityError("Antigravity: unknown model"))
+    assert not is_rate_limit_error(AcpError("Antigravity: unknown model"))
     assert not is_rate_limit_error(UsageLimitExceeded("local limit"))
     assert not is_rate_limit_error(asyncio.CancelledError())
 
     # JSON-encoded 429 in Antigravity RPC error data.
-    assert is_rate_limit_error(AntigravityError('Antigravity: failed: {"code": 429}'))
+    assert is_rate_limit_error(AcpError('Antigravity: failed: {"code": 429}'))
 
     # ExceptionGroup: catches 429 on non-first member, rejects MCP 429 in group.
     assert is_rate_limit_error(
@@ -917,10 +915,10 @@ def test_is_rate_limit_error_covers_claude_antigravity_and_codex():
     mcp_429 = _FakeMCPError("HTTP 429 Too Many Requests")
     assert not is_rate_limit_error(ExceptionGroup("mcp", [mcp_429]))
 
-    # Non-rate-limit AntigravityError still advances inside backup/chain failover.
+    # Non-rate-limit AcpError still advances inside backup/chain failover.
     from pcode.fallback_chains import should_failover_chain
 
-    assert should_failover_chain(AntigravityError("Antigravity: authentication required"))
+    assert should_failover_chain(AcpError("Antigravity: authentication required"))
     assert not should_failover_chain(ValueError("rate_limit locally"))
 
 
@@ -945,7 +943,7 @@ def test_expand_profile_fallbacks_skips_active_and_expands_chains(tmp_path, monk
 
 def test_profile_rate_limit_backup_failover_claude_antigravity_codex(tmp_path, monkeypatch):
     from pcode import profiles
-    from pcode.antigravity import AntigravityError
+    from pcode.antigravity import AcpError
     from pcode.claude_sdk.errors import ClaudeHTTPError
 
     monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
@@ -980,7 +978,7 @@ def test_profile_rate_limit_backup_failover_claude_antigravity_codex(tmp_path, m
 
     async def fail_agy(_messages, _info):
         calls.append("antigravity")
-        raise AntigravityError("Antigravity: You have exhausted your capacity on this model.")
+        raise AcpError("Antigravity: You have exhausted your capacity on this model.")
         yield ""
 
     async def ok_codex(_messages, _info):
@@ -1024,7 +1022,7 @@ def test_profile_rate_limit_backup_failover_claude_antigravity_codex(tmp_path, m
         ("antigravity:gemini-4-neon", False),
         ("openai-codex:gpt-5.4", False),
     ]
-    # Ephemeral backup AntigravityModel was retired on turn completion.
+    # Ephemeral backup AcpModel was retired on turn completion.
     assert retired == ["antigravity"]
     assert len(notices) == 2
     assert "antigravity:gemini-4-neon" in notices[0]
@@ -1033,7 +1031,7 @@ def test_profile_rate_limit_backup_failover_claude_antigravity_codex(tmp_path, m
 
 def test_profile_rate_limit_backup_skips_currently_used_antigravity(tmp_path, monkeypatch):
     from pcode import profiles
-    from pcode.antigravity import AntigravityError
+    from pcode.antigravity import AcpError
 
     monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("PCODE_PROFILE_ID", profiles.DEFAULT_PROFILE_ID)
@@ -1056,7 +1054,7 @@ def test_profile_rate_limit_backup_skips_currently_used_antigravity(tmp_path, mo
 
     async def fail_agy(_messages, _info):
         calls.append("antigravity")
-        raise AntigravityError("Antigravity: RESOURCE_EXHAUSTED: model quota exceeded")
+        raise AcpError("Antigravity: RESOURCE_EXHAUSTED: model quota exceeded")
         yield ""
 
     async def ok_claude(_messages, _info):

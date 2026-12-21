@@ -943,7 +943,7 @@ for what pcode sends and spawns via `agy acp`. Traps found while building it:
 - `agy` keeps working after a turn ends: a background command or schedule may
   stay `in_progress` across `session/prompt` settlement, and a native
   `invoke_subagent` call reports `completed` immediately when spawned and then
-  wakes the parent later. `AntigravityStream` holds the turn open across
+  wakes the parent later. `AcpStream` holds the turn open across
   settlement when an outliving tool is still `in_progress` or when the final
   non-daemon tool activity before settlement was a completed `invoke_subagent`
   launch (paused until the subagent's wakeup arrives and its `usage_update` +
@@ -957,7 +957,7 @@ for what pcode sends and spawns via `agy acp`. Traps found while building it:
   continuation. Ctrl+C during the wait quarantines wakes, so that subagent's
   report is dropped rather than reopening a turn.
   Delayed wakeups that still arrive after a turn has finalized are buffered by
-  `AntigravityModel._idle_update` when a `SessionController` is attached
+  `AcpModel._idle_update` when a `SessionController` is attached
   (`wake_listener`) and open a provider continuation turn
   (`provider_continuation=True`) that drains the buffer and streams live
   updates without sending `session/prompt`, keeping bridged MCP tools,
@@ -1017,7 +1017,7 @@ for what pcode sends and spawns via `agy acp`. Traps found while building it:
   which T3 Code (the client it approves by name) does in both directions. So
   job and worker notices, wake turns, background results, `/continue`, side
   sessions (`/btw`, titles, summaries, advisor), and delegated `antigravity:`
-  workers (each in its own isolated `AntigravityModel(..., worker=True)`
+  workers (each in its own isolated `AcpModel(..., worker=True)`
   session, never sharing the parent's locked session) are all supported. T3
   runs the same `agy` CLI (managed install or a manual `agy` path), not the
   registry's separate `agy_acp_server.par`.
@@ -1043,6 +1043,34 @@ for what pcode sends and spawns via `agy acp`. Traps found while building it:
 
 `tests/test_antigravity.py` runs the model against `tests/fake_agy.py`, a
 scripted ACP server installed on `PATH` as `agy`.
+
+### Grok Build ACP provider (verified grok 2.0.25)
+
+`grok:` models drive `grok agent stdio` with the same model class as
+`antigravity:`. What differs is an injected `AcpBackend`
+(`src/pcode/acp_backend.py`): `GrokBackend` in `src/pcode/grok.py`, whose
+`GrokTranslator` rewrites each incoming message into what `Connection` already
+reads. Put a new agent's quirks in its backend, not in conditions in the shared
+code. xAI documents ACP for editors and custom apps. The alternative several
+tools use, its private chat proxy with the CLI's identity headers, is
+deliberately not used here. Traps:
+
+- A second `session/prompt` queues until the first ends, unlike `agy`, which
+  folds it in. `_x.ai/interject` joins the running turn. It is undocumented, so
+  a refusal falls back to the queued prompt.
+- `inputTokens` includes cached tokens (`agy` excludes them), and totals are in
+  the reply's `_meta`. `/compact` answers with `totalTokens: 0`, meaning unknown.
+- Grok's sub-agents stream `session/update` on the same connection under their
+  own `sessionId`; unfiltered, their text lands in the answer.
+- A background command's call is `completed` at launch, and a status-less
+  `tool_call_update` with its output comes later. Its end is
+  `_x.ai/task_completed`, then an unprompted reply closed by `turn_completed`.
+  Real Grok took 8 seconds between the two. Nothing can wake a finished worker
+  or side question, so their turns stay open until that reply.
+- `_x.ai/ask_user_question` and `_x.ai/exit_plan_mode` are requests. Refused,
+  Grok asks in text, but a plan is never repeated, so pcode shows the request's.
+- Grok reads `AGENTS.md` only in folders it trusts, so pcode always sends its own
+  copy in `_meta.rules`. In a folder Grok trusts it sees them twice.
 
 ### Codex thinking streaming
 

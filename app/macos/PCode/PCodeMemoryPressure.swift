@@ -64,6 +64,7 @@ final class PCodeMemoryPressure {
     /// Shrink the app-wide caches that rebuild from disk on demand.
     static func trimAppCaches(_ level: Level) {
         PCodeJournalCache.shared.trim(for: level)
+        PCodePeekDigestCache.shared.trim(for: level)
         PCodePrismSyntaxHighlighter.shared.trim(for: level)
         PCodeFileIndex.releaseUnusedSharedIndexes()
         PCodeParkedTranscripts.shared.trim(for: level)

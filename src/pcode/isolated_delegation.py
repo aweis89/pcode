@@ -831,7 +831,7 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         return model, with_effort(spec, model, settings, effort)
 
     async def _run_delegation(self, ctx, agent_name, sub_agent, **kwargs):
-        from pcode.antigravity import AntigravityModel, unwrap
+        from pcode.antigravity import AcpModel, unwrap
 
         key = kwargs.get("key")
         effective = (
@@ -848,12 +848,12 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
             # never sharing the parent's (which holds `_lock` during its turn)
             # or a sibling worker's process.
             reusable = handle.worker_model if handle is not None else None
-            if isinstance(reusable, AntigravityModel) and reusable.model_name == native.model_name:
+            if isinstance(reusable, AcpModel) and reusable.model_id == native.model_id:
                 override_model = reusable
             else:
-                if isinstance(reusable, AntigravityModel):
+                if isinstance(reusable, AcpModel):
                     reusable.retire()
-                override_model = AntigravityModel(native.model_name, worker=True)
+                override_model = native.fresh(worker=True)
                 if handle is not None:
                     handle.worker_model = override_model
         elif handle is not None and handle.worker_model is not None:

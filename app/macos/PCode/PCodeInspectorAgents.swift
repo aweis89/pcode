@@ -2538,6 +2538,7 @@ struct PCodeAgentModelPresentation: Equatable, Sendable {
     nonisolated private static func displayProviderLabel(for provider: String) -> String {
         switch provider {
         case "antigravity": return "Antigravity"
+        case "grok": return "Grok Build"
         case "claude": return "Claude"
         case "anthropic": return "Anthropic"
         case "openai-codex": return "Codex"

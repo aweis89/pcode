@@ -276,6 +276,10 @@ class AutomaticRepoContext(RepoContext):
         parts = (self._render_instructions(), self._inventory_context)
         return "\n\n".join(part for part in parts if part) or None
 
+    def loaded_instructions(self) -> str | None:
+        """Every discovered instruction file, for an agent that may load none itself."""
+        return self._render_instructions()
+
     def instructions_for_antigravity(self) -> str | None:
         """Render discovered instruction files that `agy acp` does not load natively.
 

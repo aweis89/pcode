@@ -352,13 +352,19 @@ struct PCodeJournalBranches {
 /// The transcripts of the native panes shown most recently, kept off screen with their
 /// controllers parked (`PCodeLiveTranscriptController.park()`), so switching back to one
 /// reuses its rows instead of re-reducing its whole journal into a new view (over a
-/// second for a large one). Out of a window a transcript runs no display link or timer,
-/// and a parked controller holds no host connection. Main thread only.
+/// second for a large one). Out of a window a transcript runs no display link or timer.
+/// A parked controller holds no host connection, except a few warm ones: sessions that were
+/// working, which stay connected for a while so that flipping between them in Peek or the
+/// sidebar never replays the turn in progress. Main thread only.
 final class PCodeParkedTranscripts {
     static let shared = PCodeParkedTranscripts()
     /// Enough to flip between a working set of sessions; parked views already release
     /// their mounted row views and attributed string caches (`releaseCachesForParking()`).
     static let capacity = 8
+    /// How many of those may be warm: each goes on applying its session's live events.
+    static let warmCapacity = 4
+    /// How long a warm one stays connected with nobody coming back to it.
+    static let warmLifetime: TimeInterval = 5 * 60
 
     struct Entry {
         weak var pane: PCodeSessionPane?
@@ -367,6 +373,9 @@ final class PCodeParkedTranscripts {
         let theme: PCodeTranscriptTheme?
         let typography: PCodeTypographySnapshot?
         let typographyID: ObjectIdentifier?
+        var parkedAt = Date()
+
+        var isWarm: Bool { controller?.isWarm == true }
 
         /// Still drawn by its controller, and not in any window: safe to show again.
         var isReusable: Bool {
@@ -389,7 +398,24 @@ final class PCodeParkedTranscripts {
         while entries.count > Self.capacity {
             release(entries.removeFirst())
         }
+        if entry.isWarm {
+            while entries.count(where: \.isWarm) > Self.warmCapacity,
+                  let oldest = entries.firstIndex(where: \.isWarm) {
+                release(entries.remove(at: oldest))
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.warmLifetime + 1) { [weak self] in
+                self?.releaseExpiredWarm(now: Date())
+            }
+        }
         return true
+    }
+
+    /// Disconnect the warm transcripts nobody came back to within `warmLifetime`.
+    func releaseExpiredWarm(now: Date) {
+        let expired: (Entry) -> Bool = { $0.isWarm && now.timeIntervalSince($0.parkedAt) >= Self.warmLifetime }
+        let dropped = entries.filter(expired)
+        entries.removeAll(where: expired)
+        dropped.forEach(release)
     }
 
     /// `pane`'s parked transcript, taken out of the cache, if it can show `sessionID` on

@@ -191,7 +191,7 @@ class WorkerHandle:
     # `<session>/workers` it belongs to, fixed at claim so a worker still running
     # across `/new` or `/resume` is saved with the session that started it.
     directory: Path | None = None
-    # Dedicated `AntigravityModel(worker=True)` for this worker, reused across `continue_worker`.
+    # Dedicated `AcpModel(worker=True)` for this worker, reused across `continue_worker`.
     worker_model: Any = None
     # Liveness for `manage_worker(action='list')`, as `monotonic()` times. Without
     # it a running worker read as just "running, 0 tokens" (tokens only move when a

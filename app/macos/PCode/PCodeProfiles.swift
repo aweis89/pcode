@@ -1555,7 +1555,7 @@ final class PCodeProfileStore: ObservableObject {
     nonisolated static let knownProviderNames: Set<String> = [
         "alibaba", "anthropic", "antigravity", "azure", "bedrock", "bedrock-mantle",
         "cerebras", "claude", "crusoe", "deepseek", "fireworks", "github-copilot",
-        "google", "google-cloud", "groq", "heroku", "moonshotai", "nebius", "ollama",
+        "google", "google-cloud", "grok", "groq", "heroku", "moonshotai", "nebius", "ollama",
         "openai", "openai-chat", "openai-codex", "openai-responses", "openrouter",
         "ovhcloud", "sambanova", "snowflake", "together", "vercel", "vllm", "xai", "zai",
     ]
@@ -1604,6 +1604,7 @@ final class PCodeProfileStore: ObservableObject {
     nonisolated static let fallbackProviderLabels: [String: String] = [
         "claude": "Claude Code",
         "antigravity": "Antigravity",
+        "grok": "Grok Build",
         "openai-codex": "OpenAI Codex",
         "anthropic": "Anthropic",
         "openai": "OpenAI",
