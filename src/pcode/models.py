@@ -118,9 +118,20 @@ CATALOG_SOURCES = {"openai-codex": "openai", "claude": "anthropic"}
 # reasoning, phase and stable instructions all off. Drop an entry once the
 # locked releases list the model.
 UNLISTED_OPENAI_MODELS: dict[str, tuple[str, dict[str, object]]] = {}
+# The same for Claude models, served by both `anthropic:` and `claude:`. Without
+# this an unknown ID gets Pydantic AI's generic Claude profile: thinking not
+# always on and thinking blocks not bound to their prompt, both wrong for 5.6.
+# genai-prices supplies `context_window` for listed models, so it is set here.
+UNLISTED_ANTHROPIC_MODELS: dict[str, tuple[str, dict[str, object]]] = {
+    "claude-opus-5-6": ("claude-opus-5-5", {"context_window": 1_000_000}),
+    "claude-sonnet-5-6": ("claude-sonnet-5-5", {"context_window": 1_000_000}),
+}
 # Released models Pydantic AI's KnownModelName doesn't list yet, by catalog
 # source. Drop an entry once the locked release lists it.
-UNLISTED_MODELS: dict[str, tuple[str, ...]] = {"openai": tuple(UNLISTED_OPENAI_MODELS)}
+UNLISTED_MODELS: dict[str, tuple[str, ...]] = {
+    "openai": tuple(UNLISTED_OPENAI_MODELS),
+    "anthropic": tuple(UNLISTED_ANTHROPIC_MODELS),
+}
 
 
 def unlisted_openai_model(model_id: str) -> tuple[str, dict[str, object]] | None:
@@ -142,6 +153,31 @@ def unlisted_openai_profile(provider_cls, model_id: str) -> dict | None:
         return None
     twin, overrides = entry
     return {**(provider_cls.model_profile(twin) or {}), **overrides}
+
+
+def unlisted_anthropic_model(model_id: str) -> tuple[str, dict[str, object]] | None:
+    """The `UNLISTED_ANTHROPIC_MODELS` entry for `model_id` (or a dated snapshot of it)."""
+    return UNLISTED_ANTHROPIC_MODELS.get(re.sub(r"-\d{8}$", "", model_id))
+
+
+def unlisted_anthropic_profile(model_id: str) -> dict | None:
+    """The partial profile that makes an unlisted Claude model behave like its twin.
+
+    Only the keys where the twin's profile differs from the one Pydantic AI
+    guesses for `model_id`, plus the overrides: `AnthropicModel` merges a
+    `profile=` over its per-client narrowing, so a whole profile would undo it.
+    None for every model the locked Pydantic AI already knows.
+    """
+    entry = unlisted_anthropic_model(model_id)
+    if entry is None:
+        return None
+    from pydantic_ai.providers.anthropic import AnthropicProvider
+
+    twin, overrides = entry
+    known = AnthropicProvider.model_profile(twin) or {}
+    guessed = AnthropicProvider.model_profile(model_id) or {}
+    differs = {key: value for key, value in known.items() if guessed.get(key) != value}
+    return {**differs, **overrides}
 
 
 def claude_code_configured() -> bool:

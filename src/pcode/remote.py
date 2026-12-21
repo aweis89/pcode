@@ -751,6 +751,56 @@ APP_HOST_ID_ENV = "PCODE_HOST_ID"
 TERMINAL_ONLY_ENV = frozenset({APP_HOST_ID_ENV})
 
 
+def workspace_env(
+    workspace: Path, environ: Mapping[str, str] | None = None, *, timeout: float = 30.0
+) -> tuple[dict[str, str] | None, str]:
+    """The environment a terminal opened in `workspace` would have, and why not if not.
+
+    A host inherits the environment of whatever spawns it. Started from
+    another project's session (Conductor's `start_session`, an auto-resume),
+    that is the other project's direnv: its tokens and keys, not this
+    workspace's, so a provider key exported by this project's `.envrc` is
+    missing and the host fails to start. `direnv exec` unloads the caller's
+    direnv and loads the workspace's, as `pcode.launch` does for a terminal.
+
+    `(None, "")` means inherit as before with nothing to report: direnv is
+    absent, or no `.envrc` applies and none is loaded. `(None, reason)`
+    means direnv should have loaded one and could not (an `.envrc` not yet
+    allowed, a load that timed out); the reason carries the exit status
+    only, never direnv's output, which an `.envrc` can fill with values.
+    """
+    import shutil
+
+    from pcode.launch import direnv_applies
+
+    environ = os.environ if environ is None else environ
+    direnv = shutil.which("direnv", path=environ.get("PATH"))
+    if direnv is None or not direnv_applies(workspace, environ):
+        return None, ""
+    try:
+        result = subprocess.run(
+            [direnv, "exec", str(workspace), "/usr/bin/env", "-0"],
+            env=dict(environ),
+            cwd=workspace,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None, f"`direnv exec {workspace}` took over {timeout:g}s"
+    except OSError as error:
+        return None, f"`direnv exec {workspace}` could not run ({type(error).__name__})"
+    if result.returncode != 0:
+        return None, (
+            f"`direnv exec {workspace}` exited {result.returncode}; "
+            f"is its .envrc allowed (`direnv allow {workspace}`)?"
+        )
+    pairs = (item.partition(b"=") for item in result.stdout.split(b"\0") if b"=" in item)
+    env = {key.decode(errors="replace"): value.decode(errors="replace") for key, _, value in pairs}
+    return env, ""
+
+
 def app_host_id(directory: Path | None = None) -> str | None:
     """The host id Pcode.app chose for this pane, consumed so only the first host uses it.
 

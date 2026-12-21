@@ -204,6 +204,27 @@ def _different_workspace(target_workspace: str, own_workspace: Path) -> bool:
         return True
 
 
+# Why an auto-resumed host could not load its workspace's direnv, by host id,
+# for the reply's `env_note` (`_env_note`).
+_ENV_PROBLEMS: dict[str, str] = {}
+
+
+def _env_note(entry: HostEntry, own_workspace) -> str:
+    """What a resumed host's environment is, when that is worth saying."""
+    problem = _ENV_PROBLEMS.pop(entry.id, "")
+    if problem:
+        return (
+            f"Resumed, but {problem} The host inherited this conductor's environment "
+            "instead, so variables its .envrc exports may be missing."
+        )
+    if not _different_workspace(entry.workspace, own_workspace):
+        return ""
+    return (
+        "Resumed in another workspace; the host runs with that workspace's direnv "
+        "environment where an .envrc applies."
+    )
+
+
 async def _resume_session_host(
     selector: str,
     *,
@@ -275,7 +296,10 @@ async def _resume_session_host(
                 f"Session {info.id} has no model recorded and no default model is set."
             )
 
+        # The session's project's own direnv, not this conductor's.
+        env, env_problem = await asyncio.to_thread(remote.workspace_env, workspace)
         identity, process, log = remote.spawn_host(
+            env=env,
             model=model,
             workspace=workspace,
             resume=info.id,
@@ -284,6 +308,8 @@ async def _resume_session_host(
             no_worktree=True,
         )
         _reap(process)
+        if env_problem:
+            _ENV_PROBLEMS[identity] = env_problem
         sock = socket_path(identity, directory)
         deadline = time.monotonic() + timeout
         while not sock.exists():
@@ -494,7 +520,8 @@ def setup(pcode) -> None:
         Note that the target's side question still has access to its workspace tools, so
         ask for inspection/reporting only if you do not want workspace edits.
         Accepts a running host ID or a saved session ID (auto-resuming in its workspace;
-        auto-resumed hosts inherit this conductor's environment).
+        auto-resumed hosts load that workspace's direnv, else inherit this conductor's
+        environment).
 
         Args:
             target: Running host ID, saved session ID (or unique prefix), or `'self'` from an
@@ -549,10 +576,8 @@ def setup(pcode) -> None:
         if round_trip is not None:
             reply["is_self"] = True
             reply["self_round_trip"], reply["max_self_round_trips"] = round_trip
-        if resumed and _different_workspace(entry.workspace, own_workspace):
-            reply["env_note"] = (
-                "Resumed in another workspace; the host inherited this conductor's environment."
-            )
+        if resumed and (note := _env_note(entry, own_workspace)):
+            reply["env_note"] = note
         return reply
 
     async def send_to_host(
@@ -567,7 +592,8 @@ def setup(pcode) -> None:
         If the host is mid-turn, the prompt steers that turn: it joins at the turn's
         next model request, after any tools in flight. Otherwise it starts a turn.
         Accepts a running host ID or a saved session ID (auto-resuming in its workspace;
-        auto-resumed hosts inherit this conductor's environment).
+        auto-resumed hosts load that workspace's direnv, else inherit this conductor's
+        environment).
         Use `wait=False` (default) to kick off work in parallel, then `wait_for_hosts`.
 
         Args:
@@ -613,11 +639,7 @@ def setup(pcode) -> None:
         if is_self:
             assert guard is not None
             round_trip = guard.consume_self_round_trip()
-        env_note = (
-            "Resumed in another workspace; the host inherited this conductor's environment."
-            if resumed and _different_workspace(entry.workspace, own_workspace)
-            else ""
-        )
+        env_note = _env_note(entry, own_workspace) if resumed else ""
 
         prompt_source = "side" if is_self else "conductor"
         target_id = entry.session_id

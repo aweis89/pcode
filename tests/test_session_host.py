@@ -543,6 +543,98 @@ def test_a_later_turn_titles_an_untitled_session_from_its_first_prompt(
     asyncio.run(run())
 
 
+def test_a_crashed_turn_loop_is_restarted_and_the_next_message_still_runs(
+    tmp_path, host_dir, capsys
+):
+    """A loop that died used to leave the host busy forever with its queue untouched."""
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        controller = host.controller
+        real = controller._run_message
+        crashes = []
+
+        async def crash_once(*args, **kwargs):
+            if not crashes:
+                crashes.append(args[0])
+                raise OSError(28, "No space left on device")
+            return await real(*args, **kwargs)
+
+        controller._run_message = crash_once
+        try:
+            terminal, view, _ = await attach(host)
+            terminal.submit("lost to the crash", "queue")
+            await until(lambda: crashes)
+            terminal.submit("next", "queue")
+            await until(lambda: Message("Echo: next") in view.events())
+            terminal.close()
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+    assert "consume crashed; restarting it" in capsys.readouterr().err
+
+
+def test_a_stray_cancellation_out_of_the_turn_loop_restarts_it_too(tmp_path, host_dir, capsys):
+    """A loop raising CancelledError itself reports `cancelled()`, yet nobody stopped the host."""
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        controller = host.controller
+        real = controller._run_message
+        raised = []
+
+        async def cancel_once(*args, **kwargs):
+            if not raised:
+                raised.append(args[0])
+                raise asyncio.CancelledError
+            return await real(*args, **kwargs)
+
+        controller._run_message = cancel_once
+        try:
+            terminal, view, _ = await attach(host)
+            terminal.submit("lost to the cancellation", "queue")
+            await until(lambda: raised)
+            terminal.submit("next", "queue")
+            await until(lambda: Message("Echo: next") in view.events())
+            terminal.close()
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+    assert "consume was cancelled; restarting it" in capsys.readouterr().err
+
+
+def test_a_message_the_dead_loop_fetched_but_never_took_runs_after_the_restart(tmp_path, host_dir):
+    """Neither lost nor left on the panel to hold the session busy forever."""
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        controller = host.controller
+        real = controller.prompts.current
+        crashed = []
+
+        def crash_once(item):
+            if not crashed:
+                crashed.append(item)
+                raise RuntimeError("between get and taken")
+            return real(item)
+
+        controller.prompts.current = crash_once
+        try:
+            terminal, view, _ = await attach(host)
+            terminal.submit("first", "queue")
+            await until(lambda: Message("Echo: first") in view.events())
+            await until(lambda: view.count("after_turn") == 1)
+            await until(lambda: not host.activity.queued_prompts and not host.activity.busy)
+            assert len(crashed) == 1
+            terminal.close()
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
 def test_a_first_turn_that_fails_before_any_output_is_still_titled(tmp_path, host_dir, monkeypatch):
     from pcode.preferences import save_preferences
 

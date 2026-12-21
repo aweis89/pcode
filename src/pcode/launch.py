@@ -245,6 +245,11 @@ def _has_envrc(path: Path) -> bool:
     return any((directory / ".envrc").is_file() for directory in (path, *path.parents))
 
 
+def direnv_applies(path: Path, environ: Mapping[str, str]) -> bool:
+    """Whether `direnv exec path` changes anything: an `.envrc` applies, or one is loaded."""
+    return _has_envrc(path) or bool(environ.get("DIRENV_DIR"))
+
+
 def command(
     choice: Choice,
     then: str,
@@ -273,7 +278,7 @@ def command(
         return login
     run = [python, "-m", "pcode.cli", *always]
     run += ["--continue", choice.session] if choice.kind == "continue" else fresh
-    if which("direnv") and (_has_envrc(choice.path) or environ.get("DIRENV_DIR")):
+    if which("direnv") and direnv_applies(choice.path, environ):
         run = ["direnv", "exec", str(choice.path), *run]
     if then != "shell":
         return run

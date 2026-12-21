@@ -2469,6 +2469,9 @@ def content_filter_message(error: ContentFilterError) -> str:
     )
 
 
+_MISSING_ENV = re.compile(r"Set the `([A-Z][A-Z0-9_]*)` environment variable")
+
+
 def error_message(error: Exception, *, unexpected: str | None = None) -> str:
     """Don't print raw provider bodies/validation inputs; they can contain secrets.
 
@@ -2537,6 +2540,16 @@ def error_message(error: Exception, *, unexpected: str | None = None) -> str:
         from pcode.models import anthropic_credential_hint
 
         return f"ANTHROPIC_API_KEY is not set. {anthropic_credential_hint()}"
+    if name == "UserError" and (missing := _MISSING_ENV.search(str(error))):
+        # Pydantic AI's providers say "Set the `X` environment variable ...";
+        # echo only the variable's name. A session host inherits the environment
+        # of whatever started it, so a key exported by one project's .envrc is
+        # absent from a host launched elsewhere.
+        return (
+            f"{missing[1]} is not set in this session's environment. Export it "
+            "(e.g. in the project's .envrc) where pcode or the session was started, "
+            "then restart, or pick another model with /model."
+        )
     if name == "CredentialsRefreshError":
         # Recognize only fixed public error codes, never echo token-endpoint bodies.
         for code in (
