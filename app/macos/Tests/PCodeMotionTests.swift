@@ -156,12 +156,14 @@ struct PCodeMotionTests {
         #expect(layout(session, minimum - 1).splitWidth == nil)
         #expect(layout(session, minimum).splitWidth == PCodePeekOverlay.minimumCardWidth)
         #expect(layout(session, minimum + 300, reserve: 301).splitWidth == nil)
-        let beside = layout(session, minimum + 500, reserve: 300)
-        #expect(beside.trailingReserve == 300)
-        #expect(minimum + 500 - beside.leadingReserve - beside.balanceInset - beside.trailingReserve == active)
-        #expect(beside.balanceInset > 0 && beside.balanceInset < beside.leadingReserve)
-        let wide = layout(session, minimum + 900)
-        #expect(wide.leadingReserve == wide.balanceInset)
+        // The conversation keeps its reading width at every size, and stays the wider column.
+        for extra in stride(from: 0 as CGFloat, through: 1600, by: 50) {
+            let beside = layout(session, minimum + extra + 300, reserve: 300)
+            let conversation = minimum + extra - beside.leadingReserve
+            #expect(beside.trailingReserve == 300)
+            #expect(conversation >= active)
+            #expect(conversation > beside.leadingReserve)
+        }
         #expect(layout(session, minimum + 1600).splitWidth == PCodePeekOverlay.cardMaxWidth)
         #expect(layout(session, minimum, allowed: false).leadingReserve == 0)
         let task = PCodePeekTarget.task(PCodeTask(id: "taskaaaa", title: "Task", body: ""), projectPath: "/tmp")

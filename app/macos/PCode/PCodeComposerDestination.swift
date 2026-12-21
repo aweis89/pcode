@@ -1,38 +1,14 @@
 import AppKit
 import SwiftUI
 
-/// Where a native composer sends. Peek's composer sits over the main session's, so it names
-/// its target on the card, where it stays visible while a draft fills it. The main session's
-/// needs no label (its pane is the destination), and neither does Conductor's: it only ever
-/// sits under the Conductor header, which already names it and its scope.
+/// Where a native composer sends. Every composer sits under a header that names its target
+/// (the window's title, Peek's card, Conductor's panel), so only VoiceOver needs it repeated.
 enum PCodeComposerDestination: Equatable {
     case session
     case peek(title: String)
     case conductor
 
-    var showsTag: Bool {
-        if case .peek = self { return true }
-        return false
-    }
-
-    /// The tag's lead word.
-    var name: String {
-        switch self {
-        case .session: return "Session"
-        case .peek: return "Peek"
-        case .conductor: return "Conductor"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .session: return "text.bubble"
-        case .peek: return "eye"
-        case .conductor: return PCodeConductor.systemImage
-        }
-    }
-
-    /// What the tag shows after the name.
+    /// The previewed session's name.
     var detail: String? {
         guard case .peek(let title) = self else { return nil }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -77,37 +53,5 @@ struct PCodeComposerCardShadow: ViewModifier {
             radius: isDark ? 10 : 8,
             x: 0,
             y: isDark ? 3 : 2)
-    }
-}
-
-/// The destination line at the top of a Peek composer card.
-struct PCodeComposerDestinationTag: View {
-    let destination: PCodeComposerDestination
-    let focused: Bool
-    let accent: NSColor
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: destination.icon)
-                .font(.system(size: 9.5, weight: .semibold))
-            Text(destination.name)
-                .font(.system(size: 10.5, weight: .semibold))
-                .fixedSize(horizontal: true, vertical: false)
-            if let detail = destination.detail {
-                Text("·")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
-                Text(detail)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-        }
-        .foregroundStyle(focused ? Color(nsColor: accent) : Color.secondary)
-        .frame(height: 14)
-        .help("Messages here go to \(destination.detail.map { "\(destination.name): \($0)" } ?? destination.name)")
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Sending to \(destination.name)")
-        .accessibilityValue(destination.detail ?? "")
     }
 }

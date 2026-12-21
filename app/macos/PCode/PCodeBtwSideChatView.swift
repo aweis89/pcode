@@ -1415,6 +1415,14 @@ struct PCodeBtwStripPill: View {
     let action: () -> Void
 
     @State private var hovered = false
+    @Environment(\.pcodeStripDensity) private var density
+
+    /// The count worth keeping beside the symbol when the words don't fit.
+    static func compactLabel(running: Int, ready: Int, threadCount: Int) -> String {
+        if running > 0 { return "\(running)" }
+        if ready > 0 { return "\(ready)" }
+        return threadCount > 1 ? "\(threadCount)" : ""
+    }
 
     static func label(running: Int, ready: Int, threadCount: Int) -> String {
         if running > 0 { return "Side · \(running) running" }
@@ -1446,10 +1454,14 @@ struct PCodeBtwStripPill: View {
                 Image(systemName: "arrow.turn.down.right")
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(active ? Color.orange : foreground)
-                Text(label)
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(foreground)
-                    .lineLimit(1)
+                let text = density.showsLabels
+                    ? label : Self.compactLabel(running: running, ready: ready, threadCount: threadCount)
+                if !text.isEmpty {
+                    Text(text)
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(foreground)
+                        .lineLimit(1)
+                }
             }
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 6)
@@ -1459,7 +1471,8 @@ struct PCodeBtwStripPill: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(isOpen ? "Hide side thread (⌃Q)" : "Open side thread (⌃Q)")
+        .help((isOpen ? "Hide side thread (⌃Q)" : "Open side thread (⌃Q)")
+            + (density.showsLabels || !active ? "" : "\n\(label)"))
         .accessibilityLabel(isOpen ? "Hide side thread" : "Open side thread")
         .accessibilityValue(label)
     }

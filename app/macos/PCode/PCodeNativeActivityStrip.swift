@@ -69,6 +69,11 @@ struct PCodeNativeActivityStrip: View {
     /// Context window usage (`42k/200k`) when the composer shows it on this row; empty otherwise.
     var context = ""
     var controlScale: CGFloat = 1
+    /// The transcript has scrolled away from its live end (`PCodeTranscriptLatestReader`).
+    var showsLatest = false
+    /// Opens the sub-agent overview, for the overflow menu when the Agents pill leaves the row.
+    var onOpenAgents: (() -> Void)? = nil
+    @Environment(\.pcodeStripDensity) private var density
 
     private var stripColorScheme: ColorScheme {
         NSColor(surfaceColors.background).isLightColor ? .light : .dark
@@ -84,29 +89,99 @@ struct PCodeNativeActivityStrip: View {
 
     /// Whether the strip offers MCP: not where the title bar has it, and in Conductor's
     /// panel (which keeps to the main composer's controls) only to flag a broken config.
-    private var mcpIndicatorShown: Bool {
+    private var mcpOffered: Bool {
         PCodeMCPState.stripShowsIndicator(mcp, hasTitleControls: hasTitleControls, isConductor: session.isConductor)
     }
 
-    private var showsJobsPill: Bool {
+    private var mcpIndicatorShown: Bool {
+        mcpOffered && density.showsMCP(needsAttention: mcp.tone == .error || mcp.tone == .warning)
+    }
+
+    private var sideShown: Bool {
+        showsBtwPill && density.showsSide(active: status.btwRunning > 0 || status.btwReady > 0 || btwDrawer.isOpen)
+    }
+
+    private var offersThinking: Bool { showsThinkingToggle ?? interactive }
+
+    private var hasJobs: Bool {
         status.jobs > 0 || !commandsStore.postTurnFailedJobIDs.isEmpty
     }
 
-    private var activityBadges: [String] {
+    private var showsJobsPill: Bool {
+        hasJobs && density.showsJobs(failed: !commandsStore.postTurnFailedJobIDs.isEmpty)
+    }
+
+    private var contextShown: Bool {
+        !context.isEmpty && density.showsContext(fill: PCodeSessionMetadataDisplay.contextFillRatio(context))
+    }
+
+    private var pendingMessages: [String] {
         var items: [String] = []
         if status.steeringPending > 0 { items.append("\(status.steeringPending) steering") }
         if status.queued > 0 { items.append("\(status.queued) queued") }
         return items
     }
 
+    /// Waiting messages as one count where the words don't fit.
+    private var activityBadges: [String] {
+        let pending = pendingMessages
+        guard density.hasOverflow, !pending.isEmpty else { return pending }
+        return ["+\(status.steeringPending + status.queued)"]
+    }
+
+    /// Whatever this density took off the row, so it stays one click away.
+    @ViewBuilder
+    private var overflowMenu: some View {
+        let mcpHidden = mcpOffered && !mcpIndicatorShown
+        let sideHidden = showsBtwPill && !sideShown
+        let jobsHidden = hasJobs && !showsJobsPill
+        let contextHidden = !context.isEmpty && !contextShown
+        let agentsHidden = onOpenAgents != nil && agentsStore?.agents.isEmpty == false
+            && !density.showsAgents(waiting: false)
+        if interactive, density.hasOverflow,
+           mcpHidden || sideHidden || jobsHidden || contextHidden || agentsHidden || offersThinking {
+            Menu {
+                if contextHidden {
+                    Text(PCodeNativeSessionPaneContent.contextUsageHelp(context))
+                    Divider()
+                }
+                if agentsHidden, let onOpenAgents {
+                    Button("Sub-agent Overview", action: onOpenAgents)
+                }
+                if jobsHidden, let onOpenJobsPill {
+                    Button("Background Jobs (\(status.jobs))", action: onOpenJobsPill)
+                }
+                if mcpHidden { Button("MCP Servers…") { mcpPopoverShown = true } }
+                if sideHidden { Button("Open Side Thread") { session.toggleBtw() } }
+                if offersThinking {
+                    Button(showsThinking ? "Hide Thinking" : "Show Thinking") { session.toggleThinking() }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help("More session controls")
+            .accessibilityLabel("More session controls")
+            // `/mcp` opens this popover too, so it needs an anchor while its pill is away.
+            .floatingCard(isPresented: mcpHidden ? $mcpPopoverShown : .constant(false), alignment: .trailing) {
+                PCodeMCPPopover(session: session)
+            }
+        }
+    }
+
     var body: some View {
-        HStack(spacing: 8) {
-            if session.isTurnRunning && !viewingWorker {
+        HStack(spacing: density.showsLabels ? 8 : 6) {
+            if showsLatest && session.isTurnRunning && !viewingWorker {
                 PCodeTranscriptLatestButton(pane: pane)
                     .layoutPriority(2)
             }
             if status.busy && session.state.isOnlyMCPWork {
                 Text(status.phase).lineLimit(1).foregroundStyle(.secondary).help(status.phase)
+                    .pcodeIdealWidth(atMost: density.textCap)
             } else if status.busy, let agentsStore {
                 PCodeActivityStripDetailView(
                     busy: status.busy,
@@ -127,6 +202,7 @@ struct PCodeNativeActivityStrip: View {
                     .truncationMode(.tail)
                     .help(workers.map { $0.identity.help }.joined(separator: "\n\n"))
                     .accessibilityLabel("Delegating: \(summary)")
+                    .pcodeIdealWidth(atMost: density.textCap)
             }
 
             if !status.cacheNote.isEmpty {
@@ -135,9 +211,11 @@ struct PCodeNativeActivityStrip: View {
                     .foregroundStyle(.orange.opacity(0.9))
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .help(status.cacheNote)
+                    .pcodeIdealWidth(atMost: density.textCap)
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: density.showsLabels ? 8 : 4)
 
             if !activityBadges.isEmpty || showsJobsPill || !tasks.isEmpty || mcpIndicatorShown {
                 HStack(spacing: 6) {
@@ -150,6 +228,8 @@ struct PCodeNativeActivityStrip: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
+                            .help(pendingMessages.joined(separator: ", "))
+                            .accessibilityLabel(pendingMessages.joined(separator: ", "))
                     }
 
                     if showsJobsPill {
@@ -187,7 +267,7 @@ struct PCodeNativeActivityStrip: View {
 
             // Left of Thinking so its changing width grows into free space instead of
             // shifting the Thinking toggle pinned at the trailing edge.
-            if showsBtwPill {
+            if sideShown {
                 PCodeBtwStripPill(
                     running: status.btwRunning,
                     ready: status.btwReady,
@@ -201,27 +281,31 @@ struct PCodeNativeActivityStrip: View {
             }
 
             // Also left of Thinking: the count's width changes as a turn streams.
-            if !context.isEmpty {
+            if contextShown {
                 PCodeContextUsageIndicator(raw: context, scale: controlScale)
                     .layoutPriority(0.85)
             }
 
-            if showsThinkingToggle ?? interactive {
+            if offersThinking, density.showsThinking {
                 PCodeThinkingToggle(shown: showsThinking) { session.toggleThinking() }
                     .layoutPriority(0.9)
             }
+
+            overflowMenu.layoutPriority(0.9)
 
             if showsCompactStop {
                 Button { session.cancel() } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "stop.fill")
                             .font(.system(size: 7.5, weight: .bold))
-                        Text("Stop")
-                            .font(.system(size: 10.5, weight: .semibold))
+                        if density < .minimal {
+                            Text("Stop")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
                     }
                     .foregroundStyle(Color.red)
                     .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
+                    .frame(height: 17)
                     .background(Capsule(style: .continuous).fill(Color.red.opacity(stripColorScheme == .dark ? 0.20 : 0.13)))
                     .overlay(Capsule(style: .continuous).strokeBorder(Color.red.opacity(0.45), lineWidth: 1))
                     .contentShape(Capsule())
@@ -248,6 +332,7 @@ private struct PCodeActivityStripDetailView: View {
     @ObservedObject var agentsStore: PCodeInspectorAgentsStore
     let isDark: Bool
     let onOpenWaitingWorker: ((String) -> Void)?
+    @Environment(\.pcodeStripDensity) private var density
 
     var body: some View {
         let waitingWorkers = agentsStore.agents.filter {
@@ -264,9 +349,10 @@ private struct PCodeActivityStripDetailView: View {
             let label = HStack(spacing: 4) {
                 Image(systemName: "questionmark.bubble.fill")
                     .font(.system(size: 9.5))
-                Text(text)
+                Text(density.showsLabels ? text : "\(waitingWorkers.count)")
                     .font(.system(size: 10.5, weight: .semibold))
                     .lineLimit(1)
+                    .accessibilityLabel(text)
             }
             .foregroundStyle(.orange)
             .padding(.horizontal, 6)
@@ -301,103 +387,7 @@ private struct PCodeActivityStripDetailView: View {
                 .truncationMode(.tail)
                 .help(workerActivity.map { $0.identity.help }.joined(separator: "\n\n"))
                 .accessibilityLabel("Delegating: \(summary)")
-        }
-    }
-}
-
-struct PCodeStripIdleLabel: View {
-    let idle: PCodeStripIdle
-    /// Unsent text holds the tip still, so it never changes under someone typing.
-    let frozen: Bool
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Which tip shows; starts anywhere so sessions don't all open on the same one.
-    @State private var step = Int.random(in: 0..<1024)
-
-    static let tipInterval: Duration = .seconds(10)
-
-    static func tipText(_ tip: String) -> AttributedString {
-        var text = AttributedString()
-        for part in PCodeStripIdle.tipParts(tip) {
-            var piece = AttributedString(part.text)
-            if part.isCode {
-                piece.font = .system(size: 10.5, weight: .medium, design: .monospaced)
-                piece.foregroundColor = .primary.opacity(0.72)
-            }
-            text += piece
-        }
-        return text
-    }
-
-    var attention: PCodeSessionAttention? = nil
-
-    var badge: (symbol: String, tint: Color, label: String)? {
-        if let attention, attention.isActionable {
-            return (attention.symbolName, attention.tintColor, attention.label)
-        }
-        guard case .title(let outcome?, _) = idle else { return nil }
-        return (outcome.symbol, Self.tint(outcome), outcome.label)
-    }
-
-    private var name: String {
-        if case .title(_, let name) = idle { return name }
-        return ""
-    }
-
-    var accessibilityText: String {
-        [badge?.label, name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
-    }
-
-    var body: some View {
-        if badge != nil || !name.isEmpty {
-            HStack(spacing: 5) {
-                if let badge {
-                    Image(systemName: badge.symbol)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(badge.tint)
-                }
-                Text(name.isEmpty ? (badge?.label ?? "") : name)
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(.secondary.opacity(0.78))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(accessibilityText)
-        } else if case .tips(let tips) = idle {
-            let tip = tips.isEmpty ? "" : tips[step % tips.count]
-            HStack(spacing: 5) {
-                Image(systemName: "sparkle")
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(.tertiary)
-                ZStack(alignment: .leading) {
-                    Text(Self.tipText(tip))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .id(tip)
-                        .transition(.opacity)
-                }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Tip: " + tip.replacingOccurrences(of: "`", with: ""))
-            .task(id: frozen) {
-                guard !frozen else { return }
-                while true {
-                    try? await Task.sleep(for: Self.tipInterval)
-                    if Task.isCancelled { return }
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) { step += 1 }
-                }
-            }
-        }
-    }
-
-    private static func tint(_ outcome: PCodeStripIdle.Outcome) -> Color {
-        switch outcome {
-        case .done: return .green.opacity(0.8)
-        case .cancelled, .interrupted: return .secondary.opacity(0.8)
-        case .failed: return .red.opacity(0.85)
+                .pcodeIdealWidth(atMost: density.textCap)
         }
     }
 }
@@ -410,6 +400,7 @@ struct PCodeJobsStripPill: View {
     let action: () -> Void
 
     @State private var hovered = false
+    @Environment(\.pcodeStripDensity) private var density
 
     static func label(runningCount: Int, failedCount: Int) -> String {
         if runningCount > 0 && failedCount > 0 {
@@ -426,13 +417,17 @@ struct PCodeJobsStripPill: View {
 
     var body: some View {
         let isError = failedCount > 0
+        let label = Self.label(runningCount: runningCount, failedCount: failedCount)
         Button(action: action) {
             HStack(spacing: 3.5) {
                 if isError {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 9.5, weight: .semibold))
+                } else if !density.showsLabels {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 9.5, weight: .medium))
                 }
-                Text(Self.label(runningCount: runningCount, failedCount: failedCount))
+                Text(density.showsLabels ? label : "\(isError ? failedCount : runningCount)")
                     .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                     .lineLimit(1)
             }
@@ -449,7 +444,9 @@ struct PCodeJobsStripPill: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(isError ? "Show failed background job in Activity" : "Show background jobs in Activity")
+        .help((density.showsLabels ? "" : label + "\n")
+            + (isError ? "Show failed background job in Activity" : "Show background jobs in Activity"))
+        .accessibilityLabel(label)
     }
 }
 
@@ -459,15 +456,18 @@ struct PCodeThinkingToggle: View {
     let action: () -> Void
 
     @State private var hovered = false
+    @Environment(\.pcodeStripDensity) private var density
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 3.5) {
                 Image(systemName: shown ? "eye" : "eye.slash")
                     .font(.system(size: 9.5, weight: .semibold))
-                Text("Thinking")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .lineLimit(1)
+                if density.showsLabels {
+                    Text("Thinking")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .lineLimit(1)
+                }
             }
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(.secondary.opacity(shown ? 0.85 : 0.62))
@@ -496,6 +496,7 @@ struct PCodeMCPStripPill: View {
     let colorScheme: ColorScheme
 
     @State private var hovered = false
+    @Environment(\.pcodeStripDensity) private var density
 
     private var accentTint: Color? {
         switch mcp.tone {
@@ -554,7 +555,7 @@ struct PCodeMCPStripPill: View {
     private var pillLabel: some View {
         HStack(spacing: 5) {
             indicatorDot
-            Text(mcp.pillLabel)
+            Text(density.showsLabels ? mcp.pillLabel : "MCP")
                 .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(textColor)
                 .lineLimit(1)
