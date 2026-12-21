@@ -79,9 +79,13 @@ final class PCodeSwipeRegion: NSView {
         }
     }
 
+    /// `visibleRect` alone is not enough: views no longer clip to bounds by default
+    /// (macOS 14), so it spans the ancestors' visible area. The 24pt space-dot bar
+    /// then claimed every sidebar swipe and switched Spaces instead of tabs.
     private func contains(_ event: NSEvent) -> Bool {
-        window === event.window && !isHiddenOrHasHiddenAncestor
-            && visibleRect.contains(convert(event.locationInWindow, from: nil))
+        let point = convert(event.locationInWindow, from: nil)
+        return window === event.window && !isHiddenOrHasHiddenAncestor
+            && bounds.contains(point) && visibleRect.contains(point)
     }
 
     static func region(at event: NSEvent) -> PCodeSwipeRegion? {
