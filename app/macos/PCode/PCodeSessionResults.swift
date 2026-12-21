@@ -292,6 +292,28 @@ struct PCodeSessionResults: Equatable {
         return found.reversed()
     }
 
+    /// Something the user asked, on the way to the latest answer.
+    struct Question: Identifiable, Equatable {
+        /// The turn it started (an answer's `transcriptTurnID`).
+        let id: String
+        let prompt: String
+    }
+
+    /// The active branch's own prompts before the one the latest answer replies to, oldest
+    /// first. The answer's question is often no more than "do #1"; these say what #1 was.
+    static func earlierQuestions(in tree: PCodeConversationTree) -> [Question] {
+        guard let latest = answers(in: tree).first else { return [] }
+        return mainTurns(in: tree)
+            .prefix { $0.id != latest.transcriptTurnID }
+            .filter { !$0.continuation && !$0.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map { Question(id: $0.id, prompt: $0.prompt.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    /// The last answer given to `question`, by its own turn or one that continued it.
+    static func answer(to question: Question, in tree: PCodeConversationTree) -> Answer? {
+        answers(in: tree).first { $0.transcriptTurnID == question.id }
+    }
+
     private static func activeHeadTurnID(in tree: PCodeConversationTree, path: [String]) -> String? {
         if let activeID = tree.activeID,
            let headNode = tree.nodesByID[activeID],

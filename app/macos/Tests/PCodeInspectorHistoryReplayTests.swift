@@ -525,6 +525,129 @@ struct PCodeParkedTranscriptTests {
         #expect(!Self.controller(root).park())
     }
 
+    /// A session mid-turn on a host that stays up, with its journal's one settled turn.
+    private static func busyHost(_ root: URL, _ sid: String) throws -> (server: MockWelcomeHostSocket, path: String) {
+        try writeJournal(root, sid, prompts: ["one"])
+        let ready: [String: Any] = [
+            "type": "ready", "version": 1, "id": "deadbeef", "session_id": sid, "state": "working",
+            "history": [
+                ["kind": "turn_started", "prompt": "one", "run_id": "run-0"],
+                ["kind": "Message", "markdown": "answer 0", "run_id": "run-0"],
+                ["kind": "turn_completed", "run_id": "run-0"],
+            ],
+            "calls": [["turn_started", ["Live"], [String: Any]()], messageCall("first live note")],
+        ]
+        let path = "/tmp/pcode-warm-\(UUID().uuidString.prefix(8)).sock"
+        return (try MockWelcomeHostSocket(path: path, welcomeLine: try jsonLine(ready)), path)
+    }
+
+    private static func messageCall(_ text: String) -> [Any] {
+        ["turn_event", [["$event": ["kind": "Message", "fields": ["markdown": text]]]], [String: Any]()]
+    }
+
+    private static func jsonLine(_ object: Any) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self) + "\n"
+    }
+
+    /// A running session's rows can't be matched to its journal again, so its transcript stays
+    /// connected off screen: coming back shows the same rows plus whatever arrived meanwhile,
+    /// with no reload and no second connection.
+    @Test @MainActor func aRunningTranscriptStaysConnectedOffScreenAndResumesInPlace() async throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sid = "warm-\(UUID().uuidString.prefix(8))"
+        let host = try Self.busyHost(root, sid)
+        defer { host.server.close() }
+        let scroll = PCodeTranscriptScrollView(typography: PCodeTypography.shared, theme: Self.theme)
+        scroll.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let doc = scroll.transcriptDocumentView
+        let controller = PCodeLiveTranscriptController(
+            retryInterval: 60, resolveSocketPath: { _, _ in host.path }, resolveShowThinking: { _, _ in false },
+            sessionRoot: root)
+        defer { controller.detach() }
+        controller.attach(sessionID: sid, hostID: "deadbeef", documentView: doc)
+        try await Self.waitUntil { controller.connectionState == .connected && controller.sessionState.busy }
+        let before = doc.rawItems.map(\.id)
+
+        #expect(controller.park())
+        #expect(controller.isWarm && !controller.isParked)
+        #expect(doc.isParkedUnmounted)
+        #expect(!controller.canResume(sessionID: "other", hostID: "deadbeef"))
+        #expect(!controller.canResume(sessionID: sid, hostID: "feedface"))
+
+        // The journal moving on and new events don't make it stale.
+        try Self.writeJournal(root, sid, prompts: ["one", "Live"])
+        host.server.send(try Self.jsonLine([
+            "type": "notify", "method": "turn_event",
+            "args": [["$event": ["kind": "Message", "fields": ["markdown": "while away"]]]],
+            "kwargs": [String: Any](),
+        ]))
+        try await Self.waitUntil { doc.rawItems.count > before.count }
+        #expect(Array(doc.rawItems.map(\.id).prefix(before.count)) == before)
+        #expect(doc.isParkedUnmounted, "nothing mounts until it is back in a window")
+        #expect(controller.canResume(sessionID: sid, hostID: "deadbeef"))
+
+        let away = doc.rawItems.map(\.id)
+        controller.attach(sessionID: sid, hostID: "deadbeef", documentView: doc)
+        #expect(!controller.isWarm)
+        #expect(doc.rawItems.map(\.id) == away)
+        #expect(controller.connectionState == .connected)
+        #expect(host.server.connectionCount == 1)
+
+        // A host that stops while nobody is looking is let go, not relaunched.
+        #expect(controller.park())
+        var relaunches = 0
+        controller.onRequestRelaunch = { _, _ in relaunches += 1; return .keepWaiting }
+        host.server.closeClients()
+        try await Self.waitUntil { !controller.isWarm }
+        #expect(controller.isAttached(to: nil))
+        #expect(relaunches == 0)
+    }
+
+    /// Warm transcripts each keep a connection, so only a few are kept, and not for long.
+    @Test @MainActor func warmTranscriptsAreFewAndExpire() async throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = PCodeParkedTranscripts()
+        var servers: [MockWelcomeHostSocket] = []
+        var sessions: [PCodeComposerSession] = []
+        var kept: [(PCodeSessionPane, PCodeLiveTranscriptController)] = []
+        defer {
+            kept.forEach { $0.1.detach() }
+            sessions.forEach { $0.stop() }
+            servers.forEach { $0.close() }
+        }
+        for _ in 0...PCodeParkedTranscripts.warmCapacity {
+            let sid = "warm-\(UUID().uuidString.prefix(8))"
+            let host = try Self.busyHost(root, sid)
+            servers.append(host.server)
+            let dir = FileManager.default.temporaryDirectory.path
+            let session = PCodeComposerSession(
+                directory: dir, resumeSessionID: nil, launchHostID: "deadbeef", existingHostID: "deadbeef")
+            sessions.append(session)
+            let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: nil)
+            let scroll = PCodeTranscriptScrollView(typography: PCodeTypography.shared, theme: Self.theme)
+            let controller = PCodeLiveTranscriptController(
+                retryInterval: 60, resolveSocketPath: { _, _ in host.path }, resolveShowThinking: { _, _ in false },
+                sessionRoot: root)
+            controller.attach(sessionID: sid, hostID: "deadbeef", documentView: scroll.transcriptDocumentView)
+            try await Self.waitUntil { controller.connectionState == .connected }
+            #expect(cache.park(.init(
+                pane: pane, controller: controller, scrollView: scroll,
+                theme: nil, typography: nil, typographyID: nil)))
+            kept.append((pane, controller))
+        }
+        #expect(cache.entries.count == PCodeParkedTranscripts.warmCapacity)
+        #expect(kept[0].1.isAttached(to: nil), "the oldest made room")
+        #expect(kept.dropFirst().allSatisfy { $0.1.isWarm })
+
+        cache.releaseExpiredWarm(now: Date())
+        #expect(cache.entries.count == PCodeParkedTranscripts.warmCapacity)
+        cache.releaseExpiredWarm(now: Date().addingTimeInterval(PCodeParkedTranscripts.warmLifetime + 1))
+        #expect(cache.entries.isEmpty)
+        #expect(kept.allSatisfy { !$0.1.isWarm })
+    }
+
     @Test func eventsThatDrawNothingKeepTheShownHistory() {
         #expect(!PCodeLiveTranscriptController.drawsRows(.sessionState(PCodeHostSessionDelta(busy: true))))
         #expect(!PCodeLiveTranscriptController.drawsRows(
@@ -1534,6 +1657,15 @@ private final class MockWelcomeHostSocket: @unchecked Sendable {
     private let lock = NSLock()
     private var clients: [Int32] = []
     private var closed = false
+
+    /// Connections open now.
+    var connectionCount: Int { lock.withLock { clients.count } }
+
+    /// Send a later line to every open connection.
+    func send(_ line: String) {
+        let bytes = Array(line.utf8)
+        for client in lock.withLock({ clients }) { _ = Darwin.write(client, bytes, bytes.count) }
+    }
 
     init(path: String, welcomeLine: String) throws {
         self.path = path

@@ -620,7 +620,7 @@ struct PCodeResultCard: View {
 /// An answer drawn by the app's Markdown reader (the transcript's parser, prose layout,
 /// code blocks and tables). Equatable so a card re-evaluated for an unrelated change does
 /// not lay its Markdown out again.
-private struct PCodeResultMarkdown: View, Equatable {
+struct PCodeResultMarkdown: View, Equatable {
     let markdown: String
     let typography: PCodeTypographySnapshot
     let background: NSColor
@@ -878,77 +878,10 @@ struct PCodePeekResultView: View {
 
     var body: some View {
         PCodePeekResultScroll(theme: theme, onShowTranscript: onShowTranscript) {
+            PCodePaneEarlierQuestions(pane: pane, treeStore: pane.treeStore, theme: theme)
             PCodePaneResultView(
                 pane: pane, session: session, workspace: workspace, showsAnswer: true,
                 theme: theme, canOpenInspector: false, onShowTranscript: onShowTranscript)
-        }
-    }
-}
-
-/// Peek of a closed session: its result read from disk (the conversation tree, the journal's
-/// plan, tracked work and the review item), with no host and no transcript rows built.
-struct PCodeClosedPeekResultView<Fallback: View>: View {
-    let sessionID: String
-    let plan: [PCodePlanItem]
-    let directory: String
-    @ObservedObject var workspace: PCodeWorkspace
-    let theme: PCodeTranscriptTheme
-    let onShowTranscript: () -> Void
-    /// Shown when the session has no finished answer to lead with: its transcript.
-    let fallback: () -> Fallback
-    @State private var tree: PCodeConversationTree?
-
-    init(
-        sessionID: String, plan: [PCodePlanItem], directory: String, workspace: PCodeWorkspace,
-        theme: PCodeTranscriptTheme, onShowTranscript: @escaping () -> Void,
-        @ViewBuilder fallback: @escaping () -> Fallback
-    ) {
-        self.sessionID = sessionID
-        self.plan = plan
-        self.directory = directory
-        self.workspace = workspace
-        self.theme = theme
-        self.onShowTranscript = onShowTranscript
-        self.fallback = fallback
-    }
-
-    var body: some View {
-        Group {
-            if let tree {
-                if PCodeSessionResults.hasAnswer(in: tree) {
-                    result(tree)
-                } else {
-                    fallback()
-                }
-            } else {
-                Color(nsColor: theme.background)
-            }
-        }
-        .task(id: sessionID) {
-            let id = sessionID
-            let loaded = await Task.detached(priority: .userInitiated) {
-                PCodeConversationTree.loadFromDisk(sessionID: id)
-            }.value
-            guard !Task.isCancelled else { return }
-            tree = loaded ?? PCodeConversationTree()
-        }
-    }
-
-    private func result(_ tree: PCodeConversationTree) -> some View {
-        let item = workspace.reviewItems[sessionID]
-        let results = PCodeSessionResults.build(
-            tree: tree,
-            plan: plan,
-            review: item?.snapshot,
-            reviewCheckedAt: item?.checkedAt,
-            trackedWork: workspace.trackedWork(for: sessionID))
-        var actions = PCodeResultCardActions()
-        if let item {
-            actions.refreshReview = { [weak workspace] in try await workspace?.refreshReview(item) }
-        }
-        return PCodePeekResultScroll(theme: theme, onShowTranscript: onShowTranscript) {
-            PCodeResultCard(
-                results: results, showsAnswer: true, theme: theme, directory: directory, actions: actions)
         }
     }
 }

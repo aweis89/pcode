@@ -586,10 +586,17 @@ struct PCodeConversationTree: Equatable, Sendable {
         return tree
     }
 
-    /// Read and parse `transcript.jsonl` safely (matching `preloadJournal`'s `O_NOFOLLOW` + UID checks).
     static func loadFromDisk(sessionID: String) -> PCodeConversationTree? {
+        readJournal(sessionID: sessionID).map { parse(journalData: $0.data) }
+    }
+
+    /// Read `transcript.jsonl` safely (matching `preloadJournal`'s `O_NOFOLLOW` + UID checks),
+    /// with the version of the file that was read.
+    static func readJournal(
+        sessionID: String, root: URL = PCodeSessionInfo.root
+    ) -> (data: Data, stamp: PCodeJournalStamp)? {
         guard !sessionID.isEmpty, PCode.valid(sessionID, length: 1...64) else { return nil }
-        let dir = PCodeSessionInfo.root.appendingPathComponent(sessionID)
+        let dir = root.appendingPathComponent(sessionID)
         let path = dir.appendingPathComponent("transcript.jsonl").path
 
         var dirStat = stat()
@@ -615,7 +622,8 @@ struct PCodeConversationTree: Equatable, Sendable {
         else { return nil }
 
         let size = max(0, Int(fdStat.st_size))
-        guard size > 0 else { return PCodeConversationTree() }
+        let stamp = PCodeJournalStamp(stat: fdStat)
+        guard size > 0 else { return (Data(), stamp) }
 
         var data = Data(count: size)
         var totalRead = 0
@@ -632,7 +640,7 @@ struct PCodeConversationTree: Equatable, Sendable {
             }
         }
         data.count = totalRead
-        return parse(journalData: data)
+        return (data, stamp)
     }
 
     // MARK: - Flattened Outline Projection
