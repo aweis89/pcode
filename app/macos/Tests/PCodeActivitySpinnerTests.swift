@@ -26,6 +26,8 @@ struct PCodeActivitySpinnerTests {
         #expect(PCodeActivityState.classify("Analyzing diff") == .thinking)
 
         #expect(PCodeActivityState.classify("Starting command") == .executing)
+        #expect(PCodeActivityState.classify("Waiting on command") == .executing)
+        #expect(PCodeActivityState.classify("Waiting for command") == .executing)
         #expect(PCodeActivityState.classify("Checking command") == .executing)
         #expect(PCodeActivityState.classify("Stopping command") == .executing)
         #expect(PCodeActivityState.classify("Delegating") == .executing)
@@ -48,10 +50,31 @@ struct PCodeActivitySpinnerTests {
     }
 
     @Test func distinguishesParallelWorkAndInputFromModelWait() {
+        #expect(PCodeActivityState.classify("Working with 1 agent") == .executing)
         #expect(PCodeActivityState.classify("Working with 2 agents") == .executing)
+        #expect(PCodeActivityState.isParallel("Working with 1 agent"))
         #expect(PCodeActivityState.isParallel("Working with 2 agents"))
         #expect(PCodeActivityState.isParallel("Running 3 tools"))
         #expect(!PCodeActivityState.isParallel("Working"))
+
+        #expect(PCodeActivityState.isDelegating("Working with 1 agent"))
+        #expect(PCodeActivityState.isDelegating("Working with 2 agents"))
+        #expect(PCodeActivityState.isDelegating("Delegating"))
+        #expect(!PCodeActivityState.isDelegating("Running command"))
+        #expect(!PCodeActivityState.isDelegating("Waiting on command"))
+        #expect(!PCodeActivityState.isDelegating("Running 3 tools"))
+        #expect(!PCodeActivityState.isDelegating("Waiting for model"))
+        #expect(!PCodeActivityState.isDelegating("Working"))
+
+        // Glyphs draws its own branching fork for sub-agents instead of the two-dot badge.
+        #expect(!PCodeStripActivityIndicator.showsParallelOverlay(style: .glyphs, phase: "Working with 1 agent"))
+        #expect(!PCodeStripActivityIndicator.showsParallelOverlay(style: .glyphs, phase: "Working with 2 agents"))
+        #expect(!PCodeStripActivityIndicator.showsParallelOverlay(style: .glyphs, phase: "Delegating"))
+        #expect(PCodeStripActivityIndicator.showsParallelOverlay(style: .glyphs, phase: "Running 3 tools"))
+        #expect(PCodeStripActivityIndicator.showsParallelOverlay(style: .nebula, phase: "Working with 1 agent"))
+        #expect(PCodeStripActivityIndicator.showsParallelOverlay(style: .adaptive, phase: "Working with 2 agents"))
+        #expect(!PCodeStripActivityIndicator.showsParallelOverlay(style: .shimmerArc, phase: "Working with 1 agent"))
+
         #expect(!PCodeActivityState.needsInput("Waiting for model"))
         #expect(PCodeActivityState.needsInput("Waiting for approval"))
         #expect(PCodeStatusPhaseStabilizer.isImmediate("Waiting for approval"))
@@ -181,6 +204,81 @@ struct PCodeActivitySpinnerTests {
         #expect(engine.settledTarget == .responding)
         #expect(engine.weight(for: .responding) > 0.98)
         #expect(engine.attentionWeight < 0.02)
+    }
+
+    @Test func morphEngineDelegatingBlendAvoidsCommandFlashAndSpringsWithinExecuting() {
+        var engine = PCodeActivityMorphEngine()
+        engine.step(rawTarget: .thinking, attention: false, delegating: false, at: 0.0)
+        #expect(engine.delegatingWeight == 0.0)
+
+        // Thinking -> Working with 1 agent snaps delegatingWeight immediately before executing becomes visible.
+        var t = 0.0
+        for _ in 0..<25 {
+            t += 1.0 / 30.0
+            engine.step(rawTarget: .executing, attention: false, delegating: true, at: t, dwellSeconds: 0)
+            #expect(engine.delegatingWeight == 1.0)
+        }
+        #expect(engine.weight(for: .executing) > 0.95)
+
+        // Working with 1 agent -> Running command (still executing) springs delegatingWeight smoothly down.
+        var sawMidBlend = false
+        for _ in 0..<45 {
+            t += 1.0 / 30.0
+            engine.step(rawTarget: .executing, attention: false, delegating: false, at: t, dwellSeconds: 0)
+            if engine.delegatingWeight > 0.2 && engine.delegatingWeight < 0.8 {
+                sawMidBlend = true
+            }
+        }
+        #expect(sawMidBlend)
+        #expect(engine.delegatingWeight < 0.02)
+
+        // Snap back to delegating, then leave to Responding: delegatingWeight holds at 1.0 so fork morphs directly to lines.
+        engine.step(rawTarget: .executing, attention: false, delegating: true, at: t + 1.0)
+        #expect(engine.delegatingWeight == 1.0)
+        let leaveStart = t + 1.0
+        for i in 1...15 {
+            engine.step(
+                rawTarget: .responding, attention: false, delegating: false,
+                at: leaveStart + Double(i) / 30.0, dwellSeconds: 0
+            )
+            #expect(engine.delegatingWeight == 1.0)
+        }
+    }
+
+    @MainActor @Test func glyphsSpinnerRendersDistinctBranchingForkForSubAgents() throws {
+        func pixels(_ image: CGImage) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            bytes.withUnsafeMutableBytes { buf in
+                let ctx = CGContext(
+                    data: buf.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                    bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            }
+            return bytes
+        }
+        let c1 = PCodeGyroSpinner.RGB(r: 0.08, g: 0.54, b: 1.0)
+        let c2 = PCodeGyroSpinner.RGB(r: 0.78, g: 0.36, b: 0.96)
+        for isLight in [false, true] {
+            var rendered: [[UInt8]] = []
+            for del in [0.0, 0.5, 1.0] {
+                let view = Canvas { gc, size in
+                    let frame = PCodeSpinFrame(
+                        size: size, t: 800_000_003.7, dt: 1.0 / 30.0,
+                        w: [0, 0, 1, 0], c1: c1, c2: c2, isLight: isLight, delegating: del
+                    )
+                    PCodeGlyphsSpinner.draw(&gc, frame, PCodeSpinScratch())
+                }
+                .frame(width: 28, height: 22)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 2
+                let cg = try #require(renderer.cgImage)
+                rendered.append(pixels(cg))
+            }
+            #expect(rendered[0] != rendered[2])
+            #expect(rendered[0] != rendered[1])
+            #expect(rendered[1] != rendered[2])
+        }
     }
 
     @Test func spinnerStyleCyclesThroughAdaptiveAndStandaloneStyles() {

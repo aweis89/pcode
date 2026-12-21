@@ -680,6 +680,10 @@ enum PCodeActivitySpinnerStyle: String, CaseIterable {
     /// amber on retries), rather than looking the same all turn.
     var morphs: Bool { self != .shimmerArc }
 
+    /// Whether the spinner draws its own sub-agent delegation form instead of
+    /// relying on the strip's generic two-dot parallel badge.
+    var hasCustomDelegatingForm: Bool { self == .glyphs }
+
     /// The canvas design behind the style, for those `PCodeCanvasMorphSpinner` draws.
     var canvasDraw: PCodeSpinDraw? {
         switch self {
@@ -971,6 +975,7 @@ struct PCodeStripActivityIndicator: View {
     private var helpText: String {
         if style.morphs {
             let label = PCodeActivityState.needsInput(phase) ? "Needs input"
+                : PCodeActivityState.isDelegating(phase) ? "Delegating"
                 : PCodeActivityState.isParallel(phase) ? "Parallel work" : activityState.label
             return "\(style.label) (\(label)) — click to switch spinner style"
         }
@@ -1005,10 +1010,16 @@ struct PCodeStripActivityIndicator: View {
         }
     }
 
+    static func showsParallelOverlay(style: PCodeActivitySpinnerStyle, phase: String) -> Bool {
+        style.morphs
+            && PCodeActivityState.isParallel(phase)
+            && !(style.hasCustomDelegatingForm && PCodeActivityState.isDelegating(phase))
+    }
+
     var body: some View {
         HStack(spacing: style.morphs ? 5 : 6) {
             spinner.overlay(alignment: .bottomTrailing) {
-                if style.morphs && PCodeActivityState.isParallel(phase) {
+                if Self.showsParallelOverlay(style: style, phase: phase) {
                     HStack(spacing: 1) {
                         Circle().fill(primary).frame(width: 3, height: 3)
                         Circle().fill(secondary).frame(width: 3, height: 3)
