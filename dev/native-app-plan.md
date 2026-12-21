@@ -1,6 +1,6 @@
 # Native app plan: making Ghostty a leaf in Pcode.app
 
-Status: steps 1, 2, 3a and 3b shipped (`native_composer` defaults to `on`; native transcript and composer live under `app/macos/PCode/`). Step 4 remains undecided. Check the current code before extending.
+Status: steps 1, 2, 3a and 3b shipped (`native_composer` defaults to `on`; native transcript and composer live under `app/macos/PCode/`). Step 4 remains undecided; a spike of it is written up under step 4. Check the current code before extending.
 
 ## Goal
 
@@ -506,6 +506,49 @@ Things the fork provides today that would need rebuilding:
 - The debug socket (`app/macos/PCode/Ghostty/Debug*.swift`), which already
   lives here but builds on Ghostty's surface views.
 - App basics: menu, keybindings and window restoration.
+
+#### Spike (2026-12-21): the container swap is mostly build work
+
+`dev/ghostty-leaf-spike/run.sh` checks whether the app can own its container
+and keep Ghostty as a prebuilt `GhosttyKit.xcframework` plus a vendored copy of
+upstream's Swift surface layer. Against the lock at `6d244209`:
+
+- `run.sh leaf`: our own `main` and `NSWindow` around one
+  `Ghostty.SurfaceView`, compiled with `swiftc` alone in about 10 seconds. No
+  Xcode project and no zig. The shell starts, text typed into it arrives and
+  it renders with Metal. It needs `zig-out/share/ghostty` and `terminfo` in
+  the bundle's `Resources`.
+- `run.sh full`: all of `app/macos/PCode` (344 files) typechecks with no
+  errors against the vendored layer and a 34-line `Stubs.swift`, with the rest
+  of upstream's Swift left out.
+
+What gets vendored: `Sources/Ghostty`, `Sources/Helpers` and nine files from
+`Features` (secure input, the `QuickTerminal*` config enums, `SplitTree`,
+`SplitView`): 88 of upstream's 162 Swift files, about 18,000 lines. The other
+74 files (about 16,000 lines: `AppDelegate`, the terminal window controllers,
+quick terminal, updater, AppleScript, App Intents, command palette) are not
+needed. Our Swift names them in four places, all
+`(NSApp.delegate as? AppDelegate)?.ghostty`.
+
+The vendored layer names the missing app shell in about 50 places (`Stubs.swift`
+lists every member). Those become our own delegate or get deleted.
+
+Not covered by the spike, and where the work is:
+
+- A replacement for upstream's `AppDelegate` (1,565 lines) and `MainMenu.xib`:
+  launch, the main menu and its keybinding sync, quit confirmation, config
+  reload, appearance sync, state restoration, open-file, the dock menu and
+  secure input. About half of it is already an `if replacesTerminalWindows`
+  branch into `PCodeHooks`.
+- The Xcode project (or SwiftPM package): the app target, the test target
+  (160 test files `@testable import Ghostty`, so keep the module name or
+  rename it in one pass), resources, entitlements and what `brand.sh` does.
+- Building and caching `GhosttyKit.xcframework` by lock and patch hash, so a
+  Swift build never runs zig. The Zig and shell-integration patches (0001,
+  0002, 0009, 0013) stay; the ten Swift, pbxproj and xcodebuild patches go,
+  their hook call sites becoming edits to the vendored copy.
+- An upstream bump becomes a three-way merge of the vendored files instead of
+  a patch rebase.
 
 ## The shell split: libghostty or something else
 
