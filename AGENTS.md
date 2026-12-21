@@ -26,6 +26,7 @@
 - **`gdbg.py snap` can double-print an unfocused `TextField` with a vertically mirrored copy.** Cross-check with AppKit `cacheDisplay` or a single `layer.render(in:)` before changing the UI; the debug capture walks and composites layers individually.
 - **Worker cap:** `-n auto` is capped at 4 workers (`tests/conftest.py`) because concurrent sessions exhausted RAM and swap. Don't pass `-n <cores>` to bypass it; on an otherwise idle machine, use `PYTEST_XDIST_AUTO_NUM_WORKERS=<n>`.
 - **Pinned Harness source:** `make harness-src` checks out the Pydantic AI repo (Harness source in `src/pydantic_ai_harness/pydantic_ai_harness/`, plus `docs/harness/` and `tests/harness/`) at the locked release under `tmp/pydantic-ai`. Read that rather than the website (which can describe unreleased APIs). The old `pydantic/pydantic-ai-harness` repo is frozen; don't read it.
+- **Harness/Pydantic AI bumps break without import errors:** pcode subclasses Harness internals (`SubAgents`, `BackgroundTools`, `RepoContext`, `FileSystem`, compaction strategies) and reads message framing in tests, so every private import can still resolve while behaviour has changed (0.79→0.83 took ~20 fixes). Open a draft PR right after the lock bump so CI lists every break, rather than trusting release notes or import checks.
 
 ## Logs and debugging
 
