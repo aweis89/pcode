@@ -292,8 +292,13 @@ struct PCodeAgentSettings: Equatable, Sendable {
         guard let key = Self.pairingKey(for: lead, in: workerEfforts),
               let effort = workerEfforts[key], effort != "default" else { return nil }
         let paired = Self.pairedWorker(for: lead, in: workers) ?? lead
-        return (worker ?? lead) == paired ? effort : nil
+        let runsOn = worker ?? lead
+        return runsOn == paired && Self.takesWorkerEffort(runsOn) ? effort : nil
     }
+
+    /// Whether workers on `spec` can run at a set effort: not a chain, whose members each
+    /// have their own (the core's `worker_effort` skips chains too).
+    static func takesWorkerEffort(_ spec: String) -> Bool { !spec.hasPrefix("chain:") }
 
     /// Save (or with `effort == nil`, clear) the effort `lead`'s default workers run at. Clearing
     /// pins `"default"` when another provider's entry for the same model would still apply, as

@@ -26,9 +26,9 @@ Defaults when unset:
 - `worker_efforts`: `{}` (per-lead effort for its default workers, one of
   `WORKER_EFFORTS`; unset or `"default"` means the worker model's own /effort,
   and an explicit `"default"` stops another provider's entry for the same model
-  from matching, as a `lead -> lead` pairing does). It applies only
-  while the worker runs on the paired model (or on the lead, for "same as lead"),
-  so switching the pairing never carries an effort onto an unrelated model.
+  from matching, as a `lead -> lead` pairing does). It belongs to the lead and
+  follows whatever its workers are paired with, applying only while a worker runs
+  on that model (or on the lead, for "same as lead"), never on a chain.
 
 A default worker (no explicit `model` on `delegate_task`) resolves in this order
 (`configured_worker` for steps 1-3, `fallback_worker` for step 4), the same for
@@ -677,7 +677,12 @@ def worker_effort(
     effort = resolved.worker_efforts[key]
     paired = pairing_for(lead_spec, policy=resolved) or lead_spec
     runs_on = worker or lead_spec
-    return effort if runs_on == paired and effort != "default" else None
+    if runs_on != paired or effort == "default":
+        return None
+    from pcode.fallback_chains import is_chain_spec
+
+    # A chain's members each have their own effort; /effort can't set one on the chain.
+    return None if is_chain_spec(runs_on) else effort
 
 
 def set_pairing(lead: str, worker: str | None) -> AgentPolicy:
@@ -1086,9 +1091,11 @@ def format_policy_status(
         f"Configured model: {pol.model} ({model_src})",
     ]
     lead_spec = resolve_model_spec(session_model)
+    # The worker that runs now (a session override wins over the pairing), as at runtime.
+    runs_on = None if eff.source in SAME_SOURCES else eff.model
     effort = (
-        worker_effort(lead_spec, pairing_for(lead_spec, policy=pol), policy=pol)
-        if lead_spec
+        worker_effort(lead_spec, runs_on, policy=pol)
+        if lead_spec and eff.source not in ("off", "invalid")
         else None
     )
     if (key := _match_pairing(pol.workers, lead_spec)) is not None:
