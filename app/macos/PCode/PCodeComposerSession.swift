@@ -521,6 +521,7 @@ final class PCodeComposerSession: ObservableObject {
         var initialState = PCodeHostClientState()
         initialState.model = resolvedSeed.model
         initialState.rateLimitFallbackFrom = resolvedSeed.rateLimitFallbackFrom
+        initialState.servedModel = resolvedSeed.servedModel
         initialState.team = isConductor ? nil : resolvedSeed.team
         initialState.effort = resolvedSeed.effort
         initialState.context = resolvedSeed.context
@@ -1282,6 +1283,7 @@ final class PCodeComposerSession: ObservableObject {
         let before = state.sessionID
         let previousModel = state.model
         let previousRateLimitFallbackFrom = state.rateLimitFallbackFrom
+        let previousServedModel = state.servedModel
         let previousTeam = state.team
         let previousEffort = state.effort
         let previousContext = state.context
@@ -1297,6 +1299,9 @@ final class PCodeComposerSession: ObservableObject {
                !previousRateLimitFallbackFrom.isEmpty,
                next.model == previousModel {
                 next.rateLimitFallbackFrom = previousRateLimitFallbackFrom
+            }
+            if next.servedModel.isEmpty, next.model == previousModel {
+                next.servedModel = previousServedModel
             }
             if !isConductor,
                next.team == nil,
@@ -1321,6 +1326,7 @@ final class PCodeComposerSession: ObservableObject {
             next.model = resolved.model
             next.team = isConductor ? nil : resolved.team
             next.rateLimitFallbackFrom = ""
+            next.servedModel = ""
         } else if let awaiting = awaitingConfigModel {
             let modelMatches = next.model == awaiting || next.team?.spec == awaiting
             let teamMatches: Bool
@@ -1344,6 +1350,7 @@ final class PCodeComposerSession: ObservableObject {
                     next.team = isConductor ? nil : expectedTeam
                 }
                 next.rateLimitFallbackFrom = ""
+                next.servedModel = ""
             }
         }
         if let pendingEffort, !pendingEffort.isEmpty {
@@ -1774,6 +1781,7 @@ final class PCodeComposerSession: ObservableObject {
         next.model = resolved.model
         next.team = isConductor ? nil : resolved.team
         next.rateLimitFallbackFrom = ""
+        next.servedModel = ""
         if isConductor {
             let ownEffort = PCodeConductor.loadEffort()
             next.effort = PCodeSessionSeed.supportsEffort(model: next.model) ? ownEffort : "n/a"

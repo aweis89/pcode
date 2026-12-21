@@ -32,7 +32,9 @@ class ResponseEnd:
     # "complete" unless the provider paused or cut the response short.
     state: str = "complete"
     provider: str = ""
+    # The model that answered, and the one asked for when that was another.
     model: str = ""
+    requested: str = ""
 
 
 @dataclass(frozen=True)

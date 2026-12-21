@@ -858,6 +858,8 @@ class SessionController:
         # When set, `self.model` was auto-switched away from this model spec because
         # of a provider rate limit; cleared by any explicit model selection.
         self.rate_limit_fallback_from: str | None = None
+        # (session model, the other model answering for it); see `served_model`.
+        self._served: tuple[str | None, str | None] = (None, None)
         # The model team in use (`pcode.teams.Team`), picked with /model team:NAME:
         # `self.model` is then its lead. Picking any other model clears it.
         self.team: Team | None = None
@@ -1388,6 +1390,8 @@ class SessionController:
         return {
             "model": self.model,
             "rate_limit_fallback_from": self.rate_limit_fallback_from or "",
+            # The model answering when the provider swapped `model` for another, or "".
+            "served_model": self.served_model or "",
             # The model team in use ({"name", "lead", "worker"}), or None; `model` is its lead.
             "team": self.team.as_dict() if self.team else None,
             # Every configured team, for a picker's `Team · NAME` rows (lead → worker).
@@ -3138,6 +3142,8 @@ class SessionController:
             runtime.failover_activated = failover_activated
         if hasattr(runtime, "warning_notice"):
             runtime.warning_notice = self.view.warning
+        if hasattr(runtime, "response_ended"):
+            runtime.response_ended = self._response_ended
         if hasattr(runtime, "notice"):
             runtime.notice = self.view.note
         if hasattr(runtime, "retained_notice"):
@@ -5315,6 +5321,7 @@ class SessionController:
                 prev_saved_fallback = saved.info.rate_limit_fallback_from
                 saved.info.model = model
                 saved.info.rate_limit_fallback_from = from_spec
+                saved.info.served_model = None
                 try:
                     saved.save_info()
                 except OSError:
@@ -5401,6 +5408,7 @@ class SessionController:
                 previous_fallback = saved.info.rate_limit_fallback_from
                 saved.info.model = model
                 saved.info.rate_limit_fallback_from = None
+                saved.info.served_model = None
                 try:
                     saved.save_info()
                 except OSError:
@@ -5469,6 +5477,44 @@ class SessionController:
         if not self.conductor_mode and (self.team or load_preferences().get("team")):
             updates["team"] = self.team.name if self.team else None
         self.persist_defaults(**updates)
+
+    @property
+    def served_model(self) -> str | None:
+        """The model answering for this session when the provider swapped its own for it.
+
+        Tied to the model it answered for, so choosing another clears it.
+        """
+        model, served = self._served
+        return served if model == self.model else None
+
+    def restore_served_model(self, info) -> None:
+        """Take a saved session's `served_model`, if it was saved for the model in use."""
+        self._served = (info.model, info.served_model)
+
+    def _response_ended(self, event) -> None:
+        """Show which model answered when it is not the session's, and when it is again."""
+        from pcode.accounts import strip_profile
+        from pcode.fallback_chains import is_chain_spec
+        from pcode.models import is_swapped
+
+        # A `$MODEL` turn runs on its own choice, which says nothing about the session's.
+        if not self.model or not event.model or self.borrowed_turn is not None:
+            return
+        if not is_chain_spec(self.model):
+            own = strip_profile(self.model).partition(":")[2]
+            # A response still in flight when /model switched away.
+            if is_swapped(event.provider, own, event.requested or event.model):
+                return
+        served = f"{event.provider}:{event.model}" if event.requested else None
+        if served == self.served_model:
+            return
+        self._served = (self.model, served)
+        saved = getattr(self.runtime, "session", None)
+        if saved is not None and saved.info.model == self.model:
+            saved.info.served_model = served
+            with suppress(OSError):
+                saved.save_info(touch=False)
+        self.view.session_changed()
 
     def _model_note(self, model: str) -> str:
         team = self.team
@@ -5815,6 +5861,11 @@ class SessionController:
             *([("Name", saved.info.name)] if saved and saved.info.name else []),
             *([("Title", saved.info.title)] if saved and saved.info.title else []),
             ("Model", self.model),
+            *(
+                [("Answering", f"{self.served_model} (swapped by the provider)")]
+                if self.served_model
+                else []
+            ),
             *(
                 [("Team", f"{self.team.spec}: {self.team.lead} → {self.team.worker}")]
                 if self.team
@@ -7003,6 +7054,8 @@ class SessionController:
                 and saved.info.model == self.model
             ):
                 self.rate_limit_fallback_from = saved.info.rate_limit_fallback_from
+            if saved is not None:
+                self.restore_served_model(saved.info)
             self._persist_session_context(only_if_missing=True, ignore_startup_pending=True)
             self.restore_side_threads()
             self._seen_stopped_host()
@@ -7115,6 +7168,7 @@ class SessionController:
         self.rate_limit_fallback_from = (
             None if retired is not None else saved.info.rate_limit_fallback_from
         )
+        self.restore_served_model(saved.info)
         from pcode.teams import Team
 
         # A session on a retired model carries on without its team.

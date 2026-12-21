@@ -75,6 +75,7 @@ struct PCodeSessionSeedTests {
             "turns": 4,
             "model": "google:gemini-4-neon",
             "rate_limit_fallback_from": "claude:claude-opus-4-6",
+            "served_model": "google:gemini-4-carbon",
             "context": "18k/1m",
         ], to: sessionsRoot.appendingPathComponent("sess-1/session.json"))
 
@@ -93,6 +94,7 @@ struct PCodeSessionSeedTests {
         #expect(loaded2.count == 1)
         #expect(loaded2[0].model == "google:gemini-4-neon")
         #expect(loaded2[0].rateLimitFallbackFrom == "claude:claude-opus-4-6")
+        #expect(loaded2[0].servedModel == "google:gemini-4-carbon")
         #expect(loaded2[0].context == "18k/1m")
     }
 

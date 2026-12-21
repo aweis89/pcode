@@ -1698,7 +1698,8 @@ final class PCodePeekController: ObservableObject {
         let context = rowTarget.info?.context ?? ""
         let team = rowTarget.info?.team?.spec ?? ""
         let fallback = rowTarget.info?.rateLimitFallbackFrom ?? ""
-        return "\(sid)|\(rowTarget.directory)|\(rowTarget.info?.projectPath ?? "")|\(model)|\(context)|\(team)|\(fallback)"
+        let served = rowTarget.info?.servedModel ?? ""
+        return "\(sid)|\(rowTarget.directory)|\(rowTarget.info?.projectPath ?? "")|\(model)|\(context)|\(team)|\(fallback)|\(served)"
     }
 
     private func cachedSeed(for rowTarget: PCodePeekTarget) -> PCodeSessionSeed? {

@@ -54,6 +54,15 @@ def test_footer_counts_running_jobs_before_model_metadata(
     assert "job" not in fragment_list_to_text(app.toolbar())
 
 
+def test_footer_shows_the_model_that_answered_instead_of_the_chosen_one(tmp_path, monkeypatch):
+    app, _ = make_app(tmp_path, monkeypatch, model="claude:claude-opus-5-6", width=300)
+    app.controller._served = ("claude:claude-opus-5-6", "claude:claude-haiku-5-5")
+    [text] = [t for style, t in app.toolbar() if style.endswith(".model-fallback")]
+    assert text.startswith("↳ claude:claude-haiku-5-5, not claude:claude-opus-5-6")
+    app.controller.model = "claude:claude-opus-5-5"
+    assert not any(style.endswith(".model-fallback") for style, _ in app.toolbar())
+
+
 def test_footer_home_branch_model_and_effort(tmp_path, monkeypatch):
     monkeypatch.setattr("pcode.context_usage.context_window", lambda model: 400_000)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)

@@ -429,6 +429,34 @@ def resolve_latest(spec: str) -> str:
     return spec
 
 
+# Providers that name the exact model that answered. Others report an alias's
+# target or a build of their own, which says nothing about a swap.
+_NAMES_SERVED_MODEL = frozenset({"anthropic", "claude", "openai", "openai-codex"})
+
+
+def _undated(model: str) -> str:
+    """`model` without its context size (`[1m]`), snapshot date or `-0` minor version."""
+    model = model.partition("[")[0]
+    return re.sub(r"[-@](\d{8}|\d{4}-\d{2}-\d{2})$", "", model).removesuffix("-0")
+
+
+def is_swapped(provider: str, requested: str, served: str) -> bool:
+    """Whether `served` is another model than the `requested` ID, not just its full name.
+
+    Providers answer with a different model when an organization restricts the
+    one asked for, or a safeguard redirects the request.
+    """
+    if provider not in _NAMES_SERVED_MODEL or not served or requested.endswith("-latest"):
+        return False
+    asked, answered = _undated(requested), _undated(served)
+    if asked == answered:
+        return False
+    if provider in ("anthropic", "claude"):
+        return asked.startswith("claude-")  # not Claude Code's `opus`
+    # OpenAI's short names stand for a variant: `gpt-5.6` is `gpt-5.6-sol`.
+    return not answered.startswith(f"{asked}-")
+
+
 def with_latest(specs: Iterable[str]) -> set[str]:
     """`specs`, plus the model each `-latest` one means now."""
     specs = set(specs)

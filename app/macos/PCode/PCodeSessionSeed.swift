@@ -6,6 +6,7 @@ import Foundation
 struct PCodeSessionSeed: Equatable {
     var model: String = ""
     var rateLimitFallbackFrom: String = ""
+    var servedModel: String = ""
     var team: PCodeModelTeamInfo? = nil
     var effort: String = ""
     var context: String = ""
@@ -106,6 +107,7 @@ struct PCodeSessionSeed: Equatable {
             }
         }
         let rateLimitFallbackFrom = (info?.model == model) ? (info?.rateLimitFallbackFrom ?? "") : ""
+        let servedModel = (info?.model == model) ? (info?.servedModel ?? "") : ""
         let effort = resolveEffort(
             forModel: model,
             userPrefs: userPrefs,
@@ -128,6 +130,7 @@ struct PCodeSessionSeed: Equatable {
         return PCodeSessionSeed(
             model: model,
             rateLimitFallbackFrom: rateLimitFallbackFrom,
+            servedModel: servedModel,
             team: team,
             effort: effort,
             context: context,

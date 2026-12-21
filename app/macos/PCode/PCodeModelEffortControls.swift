@@ -19,6 +19,10 @@ struct PCodeModelEffortControls: View {
         return pane.rateLimitFallbackFrom
     }
 
+    private var activeServedModel: String {
+        session.state.model.isEmpty ? "" : session.state.servedModel
+    }
+
     private var activeTeam: PCodeModelTeamInfo? {
         if !session.state.model.isEmpty {
             return session.state.team
@@ -50,8 +54,10 @@ struct PCodeModelEffortControls: View {
             HStack(spacing: 0) {
                 PCodeComposerModelPill(
                     session: session, model: activeModel, team: activeTeam, worker: worker,
-                    display: PCodeNativeSessionPaneContent.modelPillDisplay(model: activeModel, team: activeTeam, worker: worker),
+                    display: PCodeNativeSessionPaneContent.modelPillDisplay(
+                        model: activeModel, team: activeTeam, worker: worker, servedModel: activeServedModel),
                     rateLimitFallbackFrom: activeRateLimitFallbackFrom,
+                    servedModel: activeServedModel,
                     interactive: interactive, isDark: scheme == .dark,
                     layout: PCodeComposerToolbarLayout.preset(.wide, badge: .none), aboveEditor: aboveEditor)
                 if let effort = PCodeSessionMetadataDisplay.normalizedEffort(activeEffort) {

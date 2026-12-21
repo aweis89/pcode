@@ -63,7 +63,7 @@ struct PCodeClosedSessionComposerTray: View {
     ) -> PCodeComposerToolbarLayout.Content {
         PCodeComposerToolbarLayout.Content(
             model: modelDisplay,
-            isRateLimitFallback: !seed.rateLimitFallbackFrom.isEmpty,
+            isFallback: !seed.rateLimitFallbackFrom.isEmpty || !seed.servedModel.isEmpty,
             effort: effortLabel,
             context: seed.context.isEmpty ? "" : PCodeNativeSessionPaneContent.contextLabel(seed.context),
             access: seed.sandbox.enabled ? "Sandbox" : "Full access",
@@ -76,7 +76,7 @@ struct PCodeClosedSessionComposerTray: View {
             spillRoute: PCodeSessionAgents.spillRoute(
                 lead: seed.model, profileID: nil, routing: routing))
         let modelDisplay = PCodeNativeSessionPaneContent.modelPillDisplay(
-            model: seed.model, team: seed.team, worker: worker)
+            model: seed.model, team: seed.team, worker: worker, servedModel: seed.servedModel)
         let effortLabel = PCodeSessionMetadataDisplay.normalizedEffort(seed.effort)
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         let scale = PCodeComposerToolbarLayout.controlScale(typographySize: typography.snapshot.size)
@@ -195,12 +195,12 @@ struct PCodeClosedSessionComposerTray: View {
     ) -> some View {
         HStack(spacing: PCodeComposerToolbarLayout.spacing) {
             if let modelDisplay {
-                let isRateLimitFallback = !seed.rateLimitFallbackFrom.isEmpty
+                let isFallback = !seed.rateLimitFallbackFrom.isEmpty || !seed.servedModel.isEmpty
                 let team = seed.team
                 Button { onWake(.openModelPicker) } label: {
                     PCodeComposerModelPillLabel(
                         display: layout.modelDisplay(modelDisplay),
-                        isRateLimitFallback: isRateLimitFallback,
+                        isFallback: isFallback,
                         showsChevron: true,
                         isDark: theme.isDark
                     )
@@ -210,15 +210,17 @@ struct PCodeClosedSessionComposerTray: View {
                 }
                 .modifier(PCodeComposerControl())
                 .accessibilityLabel(
-                    team.map { "\($0.lead) → \($0.worker)" }
-                        ?? worker.map { "\(seed.model) → \($0.spec)" } ?? seed.model)
+                    (seed.servedModel.isEmpty ? "" : "\(seed.servedModel), answering instead of ")
+                        + (team.map { "\($0.lead) → \($0.worker)" }
+                            ?? worker.map { "\(seed.model) → \($0.spec)" } ?? seed.model))
                 .help(
                     PCodeNativeSessionPaneContent.modelPillTooltip(
                         model: seed.model,
                         team: team,
                         rateLimitFallbackFrom: seed.rateLimitFallbackFrom,
                         interactive: true,
-                        worker: worker
+                        worker: worker,
+                        servedModel: seed.servedModel
                     )
                 )
             }

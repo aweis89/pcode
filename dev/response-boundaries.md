@@ -24,6 +24,9 @@ run, from the `after_model_request` hook (`pcode.response_boundary`):
   the response ends.
 - `finish_reason` is Pydantic AI's normalized value and is `""` where the
   provider reports none. Use `tool_calls` to decide whether the model stopped.
+- `requested` is the model asked for when the provider answered with another
+  (`pcode.models.is_swapped`), else `""`. The controller turns it into the
+  session's `served_model`, which the footer and the app's model pill show.
 - `state` is `complete` unless the provider paused or cut the response short.
 
 `Message` also carries `phase` when the provider labels its text. OpenAI's

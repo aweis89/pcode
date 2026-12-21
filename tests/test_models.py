@@ -402,3 +402,25 @@ def test_other_specs_are_not_aliases(spec):
     from pcode.models import resolve_latest
 
     assert resolve_latest(spec) == spec
+
+
+@pytest.mark.parametrize(
+    ("provider", "requested", "served", "swapped"),
+    [
+        ("claude", "claude-opus-5-6", "claude-haiku-5-5", True),
+        ("anthropic", "claude-opus-5-6", "claude-opus-5-5", True),
+        ("openai", "gpt-6.3-astra", "gpt-6.2-astra", True),
+        ("claude", "opus", "claude-opus-5-6", False),
+        ("claude", "claude-opus-5-6[1m]", "claude-opus-5-6", False),
+        ("anthropic", "claude-haiku-4-5", "claude-haiku-4-5-20251001", False),
+        ("openai", "gpt-5", "gpt-5-2025-08-07", False),
+        ("openai", "gpt-5.6", "gpt-5.6-sol", False),
+        ("google", "gemini-flash-latest", "gemini-4-neon", False),
+        ("openrouter", "anthropic/claude-opus-5-6", "claude-opus-5.6", False),
+        ("claude", "claude-opus-5-6", "", False),
+    ],
+)
+def test_a_swapped_model_is_told_from_an_alias_or_snapshot(provider, requested, served, swapped):
+    from pcode.models import is_swapped
+
+    assert is_swapped(provider, requested, served) is swapped

@@ -145,6 +145,26 @@ struct PCodeComposerTests {
         #expect(editor.registeredDraggedTypes.contains(.fileURL))
     }
 
+    @Test func modelPillShowsTheModelThatAnsweredWhenTheProviderSwapsIt() throws {
+        var state = PCodeHostClientState()
+        state.applySession(["model": "claude:claude-opus-5-6", "served_model": "claude:claude-haiku-5-5"])
+        #expect(state.model == "claude:claude-opus-5-6")
+        let display = try #require(PCodeNativeSessionPaneContent.modelPillDisplay(
+            model: state.model, team: nil, servedModel: state.servedModel))
+        #expect(display.model == "Haiku 5.5")
+        let tooltip = PCodeNativeSessionPaneContent.modelPillTooltip(
+            model: state.model, team: nil, rateLimitFallbackFrom: "", interactive: true,
+            servedModel: state.servedModel)
+        #expect(tooltip.hasPrefix("claude:claude-haiku-5-5 is answering, not claude:claude-opus-5-6."))
+
+        state.applySession(["model": "claude:claude-opus-5-6", "served_model": ""])
+        #expect(state.servedModel.isEmpty)
+        var seed = PCodeSessionSeed(model: "claude:claude-opus-5-6")
+        #expect(!PCodeClosedSessionComposerTray.toolbarContent(seed: seed, modelDisplay: nil, effortLabel: nil).isFallback)
+        seed.servedModel = "claude:claude-haiku-5-5"
+        #expect(PCodeClosedSessionComposerTray.toolbarContent(seed: seed, modelDisplay: nil, effortLabel: nil).isFallback)
+    }
+
     @Test @MainActor func composerLabelsKeepDetailsAvailableWithoutExtraChrome() {
         let editor = PCodeComposerEditorView()
         #expect(editor.textView.toolTip?.contains("⇧↩") == true)

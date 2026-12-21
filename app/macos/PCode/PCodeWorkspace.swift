@@ -6128,6 +6128,7 @@ final class PCodeWorkspace: ObservableObject {
         if !model.isEmpty {
             if model != savedInfo?.model {
                 seed.rateLimitFallbackFrom = ""
+                seed.servedModel = ""
             }
             if model.hasPrefix("team:") {
                 let teamName = String(model.dropFirst("team:".count))

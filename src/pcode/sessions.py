@@ -65,6 +65,9 @@ class SessionInfo(BaseModel):
     # Model this session auto-switched away from after hitting a rate limit; cleared
     # when the user explicitly selects a model.
     rate_limit_fallback_from: str | None = None
+    # The model that last answered (`provider:name`) when the provider used
+    # another than `model`; None while `model` itself answers.
+    served_model: str | None = None
     input_tokens: int = 0
     output_tokens: int = 0
     # Defaulted, so a session written before cache accounting still loads.

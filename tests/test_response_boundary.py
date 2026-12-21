@@ -1,5 +1,8 @@
 import asyncio
 import json
+from contextlib import asynccontextmanager
+from io import StringIO
+from types import SimpleNamespace
 
 from pydantic_ai import Agent
 from pydantic_ai.messages import (
@@ -9,8 +12,10 @@ from pydantic_ai.messages import (
     TextPart,
     ToolCallPart,
 )
-from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel, FunctionStreamedResponse
+from rich.console import Console
 
+from pcode.app import PreviewApp
 from pcode.host import OBSERVER_SKIPPED_KINDS
 from pcode.host_protocol import EVENT_TYPES
 from pcode.live import AgentRuntime
@@ -88,6 +93,80 @@ def test_an_unsaved_run_drops_the_boundary_without_drawing_it():
     assert not any(isinstance(event, ResponseEnd) for event in events)
 
 
+class ClaudeStream(FunctionStreamedResponse):
+    provider_name = "claude"
+
+
+class Swapping(FunctionModel):
+    """A `claude:` model whose provider answers with whatever `served` names."""
+
+    served = "claude-haiku-5-5"
+
+    @property
+    def system(self):
+        return "claude"
+
+    @asynccontextmanager
+    async def request_stream(self, *args, **kwargs):
+        async with super().request_stream(*args, **kwargs) as stream:
+            stream._model_name = self.served
+            stream.__class__ = ClaudeStream
+            yield stream
+
+
+def test_the_session_shows_the_model_that_answered_until_its_own_does(tmp_path):
+    from pcode.sessions import read_info
+
+    async def say(messages, info):
+        yield "hi"
+
+    model = Swapping(stream_function=say, model_name="claude-opus-5-6")
+
+    async def run():
+        session = SavedSession.create("claude:claude-opus-5-6", tmp_path, tmp_path / "sessions")
+        runtime = AgentRuntime(Agent(model), session)
+        app = PreviewApp(
+            workspace=tmp_path,
+            model="claude:claude-opus-5-6",
+            runtime=runtime,
+            console=Console(file=StringIO(), width=120),
+        )
+        controller = app.controller
+        runtime.response_ended = controller._response_ended
+
+        async def ask():
+            async for _ in runtime.stream("hello"):
+                pass
+
+        await ask()
+        assert controller.served_model == "claude:claude-haiku-5-5"
+        assert controller.session_state()["served_model"] == "claude:claude-haiku-5-5"
+        assert read_info(session.directory).served_model == "claude:claude-haiku-5-5"
+        # A `$MODEL` turn runs on its own choice.
+        controller.borrowed_turn = object()
+        model.served = "claude-opus-5-6"
+        await ask()
+        assert controller.served_model == "claude:claude-haiku-5-5"
+        controller.borrowed_turn = None
+        await ask()
+        assert controller.served_model is None
+        assert read_info(session.directory).served_model is None
+        # Another choice clears it, and a late answer for the old one is not news.
+        model.served = "claude-haiku-5-5"
+        await ask()
+        controller.model = "claude:claude-opus-5-5"
+        assert controller.served_model is None
+        await ask()
+        assert controller.served_model is None
+        runtime.close()
+        return session
+
+    session = asyncio.run(run())
+    ends = [record for record in journal(session) if record["kind"] == "ResponseEnd"]
+    assert (ends[0]["model"], ends[0]["requested"]) == ("claude-haiku-5-5", "claude-opus-5-6")
+    assert ends[1]["requested"] == ""
+
+
 def test_a_provider_phase_label_is_kept_on_the_message():
     translator = EventTranslator.__new__(EventTranslator)
     translator.emitted_text = False
@@ -126,7 +205,9 @@ def test_typed_calls_count_and_provider_run_calls_do_not():
 
     async def run():
         return await ResponseBoundary().after_model_request(
-            Context(), request_context=None, response=response
+            Context(),
+            request_context=SimpleNamespace(model=SimpleNamespace(model_name="test")),
+            response=response,
         )
 
     assert asyncio.run(run()) is response

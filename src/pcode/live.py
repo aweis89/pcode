@@ -292,6 +292,8 @@ class AgentRuntime:
         self.compaction_notice = lambda text: None
         self.retry_notice = lambda text: None
         self.warning_notice = lambda text: None
+        # Called as each of the conversation's responses ends, with its `ResponseEnd`.
+        self.response_ended: Callable[[ResponseEnd], None] = lambda event: None
         # Called when a non-borrowed turn switches to a fallback model because of a
         # rate limit: (from_spec, to_spec).
         self.failover_activated: Callable[[str, str], None] = lambda from_spec, to_spec: None
@@ -1914,6 +1916,7 @@ class AgentRuntime:
                         # meets an event kind it cannot decode.
                         if saved:
                             saved.event(event, run_id=run_id)
+                        self.response_ended(event)
                         continue
                     if saved:
                         saved.event(event, run_id=run_id)
