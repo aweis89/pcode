@@ -1,7 +1,7 @@
 // swift-tools-version:5.9
 // Every Swift library Pcode.app uses. Pcode.xcodeproj links this package's one
 // product, so a new library is a change here alone: add it below and to
-// PCodeDeps.swift, build, then commit the Package.resolved Xcode updates in
+// PCodeDeps.swift, build with PCODE_UPDATE_PACKAGES=1, then commit the Package.resolved Xcode updates in
 // Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm.
 import PackageDescription
 

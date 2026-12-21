@@ -441,11 +441,13 @@ Traps:
   signature) recompiles every test file, whatever `ONLY=` says: about 150s at
   the local `-jobs 4`. A body-only edit costs about 30s.
 - `Package.resolved` lives in
-  `app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/` and
-  must keep Xcode's own `originHash`. Editing pins by hand without a matching
-  hash makes Xcode re-resolve and quietly float every unpinned transitive
-  package (it once dropped SwiftTreeSitter from 0.25.0 to 0.10.0). After
-  adding a library, check the transitive versions in the diff Xcode writes.
+  `app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/`. Its
+  `originHash` differs per checkout path, so a plain `xcodebuild` in any other
+  checkout (or CI) ignores the pins and quietly floats every transitive
+  package (it dropped SwiftTreeSitter from 0.25.0 to 0.10.0). `build.sh`
+  prevents that with `-onlyUsePackageVersionsFromResolvedFile`. After editing
+  `Deps/Package.swift`, build once with `PCODE_UPDATE_PACKAGES=1`, then check
+  the transitive versions in the diff and put back any that floated.
 - A zig build of GhosttyKit fails at `metal Ghostty (Ghostty.ir)` when the
   Metal toolchain is missing (Xcode 26+ ships without it, and an Xcode
   update can drop it again). Builds that hit the GhosttyKit cache never see
