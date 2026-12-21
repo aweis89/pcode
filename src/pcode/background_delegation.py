@@ -651,11 +651,12 @@ class BackgroundDelegation(BackgroundTools):
         from pydantic_graph import End
 
         if isinstance(result, End) and isinstance(result.data.output, DeferredToolRequests):
-            # A deferred-tool pause is upstream's to settle: it waits for live
-            # tasks and records their results in dispatch order. No pcode agent
-            # ends on one today. If one ever does, this wait must wake for worker
-            # questions and steering as `_wait_step` does, or a worker blocked
-            # on a parent answer holds the pause forever.
+            # A deferred-tool pause is left to upstream, which since Harness 0.81
+            # waits only for its own in-flight calls, not these children: a
+            # detached child would be cancelled with the run and its result
+            # lost. No pcode agent ends on one today. If one ever does, wait
+            # here for `_live` children (waking for worker questions and
+            # steering as `_wait_step` does), then requeue in dispatch order.
             return await super().after_node_run(ctx, node=node, result=result)
         for outcome in self._arrived():
             self._deliver(ctx, outcome)

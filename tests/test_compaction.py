@@ -204,13 +204,16 @@ def test_recompaction_updates_the_newest_summary_and_keeps_only_its_own(monkeypa
         calls = []
         source = [*start, *history()[1:]]
         result = await summarize(source, model=summary_model(calls))
-        # Since Harness 0.82 a legacy summary in the standing system prompt stays
-        # there and the new summary is written fresh rather than as its update;
-        # either way the newest one still reaches the summarizer.
-        assert "newest summary" in calls[-1][0][-1].parts[0].content
+        previous = calls[-1][0][-1].parts[0].content.split("<previous-summary>")
+        assert len(previous) > 1 and "newest summary" in previous[-1]
+        assert "oldest summary" not in calls[-1][0][-1].parts[0].content
         parts = [part for message in result.messages for part in message.parts]
+        # The legacy summaries are replaced by one summary in Harness's own form.
         assert [p.content for p in parts if isinstance(p, CompactionPart)] == [SUMMARY.strip()]
-        assert "newest summary" in str(result.messages)
+        assert not any(
+            isinstance(p, SystemPromptPart) and p.content.startswith(LEGACY_SUMMARY_PREFIX)
+            for p in parts
+        )
         assert "Fix auth" in str(result.messages)
         assert is_provider_valid(result.messages)
 
@@ -966,3 +969,20 @@ def test_cli_backed_models_never_compact_in_context():
     assert serves_through_cli(SimpleNamespace(models=[api, cli]))
     assert serves_through_cli(SimpleNamespace(wrapped=SimpleNamespace(models=[cli])))
     assert not serves_through_cli(SimpleNamespace(models=[api], wrapped=api))
+
+
+def test_in_context_spend_is_metered_whether_or_not_the_record_is_used():
+    from pydantic_ai.models import ModelRequestParameters
+
+    from pcode.compaction import _Metered
+
+    def answer(messages, info):
+        return ModelResponse(
+            parts=[TextPart("no record")], usage=RequestUsage(input_tokens=900, output_tokens=7)
+        )
+
+    metered = _Metered(FunctionModel(function=answer))
+    request = [ModelRequest(parts=[UserPromptPart("compact")])]
+    asyncio.run(metered.request(request, None, ModelRequestParameters()))
+    assert (metered.spent.requests, metered.spent.input_tokens) == (1, 900)
+    assert metered.spent.output_tokens == 7

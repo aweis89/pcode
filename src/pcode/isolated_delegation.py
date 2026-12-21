@@ -10,6 +10,7 @@ import asyncio
 import logging
 import os
 import signal
+from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -314,6 +315,8 @@ class WorkspaceSubAgents(SubAgents):
                 *extra,
             ]
         run._per_run = True
+        # Its own `max_calls` counts: `copy` would share the template's.
+        run._calls = Counter()
         run._run_toolset = run._make_toolset()
         return run
 

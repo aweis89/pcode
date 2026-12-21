@@ -162,17 +162,17 @@ a prompt of its own turn, after any running one; return `None` to send nothing.
 from pydantic_ai import Agent
 
 reviewer = Agent(name="reviewer", description="Review a diff for bugs", instructions="...")
-pcode.subagent(reviewer, timeout_seconds=600)
+pcode.subagent(reviewer, timeout=600)
 ```
 
 The agent is listed beside the worker under `delegate_task`. Leave its model
 unset to run on the session's model; keyword options are Harness `SubAgent`
-fields (`usage_limits`, `timeout_seconds`, `max_calls`). Give it capabilities
+fields (`usage_limits`, `timeout`, `max_calls`). Give it capabilities
 of its own; the parent's tools are not inherited.
 
 Without an explicit `usage_limits` the delegate gets its own uncapped request
 counter, so a long delegation cannot exhaust the turn, and it has no timeout.
-Pass `usage_limits=UsageLimits(request_limit=N)` or `timeout_seconds` to bound
+Pass `usage_limits=UsageLimits(request_limit=N)` or `timeout` to bound
 it; either returns a steering message and discards the delegate's result.
 Overriding it with `None` shares the parent's counter, where the library's
 50-request default aborts the run.

@@ -468,9 +468,9 @@ def setup(pcode) -> None:
     if STATE.pane:
         pcode.add_capability(pane_browser_capability(pcode))
         pcode.instructions(DELEGATE_INSTRUCTIONS)
-        pcode.subagent(_pane_subagent(pcode), timeout_seconds=900)
+        pcode.subagent(_pane_subagent(pcode), timeout=900)
         return
     toolset = STATE.open()
     pcode.add_capability(_capability(pcode, toolset))
     pcode.instructions(DELEGATE_INSTRUCTIONS)
-    pcode.subagent(_subagent(pcode, toolset), timeout_seconds=900)
+    pcode.subagent(_subagent(pcode, toolset), timeout=900)

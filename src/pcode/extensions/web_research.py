@@ -51,7 +51,7 @@ def _exa_tools():
         client=None,  # Harness builds the client from EXA_API_KEY; the model never sees it.
         max_results=SEARCH_RESULTS,
         max_text_chars=EXA_PAGE_CHARS,
-        include_deep_search=False,
+        tools=("web_search", "get_page"),  # Not deep_search.
     )
     return Tool(exa.web_search, name="web_search"), Tool(exa.get_page, name="get_page")
 

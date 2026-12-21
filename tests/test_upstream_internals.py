@@ -130,6 +130,7 @@ OWN_HELPERS = {
     },
     "pcode.antigravity_tools.LoadBridgedCapabilities": {"_load"},
     "pcode.claude_sdk.model.ClaudeModel": {"_lineage"},
+    "pcode.compaction._Metered": {"_bill"},
     "pcode.fallback_chains.FailoverModel": {
         "_candidate_entries",
         "_match_candidate",

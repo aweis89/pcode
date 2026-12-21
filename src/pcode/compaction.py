@@ -17,17 +17,21 @@ from pydantic_ai.capabilities import (
     CompactionModelRequest,
     CompactionRequest,
 )
+from pydantic_ai.exceptions import FallbackExceptionGroup
 from pydantic_ai.messages import (
     BinaryContent,
     CompactionPart,
     FilePart,
     FileUrl,
+    ModelRequest,
     ModelResponse,
+    SystemPromptPart,
     ToolReturnPart,
     UploadedFile,
     UserPromptPart,
 )
 from pydantic_ai.models import infer_model
+from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.usage import RunUsage
 from pydantic_ai_harness.compaction import (
     ClampOversizedMessages,
@@ -277,6 +281,9 @@ class ClampedSummary(AbstractCapability):
             return result
         # Core requires the kept tail to be the given history's own last messages,
         # unchanged; clamping maps message to message, so the originals line up.
+        # So only what is summarized is clamped: an oversized part in the kept
+        # tail stays whole (Harness 0.79's tier clamped it too), which can leave
+        # a tightened attempt above the threshold.
         kept = len(result.messages) - result.kept_from
         tail = list(request.messages[len(request.messages) - kept :]) if kept else []
         return replace(result, messages=[*result.messages[: result.kept_from], *tail])
@@ -378,7 +385,11 @@ async def summarize(messages, *, model, focus=None, usage=None, window=None, par
     warm_token = session_pool.bind_keep_warm(False)
     try:
         candidate = await compact_now(
-            strategy, deepcopy(messages), model=model, focus=focus, usage=usage
+            strategy,
+            lift_legacy_summaries(deepcopy(messages)),
+            model=model,
+            focus=focus,
+            usage=usage,
         )
     finally:
         session_pool.unbind_keep_warm(warm_token)
@@ -399,6 +410,41 @@ async def summarize(messages, *, model, focus=None, usage=None, window=None, par
                 ),
             )
     return finish(messages, candidate, measured, parameters)
+
+
+# How Harness before 0.66 stored a summary: a system prompt opening with this.
+LEGACY_SUMMARY_PREFIX = "Summary of previous conversation:\n\n"
+
+
+def lift_legacy_summaries(messages: list) -> list:
+    """Move summaries Harness before 0.66 stored as system prompts out of the standing prompt.
+
+    Harness 0.82+ keeps a system prompt in the first request as standing content,
+    so a legacy summary merged there would outlive every later compaction. In a
+    request of their own after it, newest first as they were stored, Harness
+    takes the newest as the summary to update and drops the rest.
+    """
+
+    def legacy(part) -> bool:
+        return (
+            isinstance(part, SystemPromptPart)
+            and getattr(part, "scope", None) != "request"
+            and part.content.startswith(LEGACY_SUMMARY_PREFIX)
+        )
+
+    lifted = [part for message in messages for part in message.parts if legacy(part)]
+    if not lifted:
+        return messages
+    kept = []
+    for message in messages:
+        if isinstance(message, ModelRequest) and any(legacy(part) for part in message.parts):
+            parts = [part for part in message.parts if not legacy(part)]
+            if not parts:
+                continue
+            message = replace(message, parts=parts)
+        kept.append(message)
+    at = 1 if kept and isinstance(kept[0], ModelRequest) else 0
+    return [*kept[:at], ModelRequest(parts=lifted), *kept[at:]]
 
 
 @dataclass(frozen=True)
@@ -426,6 +472,19 @@ def measure(messages, parameters=None) -> Measured:
     return Measured(before, schemas, density)
 
 
+def request_usage(usage: RunUsage):
+    """`usage`'s token counts as the `RequestUsage` the ledger records."""
+    from pydantic_ai.usage import RequestUsage
+
+    return RequestUsage(
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        cache_read_tokens=usage.cache_read_tokens,
+        cache_write_tokens=usage.cache_write_tokens,
+        cache_write_1h_tokens=getattr(usage, "cache_write_1h_tokens", 0),
+    )
+
+
 async def record_in_ledger(model, usage) -> None:
     """Record a compaction request's tokens in the usage ledger, which no run records for it."""
     if usage.input_tokens <= 0 and usage.output_tokens <= 0:
@@ -450,31 +509,77 @@ async def record_in_ledger(model, usage) -> None:
         raise
 
 
-def warm_cache(messages, now: datetime | None = None) -> bool:
-    """Whether the history's last response is recent enough for its prompt cache to be warm."""
+def warm_cache(messages, model=None, now: datetime | None = None) -> bool:
+    """Whether the history's last response is recent enough for its prompt cache to be warm.
+
+    With `model`, the response must also have come from it (or a candidate of its
+    fallback chain): another model's cache is no use to it.
+    """
     last = next((m for m in reversed(messages) if isinstance(m, ModelResponse)), None)
     if last is None or last.timestamp is None:
         return False
+    if model is not None and last.model_name:
+        names = {getattr(m, "model_name", None) for m in _models_behind(model)}
+        if last.model_name not in names:
+            return False
     return (now or datetime.now(timezone.utc)) - last.timestamp < WARM_CACHE
+
+
+def _models_behind(model):
+    """`model`, the models it wraps and its fallback candidates."""
+    pending, found = [model], []
+    while pending and len(found) < 16:
+        current = pending.pop()
+        if current is None or isinstance(current, str):
+            continue
+        found.append(current)
+        pending.extend(getattr(current, "models", None) or ())
+        pending.append(getattr(current, "wrapped", None))
+    return found
 
 
 def serves_through_cli(model) -> bool:
     """Whether `model`, or a model behind it, answers through an agent CLI rather than the API.
 
     `claude:` and `antigravity:` requests go through a CLI session, so a request
-    built from the conversation's history is not sent as the bytes it cached.
+    built from the conversation's history is not sent as the bytes it cached. One
+    such candidate in a fallback chain is enough: the record could go to it.
     """
-    pending, looked = [model], 0
-    while pending and looked < 16:
-        current = pending.pop()
-        looked += 1
-        if current is None or isinstance(current, str):
-            continue
-        if type(current).__module__.startswith(("pcode.claude_sdk", "pcode.antigravity")):
-            return True
-        pending.extend(getattr(current, "models", None) or ())
-        pending.append(getattr(current, "wrapped", None))
-    return False
+    return any(
+        type(current).__module__.startswith(("pcode.claude_sdk", "pcode.antigravity"))
+        for current in _models_behind(model)
+    )
+
+
+class _Metered(WrapperModel):
+    """The conversation's model, adding up what each request through it was billed.
+
+    `InContextCompaction` counts its record request on `ctx.usage`, which workers
+    share with the parent, so a before/after difference there could take in a
+    worker's tokens. Counting at the model sees only this compaction's requests,
+    whether or not the record is used.
+    """
+
+    def __init__(self, wrapped):
+        super().__init__(wrapped)
+        self.spent = RunUsage()
+
+    def _bill(self, attempts) -> None:
+        for attempt in attempts or ():
+            if attempt.usage is not None:
+                self.spent.incr(attempt.usage)
+
+    async def request(self, messages, model_settings, model_request_parameters):
+        try:
+            response = await super().request(messages, model_settings, model_request_parameters)
+        except FallbackExceptionGroup as error:
+            # Responses a fallback chain moved on from were billed all the same.
+            self._bill(error.attempts)
+            raise
+        self.spent.requests += 1
+        self.spent.incr(response.usage)
+        self._bill(response.failed_attempts)
+        return response
 
 
 async def compact_in_context(ctx, request_context, messages, *, usage: RunUsage):
@@ -493,15 +598,16 @@ async def compact_in_context(ctx, request_context, messages, *, usage: RunUsage)
     if (setting or SETTINGS["autocompact_in_context"].default) != "on":
         return None
     model = request_context.model
-    if serves_through_cli(model) or not warm_cache(messages):
+    if serves_through_cli(model) or not warm_cache(messages, model):
         return None
     parameters = request_context.model_request_parameters
     measured = measure(messages, parameters)
+    metered = _Metered(model)
     request = CompactionRequest(
         reason="threshold",
         messages=list(messages),
         conversation_request=CompactionModelRequest(
-            model=model, settings=request_context.model_settings, parameters=parameters
+            model=metered, settings=request_context.model_settings, parameters=parameters
         ),
     )
     # A model failure on an automatic compaction is recorded on its span and
@@ -512,15 +618,16 @@ async def compact_in_context(ctx, request_context, messages, *, usage: RunUsage)
         result = await InContextCompaction().compact_history(ctx, request)
     except Exception:
         logger.warning("In-context compaction failed; summarizing instead", exc_info=True)
-        return None
+        result = None
+    finally:
+        # Into the session's totals and the ledger whether or not it is used.
+        usage.incr(metered.spent)
+        await record_in_ledger(model, request_usage(metered.spent))
     if result is None:
         return None
     # A used summary's tokens ride the result for core to count; nothing else
-    # counts them here, as this is called outside core's compaction.
+    # counts them on the run, as this is called outside core's compaction.
     ctx.usage.incr(result.usage)
-    usage.requests += 1
-    usage.incr(result.usage)
-    await record_in_ledger(model, result.usage)
     try:
         return finish(messages, list(result.messages), measured, parameters)
     except CompactionError:

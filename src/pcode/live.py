@@ -2401,6 +2401,14 @@ def retry_ceiling(error: Exception) -> str | None:
             names = set()
         if names:
             fields = " Rejected argument: " + ", ".join(sorted(names)) + "."
+    last_cause = getattr(error, "last_cause", None)
+    if last_cause in ("unknown_tool", "unavailable_tool"):
+        # The name is the model's own text; say so rather than present it as a tool.
+        return (
+            f"The model kept calling a tool that isn't available here (`{tool}`) more times "
+            f"than the retry limit ({limit}) allowed, so the turn stopped. Nothing is wrong "
+            "with the model or the connection; rephrasing the request usually clears it."
+        )
     reason = (
         "arguments that failed validation"
         if type(cause).__name__ == "ValidationError"

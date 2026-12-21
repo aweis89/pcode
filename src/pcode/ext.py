@@ -285,7 +285,7 @@ class ExtensionAPI:
 
         `agent` is a Pydantic AI `Agent` with a `name` and `description`; leave
         its model unset to run on the session's model. `options` are the
-        Harness `SubAgent` fields (`usage_limits`, `timeout_seconds`, ...).
+        Harness `SubAgent` fields (`usage_limits`, `timeout`, ...).
 
         A delegate without `usage_limits` shares the parent run's usage counter
         under the library's default 50-request cap, so a long session trips it
