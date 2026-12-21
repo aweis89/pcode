@@ -6,7 +6,7 @@ import SwiftUI
 /// leaves the row moves to its overflow menu.
 ///
 /// - `full`: every control with its label.
-/// - `compact`: agents, jobs, Side, Thinking and effort shrink to a symbol and a count.
+/// - `compact`: access, agents, jobs, Side, Thinking and effort shrink to a symbol and a count.
 /// - `tight`: Thinking, an idle Side and healthy MCP servers move into the overflow menu,
 ///   and the model drops its provider and paired worker.
 /// - `minimal`: jobs and context go there too, unless they need attention, and the model's
@@ -55,6 +55,14 @@ extension EnvironmentValues {
         get { self[PCodeComposerStripDensityKey.self] }
         set { self[PCodeComposerStripDensityKey.self] = newValue }
     }
+}
+
+/// Hands the row's density to a control built inline, outside a view of its own.
+struct PCodeStripDensityReader<Content: View>: View {
+    @ViewBuilder let content: (PCodeComposerStripDensity) -> Content
+    @Environment(\.pcodeStripDensity) private var density
+
+    var body: some View { content(density) }
 }
 
 private struct PCodeStripMeasuringKey: EnvironmentKey {

@@ -912,7 +912,9 @@ struct PCodeNativeSessionPaneContent: View {
             PCodeComposerAgentsButton(
                 pane: pane, session: session, agentsStore: pane.agentsStore, interactive: interactive,
                 canSwitchAgents: canSwitchAgents, accent: theme.accent, isDark: theme.isDark, workspace: workspace)
-            if !hasTitleControls { sandboxButton(iconOnly: true) }
+            if !hasTitleControls {
+                PCodeStripDensityReader { sandboxButton(iconOnly: !$0.showsLabels) }
+            }
         } else if interactive, let workspace {
             conductorNewButton(workspace: workspace, iconOnly: width < 500)
         }

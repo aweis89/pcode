@@ -1,0 +1,270 @@
+import AppKit
+import Combine
+
+/// The `/btw` side chat's composer: the main composer's editor (`PCodeComposerEditorView`,
+/// with its vi mode, dictation, image paste and typography) wired to the side thread.
+///
+/// The session keeps it, as it keeps the main editor, so an unsent draft survives closing
+/// the side chat and switching panes.
+final class PCodeBtwInput: ObservableObject {
+    @Published private(set) var hasDraft = false
+    /// The model and effort the pills chose for what this side chat sends next; nil
+    /// keeps the thread's own (or the conversation's, for a new thread).
+    @Published var targetModel: String?
+    @Published var targetEffort: String?
+    /// Bumped by the Insert File shortcut: the card anchors the picker, so it opens it.
+    @Published private(set) var filePickerToken = 0
+    /// Set while dictation edits the text (`PCodeDictationTarget`).
+    var settingText = false
+
+    private weak var session: PCodeComposerSession?
+    /// Up/Down recall of what was asked here; side questions leave no draft files.
+    private let history = PCodePromptHistory()
+    /// A first question sent from a new thread and still in the input, waiting for its
+    /// thread to open.
+    private struct SentQuestion {
+        let text: String
+        let target: String?
+        /// The threads there were already: opening one of these is not its answer.
+        let threads: Set<String>
+        let at: Date
+    }
+    private var sentFirstQuestion: SentQuestion?
+    /// How long sending the same first question again is taken for a double press, which
+    /// would start a second thread. A refusal shows only in the conversation, so after
+    /// this it can be sent again unchanged.
+    var resendDelay: TimeInterval = 3
+    /// Focus was asked for before the text view was in a window.
+    private var wantsFocus = false
+    private var editorMade = false
+
+    init(session: PCodeComposerSession) {
+        self.session = session
+    }
+
+    lazy var editor: PCodeComposerEditorView = {
+        let editor = PCodeComposerEditorView()
+        editorMade = true
+        editor.textView.setAccessibilityLabel("Side message")
+        wire(editor.textView)
+        return editor
+    }()
+    /// The text view, once the side chat has mounted it (nil before, without making one).
+    var textView: PCodeComposerTextView? { editorMade ? editor.textView : nil }
+
+    private func wire(_ textView: PCodeComposerTextView) {
+        textView.onAction = { [weak self] action in self?.perform(action) ?? false }
+        textView.onClose = { [weak self] in self?.dismiss() }
+        textView.isMenuOpen = { [weak self] in self?.session?.btwCompletion.isOpen ?? false }
+        textView.onTextChange = { [weak self] text, caret in self?.textChanged(text, caret: caret.location) }
+        textView.onCaretMove = { [weak self, weak textView] in
+            guard let self, let textView, !self.settingText,
+                  let completion = self.session?.btwCompletion, completion.isOpen else { return }
+            completion.update(text: textView.string, caret: textView.selectedRange().location)
+        }
+        textView.onViModeChange = { [weak self] mode in
+            if mode != .insert, let completion = self?.session?.btwCompletion, completion.isOpen { completion.dismiss() }
+        }
+        // The leader's shortcuts belong to the session, whichever composer has the keyboard.
+        textView.onViLeaderPending = { [weak self] in self?.session?.showLeaderHint() }
+        textView.onViLeader = { [weak self] key in self?.session?.runLeaderShortcut(key) }
+        textView.onPasteImage = { [weak self] board in
+            guard PCodePastedImage.canPaste(board) else { return false }
+            PCodePastedImage.paste(from: board) { pasted in
+                DispatchQueue.main.async {
+                    guard let self, let textView = self.textView,
+                          self.session?.insertPasted(pasted, into: textView) == true else { return }
+                    // Closed meanwhile: the image waits in the draft, without asking for focus.
+                    if textView.window != nil { self.focus() }
+                }
+            }
+            return true
+        }
+        textView.dictationTarget = self
+        textView.onDictationKey = { [weak self] event, keyEquivalent in
+            guard let self, Thread.isMainThread else { return false }
+            return MainActor.assumeIsolated {
+                PCodeDictation.shared.handleKey(event, in: self, keyEquivalent: keyEquivalent)
+            }
+        }
+        textView.onWindowChange = { [weak self] in self?.windowChanged() }
+    }
+
+    // MARK: Text
+
+    private func textChanged(_ text: String, caret: Int) {
+        let nonEmpty = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasDraft != nonEmpty { hasDraft = nonEmpty }
+        refreshCommandMark()
+        guard !settingText else { return }
+        // Dictation ends on an edit it didn't make.
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { PCodeDictation.shared.draftEdited(in: self) }
+        }
+        guard let session else { return }
+        if session.btwError != nil { session.btwError = nil }
+        // Vi normal-mode edits (`x`, `p`, `u`) never open the menu.
+        if textView?.viInserting ?? true { session.btwCompletion.update(text: text, caret: caret) }
+    }
+
+    /// Mark a leading `/command` as the side chat's own commands know it.
+    func refreshCommandMark() {
+        guard let textView, let session else { return }
+        editor.updateCommandColor(
+            for: PCodeComposerDraftMode.classify(textView.string, catalog: session.btwCompletion.catalog))
+    }
+
+    /// Replace the draft, without opening the completion menu.
+    private func replaceText(with text: String) {
+        settingText = true
+        editor.replaceText(with: text)
+        settingText = false
+        session?.btwCompletion.close()
+    }
+
+    private func clearText(undoable: Bool = false) {
+        editor.clearText(undoable: undoable)
+        session?.btwCompletion.close()
+    }
+
+    /// The side chat is about to show `thread` (`newBtwThread` for none yet).
+    func threadChanged(to thread: String) {
+        // The pills show the newly shown thread's own model and effort again.
+        targetModel = nil
+        targetEffort = nil
+        // A first question stays in the input until its thread opens (`submitBtw`).
+        guard thread != PCodeComposerSession.newBtwThread, let sent = sentFirstQuestion,
+              !sent.threads.contains(thread) else { return }
+        sentFirstQuestion = nil
+        guard let text = textView?.string,
+              text.trimmingCharacters(in: .whitespacesAndNewlines) == sent.text else { return }
+        history.send(text)
+        clearText()
+    }
+
+    // MARK: Sending
+
+    func submit() {
+        guard let session, let raw = textView?.string else { return }
+        session.btwCompletion.close()
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, session.btwDrawer.isOpen, let thread = session.btwDrawer.thread?.thread else { return }
+        let target = PCodeComposerSession.btwTargetWord(model: targetModel, effort: targetEffort)
+        if thread == PCodeComposerSession.newBtwThread {
+            if let sent = sentFirstQuestion, sent.text == text, sent.target == target,
+               Date().timeIntervalSince(sent.at) < resendDelay { return }
+            sentFirstQuestion = SentQuestion(
+                text: text, target: target,
+                threads: Set(PCodeComposerSession.threads(session.asideList)), at: Date())
+        }
+        let accepted = session.submitBtw(text, target: target) { [weak self] restored in
+            guard let self, !self.hasDraft else { return }
+            self.replaceText(with: restored)
+        }
+        if accepted {
+            sentFirstQuestion = nil
+            history.send(raw)
+            clearText()
+        } else if session.btwError != nil {
+            sentFirstQuestion = nil
+        }
+    }
+
+    // MARK: Focus
+
+    func focus() {
+        if let window = editor.textView.window {
+            wantsFocus = false
+            window.makeFirstResponder(editor.textView)
+        } else {
+            wantsFocus = true
+        }
+    }
+
+    /// The side chat closed: a request it never honored must not take the keyboard later.
+    func cancelPendingFocus() {
+        wantsFocus = false
+    }
+
+    private func windowChanged() {
+        if editor.textView.window != nil {
+            guard wantsFocus else { return }
+            // After SwiftUI has finished mounting the card.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.wantsFocus else { return }
+                self.focus()
+            }
+            return
+        }
+        // As the main composer: closing lands the dictation, but SwiftUI can remount the
+        // editor in passing, so only a lasting absence counts.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.editor.textView.window == nil else { return }
+            MainActor.assumeIsolated { PCodeDictation.shared.composerLeftWindow(self) }
+        }
+    }
+
+    /// Close the side chat and go back to the main composer.
+    func dismiss() {
+        session?.closeBtw()
+        session?.focus()
+    }
+
+    // MARK: Keys
+
+    private func perform(_ action: PCodeComposerTextView.Action) -> Bool {
+        guard let session else { return false }
+        let textView = editor.textView
+        let completion = session.btwCompletion
+        switch action {
+        case .submit, .interruptSubmit:
+            // First Enter takes a selected completion; the next one sends.
+            if let row = completion.chosen {
+                completion.take(row, into: textView)
+            } else {
+                submit()
+            }
+        case .newline:
+            return false
+        case .clearOrCancel:
+            // As the main composer: never discard a draft and stop an answer in one keypress.
+            if !textView.string.isEmpty {
+                history.clear(current: textView.string)
+                clearText(undoable: true)
+            } else if session.asideList.contains(where: { $0["status"] as? String == "running" }) {
+                session.cancelBtw()
+            }
+        case .cycleSendMode:
+            // Side questions have no send mode, and this must not change the conversation's.
+            break
+        case .historyPrevious, .historyNext:
+            let current = textView.string
+            guard let text = action == .historyPrevious ? history.up(current: current) : history.down(current: current)
+            else { return false }
+            replaceText(with: text)
+        case .menuPrevious, .menuNext:
+            completion.move(action == .menuPrevious ? -1 : 1)
+        case .menuAccept:
+            if let row = completion.offered { completion.take(row, into: textView) }
+        case .menuClose:
+            completion.dismiss()
+        case .complete:
+            completion.complete(in: textView)
+        case .openFilePicker:
+            filePickerToken &+= 1
+        case .showPlan:
+            session.togglePlan()
+        case .escape, .toggleBtw:
+            dismiss()
+        case .nextThread:
+            _ = session.nextBtwThread()
+        }
+        return true
+    }
+}
+
+extension PCodeBtwInput: PCodeDictationTarget {
+    var dictationTextView: NSTextView? { textView }
+    func dictationToast(_ text: String, seconds: TimeInterval) { session?.showToast(text, seconds: seconds) }
+    func submitCurrentDraft() { submit() }
+}

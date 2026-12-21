@@ -114,6 +114,7 @@
       "PCodeDictationHoldKeyMonitor",
       "PCodeDictationMicButton",
       "PCodeDictationSuggestionChip",
+      "PCodeDictationTarget",
       "PCodeNarration",
       "PCodeNarrationPayload",
       "PCodeNarrationRowView",

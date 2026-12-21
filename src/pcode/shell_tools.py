@@ -156,8 +156,8 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                 or long-running commands, which are shown away from this
                 call; leave it empty for quick ones.
             resource: Shared project resource to acquire before executing. If busy,
-                returns a queued job handle. Simple Pcode make app, app-test and
-                app-check commands use app-build automatically; specify a resource
+                returns a queued job handle. A simple Pcode make app
+                uses app-build automatically (app tests queue by themselves); specify a resource
                 explicitly for compound commands.
         """
         self._check_command(command)

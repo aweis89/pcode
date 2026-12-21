@@ -438,6 +438,12 @@ Traps:
   for Debug. Tried on Xcode 27.3: after the first full build, a one-line
   change to a single test file recompiled all ~190 test files (185s, against
   32s without the cache).
+- Builds share `PCODE_BUILD_SLOTS` (default 2) slots across all checkouts,
+  because neither extreme worked: one shared tree made every session wait in
+  a single line, and a DerivedData per worktree started each one cold and let
+  them all compile at once (four builds, load 145 on 11 cores, over 20
+  minutes each). Xcode tracks absolute paths, so a slot's sources stay at one
+  path and `rsync -c` changes only the files that differ.
 - An edit that changes the app module's interface (a new member, a changed
   signature) recompiles every test file, whatever `ONLY=` says: about 150s at
   the local `-jobs 4`. A body-only edit costs about 30s.
