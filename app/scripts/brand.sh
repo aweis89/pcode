@@ -72,6 +72,18 @@ if [ "$bundle_id" = com.pcode.terminal ] &&
     pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes array"
     pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes:0 string pcode"
 fi
+# PCodeFolderOrdering.dragType: the payload of a sidebar project drag. AppKit
+# only matches a drop against a type LaunchServices knows, so without this the
+# drag starts but no folder accepts it and it snaps back.
+if ! plutil -p "$plist" | grep -q '"com.pcode.sidebar-folder"'; then
+    n=$(array_count UTExportedTypeDeclarations)
+    [ -n "$n" ] || { pb "Add :UTExportedTypeDeclarations array"; n=0; }
+    pb "Add :UTExportedTypeDeclarations:$n dict"
+    pb "Add :UTExportedTypeDeclarations:$n:UTTypeIdentifier string com.pcode.sidebar-folder"
+    pb "Add :UTExportedTypeDeclarations:$n:UTTypeDescription string Pcode sidebar project"
+    pb "Add :UTExportedTypeDeclarations:$n:UTTypeConformsTo array"
+    pb "Add :UTExportedTypeDeclarations:$n:UTTypeConformsTo:0 string public.data"
+fi
 if ! plutil -p "$plist" | grep -q '"public.html"'; then
     n=$(array_count CFBundleDocumentTypes)
     [ -n "$n" ] || { pb "Add :CFBundleDocumentTypes array"; n=0; }
