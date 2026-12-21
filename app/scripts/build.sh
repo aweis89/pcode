@@ -286,17 +286,27 @@ run_xcodebuild() {
 # every test file (dev/dependencies.md).
 xcode_settings="COMPILER_INDEX_STORE_ENABLE=NO"
 
-# Every checkout shares one SwiftPM checkout directory, so resolve under a
-# lock (two first builds at once would collide on its git checkouts), then
-# build without resolving again.
+# Checkouts with the same package pins share one SwiftPM checkout directory.
+# It is keyed by the pins, or a checkout with other pins would swap sources
+# under a running build. Resolve under a lock (two first builds at once would
+# collide on its git checkouts), then build without resolving again.
 # The flag holds the committed pins: Package.resolved's originHash covers the
 # checkout's path (through the local Deps package), so anywhere but where it
 # was written Xcode would drop the pins and float transitive packages.
-# PCODE_UPDATE_PACKAGES=1 lets it re-resolve after a Deps/Package.swift edit.
-pins_flag="-onlyUsePackageVersionsFromResolvedFile"
-[ "${PCODE_UPDATE_PACKAGES:-0}" = 1 ] && pins_flag=""
-packages="$HOME/Library/Caches/pcode/SourcePackages"
+# PCODE_UPDATE_PACKAGES=1 lets it re-resolve after a Deps/Package.swift edit,
+# in a directory of this checkout's own.
+pins=app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+packages_root="$HOME/Library/Caches/pcode/swift-packages"
+if [ "${PCODE_UPDATE_PACKAGES:-0}" = 1 ]; then
+    pins_flag=""
+    packages="$packages_root/update-$checkout_id"
+else
+    pins_flag="-onlyUsePackageVersionsFromResolvedFile"
+    packages="$packages_root/$(shasum -a 1 < "$pins" | cut -c1-12)"
+fi
 mkdir -p "$packages"
+touch "$packages"
+find "$packages_root" -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} +
 pkglock="$packages.lock"
 while ! mkdir "$pkglock" 2>/dev/null; do
     holder=$(cat "$pkglock/pid" 2>/dev/null || true)
@@ -344,7 +354,6 @@ built="$derived/Build/Products/$configuration/Pcode.app"
 [ -d "$built" ] || { echo "error: no $built after the build" >&2; exit 1; }
 echo "built $built ($config)"
 
-pins=app/macos/Pcode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 if [ -n "$(git status --porcelain -- "$pins")" ]; then
     echo "note: the Swift package pins changed; review the versions and commit $pins" >&2
 fi
