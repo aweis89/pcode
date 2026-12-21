@@ -54,7 +54,7 @@ from pcode.stream_coalesce import StreamCoalescing
 from pcode.stream_timeout import FirstEventTimeout
 from pcode.strict_tools import create_strict_tools, provider_strict_off
 from pcode.tool_args import StringifiedArgs
-from pcode.tool_output_limits import create_tool_output_limits
+from pcode.tool_output_limits import create_tool_output_limits, read_file_limit
 from pcode.trust import workspace_authority
 from pcode.upstream_patches import apply as apply_upstream_patches
 from pcode.worker_channel import ChildChannel
@@ -224,10 +224,8 @@ def _init_fields(capability) -> dict:
     return {f.name: getattr(capability, f.name) for f in fields(capability) if f.init}
 
 
-# The file tools, and how much of a file `read_file` returns at once (complete
-# lines, below the output limits). Both are the figures Harness's `Coder` uses.
+# The file tools Harness's `Coder` uses.
 FILE_TOOLS = ("read_file", "write_file", "edit_file", "list_files", "grep")
-MAX_READ_CHARS = 50_000
 
 
 def coding_capabilities(
@@ -262,7 +260,7 @@ def file_and_shell_tools(workspace: Path) -> tuple[DisplayFileSystem, JobShell]:
     # No per-toolset retry budget: the `tool_retries` preference governs.
     file_tools = DisplayFileSystem(
         content_hashes=False,
-        max_read_chars=MAX_READ_CHARS,
+        max_read_chars=read_file_limit(),
         tools=FILE_TOOLS,
         max_retries=None,
         id="file_tools",

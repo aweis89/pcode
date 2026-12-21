@@ -223,7 +223,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `manager_token_budget` | `0` | Legacy fallback worker token cap for [manager mode](manager.md) when `token_budget` in [`agents.json`](#sub-agents-agentsjson) is unset (`0` = unlimited) |
 | `tool_output_mode` | `spill` | `spill`, `truncate`, `off` (see [tool output limits](context.md#tool-output-limits)) |
 | `tool_output_threshold` | `10000` | Characters that trigger spill or truncation |
-| `tool_output_preview_chars` | `1000` | Preview characters shown for spilled output |
+| `tool_output_preview_chars` | `1000` | Preview characters shown for spilled output; while unset, command output fills the threshold instead |
 | `tool_output_max_chars` | `4000` | Truncation budget (and fallback if spilling fails) |
 | `tool_output_strategy` | `head_tail` | `head`, `tail`, `head_tail` (truncation only) |
 | `tool_output_retention_hours` | `0` | Prune spill files older than N hours (`0` keeps forever) |
