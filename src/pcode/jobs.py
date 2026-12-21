@@ -88,13 +88,10 @@ def _clip(text: str, limit: int) -> str:
 
 
 def _app_build(cwd: Path, command: str) -> bool:
-    # Recognize only a single make invocation, never shell fragments or substitutions.
+    # Only the install, which replaces the one app everyone runs. Tests and compile
+    # checks queue for build.sh's own build slots, which run more than one at a time.
     return bool(
-        re.fullmatch(
-            r"[ \t]*make[ \t]+app(?:-test|-check)?"
-            r"(?:[ \t]+ONLY=(?:[\w./-]+|'[\w./()\\-]+'))?[ \t]*",
-            command,
-        )
+        re.fullmatch(r"[ \t]*make[ \t]+app[ \t]*", command)
         and (cwd / "app/scripts/build.sh").is_file()
         and (cwd / "app/ghostty.lock").is_file()
     )
