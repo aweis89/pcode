@@ -197,10 +197,7 @@ struct PCodeTitleBarUsageButton: View {
         return Button {
             isPopoverPresented.toggle()
         } label: {
-            Image(systemName: "gauge.medium")
-                .font(PCodeChromeStyle.titleBarIconFont)
-                .frame(width: PCodeChromeStyle.titleBarIconWidth, height: PCodeChromeStyle.titleBarControlHeight)
-                .contentShape(Rectangle())
+            PCodeTitleBarPillLabel(symbol: "gauge.medium", title: "Usage")
         }
         .buttonStyle(PCodeTitleBarButtonStyle(
             active: isPopoverPresented, accented: tint != nil, tint: tint ?? .accentColor))

@@ -56,7 +56,8 @@ enum PCodeChromeStyle {
     static let titleBarIconFont: Font = .system(size: 13, weight: .regular)
 
     /// Text in a labelled top-bar pill (profile, connection).
-    static let titleBarPillFont: Font = .system(size: 11.5, weight: .medium)
+    static let titleBarPillFontSize: CGFloat = 11.5
+    static let titleBarPillFont: Font = .system(size: titleBarPillFontSize, weight: .medium)
 
     /// The glyph beside a pill's text, sized to the text rather than to a bare icon button.
     static let titleBarPillIconFont: Font = .system(size: 10.5, weight: .semibold)
