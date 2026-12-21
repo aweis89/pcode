@@ -67,9 +67,9 @@ def test_plan_mode_reminds_until_the_model_exits(tmp_path):
     assert remind(api, [UserPromptPart("hi"), UserPromptPart(note)]) == []
     assert remind(api, agent="worker") == []
     # Antigravity has no pcode plan tools: its session goes to its own plan mode.
-    from pcode.antigravity import AntigravityModel
+    from pcode.antigravity import AcpModel
 
-    native = AntigravityModel("fake")
+    native = AcpModel("fake")
     request = ModelRequest(parts=[UserPromptPart("hi")])
     ctx = SimpleNamespace(agent=SimpleNamespace(name="pcode"), messages=[request])
     asyncio.run(api.hook(ctx, SimpleNamespace(messages=[request], model=native)))

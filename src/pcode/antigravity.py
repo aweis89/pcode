@@ -159,8 +159,8 @@ SUBAGENT_LAUNCH_TITLES = frozenset({"Run invoke_subagent"})
 LEDGER_SIZE = 500
 
 
-class AntigravityError(RuntimeError):
-    """A failure `agy acp` reported, or a request pcode refuses to send, phrased for the user."""
+class AcpError(RuntimeError):
+    """A failure the agent reported, or a request pcode refuses to send, phrased for the user."""
 
 
 def installed() -> bool:
@@ -565,7 +565,7 @@ class Connection:
             },
         )
         if result.get("protocolVersion") != PROTOCOL_VERSION:
-            raise AntigravityError(
+            raise AcpError(
                 f"{self.backend.label} speaks ACP version {result.get('protocolVersion')!r}; "
                 f"pcode needs {PROTOCOL_VERSION}. Update the {self.backend.label} CLI."
             )
@@ -593,7 +593,7 @@ class Connection:
             stopped = True  # By `close()`, which ends the process itself.
             raise
         finally:
-            gone = AntigravityError(self._exit_reason())
+            gone = AcpError(self._exit_reason())
             for future in self.pending.values():
                 if not future.done():
                     future.set_exception(gone)
@@ -633,7 +633,7 @@ class Connection:
             elif self.idle is not None:
                 self.idle(update)
         elif "id" in message:
-            with contextlib.suppress(AntigravityError, OSError):
+            with contextlib.suppress(AcpError, OSError):
                 await self._answer(message)
 
     def _track(self, update: dict) -> None:
@@ -687,7 +687,7 @@ class Connection:
 
     async def _send(self, message: dict) -> None:
         if not self.alive:
-            raise AntigravityError(self._exit_reason())
+            raise AcpError(self._exit_reason())
         assert self.process and self.process.stdin
         self.process.stdin.write(json.dumps(message).encode() + b"\n")
         await self.process.stdin.drain()
@@ -707,13 +707,11 @@ class Connection:
                 await self._send(
                     {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
                 )
-            except (AntigravityError, OSError) as error:
+            except (AcpError, OSError) as error:
                 self.pending.pop(request_id, None)
                 if not future.done():
                     future.set_exception(
-                        error
-                        if isinstance(error, AntigravityError)
-                        else AntigravityError(self._exit_reason())
+                        error if isinstance(error, AcpError) else AcpError(self._exit_reason())
                     )
 
         _spawn(send())
@@ -743,14 +741,14 @@ class Connection:
             self.reader.cancel()
 
 
-def rpc_error(error: dict, backend: AcpBackend = ANTIGRAVITY) -> AntigravityError:
+def rpc_error(error: dict, backend: AcpBackend = ANTIGRAVITY) -> AcpError:
     text = str(error.get("message") or "request failed")
     data = error.get("data")
     if isinstance(data, (str, dict)) and data:
         text += f": {data if isinstance(data, str) else json.dumps(data)[:300]}"
     if error.get("code") == AUTH_REQUIRED:
         text += f". {backend.login_hint}"
-    return AntigravityError(f"{backend.label}: {text}")
+    return AcpError(f"{backend.label}: {text}")
 
 
 # Every live connection, so pcode's exit can stop them, and the tasks running
@@ -878,7 +876,7 @@ def _is_wake_update(
     return False
 
 
-class AntigravityModel(Model):
+class AcpModel(Model):
     """See the module docstring. One instance serves one conversation."""
 
     def __init__(
@@ -939,9 +937,9 @@ class AntigravityModel(Model):
             backend=backend,
         )
 
-    def fresh(self, *, side: bool = False, worker: bool = False) -> AntigravityModel:
+    def fresh(self, *, side: bool = False, worker: bool = False) -> AcpModel:
         """The same model in a session of its own, never the conversation's."""
-        return AntigravityModel(self._model_name, side=side, worker=worker, backend=self.backend)
+        return AcpModel(self._model_name, side=side, worker=worker, backend=self.backend)
 
     def _history_matches_session(self, history: list[ModelMessage] | None) -> bool:
         if history is None or self._session is None:
@@ -1318,8 +1316,8 @@ class AntigravityModel(Model):
                         if session is not None and not session.connection.alive
                         else f"{self.backend.label} session is not running."
                     )
-                    raise AntigravityError(reason)
-                stream = AntigravityStream(
+                    raise AcpError(reason)
+                stream = AcpStream(
                     model_request_parameters=model_request_parameters,
                     model_id=self._model_name,
                     backend=self.backend,
@@ -1362,7 +1360,7 @@ class AntigravityModel(Model):
                     prefix.append({"type": "text", "text": notice})
                 session.review_held = bool(review)
                 content = [{"type": "text", "text": CONTINUE}] if retrying_accepted else prompt
-                stream = AntigravityStream(
+                stream = AcpStream(
                     model_request_parameters=model_request_parameters,
                     model_id=self._model_name,
                     backend=self.backend,
@@ -1486,7 +1484,7 @@ class AntigravityModel(Model):
                     "value": target,
                 },
             )
-        except AntigravityError:
+        except AcpError:
             if not session.connection.alive:
                 self._detach_session()
             raise
@@ -1509,7 +1507,7 @@ class AntigravityModel(Model):
                 wanted = PLAN_MODE if self.plan_mode else session.first_mode
                 session.planning = self.plan_mode
                 # A refusal leaves the mode alone; the prompt still goes.
-                with contextlib.suppress(AntigravityError):
+                with contextlib.suppress(AcpError):
                     await connection.request(
                         "session/set_mode", {"sessionId": session.session_id, "modeId": wanted}
                     )
@@ -1519,7 +1517,7 @@ class AntigravityModel(Model):
             grown = self._compacted_at is None or (used or 0) > self._compacted_at * 1.2
             if compact and limit is not None and used is not None and used >= limit and grown:
                 self.compaction_notice("Compacting context automatically…")
-                with contextlib.suppress(AntigravityError):
+                with contextlib.suppress(AcpError):
                     await self._compact(session)
         except BaseException:
             # Cancelled partway: the session may be mid-command, so start it over.
@@ -1572,7 +1570,7 @@ class AntigravityModel(Model):
                 raise
             return before, self.used
 
-    async def _settle(self, stream: AntigravityStream) -> None:
+    async def _settle(self, stream: AcpStream) -> None:
         try:
             if not await stream.stop():
                 await self._drop()
@@ -1669,7 +1667,7 @@ class AntigravityModel(Model):
             result = None
             if resumable:
                 assert stamp is not None
-                with contextlib.suppress(AntigravityError):
+                with contextlib.suppress(AcpError):
                     result = await connection.request(
                         "session/resume",
                         {"sessionId": stamp[0], "cwd": cwd, "mcpServers": servers},
@@ -1705,9 +1703,9 @@ class AntigravityModel(Model):
                             "value": self._model_name,
                         },
                     )
-                except AntigravityError as error:
+                except AcpError as error:
                     offered = _offered(result) or list(cached_models(self.system))
-                    raise AntigravityError(
+                    raise AcpError(
                         f"{error} Models this account offers: {', '.join(offered)}"
                         if offered
                         else str(error)
@@ -1849,7 +1847,7 @@ def user_prompt(messages: list[ModelMessage], *, side: bool = False) -> tuple[li
     """
     request = messages[-1] if messages else None
     if not isinstance(request, ModelRequest):
-        raise AntigravityError(NO_PROMPT)
+        raise AcpError(NO_PROMPT)
     markers = _markers()
     marker = max(
         (
@@ -1869,13 +1867,13 @@ def user_prompt(messages: list[ModelMessage], *, side: bool = False) -> tuple[li
             default=-1,
         )
         if last_user < 0:
-            raise AntigravityError(NO_PROMPT)
+            raise AcpError(NO_PROMPT)
         interrupted, parts = list(request.parts[:last_user]), request.parts[last_user:]
     else:
         interrupted, parts = list(request.parts[: marker + 1]), request.parts[marker + 1 :]
     blocks, unsupported = _render_parts(parts)
     if unsupported:
-        raise AntigravityError(
+        raise AcpError(
             f"Antigravity can take text and images here, not {', '.join(sorted(set(unsupported)))}."
         )
     if not blocks:
@@ -2202,7 +2200,7 @@ def _is_subagent_launch(name: str, state: _ToolState) -> bool:
 
 
 @dataclass
-class AntigravityStream(StreamedResponse):
+class AcpStream(StreamedResponse):
     """One Antigravity turn as Pydantic AI stream events."""
 
     model_id: str = ""
@@ -2571,7 +2569,7 @@ class AntigravityStream(StreamedResponse):
             return
         try:
             result = self.reply.result()
-        except AntigravityError:
+        except AcpError:
             if not self.events_seen and len(self.replies) == 1:
                 # Refused before it started (signed out, unknown model): the
                 # session never saw this turn.
@@ -2592,7 +2590,7 @@ class AntigravityStream(StreamedResponse):
             ):
                 self.pending_error_banner = None
                 self.accepted_prompt = True
-                raise AntigravityError(f"{self.backend.label}: {banner}")
+                raise AcpError(f"{self.backend.label}: {banner}")
             for event in self._flush_pending_banner():
                 self.events_seen = True
                 yield event
@@ -2815,7 +2813,7 @@ class AntigravityStream(StreamedResponse):
     async def _cancel(self) -> None:
         if self.session is None or not self.unfinished:
             return
-        with contextlib.suppress(AntigravityError, OSError):
+        with contextlib.suppress(AcpError, OSError):
             await self.session.connection.notify(
                 "session/cancel", {"sessionId": self.session.session_id}
             )
@@ -2836,10 +2834,10 @@ class AntigravityStream(StreamedResponse):
         return True
 
 
-def unwrap(model: Any) -> AntigravityModel | None:
-    """The `AntigravityModel` behind `model` and any wrappers around it, if there is one."""
+def unwrap(model: Any) -> AcpModel | None:
+    """The `AcpModel` behind `model` and any wrappers around it, if there is one."""
     for _ in range(8):
-        if isinstance(model, AntigravityModel) or model is None:
+        if isinstance(model, AcpModel) or model is None:
             return model
         model = getattr(model, "wrapped", None)
     return None
@@ -2847,18 +2845,18 @@ def unwrap(model: Any) -> AntigravityModel | None:
 
 def acp_model(
     model: str, backend: AcpBackend, *, side: bool = False, worker: bool = False
-) -> AntigravityModel:
+) -> AcpModel:
     if shutil.which(backend.command) is None:
         raise ValueError(backend.install_hint)
     name = model.removeprefix(f"{backend.system}:").strip()
-    return AntigravityModel(name, side=side, worker=worker, backend=backend)
+    return AcpModel(name, side=side, worker=worker, backend=backend)
 
 
-def antigravity_model(model: str, *, side: bool = False, worker: bool = False) -> AntigravityModel:
+def antigravity_model(model: str, *, side: bool = False, worker: bool = False) -> AcpModel:
     return acp_model(model, ANTIGRAVITY, side=side, worker=worker)
 
 
-def own_loop_model(spec: str, *, side: bool = False, worker: bool = False) -> AntigravityModel:
+def own_loop_model(spec: str, *, side: bool = False, worker: bool = False) -> AcpModel:
     """The model for a `provider:name` that `pcode.models.runs_own_loop` accepts."""
     if spec.startswith("grok:"):
         from pcode.grok import GROK

@@ -10,7 +10,7 @@ from pydantic_ai import Agent
 from pydantic_ai.messages import NativeToolCallPart, NativeToolReturnPart, UserPromptPart
 
 from pcode import antigravity
-from pcode.antigravity import AntigravityError, cached_models, cached_window, own_loop_model
+from pcode.antigravity import AcpError, cached_models, cached_window, own_loop_model
 from pcode.auth import LoginError
 from pcode.claude_sdk.workspace import CWD_SETTING
 from pcode.grok import GROK, GrokTranslator
@@ -159,7 +159,7 @@ def test_a_background_command_wakes_the_conversation(fake_grok, tmp_path):
 
 def test_signed_out_names_the_way_in(fake_grok, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_GROK_SIGNED_OUT", "1")
-    with pytest.raises(AntigravityError, match=r"Grok Build: Authentication required.*/login grok"):
+    with pytest.raises(AcpError, match=r"Grok Build: Authentication required.*/login grok"):
         run(agent(tmp_path).run("hello"))
 
 

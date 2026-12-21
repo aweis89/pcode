@@ -26,7 +26,7 @@ from pydantic_ai.usage import RunUsage
 
 from pcode import antigravity, operation_worker, remote_profile
 from pcode.agent import create_agent
-from pcode.antigravity import AntigravityModel
+from pcode.antigravity import AcpModel
 from pcode.antigravity_tools import (
     BRIDGED_CAPABILITIES,
     CONDUCTOR_ANTIGRAVITY_NOTE,
@@ -690,7 +690,7 @@ async def test_antigravity_routing_bridges_operation_worker_with_single_tool_and
         # 2. Failover-chain Antigravity `operation` worker (`side=True, worker=False`)
         #    still receives single-purpose instructions and refuses ungranted execution.
         failover_op = Agent(
-            AntigravityModel("fake-neon", side=True, worker=False),
+            AcpModel("fake-neon", side=True, worker=False),
             name="operation",
             model_settings={CWD_SETTING: str(conductor_dir)},
             capabilities=[_OperationToolCapability()],

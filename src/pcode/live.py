@@ -736,7 +736,7 @@ class AgentRuntime:
             else:
                 model = SideModel(model.name, created_side_model, model.settings)
         elif (native := unwrap(target_model)) is not None:
-            # Never share the main conversation's AntigravityModel: its lock is
+            # Never share the main conversation's AcpModel: its lock is
             # held mid-turn and its session would be polluted by the side chat.
             if model is None:
                 created_side_model = native.fresh(side=True)
@@ -2578,10 +2578,10 @@ def error_message(error: Exception, *, unexpected: str | None = None) -> str:
         return f"Authentication failed ({name}). Refresh your provider login and restart."
     if (quota := quota_message(error)) is not None:
         return quota
-    if "AntigravityError" in transport_types(error) and transient(error):
-        from pcode.antigravity import AntigravityError
+    if "AcpError" in transport_types(error) and transient(error):
+        from pcode.antigravity import AcpError
 
-        agy_cause = find_cause(error, AntigravityError)
+        agy_cause = find_cause(error, AcpError)
         text = str(agy_cause if agy_cause is not None else error).lower()
         if "network issue" in text:
             return (

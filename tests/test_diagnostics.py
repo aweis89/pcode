@@ -314,11 +314,11 @@ def test_generic_429_remains_rate_limit_not_quota_exhausted():
     ],
 )
 def test_antigravity_transient_inline_errors(message):
-    from pcode.antigravity import AntigravityError
+    from pcode.antigravity import AcpError
     from pcode.diagnostics import transient
     from pcode.live import error_message
 
-    error = AntigravityError(message)
+    error = AcpError(message)
     assert transient(error) is True
     rendered = error_message(error)
     assert "Check the model string" not in rendered
@@ -338,10 +338,10 @@ def test_antigravity_transient_inline_errors(message):
     ],
 )
 def test_antigravity_inline_quota_errors_classify_as_quota_not_transient(message):
-    from pcode.antigravity import AntigravityError
+    from pcode.antigravity import AcpError
     from pcode.diagnostics import quota_exhausted, quota_message, transient
 
-    error = AntigravityError(message)
+    error = AcpError(message)
     assert transient(error) is False
     assert quota_exhausted(error) is True
     summary = quota_message(error)
@@ -349,12 +349,12 @@ def test_antigravity_inline_quota_errors_classify_as_quota_not_transient(message
 
 
 def test_non_transient_antigravity_errors_are_not_retried():
-    from pcode.antigravity import AntigravityError
+    from pcode.antigravity import AcpError
     from pcode.diagnostics import transient
 
-    assert transient(AntigravityError("Antigravity: unknown model")) is False
-    assert transient(AntigravityError("Antigravity: Authentication required")) is False
-    assert transient(AntigravityError("Antigravity (agy acp) exited.")) is False
+    assert transient(AcpError("Antigravity: unknown model")) is False
+    assert transient(AcpError("Antigravity: Authentication required")) is False
+    assert transient(AcpError("Antigravity (agy acp) exited.")) is False
 
 
 def test_home_relative_shortens_paths_under_home(tmp_path, monkeypatch):

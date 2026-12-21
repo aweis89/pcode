@@ -937,7 +937,7 @@ for what pcode sends and spawns via `agy acp`. Traps found while building it:
 - `agy` keeps working after a turn ends: a background command or schedule may
   stay `in_progress` across `session/prompt` settlement, and a native
   `invoke_subagent` call reports `completed` immediately when spawned and then
-  wakes the parent later. `AntigravityStream` holds the turn open across
+  wakes the parent later. `AcpStream` holds the turn open across
   settlement when an outliving tool is still `in_progress` or when the final
   non-daemon tool activity before settlement was a completed `invoke_subagent`
   launch (paused until the subagent's wakeup arrives and its `usage_update` +
@@ -951,7 +951,7 @@ for what pcode sends and spawns via `agy acp`. Traps found while building it:
   continuation. Ctrl+C during the wait quarantines wakes, so that subagent's
   report is dropped rather than reopening a turn.
   Delayed wakeups that still arrive after a turn has finalized are buffered by
-  `AntigravityModel._idle_update` when a `SessionController` is attached
+  `AcpModel._idle_update` when a `SessionController` is attached
   (`wake_listener`) and open a provider continuation turn
   (`provider_continuation=True`) that drains the buffer and streams live
   updates without sending `session/prompt`, keeping bridged MCP tools,
@@ -1011,7 +1011,7 @@ for what pcode sends and spawns via `agy acp`. Traps found while building it:
   which T3 Code (the client it approves by name) does in both directions. So
   job and worker notices, wake turns, background results, `/continue`, side
   sessions (`/btw`, titles, summaries, advisor), and delegated `antigravity:`
-  workers (each in its own isolated `AntigravityModel(..., worker=True)`
+  workers (each in its own isolated `AcpModel(..., worker=True)`
   session, never sharing the parent's locked session) are all supported. T3
   runs the same `agy` CLI (managed install or a manual `agy` path), not the
   registry's separate `agy_acp_server.par`.

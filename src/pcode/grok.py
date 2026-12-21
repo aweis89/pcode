@@ -22,7 +22,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from pcode.acp_backend import AcpBackend, Translator
-from pcode.antigravity import AntigravityError, Connection
+from pcode.antigravity import AcpError, Connection
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -237,7 +237,7 @@ class GrokBackend(AcpBackend):
         }
         try:
             await asyncio.wait_for(connection.request("_x.ai/interject", params), INTERJECT_TIMEOUT)
-        except AntigravityError, TimeoutError:
+        except AcpError, TimeoutError:
             return False  # An older or newer CLI without it: queue a prompt instead.
         return True
 

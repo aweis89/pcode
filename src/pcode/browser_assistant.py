@@ -248,11 +248,11 @@ def _reject_unsafe_model(name: str, model: Any) -> None:
     """Reject any resolved model (direct, wrapped, or chained) that runs its own loop."""
     if model is None:
         return
-    from pcode.antigravity import AntigravityModel
+    from pcode.antigravity import AcpModel
     from pcode.models import runs_own_loop
 
     for inner in _iter_nested_models(model):
-        if isinstance(inner, AntigravityModel) or runs_own_loop(inner):
+        if isinstance(inner, AcpModel) or runs_own_loop(inner):
             raise ValueError(
                 f"Cannot use {name} in Browser assistant: this provider runs its own "
                 "agent loop with outside tools instead of the scoped browser tools."

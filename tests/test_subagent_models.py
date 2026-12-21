@@ -585,12 +585,12 @@ def test_paired_worker_emits_worker_status_model_and_frontmatter(tmp_path, monke
 
 
 def test_model_label_unwraps_wrapper_and_failover_models():
-    from pcode.antigravity import AntigravityModel
+    from pcode.antigravity import AcpModel
     from pcode.fallback_chains import FailoverCandidate, FailoverModel
     from pcode.isolated_delegation import _model_label
     from pcode.stream_timeout import _IdleTimeoutModel
 
-    inner = AntigravityModel("gemini-4-neon", worker=True)
+    inner = AcpModel("gemini-4-neon", worker=True)
     wrapped = _IdleTimeoutModel(inner, timeout=60)
     assert _model_label(wrapped) == "antigravity:gemini-4-neon"
 
