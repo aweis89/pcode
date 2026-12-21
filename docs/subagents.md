@@ -26,7 +26,7 @@ Saved pairing: when the lead is claude:claude-fable-5-2, workers use claude:clau
 
 From then on, every session led by Fable sends its workers to Opus, while sessions on other models keep their own pairing (or the session's own model). Pairings are global, so they follow you into new sessions, the CLI, and Pcode.app alike.
 
-- **Pcode.app:** open the model picker (`⌘L`) and set the **Workers** row for the current lead. The model pill in the composer then shows `Lead → Worker`.
+- **Pcode.app:** open the model picker (`⌘L`) and pick the current lead's worker on the **Workers** tab. The model pill in the composer then shows `Lead → Worker`.
 - **CLI and composer:** `/agents model SPEC --save` pairs `SPEC` with the current lead; `/agents model same --save` removes the pairing (and pins the lead to itself if another provider's pairing for the same model would still apply). `--save` also clears this session's `/agents model` override so the pairing takes effect. A bare model name (`claude-opus-5-5`) takes the session's provider when that provider lists it.
 - A pairing matches the lead's exact `provider:model`. If none matches exactly, a pairing for the same model name under another provider or account still applies, so a pairing saved on `claude:` also covers `anthropic:`.
 

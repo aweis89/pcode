@@ -873,6 +873,7 @@ struct PCodeComposerModelPill: View {
                                 picker: picker, title: "Model", icon: "cpu", shortcut: PCodeShortcutAction.modelPicker.hint,
                                 placeholder: "Search, or provider:model-id", showsNote: false,
                                 rowText: PCodeNativePickerView.modelText,
+                                accessory: session.isConductor ? nil : AnyView(PCodeModelPickerTabs(picker: picker)),
                                 footer: session.isConductor ? nil : AnyView(PCodeModelPickerWorkersRow(picker: picker)))
                                 .frame(width: 300)
                         }

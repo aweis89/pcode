@@ -57,6 +57,7 @@ enum PCodeNativeSheetPresenter {
                 picker: picker, title: "Model", icon: "cpu", shortcut: PCodeShortcutAction.modelPicker.hint,
                 placeholder: "Search, or provider:model-id", showsNote: false, sizing: .fill,
                 onClose: { picker.cancel() }, rowText: PCodeNativePickerView.modelText,
+                accessory: AnyView(PCodeModelPickerTabs(picker: picker)),
                 footer: AnyView(PCodeModelPickerWorkersRow(picker: picker))
             ).frame(minWidth: 420, minHeight: 300).background(Color(nsColor: .windowBackgroundColor)))
             size = pickerSheetSize

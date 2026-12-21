@@ -1,7 +1,7 @@
 # Advisor and model teams
 
 !!! note "Prefer Sub-agents for worker delegation"
-    For controlling when to delegate and which model workers use, use [Sub-agents](subagents.md): a [worker pairing](subagents.md#worker-model-pairings-fable-opus) such as "Fable → Opus" (set from the `⌘L` model picker's **Workers** row in Pcode.app, or `/agents model SPEC --save`) does what a team does without a separate `team:NAME` to pick. **Model teams** remain supported for compatibility (pcode turns each saved team into a pairing for its lead once, the first time it starts after the change), and **`/advisor`** stays the way to keep one model driving while consulting a stronger model only when stuck.
+    For controlling when to delegate and which model workers use, use [Sub-agents](subagents.md): a [worker pairing](subagents.md#worker-model-pairings-fable-opus) such as "Fable → Opus" (set from the `⌘L` model picker's **Workers** tab in Pcode.app, or `/agents model SPEC --save`) does what a team does without a separate `team:NAME` to pick. **Model teams** remain supported for compatibility (pcode turns each saved team into a pairing for its lead once, the first time it starts after the change), and **`/advisor`** stays the way to keep one model driving while consulting a stronger model only when stuck.
 
 When you want a flagship model's judgment without paying its cost or latency on every file read, test run, and mechanical edit, pcode offers **`/advisor`** (single-session consultation without workers) and compatibility **model teams** (`team:NAME`). Both work across providers (such as Claude with Codex or Antigravity) and with fallback chains (`chain:NAME`).
 

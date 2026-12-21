@@ -4,7 +4,7 @@ import Testing
 
 /// Focused tests for sub-agent worker selection in the composer: policy resolution order,
 /// lead → worker pairings, the model pill's worker label, the status-only Agents pill,
-/// the ⌘L Workers row helpers, saved session directory safety, and host decoding.
+/// the ⌘L Workers tab helpers, saved session directory safety, and host decoding.
 extension PCodeComposerTests {
     private func io(global: [String: Any] = [:], sessions: [URL: [String: Any]] = [:]) -> PCodeSessionAgentSettingsIO {
         PCodeSessionAgentSettingsIO(read: { directory in
@@ -199,12 +199,63 @@ extension PCodeComposerTests {
         #expect(PCodeModelPickerWorkers.current(lead: Self.fable, workers: [Self.fable: Self.fable]) == nil)
         #expect(PCodeModelPickerWorkers.current(lead: Self.fable, workers: [Self.fable: Self.opus]) == Self.opus)
 
-        // Tab cycles Same → choices → Same; Shift-Tab goes back.
-        let choices = [Self.opus, Self.neon]
-        #expect(PCodeModelPickerWorkers.cycle(current: nil, choices: choices, backward: false) == Self.opus)
-        #expect(PCodeModelPickerWorkers.cycle(current: Self.neon, choices: choices, backward: false) == nil)
-        #expect(PCodeModelPickerWorkers.cycle(current: nil, choices: choices, backward: true) == Self.neon)
-        #expect(PCodeModelPickerWorkers.cycle(current: "gone:model", choices: choices, backward: false) == Self.opus)
+        // A pick saves nil for Same (or the lead typed), a spec for a model or chain; teams can't.
+        #expect(PCodeModelPickerWorkers.worker(picked: PCodeModelPickerWorkers.sameID, lead: Self.fable) == .success(nil))
+        #expect(PCodeModelPickerWorkers.worker(picked: Self.fable, lead: Self.fable) == .success(nil))
+        #expect(PCodeModelPickerWorkers.worker(picked: Self.opus, lead: Self.fable) == .success(Self.opus))
+        #expect(PCodeModelPickerWorkers.worker(picked: "chain:fast", lead: Self.fable) == .success("chain:fast"))
+        #expect(PCodeModelPickerWorkers.worker(picked: "team:duo", lead: Self.fable)
+            == .failure(.init(spec: "team:duo")))
+    }
+
+    @MainActor @Test func modelPickerWorkersTabListsSearchesAndSaves() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PCodeAgentSettingsStore(directory: dir, environment: [:])
+        let models = ["team:duo", Self.fable, Self.neon, Self.opus]
+        var answers: [String?] = []
+        let picker = PCodeNativeCommands.chooseModel(
+            values: models, providers: ["claude", "antigravity", "team"], current: Self.fable,
+            context: PCodeNativeCommandsTests.context(PCodeNativeCommandsTests.Recorder())) { answers.append($0) }
+        defer { picker.cancel() }
+        picker.query = "opus"
+        #expect(picker.current?.id == Self.opus)
+
+        // Workers for the highlighted lead: Same (checked, as nothing is paired) first, then the
+        // lead's provider, never the lead or a team; a fresh search.
+        PCodeModelPickerWorkers.toggle(picker: picker, store: store)
+        #expect(picker.layerTag == Self.opus)
+        #expect(picker.query.isEmpty)
+        #expect(picker.rows.map(\.id) == [PCodeModelPickerWorkers.sameID, Self.fable, Self.neon])
+        #expect(picker.rows.map(\.marker) == ["current", "", ""])
+        #expect(picker.current?.id == PCodeModelPickerWorkers.sameID)
+
+        // Search works as on the Model tab; a team typed in is refused and the tab stays.
+        picker.query = "neon"
+        #expect(picker.rows.map(\.id) == [Self.neon])
+        picker.query = "team:other"
+        picker.accept()
+        #expect(picker.layerTag == Self.opus && picker.status.contains("can't run workers"))
+
+        // A pick saves the pairing and goes back to the Model tab as it was, picking no lead.
+        picker.query = "neon"
+        picker.accept()
+        #expect(store.settings.workers[Self.opus] == Self.neon)
+        #expect(picker.layerTag == nil)
+        #expect(picker.query == "opus" && picker.current?.id == Self.opus)
+        #expect(answers.isEmpty)
+
+        // Back on Workers the saved one is checked and highlighted; Esc goes back, then closes.
+        PCodeModelPickerWorkers.toggle(picker: picker, store: store)
+        #expect(picker.current?.id == Self.neon && picker.current?.marker == "current")
+        #expect(picker.rows.first?.marker == "")
+        picker.escape()
+        #expect(picker.layerTag == nil && answers.isEmpty)
+
+        // A team names its own worker: no Workers tab for it.
+        picker.query = "duo"
+        PCodeModelPickerWorkers.toggle(picker: picker, store: store)
+        #expect(picker.layerTag == nil)
     }
 
     @Test func savedSessionDirectoryResolutionRejectsUnsavedSymlinksAndTraversal() throws {

@@ -129,7 +129,7 @@ final class PCodePicker: ObservableObject {
     /// field has the keyboard (⌘⇧A for the composer's `@` popover).
     var closeChord: (key: String, modifiers: NSEvent.ModifierFlags)?
     /// Tab (`false`) or Shift-Tab (`true`) in the search field, for a list with a secondary
-    /// control (the model picker's Workers row). Without one, the search line keeps the keys.
+    /// control (the model picker's Workers tab). Without one, the search line keeps the keys.
     var onTab: ((_ backward: Bool) -> Void)?
 
     /// The list's title, for the popup's header; called on each list.
@@ -154,6 +154,18 @@ final class PCodePicker: ObservableObject {
     private var keyMonitor: Any?
     private var pendingFilter: DispatchWorkItem?
     private let preferredPrefix: String?
+    /// A list the app layered over pcode's (`showLayer`), and what to restore after it.
+    private var layer: Layer?
+    /// The tag of the list layered over pcode's, nil while pcode's own list shows.
+    @Published private(set) var layerTag: String?
+
+    private struct Layer {
+        let base: Payload
+        let query: String
+        let selected: String?
+        /// The row's id in, nil when done or a message to show and stay.
+        let pick: (String) -> String?
+    }
 
     /// Native model pickers keep matches on the current provider together. Other pickers
     /// (and the unfiltered catalogue) always keep the host's order.
@@ -187,6 +199,40 @@ final class PCodePicker: ObservableObject {
         show(payload)
     }
 
+    // MARK: A layered list
+
+    /// Show `list` (a `pcode.pick_ui.payload` object) over pcode's list without telling pcode
+    /// (the model picker's Workers tab). The search, keys and custom row work as on any list;
+    /// a pick calls `pick` with the row's id instead of answering pcode, which returns nil when
+    /// it is done (it calls `endLayer` to go back) or a message to show. Esc on an empty search
+    /// goes back too. `tag` names the layer for the views (`layerTag`).
+    @discardableResult
+    func showLayer(_ list: [String: Any], tag: String, pick: @escaping (String) -> String?) -> Bool {
+        guard !isStopped, !busy, let base = layer?.base ?? payload,
+              let data = try? JSONSerialization.data(withJSONObject: list),
+              let decoded = try? JSONDecoder().decode(Payload.self, from: data) else { return false }
+        if layer == nil {
+            flushFilter()
+            layer = Layer(base: base, query: query, selected: current?.id, pick: pick)
+        } else if let layer {
+            self.layer = Layer(base: layer.base, query: layer.query, selected: layer.selected, pick: pick)
+        }
+        layerTag = tag
+        show(decoded, notify: false)
+        return true
+    }
+
+    /// Back to pcode's list from a layer, with the search and row it had.
+    func endLayer() {
+        guard let layer else { return }
+        self.layer = nil
+        layerTag = nil
+        show(layer.base, notify: false)
+        if query != layer.query { query = layer.query }
+        flushFilter()
+        if let id = layer.selected, let index = rows.firstIndex(where: { $0.id == id }) { select(index) }
+    }
+
     /// Close the connection and stop taking keys; pcode takes it as a cancel.
     func stop() {
         isStopped = true
@@ -216,6 +262,8 @@ final class PCodePicker: ObservableObject {
         do {
             list = try JSONDecoder().decode(Payload.self, from: line)
         } catch {
+            layer = nil
+            layerTag = nil
             // Not a list we can show (a newer or older pcode): say so, so pcode
             // shows it itself, and close.
             connection.send(Self.line(["error": String(String(describing: error).prefix(300))]), thenClose: true)
@@ -224,11 +272,14 @@ final class PCodePicker: ObservableObject {
             onClosed?()
             return
         }
+        // pcode's new list replaces whatever the app layered over the old one.
+        layer = nil
+        layerTag = nil
         show(list)
         connection.send(Self.line(["shown": true]))
     }
 
-    private func show(_ list: Payload) {
+    private func show(_ list: Payload, notify: Bool = true) {
         let first = payload == nil
         hasCurrentRow = list.items.contains { $0.marker == "current" }
         payload = list
@@ -245,7 +296,7 @@ final class PCodePicker: ObservableObject {
         pendingFilter = nil
         refilter()
         select(list.selected.flatMap { wanted in rows.firstIndex { $0.id == wanted } } ?? 0)
-        onList?(list.title)
+        if notify { onList?(list.title) }
         if first { watchKeys() }
     }
 
@@ -257,6 +308,14 @@ final class PCodePicker: ObservableObject {
     }
 
     private func send(id: String?, action: String?) {
+        if let layer {
+            guard let id else { return }
+            if let message = layer.pick(id) {
+                armed = nil
+                status = message
+            }
+            return
+        }
         if let localPick {
             stop()
             localPick(id, action)
@@ -353,9 +412,17 @@ final class PCodePicker: ObservableObject {
         send(id: current.id, action: nil)
     }
 
-    /// Escape: clear the search, else cancel. Waiting on pcode, it cancels.
+    /// Escape: clear the search, else leave a layered list, else cancel. Waiting on pcode, it cancels.
     func escape() {
-        if busy || query.isEmpty { cancel() } else { query = "" }
+        if busy {
+            cancel()
+        } else if !query.isEmpty {
+            query = ""
+        } else if layer != nil {
+            endLayer()
+        } else {
+            cancel()
+        }
     }
 
     /// Cancel: close the connection, then the popup.

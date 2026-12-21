@@ -296,11 +296,14 @@ struct PCodeSessionAgentsPillLabel: View {
     }
 }
 
-// MARK: - Model Picker Workers Row
+// MARK: - Model Picker Workers Tab
 
-/// Pure helpers behind the ⌘L picker's Workers row.
+/// Pure helpers behind the ⌘L picker's Workers tab.
 enum PCodeModelPickerWorkers {
-    /// The lead the row edits: the highlighted row when it is a plain model spec, else the
+    /// The Workers tab's "Same as lead" row. Not a model spec, so it can't collide with one.
+    static let sameID = "same"
+
+    /// The lead the tab edits: the highlighted row when it is a plain model spec, else the
     /// list's current model. Teams (`team:*`) name their own worker, so they have none.
     static func lead(highlighted: String?, current: String?) -> String? {
         for candidate in [highlighted, current] {
@@ -331,32 +334,134 @@ enum PCodeModelPickerWorkers {
         return worker
     }
 
-    /// Tab / Shift-Tab: step through Same (nil) and `choices`, wrapping.
-    static func cycle(current: String?, choices: [String], backward: Bool) -> String? {
-        let options: [String?] = [nil] + choices.map(Optional.some)
-        let index = options.firstIndex { $0 == current } ?? 0
-        let step = backward ? options.count - 1 : 1
-        return options[(index + step) % options.count]
+    /// The Workers tab's list for `lead`, as `pcode.pick_ui.payload` sends one: "Same as lead",
+    /// then the choices labelled and matched as the model list (`base`) has them. The saved
+    /// worker is checked and highlighted, "Same as lead" when there is none; one the catalog no
+    /// longer offers still shows, so the check is never lost.
+    static func list(lead: String, base: PCodePicker.Payload, current: String?) -> [String: Any] {
+        var items: [[String: Any]] = [row(
+            id: sameID, label: "Same as lead", detail: "Runs on \(PCodeSessionAgents.shortModelName(lead))",
+            search: ["same as lead", lead], current: current == nil)]
+        let specs = choices(lead: lead, catalog: base.items.map(\.id))
+        if let current, !specs.contains(current) {
+            items.append(row(id: current, label: current, detail: "", search: [current], current: true))
+        }
+        let byID = Dictionary(base.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for spec in specs {
+            guard let item = byID[spec] else { continue }
+            items.append(row(id: spec, label: item.label, detail: item.detail, search: item.search,
+                             current: spec == current))
+        }
+        return [
+            "title": "Workers",
+            "header": "Sub-agents use this model when \(lead) leads.",
+            "empty": base.empty,
+            "selected": current ?? sameID,
+            "query": "",
+            "match": base.match,
+            "custom": base.custom ?? NSNull(),
+            "items": items,
+            "actions": [] as [Any],
+            "cancel_keys": base.cancelKeys ?? [],
+        ]
+    }
+
+    private static func row(id: String, label: String, detail: String, search: [String], current: Bool)
+        -> [String: Any]
+    {
+        ["id": id, "label": label, "detail": detail, "marker": current ? "current" : "", "depth": 0,
+         "search": search, "confirm": ""]
+    }
+
+    /// What picking `id` on the Workers tab saves for `lead`: nil for "Same as lead" (or the
+    /// lead itself, typed), the spec for a model or chain; `.failure` for anything that can't
+    /// run workers (a team).
+    static func worker(picked id: String, lead: String) -> Result<String?, PickError> {
+        let spec = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        if spec == sameID || spec == lead { return .success(nil) }
+        guard PCodeAgentSettings.isPairingSpec(spec) else { return .failure(PickError(spec: spec)) }
+        return .success(spec)
+    }
+
+    struct PickError: Error, Equatable {
+        let spec: String
+        var message: String { "\(spec) can't run workers. Pick a model or a chain." }
+    }
+
+    /// Tab, a tab click or the footer's value: Model → Workers for the lead at hand, or back.
+    @MainActor
+    static func toggle(picker: PCodePicker, store: PCodeAgentSettingsStore? = nil) {
+        let store = store ?? .shared
+        if picker.layerTag != nil {
+            picker.endLayer()
+            return
+        }
+        guard let base = picker.payload,
+              let lead = lead(highlighted: picker.current?.id, current: base.selected) else { return }
+        let saved = current(lead: lead, workers: store.settings.workers)
+        picker.showLayer(list(lead: lead, base: base, current: saved), tag: lead) { [weak picker] id in
+            MainActor.assumeIsolated {
+                switch worker(picked: id, lead: lead) {
+                case .failure(let error):
+                    return error.message
+                case .success(let spec):
+                    store.setPairing(lead: lead, worker: spec)
+                    if let error = store.errorMessage { return error }
+                    picker?.endLayer()
+                    return nil
+                }
+            }
+        }
     }
 }
 
-/// The ⌘L model picker's footer: which model sub-agents use when the highlighted model leads.
-/// Choosing saves the pairing to global `agents.json` at once (the core re-reads it per
-/// delegation, so no host is needed). Tab and Shift-Tab cycle it from the search field.
+/// The ⌘L model picker's tabs: Model lists the lead models, Workers the model sub-agents use
+/// when the highlighted model leads, with the same search. Tab and Shift-Tab switch.
+struct PCodeModelPickerTabs: View {
+    @ObservedObject var picker: PCodePicker
+
+    private var workers: Bool { picker.layerTag != nil }
+
+    /// Workers needs a plain lead; a highlighted team names its own worker.
+    private var canShowWorkers: Bool {
+        workers
+            || PCodeModelPickerWorkers.lead(highlighted: picker.current?.id, current: picker.payload?.selected) != nil
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Picker("", selection: Binding(get: { workers }, set: { wanted in
+                if wanted != workers { PCodeModelPickerWorkers.toggle(picker: picker) }
+                // The control took the keyboard; give it back to the search field.
+                DispatchQueue.main.async { picker.focus() }
+            })) {
+                Text("Model").tag(false)
+                Text("Workers").tag(true)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+            .disabled(!canShowWorkers)
+            .accessibilityLabel("Model or workers")
+            Text("⇥")
+                .cardFont(.caption, weight: .semibold)
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+        .help(canShowWorkers
+            ? "Tab switches between the lead model and the model its sub-agents use"
+            : "A team names its own worker")
+    }
+}
+
+/// The ⌘L model picker's footer: which model sub-agents use when the highlighted model leads
+/// (the Workers tab changes it), or on the Workers tab, the lead it is for.
 struct PCodeModelPickerWorkersRow: View {
     @ObservedObject var picker: PCodePicker
     @ObservedObject private var store = PCodeAgentSettingsStore.shared
 
-    private var highlighted: String? {
-        picker.rows.indices.contains(picker.selected) ? picker.rows[picker.selected].id : nil
-    }
-
     private var lead: String? {
-        PCodeModelPickerWorkers.lead(highlighted: highlighted, current: picker.payload?.selected)
-    }
-
-    private func choices(for lead: String) -> [String] {
-        PCodeModelPickerWorkers.choices(lead: lead, catalog: picker.payload?.items.map(\.id) ?? [])
+        PCodeModelPickerWorkers.lead(highlighted: picker.current?.id, current: picker.payload?.selected)
     }
 
     var body: some View {
@@ -365,10 +470,21 @@ struct PCodeModelPickerWorkersRow: View {
                 .cardFont(.detail, weight: .medium)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            if let lead {
+            if let lead = picker.layerTag {
+                ViewThatFits(in: .horizontal) {
+                    Text("Workers when \(PCodeSessionAgents.shortModelName(lead)) leads").fixedSize()
+                    Text("Workers")
+                }
+                .cardFont(.detail)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .help("Sub-agents use the checked model when \(lead) leads. Saved for every session.")
+                Spacer(minLength: 4)
+                Text("esc Back")
+                    .cardFont(.caption, weight: .semibold)
+                    .foregroundStyle(.tertiary)
+            } else if let lead {
                 let current = PCodeModelPickerWorkers.current(lead: lead, workers: store.settings.workers)
-                let choices = choices(for: lead)
-                let leadProvider = PCodeModelPickerWorkers.provider(lead)
                 ViewThatFits(in: .horizontal) {
                     Text("Workers for \(PCodeSessionAgents.shortModelName(lead))").fixedSize()
                     Text("Workers")
@@ -378,68 +494,35 @@ struct PCodeModelPickerWorkersRow: View {
                 .lineLimit(1)
                 .help("Workers for \(lead)")
                 Spacer(minLength: 4)
-                Menu {
-                    Button { save(lead: lead, worker: nil) } label: {
-                        menuItem("Same as lead", checked: current == nil)
-                    }
-                    Divider()
-                    ForEach(choices, id: \.self) { spec in
-                        let other = PCodeModelPickerWorkers.provider(spec) != leadProvider
-                        Button { save(lead: lead, worker: spec) } label: {
-                            menuItem(
-                                PCodeSessionAgents.shortModelName(spec) + (other ? " · \(PCodeModelPickerWorkers.provider(spec))" : ""),
-                                checked: current == spec)
-                        }
-                        .help(spec)
-                    }
+                Button {
+                    PCodeModelPickerWorkers.toggle(picker: picker, store: store)
+                    DispatchQueue.main.async { picker.focus() }
                 } label: {
                     Text(current.map(PCodeSessionAgents.shortModelName) ?? "Same as lead")
                         .cardFont(.detail, weight: .medium)
+                        .lineLimit(1)
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Sub-agents use this model when \(lead) leads. Tab / Shift-Tab to change.")
+                .buttonStyle(.plain)
+                .help("Sub-agents use this model when \(lead) leads. Tab to change.")
                 .accessibilityLabel("Workers for \(lead)")
                 .accessibilityValue(current ?? "Same as lead")
-                Text("⇥")
-                    .cardFont(.caption, weight: .semibold)
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
             } else {
                 Text("Workers")
                     .cardFont(.detail)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
-                Text(highlighted?.hasPrefix("team:") == true ? "Set by the team" : "Pick a model")
+                Text(picker.current?.id.hasPrefix("team:") == true ? "Set by the team" : "Pick a model")
                     .cardFont(.detail)
                     .foregroundStyle(.tertiary)
             }
         }
         .padding(.horizontal, 4)
-        .onAppear { picker.onTab = { backward in cycle(backward: backward) } }
-        .onDisappear { picker.onTab = nil }
-    }
-
-    @ViewBuilder
-    private func menuItem(_ title: String, checked: Bool) -> some View {
-        if checked {
-            Label(title, systemImage: "checkmark")
-        } else {
-            Text(title)
+        .onAppear { [picker] in
+            picker.onTab = { [weak picker] _ in
+                guard let picker else { return }
+                MainActor.assumeIsolated { PCodeModelPickerWorkers.toggle(picker: picker) }
+            }
         }
-    }
-
-    private func cycle(backward: Bool) {
-        guard let lead else { return }
-        let next = PCodeModelPickerWorkers.cycle(
-            current: PCodeModelPickerWorkers.current(lead: lead, workers: store.settings.workers),
-            choices: choices(for: lead), backward: backward)
-        store.setPairing(lead: lead, worker: next)
-    }
-
-    private func save(lead: String, worker: String?) {
-        store.setPairing(lead: lead, worker: worker)
-        // The menu took the keyboard; give it back to the search field.
-        DispatchQueue.main.async { picker.focus() }
+        .onDisappear { picker.onTab = nil }
     }
 }

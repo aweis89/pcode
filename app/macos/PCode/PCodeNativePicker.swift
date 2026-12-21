@@ -32,7 +32,9 @@ struct PCodeNativePickerView: View {
     /// A close button in the header, for a sheet (a popover closes on a click outside).
     var onClose: (() -> Void)?
     var rowText: (PCodePicker.Row) -> RowText = Self.defaultText
-    /// A control under the list (the model picker's Workers row).
+    /// A control over the search field (the model picker's Model | Workers tabs).
+    var accessory: AnyView?
+    /// A control under the list (the model picker's Workers tab).
     var footer: AnyView?
 
     @State private var listHeight: CGFloat?
@@ -51,6 +53,9 @@ struct PCodeNativePickerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
+            if let accessory {
+                accessory
+            }
             searchField
             if showsNote, let note = picker.payload?.header, !note.isEmpty {
                 Text(note)

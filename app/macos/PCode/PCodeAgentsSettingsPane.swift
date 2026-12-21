@@ -392,7 +392,7 @@ struct PCodeAgentsSettingsPane: View {
             Text("Worker Models")
         } footer: {
             Text(
-                "Pair a lead with the model its sub-agents use, here or from the Workers row in the "
+                "Pair a lead with the model its sub-agents use, here or from the Workers tab in the "
                     + "\(PCodeShortcutAction.modelHint) model picker. A pairing matches the exact model first, then "
                     + "the same model from any provider. Override per session with /agents model.")
                 .settingsFooter()
