@@ -58,7 +58,7 @@ struct PCodeModelEffortControls: View {
                     Button { session.effortPopoverShown.toggle() } label: {
                         if aboveEditor {
                             HStack(spacing: 5) {
-                                Image(systemName: "gauge.with.dots.needle.50percent")
+                                Image(systemName: "brain")
                                 Text(PCodeComposerCompaction.effortName(effort)).lineLimit(1)
                                 if interactive {
                                     Image(systemName: "chevron.down")
