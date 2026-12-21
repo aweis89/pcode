@@ -672,6 +672,41 @@ struct PCodeTaskStoreTests {
         #expect(controller.target == rows[2])
         controller.handleFlagsChanged([])
 
+        // Moving through a context menu doesn't swap the card behind it.
+        openFirst()
+        shiftRows()
+        controller.canOpenOnHover = { false }
+        pointer.y -= 40
+        clock.advance(by: 0.5)
+        #expect(controller.target == rows[0])
+        controller.canOpenOnHover = nil
+        clock.advance(by: 0.06)
+        #expect(controller.target == rows[2])
+
+        // An ordinary move whose exit arrives late doesn't hold the row it moved to.
+        openFirst()
+        pointer.y -= 20
+        controller.rowHoverChanged(rows[1], hovering: true)
+        #expect(controller.target == rows[1])
+        clock.advance(by: 0.1)
+        controller.rowHoverChanged(rows[0], hovering: false)
+        pointer.y += 10
+        controller.rowHoverChanged(rows[1], hovering: false)
+        controller.rowHoverChanged(rows[0], hovering: true)
+        #expect(controller.target == rows[0])
+
+        // Nor does backing out of a row right after switching to it.
+        openFirst()
+        pointer.y -= 20
+        controller.rowHoverChanged(rows[0], hovering: false)
+        controller.rowHoverChanged(rows[1], hovering: true)
+        #expect(controller.target == rows[1])
+        clock.advance(by: 0.03)
+        pointer.y += 1
+        controller.rowHoverChanged(rows[1], hovering: false)
+        clock.advance(by: 0.5)
+        #expect(controller.target == nil)
+
         // Scrolling moves the rows on purpose, so it still closes the card.
         openFirst()
         shiftRows()
