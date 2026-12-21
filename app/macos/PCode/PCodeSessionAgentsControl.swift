@@ -354,7 +354,7 @@ enum PCodeModelPickerWorkers {
         }
         return [
             "title": "Workers",
-            "header": "Sub-agents use this model when \(lead) leads.",
+            "header": "",
             "empty": base.empty,
             "selected": current ?? sameID,
             "query": "",
@@ -450,7 +450,14 @@ struct PCodeModelPickerTabs: View {
         }
         .help(canShowWorkers
             ? "Tab switches between the lead model and the model its sub-agents use"
-            : "A team names its own worker")
+            : picker.current?.id.hasPrefix("team:") == true ? "A team names its own worker" : "Pick a model")
+        .onAppear { [picker] in
+            picker.onTab = { [weak picker] _ in
+                guard let picker else { return }
+                MainActor.assumeIsolated { PCodeModelPickerWorkers.toggle(picker: picker) }
+            }
+        }
+        .onDisappear { picker.onTab = nil }
     }
 }
 
@@ -483,6 +490,7 @@ struct PCodeModelPickerWorkersRow: View {
                 Text("esc Back")
                     .cardFont(.caption, weight: .semibold)
                     .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             } else if let lead {
                 let current = PCodeModelPickerWorkers.current(lead: lead, workers: store.settings.workers)
                 ViewThatFits(in: .horizontal) {
@@ -517,12 +525,5 @@ struct PCodeModelPickerWorkersRow: View {
             }
         }
         .padding(.horizontal, 4)
-        .onAppear { [picker] in
-            picker.onTab = { [weak picker] _ in
-                guard let picker else { return }
-                MainActor.assumeIsolated { PCodeModelPickerWorkers.toggle(picker: picker) }
-            }
-        }
-        .onDisappear { picker.onTab = nil }
     }
 }

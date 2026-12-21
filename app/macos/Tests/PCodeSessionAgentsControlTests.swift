@@ -258,6 +258,30 @@ extension PCodeComposerTests {
         #expect(picker.layerTag == nil)
     }
 
+    @MainActor @Test func modelPickerWorkersSearchKeepsTheLeadsProviderFirst() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PCodeAgentSettingsStore(directory: dir, environment: [:])
+        let agyOpus = "antigravity:claude-opus-5-5"
+        let picker = PCodeNativeCommands.chooseModel(
+            values: [Self.fable, Self.opus, Self.neon, agyOpus], providers: ["claude", "antigravity", "team"],
+            current: Self.fable,
+            context: PCodeNativeCommandsTests.context(PCodeNativeCommandsTests.Recorder())) { _ in }
+        defer { picker.cancel() }
+        // The session is on Claude, but the lead being paired is on Antigravity.
+        picker.query = "neon"
+        PCodeModelPickerWorkers.toggle(picker: picker, store: store)
+        #expect(picker.layerTag == Self.neon)
+        picker.query = "opus"
+        #expect(picker.rows.map(\.id) == [agyOpus, Self.opus])
+        // A refused pick's message goes once the search changes.
+        picker.query = "team:x"
+        picker.accept()
+        #expect(!picker.status.isEmpty)
+        picker.query = "team:"
+        #expect(picker.status.isEmpty)
+    }
+
     @Test func savedSessionDirectoryResolutionRejectsUnsavedSymlinksAndTraversal() throws {
         let root = try makeTempDirectory(prefix: "pcode-sessions-root")
         defer { try? FileManager.default.removeItem(at: root) }
