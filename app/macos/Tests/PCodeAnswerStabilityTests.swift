@@ -576,6 +576,79 @@ extension PCodeTranscriptTests {
         #expect(phase.frame.minY >= lastRowBottom())
     }
 
+    @Test @MainActor func turnPhaseNeverMovesUpWhenACommandSettlesMidGlide() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        let window = NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scroll
+        defer { window.contentView = nil }
+        scroll.layoutSubtreeIfNeeded()
+        doc.setPaneActive(true)
+        func tool(_ id: String, running: Bool) -> PCodeTranscriptItem {
+            PCodeTranscriptItem(id: id, payload: .tool(Self.liveShell(running: running), isExpanded: false), spacingAfter: 5)
+        }
+        var items = (0..<30).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }
+        items.append(tool("call-t", running: true))
+        doc.setItems(items, pinToBottom: true)
+        let phase = NSView()
+        doc.setTurnPhaseView(phase)
+        doc.layoutSubtreeIfNeeded()
+        func phaseScreenY() -> CGFloat { phase.frame.minY - scroll.contentView.bounds.origin.y }
+        // A phase carried below the viewport by a big chunk comes back into view with the
+        // glide; from wherever it is visible, it may only go down.
+        let lowestVisible = scroll.contentView.bounds.height - scroll.contentInsets.bottom
+            - PCodeTranscriptDocumentView.turnPhaseHeight
+        func checkClearOfRows() {
+            let last = doc.layoutEngine.entries[doc.items.count - 1]
+            #expect(phase.frame.minY >= last.yOffset + last.height)
+        }
+
+        // Quick calls land one after another, so the glide is still catching up when the
+        // first one settles above them: that shrink is one the slack can't hold.
+        doc.upsertItem(tool("call-b", running: true))
+        doc.upsertItem(tool("call-c", running: true))
+        doc.layoutSubtreeIfNeeded()
+        doc.stepDisplayLinkForTesting(dt: 1.0 / 120.0)
+        var lowest = min(phaseScreenY(), lowestVisible)
+        checkClearOfRows()
+        doc.upsertItem(tool("call-t", running: false))
+        doc.layoutSubtreeIfNeeded()
+        #expect(phaseScreenY() >= lowest - 0.5)
+        checkClearOfRows()
+        lowest = min(max(lowest, phaseScreenY()), lowestVisible)
+        for _ in 0..<240 {
+            doc.stepDisplayLinkForTesting(dt: 1.0 / 120.0)
+            #expect(phaseScreenY() >= lowest - 0.5)
+            lowest = min(max(lowest, phaseScreenY()), lowestVisible)
+        }
+        checkClearOfRows()
+        #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
+    }
+
+    @Test @MainActor func turnPhaseNeverMovesUpInABackgroundPane() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        var items = (0..<30).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }
+        items.append(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: true), isExpanded: false), spacingAfter: 5))
+        doc.setItems(items, pinToBottom: true)
+        let phase = NSView()
+        doc.setTurnPhaseView(phase)
+        doc.layoutSubtreeIfNeeded()
+        // In the background the viewport stays where it was, so no slack holds a shrink.
+        doc.setPaneActive(false)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.stickyBottom.mode == .pausedAway)
+        let start = phase.frame.minY - scroll.contentView.bounds.origin.y
+        let toolIdx = try #require(doc.indexOfItem(id: "call-t"))
+        let liveHeight = doc.layoutEngine.entries[toolIdx].height
+
+        doc.upsertItem(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: false), spacingAfter: 5))
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.layoutEngine.entries[toolIdx].height < liveHeight)
+        #expect(phase.frame.minY - scroll.contentView.bounds.origin.y >= start - 0.5)
+        let last = doc.layoutEngine.entries[doc.items.count - 1]
+        #expect(phase.frame.minY >= last.yOffset + last.height)
+        #expect(phase.frame.maxY <= doc.frame.height + 0.5)
+    }
+
     @Test @MainActor func resultFooterNeverMovesTextTheReaderIsOn() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         var items = (0..<30).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }
