@@ -5050,9 +5050,36 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             y: layoutEngine.totalHeight - Self.baseBottomPadding - footerHeight,
             width: column.proseWidth,
             height: max(footerHeight, 1))
-        if let footer = turnPhaseView, footer.frame != frame { footer.frame = frame }
+        if let footer = turnPhaseView {
+            let phaseFrame = CGRect(
+                x: frame.minX, y: turnPhaseY, width: frame.width, height: Self.turnPhaseHeight)
+            if footer.frame != phaseFrame { footer.frame = phaseFrame }
+        }
         if let footer = resultFooterView, footer.frame != frame { footer.frame = frame }
     }
+
+    /// Where the live turn's phase line sits: it follows the answer like prose, so it only
+    /// ever moves down on screen.
+    ///
+    /// - A shrink above it while following the bottom (a command settling, a section folding)
+    ///   holds the scroll origin with `bottomSlack`; the phase stays at the bottom of that
+    ///   slack rather than jumping up into it, and later growth fills the gap above it first.
+    /// - Growth while a glide is catching up would push it below the viewport until the glide
+    ///   brought it back; it waits at the viewport's bottom edge instead, as long as that
+    ///   keeps clear of the last row.
+    private var turnPhaseY: CGFloat {
+        let height = Self.turnPhaseHeight
+        let atEnd = layoutEngine.totalHeight + bottomSlack - Self.baseBottomPadding - height
+        guard stickyBottom.shouldProgrammaticallyPin, let scrollView = enclosingScrollView else { return atEnd }
+        let clip = scrollView.contentView.bounds
+        let viewportBottom = clip.maxY - scrollView.contentInsets.bottom
+        let lastRowBottom = layoutEngine.totalHeight - Self.baseBottomPadding - height - Self.resultFooterGap
+        let clearOfRows = lastRowBottom + Self.turnPhaseMinimumGap
+        return min(atEnd, max(viewportBottom - height, clearOfRows))
+    }
+
+    /// Least gap kept between the last row and the phase while it waits for a glide.
+    private static let turnPhaseMinimumGap: CGFloat = 2
 
     private func positionNewDivider() {
         positionResultFooter()
@@ -5576,7 +5603,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // A glide can also put it below the viewport, but the reader is still following.
         let visible: Bool
         if turnPhaseView != nil {
-            visible = stickyBottom.mode != .pinnedToBottom && distance >= Self.baseBottomPadding + Self.turnPhaseHeight
+            // The phase sits at the end of any slack (`turnPhaseY`), not of the content.
+            let phaseDistance = scrollView.map { distanceFromBottom(in: $0) } ?? 0
+            visible = stickyBottom.mode != .pinnedToBottom
+                && phaseDistance >= Self.baseBottomPadding + Self.turnPhaseHeight
         } else {
             visible = stickyBottom.showsJumpToBottom(
                 hasUnread: hasUnreadStreamingContent,
@@ -5725,6 +5755,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         frame.size = CGSize(width: frame.width, height: targetHeight)
         lastClipOriginY = clipView.bounds.origin.y
         isApplyingDocumentHeight = false
+        positionResultFooter()
     }
 
     // MARK: - Scroll Notifications (called by PCodeTranscriptScrollView)
@@ -7343,6 +7374,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     lastClipOriginY = clipView.bounds.origin.y
                     isGlideScrolling = false
                     isApplyingDocumentHeight = false
+                    // The phase line waits at the viewport's bottom edge while the glide runs.
+                    if turnPhaseView != nil { positionResultFooter() }
                     // Only remount when the visible item range actually changed.
                     let newVisible = layoutEngine.visibleRange(in: mountingRect(including: pcodeClipViewportRect))
                     if newVisible != lastMountedRange {
