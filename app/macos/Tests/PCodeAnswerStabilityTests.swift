@@ -26,7 +26,7 @@ extension PCodeTranscriptTests {
         let width = PCodeTranscriptDocumentView.readingMeasures(for: typography).wide + 700
         let placement = PCodePeekPlacement.sidebar(target: target, totalWidth: width, trailingReserve: 0,
                                                      canSplit: true, typography: typography)
-        let reserved = placement.leadingReserve + placement.balanceInset
+        let reserved = placement.leadingReserve
         #expect(reserved > 0)
         func resize(_ width: CGFloat) {
             scroll.frame.size.width = width

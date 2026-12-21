@@ -9,7 +9,7 @@ from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness.file_system import FileSystem
 from retry_parts import is_retry
 
-from pcode.agent import MAX_READ_CHARS, coding_capabilities, create_coder, tool_retries
+from pcode.agent import coding_capabilities, create_coder, tool_retries
 from pcode.live import AgentRuntime
 from pcode.runtime import EditCompleted, ToolSummary
 from pcode.tool_output_limits import create_tool_output_limits
@@ -66,7 +66,7 @@ def test_coder_preserves_upstream_tools_schemas_and_read_budget(tmp_path, monkey
     coder = create_coder(tmp_path)
     files = next(c for c in coder.capabilities if isinstance(c, FileSystem))
     assert files.content_hashes is False
-    assert files.max_read_chars == MAX_READ_CHARS
+    assert files.max_read_chars == 9999  # Just under the default output limit.
     assert set(files.tools) == {"read_file", "write_file", "edit_file", "list_files", "grep"}
 
     async def model(messages, info):
@@ -97,7 +97,7 @@ def test_coder_preserves_upstream_tools_schemas_and_read_budget(tmp_path, monkey
         result = await files.get_toolset().read_file(
             "large.txt", limit=10000, workspace=LocalWorkspaceBackend(tmp_path)
         )
-        assert len(result) <= MAX_READ_CHARS
+        assert 9000 < len(result) < 10000
         assert "Use offset=" in result
         assert "hash:" not in result
 

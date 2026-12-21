@@ -175,7 +175,8 @@ lives in `pcode.sandbox`, because `/reload` re-imports the extension.
 
 Forward `tools`, `content_hashes`, and `max_read_chars` when constructing the
 display toolset. Omitting them silently restores legacy tools and hash-bearing
-schemas, and removes the read pagination budget (`MAX_READ_CHARS`, Coder's figure). `max_retries` is dropped on
+schemas, and removes the read pagination budget (`read_file_limit()`, which must stay under the
+tool output threshold: a read over it collapses to a short preview). `max_retries` is dropped on
 purpose, so the `tool_retries` preference governs file tools too. The `coder` extra supplies
 ripgrep, but an installed `pcode` entry point does not activate its environment's
 `bin` on PATH. `create_coder` appends that bin directory when `rg` is absent,
@@ -556,7 +557,12 @@ string fields. Verify this behavior against the installed source on upgrades.
 
 `CodingToolOutputLimits` reduces only the persistent shell's body, leaving its
 PID/log/status footer intact even for head truncation and small budgets, and
-marks changed bodies with `REDUCED_SHELL_OUTPUT`.
+marks changed bodies with `REDUCED_SHELL_OUTPUT`. A job's result is already cut to
+the last 16,000 bytes of its log, above the 10,000-character threshold, so the job
+tools get a band of their own whose preview fills the threshold. With the general
+1,000-character preview, output slightly over the limit showed a tenth of what output
+slightly under it did. Other tools keep the small preview: oversized MCP JSON is often
+50,000 characters or more, and its first 10,000 are rarely the useful ones.
 Keep the real-shell parent/worker tests, long-line recovery, serialized-history
 readback, and spill-failure fallback tests in `tests/test_tool_output_limits.py`.
 

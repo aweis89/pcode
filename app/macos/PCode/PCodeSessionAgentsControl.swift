@@ -268,6 +268,7 @@ struct PCodeSessionAgentsPillLabel: View {
     let display: PCodeSessionAgentsPillDisplay
     let accent: NSColor
     let isDark: Bool
+    @Environment(\.pcodeStripDensity) private var density
 
     private var tint: Color {
         display.tone == .waiting ? .orange : Color(nsColor: accent)
@@ -277,7 +278,7 @@ struct PCodeSessionAgentsPillLabel: View {
         HStack(spacing: 3.5) {
             Image(systemName: display.icon)
                 .font(.system(size: 9.5, weight: .semibold))
-            Text(display.label)
+            Text(density.showsLabels ? display.label : "\(display.activeCount)")
                 .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                 .lineLimit(1)
         }

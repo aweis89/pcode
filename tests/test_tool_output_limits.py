@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import shlex
 import sys
 from datetime import timedelta
@@ -27,7 +28,11 @@ from pcode.preferences import SETTINGS, load_preferences, preferences_path, save
 from pcode.runtime import ToolSummary
 from pcode.shell import REDUCED_SHELL_OUTPUT
 from pcode.tool_display import job_status, result_detail
-from pcode.tool_output_limits import create_tool_output_limits, tool_results_path
+from pcode.tool_output_limits import (
+    create_tool_output_limits,
+    read_file_limit,
+    tool_results_path,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -240,16 +245,16 @@ def test_real_worker_and_parent_share_retrievable_spills(tmp_path):
         parts = returns(messages)
         assert "read_tool_result" in {t.name for t in info.function_tools}
         if not parts:
-            name = "delegate_task" if parent else "read_file"
+            name = "delegate_task" if parent else "shell"
             args = (
                 {"agent_name": "worker", "task": "Read large.txt"}
                 if parent
-                else {"path": "large.txt"}
+                else {"command": "cat large.txt"}
             )
             yield {0: DeltaToolCall(name=name, json_args=json.dumps(args))}
         elif not parent:
             part = parts[-1]
-            assert len(part.content) < 1600
+            assert len(part.content) < 11000  # The limit, plus the job's status lines.
             child_handle = part.metadata["overflow_handle"]
             yield "Worker answer " * 1000
         elif parts[-1].tool_name == "delegate_task":
@@ -321,6 +326,83 @@ def test_reduced_shell_keeps_handles_and_status(tmp_path, delegated, mode):
         assert observed_shell
 
     asyncio.run(run())
+
+
+def tool_result(workspace, name, args):
+    """What the model gets back from one call to one of pcode's own tools."""
+    seen = []
+
+    async def model(messages, info):
+        if parts := returns(messages):
+            seen.append(parts[-1])
+            yield "Done"
+        else:
+            yield {0: DeltaToolCall(name=name, json_args=json.dumps(args))}
+
+    Agent(FunctionModel(stream_function=model), capabilities=[create_coder(workspace)]).run_sync(
+        "Go"
+    )
+    return seen[0]
+
+
+def print_lines(count):
+    source = f"[print(f'line {{i:05}}') for i in range({count})]"
+    return f"{shlex.quote(sys.executable)} -c {shlex.quote(source)}"
+
+
+# 11 characters a line: a little over the limit, and past the log tail as well.
+@pytest.mark.parametrize("count", [950, 3000])
+def test_oversized_shell_output_fills_the_limit_instead_of_collapsing(tmp_path, count):
+    part = tool_result(tmp_path, "shell", {"command": print_lines(count)})
+    body, _, envelope = part.content.rpartition("\n[j1 · exit 0")
+    assert 9000 < len(body) < 10000
+    assert envelope
+    assert body.rstrip().endswith(f"line {count - 1:05}")
+    assert ("line 00000" in body) == (count == 950)
+    # What the preview left out is still stored.
+    stored = (tool_results_path() / part.metadata["overflow_handle"]).read_text()
+    assert f"line {count - 500:05}" in stored
+
+
+@pytest.mark.parametrize("tool", ["shell", "wait_for_job", "job_output"])
+def test_every_job_tool_previews_up_to_the_limit(tool):
+    (band,) = create_tool_output_limits().per_tool[tool]
+    assert band.over == 10000
+    assert 9000 < band.action.preview_chars < 10000
+
+
+def test_a_chosen_preview_size_holds_for_shell_too(tmp_path):
+    save_preferences(tool_output_preview_chars="1000")
+    part = tool_result(tmp_path, "shell", {"command": print_lines(950)})
+    assert len(part.content) < 2000
+
+
+def test_a_long_file_is_read_in_whole_lines_under_the_limit_without_a_spill(tmp_path):
+    lines = [f"line {i:05}" for i in range(3000)]
+    (tmp_path / "long.txt").write_text("\n".join(lines))
+    first = tool_result(tmp_path, "read_file", {"path": "long.txt"}).content
+    assert 9000 < len(first) < 10000
+    following = int(re.search(r"Use offset=(\d+) to continue", first)[1])
+    assert lines[following - 2] in first
+    assert lines[following - 1] not in first
+    assert not tool_results_path().exists()
+
+
+@pytest.mark.parametrize(
+    "saved,expected",
+    [
+        ({}, 9999),
+        ({"tool_output_mode": "truncate"}, 9999),
+        ({"tool_output_mode": "off"}, 50_000),
+        ({"tool_output_threshold": "200000"}, 50_000),
+        # Too small to hold a long line: read as usual and let the limit reduce it.
+        ({"tool_output_threshold": "500"}, 4000),
+    ],
+)
+def test_read_window_follows_the_output_limit(saved, expected):
+    if saved:
+        save_preferences(**saved)
+    assert read_file_limit() == expected
 
 
 def test_spill_preview_not_reported_as_complete_file_or_search_metrics():

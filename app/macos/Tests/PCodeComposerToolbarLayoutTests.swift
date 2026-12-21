@@ -180,16 +180,13 @@ struct PCodeComposerToolbarLayoutTests {
     // MARK: Destination and focus
 
     @Test func onlyPeekNamesItsDestination() {
-        #expect(!PCodeComposerDestination.session.showsTag)
         let peek = PCodeComposerDestination.peek(title: "  Add CSV export ")
-        #expect(peek.showsTag)
         #expect(peek.detail == "Add CSV export")
         #expect(peek.accessibilityLabel == "Message composer for Add CSV export in Peek")
         #expect(PCodeComposerDestination.peek(title: "").detail == nil)
 
         // The Conductor header already names it and its scope.
         let conductor = PCodeComposerDestination.conductor
-        #expect(!conductor.showsTag)
         #expect(conductor.detail == nil)
         #expect(conductor.accessibilityLabel == "Conductor composer")
     }

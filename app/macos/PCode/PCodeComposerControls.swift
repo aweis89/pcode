@@ -59,6 +59,7 @@ struct PCodeContextUsageIndicator: View {
     let scale: CGFloat
     /// The closed-session tray draws its controls a touch fainter than the live ones.
     var dormant = false
+    @Environment(\.pcodeStripDensity) private var density
 
     var body: some View {
         let ratio = PCodeSessionMetadataDisplay.contextFillRatio(raw)
@@ -68,7 +69,9 @@ struct PCodeContextUsageIndicator: View {
             if ratio >= 0.75 { return .orange }
             return .secondary
         }()
-        let label = PCodeNativeSessionPaneContent.contextLabel(raw)
+        let label = density.showsLabels
+            ? PCodeNativeSessionPaneContent.contextLabel(raw)
+            : PCodeNativeSessionPaneContent.compactContextLabel(raw)
         let barHeight: CGFloat = 2.5 * scale
         // The bar hangs under the numbers, as wide as they are, rather than beside them.
         // It is an overlay so the text stays on the row's centre line with the pills.
@@ -730,6 +733,7 @@ struct PCodeComposerAgentsButton: View {
     let workspace: PCodeWorkspace?
 
     var compact = false
+    @Environment(\.pcodeStripDensity) private var density
 
     private func shortcuts(_ model: PCodeActiveAgents) -> some View {
         TimelineView(.periodic(from: .now, by: 5)) { context in
@@ -760,20 +764,18 @@ struct PCodeComposerAgentsButton: View {
         let display = PCodeSessionAgentsPillDisplay.make(
             activeCount: activeCount, waitingCount: model.questionCount, interactive: clickable)
         if clickable && model.isVisible {
-            let menu = PCodeAgentSwitcher(pane: pane, model: model).fixedSize()
-            ViewThatFits(in: .horizontal) {
-                if !compact, let display {
-                    HStack(spacing: 2) {
-                        shortcuts(model)
-                        Button { pane.showAgentOverview(in: workspace) } label: {
-                            PCodeSessionAgentsPillLabel(display: display, accent: accent, isDark: isDark)
-                        }
-                        .modifier(PCodeComposerControl())
-                        .help(display.tooltip).accessibilityLabel(display.accessibilityLabel)
-                        PCodeAgentSwitcher(pane: pane, model: model, recipient: "").fixedSize()
-                    }.fixedSize()
-                }
-                menu
+            if !compact, density.showsLabels, let display {
+                HStack(spacing: 2) {
+                    shortcuts(model)
+                    Button { pane.showAgentOverview(in: workspace) } label: {
+                        PCodeSessionAgentsPillLabel(display: display, accent: accent, isDark: isDark)
+                    }
+                    .modifier(PCodeComposerControl())
+                    .help(display.tooltip).accessibilityLabel(display.accessibilityLabel)
+                    PCodeAgentSwitcher(pane: pane, model: model, recipient: "").fixedSize()
+                }.fixedSize()
+            } else {
+                PCodeAgentSwitcher(pane: pane, model: model).fixedSize()
             }
         } else if let display {
             let pill = PCodeSessionAgentsPillLabel(display: display, accent: accent, isDark: isDark)

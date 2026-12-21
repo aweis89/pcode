@@ -171,6 +171,7 @@ struct PCodeTaskStripSummary: View {
     var onToggle: (() -> Void)?
 
     @State private var hovered = false
+    @Environment(\.pcodeStripDensity) private var density
 
     var body: some View {
         let complete = PCodePlanProgress.isComplete(items)
@@ -182,7 +183,7 @@ struct PCodeTaskStripSummary: View {
                     .foregroundStyle(done)
                     .accessibilityHidden(true)
             }
-            Text("Plan \(PCodePlanProgress.countLabel(items))")
+            Text((density.hasOverflow ? "" : "Plan ") + PCodePlanProgress.countLabel(items))
                 .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(isOpen || hovered ? .primary : .secondary)
                 .lineLimit(1)

@@ -645,7 +645,8 @@ struct PCodeSessionRow<Actions: View>: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .help(Self.rowTooltip(title: title, folderPath: folderPath, folderName: folderName))
+                    // Peek already names the session, and a tooltip would cover its card.
+                    .help(isPeeked ? "" : Self.rowTooltip(title: title, folderPath: folderPath, folderName: folderName))
                     if !isFlat, !hovering {
                         restingTrailingControls(compact: isNested)
                             .accessibilityHidden(true)

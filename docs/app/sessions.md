@@ -88,7 +88,9 @@ Hover over any sidebar row (or hold `⌥` while pointing to open immediately) to
 ![Floating Peek card over the main session showing a session's latest answer and quick-message composer](../assets/screenshots/app/peek-card-light.png#only-light)
 ![Floating Peek card over the main session showing a session's latest answer and quick-message composer](../assets/screenshots/app/peek-card-dark.png#only-dark)
 
-When there's room, Peek opens on the left and your current conversation stays visible on the right. Peek uses the empty margin first and keeps its place as you move between rows. In narrower windows it floats over the conversation, as shown above.
+When there's room, Peek opens on the left and your current conversation slides over to stay centered in the space beside it. Its text keeps the same line breaks, and Peek stays put as you move between rows. In narrower windows it floats over the conversation, as shown above.
+
+In a narrow composer, the row above the editor shortens its labels to symbols, then moves the less urgent controls into its `…` menu. The model, the plan and **Stop** always stay in view.
 
 Clicking into the Peek composer pins the card open so you can steer a running agent, change its model or effort, and send a reply without leaving your current session. With the sessions side by side, you can click back into your current session and keep Peek open. Press `Esc` to close it. If you Peek an asleep or saved session, clicking the composer starts it in place so you can message it immediately.
 

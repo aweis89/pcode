@@ -1861,8 +1861,10 @@ final class PCodePeekController: ObservableObject {
 struct PCodePeekPlacement: Equatable {
     var trailingReserve: CGFloat = 0
     var splitWidth: CGFloat?
-    /// Balance the leading inset inside the active panel so centered text stays put.
-    var balanceInset: CGFloat = 0
+
+    /// Peek's share of the room beside other panels: enough for a comfortable column of
+    /// text, with the active conversation still plainly the main one.
+    static let splitShare: CGFloat = 0.4
 
     var leadingReserve: CGFloat { splitWidth.map { $0 + PCodeChromeStyle.panelChannelWidth } ?? 0 }
 
@@ -1881,11 +1883,10 @@ struct PCodePeekPlacement: Equatable {
         let free = floor(totalWidth - trailingReserve - activeWidth)
         let channel = PCodeChromeStyle.panelChannelWidth
         guard free >= PCodePeekOverlay.minimumCardWidth + channel else { return placement }
-        // Prefer a compact card. Only grow beyond that when the existing left gutter
-        // can absorb the extra width without moving the reader's column.
-        let gutter = floor(free / 2) - channel
-        placement.splitWidth = min(free - channel, PCodePeekOverlay.cardMaxWidth, max(480, gutter))
-        placement.balanceInset = min(placement.leadingReserve, free - placement.leadingReserve)
+        // The active conversation centers in what is left, which is never narrower than
+        // `activeWidth`: its text slides over but keeps its line breaks.
+        let share = floor((totalWidth - trailingReserve - channel) * splitShare)
+        placement.splitWidth = min(free - channel, PCodePeekOverlay.cardMaxWidth, max(480, share))
         return placement
     }
 }
@@ -2253,7 +2254,6 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
             PCodeClosedSessionComposerTray(
                 seed: currentSeed,
                 sessionID: target.sessionID,
-                title: target.title,
                 plan: currentPlan,
                 showsThinking: effectiveShowThinking,
                 onToggleThinking: {
