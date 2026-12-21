@@ -272,9 +272,9 @@ class AppDelegate: NSObject,
 
         // Setup our menu
         setupMenuImages()
-        // Upstream's quick terminal, float-on-top and default-terminal items
-        // act on terminal windows, which Pcode doesn't have.
-        for item in [menuQuickTerminal, menuFloatOnTop, menuUseAsDefault, menuSetAsDefaultTerminal] {
+        // Upstream's quick terminal, float-on-top, default-terminal and close-all
+        // items act on terminal windows, which Pcode doesn't have.
+        for item in [menuQuickTerminal, menuFloatOnTop, menuUseAsDefault, menuSetAsDefaultTerminal, menuCloseAllWindows] {
             item?.isHidden = true
         }
         if let mainMenu = NSApp.mainMenu {
@@ -676,11 +676,8 @@ class AppDelegate: NSObject,
         PCodeHooks.shared.newSession(ghostty)
     }
 
-    @IBAction func closeAllWindows(_ sender: Any?) {
-        for window in NSApp.windows where window.isVisible {
-            window.performClose(sender)
-        }
-    }
+    /// Upstream closes its terminal windows; Pcode has none (the item is hidden).
+    @IBAction func closeAllWindows(_ sender: Any?) {}
 
     @IBAction func showAbout(_ sender: Any?) {
         _ = PCodeHooks.shared.showAbout()
@@ -946,7 +943,8 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(setAsDefaultTerminal(_:)),
             #selector(floatOnTop(_:)),
             #selector(useAsDefault(_:)),
-            #selector(toggleQuickTerminal(_:)):
+            #selector(toggleQuickTerminal(_:)),
+            #selector(closeAllWindows(_:)):
             return false
 
         case #selector(undo(_:)):

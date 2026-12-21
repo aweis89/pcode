@@ -1,6 +1,6 @@
 ---
 name: ui-loop
-description: See and drive the Pcode macOS app (app/macos on patched upstream Ghostty, including the Swift workspace) while changing its UI. Use when working on the app's Swift code, popups, drawer, native composer, docked editor or any pcode rendering inside the app, to snapshot windows, send keys and clicks, check selection and focus, and catch one-frame flicker yourself instead of asking the user to look.
+description: See and drive the Pcode macOS app (app/macos/Pcode.xcodeproj, including the Swift workspace and its Ghostty shell split) while changing its UI. Use when working on the app's Swift code, popups, drawer, native composer or any pcode rendering inside the app, to snapshot windows, send keys and clicks, check selection and focus, and catch one-frame flicker yourself instead of asking the user to look.
 ---
 
 # UI loop
@@ -43,7 +43,7 @@ g() { .venv/bin/python -I scripts/gdbg.py --socket "$D/app.sock" "$@"; }
 (
   export XDG_STATE_HOME="$D/state" XDG_CONFIG_HOME="$D/config" PCODE_CONFIG_DIR="$D/config/pcode"
   export PCODE_HOST_DIR="$D/state/pcode/hosts" PCODE_SESSION_DIR="$D/state/pcode/sessions"
-  export PCODE_WORKSPACE=1 PCODE_COMMAND="$PWD/.venv/bin/pcode"
+  export PCODE_COMMAND="$PWD/.venv/bin/pcode"
   g launch --app "$D/PcodeMytest.app" --log "$D/app.log"
 )
 g dump
@@ -121,11 +121,8 @@ launch. `--json` prints the raw reply.
   workspace (`pgrep -f 'pcode.host .*--workspace /private/tmp/<yours>'`).
 - **Keys assume a US layout.** Key codes are US ANSI; characters without a key
   are inserted as text.
-- **The Ghostty build has its own traps.** A one-off
-  `xcodebuild -create-xcframework` failure (exit 70) passes on rerun. Compile
-  errors are hidden behind zig's "exit 65"; see
-  [dev/dependencies.md](../../../dev/dependencies.md) for rerunning the failed
-  command to see them.
+- **The app build has its own traps**; see
+  [dev/dependencies.md](../../../dev/dependencies.md) (Pcode.app build).
 - **The workspace window ignores `--command`.** With workspace mode on (the
   default), the window starts each pane's host by running `$PCODE_COMMAND`,
   and `launch` passes your environment on. Run from inside a pcode session,

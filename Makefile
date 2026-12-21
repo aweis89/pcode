@@ -86,7 +86,7 @@ GHOSTTY_URL := https://github.com/ghostty-org/ghostty.git
 # since tmp/ is shared by every worktree.
 GHOSTTY_PATCHES ?= tmp/ghostty-patches-$(notdir $(CURDIR))
 
-app: ## Build Pcode.app (ReleaseLocal) and install it as builds/current (main checkout only); DEV=1 installs ~/Applications/Pcode Dev.app instead (any checkout)
+app: ## Build Pcode.app (Release) and install it as builds/current (main checkout only); DEV=1 installs ~/Applications/Pcode Dev.app instead (any checkout)
 	app/scripts/build.sh $(if $(filter 1,$(DEV)),--dev)
 
 app-build: ## Build Pcode.app without installing it (any checkout; fast incremental Debug)

@@ -88,6 +88,7 @@ while [ "$#" -gt 0 ]; do
             [ -z "$mode" ] || usage
             [ "$#" -ge 2 ] || usage
             mode="out"
+            case "$2" in *.app) ;; *) usage ;; esac
             case "$2" in /*) out=$2 ;; *) out="$caller/$2" ;; esac
             shift 2
             ;;
@@ -197,11 +198,13 @@ checkout_id=$(printf '%s' "$repo" | shasum -a 1 | cut -c1-12)
 derived="$xcode_root/Pcode-$checkout_id"
 
 # A DerivedData folder is 2-10 GB and worktrees come and go: drop those whose
-# checkout is gone, and those nothing built from in two weeks.
+# checkout is gone, and those nothing built from in two weeks. Only folders
+# this script made (they carry pcode-checkout) are touched: Xcode's own
+# Pcode-<hash> folder from opening the project is left alone.
 prune_derived_data() {
     [ -d "$xcode_root" ] || return 0
     for dir in "$xcode_root"/Pcode-*; do
-        [ -d "$dir" ] || continue
+        [ -f "$dir/pcode-checkout" ] || continue
         [ "$dir" = "$derived" ] && continue
         checkout=$(cat "$dir/pcode-checkout" 2>/dev/null || true)
         if [ -n "$checkout" ] && [ ! -d "$checkout" ]; then
@@ -239,7 +242,9 @@ while ! mkdir "$lockdir" 2>/dev/null; do
     sleep 2
 done
 echo $$ > "$lockdir/pid"
-trap 'rm -rf "$lockdir"' EXIT INT TERM
+trap 'rm -rf "$lockdir"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [ "$clean" = 1 ]; then
     echo "Emptying $derived (--clean)"
@@ -267,7 +272,8 @@ run_xcodebuild() {
         -project app/macos/Pcode.xcodeproj \
         -scheme Pcode \
         -derivedDataPath "$derived" \
-        -clonedSourcePackagesDirPath "$HOME/Library/Caches/pcode/SourcePackages" \
+        -clonedSourcePackagesDirPath "$packages" \
+        -disableAutomaticPackageResolution \
         -skipPackagePluginValidation \
         ${build_jobs:+-jobs "$build_jobs"} \
         $xcode_settings \
@@ -279,6 +285,29 @@ run_xcodebuild() {
 # Leave Xcode's compilation cache off: it made one-line test edits recompile
 # every test file (dev/dependencies.md).
 xcode_settings="COMPILER_INDEX_STORE_ENABLE=NO"
+
+# Every checkout shares one SwiftPM checkout directory, so resolve under a
+# lock (two first builds at once would collide on its git checkouts), then
+# build without resolving again.
+packages="$HOME/Library/Caches/pcode/SourcePackages"
+mkdir -p "$packages"
+pkglock="$packages.lock"
+while ! mkdir "$pkglock" 2>/dev/null; do
+    holder=$(cat "$pkglock/pid" 2>/dev/null || true)
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+        rm -rf "$pkglock"
+    elif [ -z "$holder" ] && [ -z "$(find "$pkglock" -maxdepth 0 -mmin -1 2>/dev/null)" ]; then
+        rm -rf "$pkglock"
+    else
+        sleep 1
+    fi
+done
+echo $$ > "$pkglock/pid"
+run_throttled env -u CC -u CXX -u SDKROOT DISABLE_SWIFTLINT=1 \
+    xcodebuild -resolvePackageDependencies -quiet \
+    -project app/macos/Pcode.xcodeproj -scheme Pcode \
+    -clonedSourcePackagesDirPath "$packages" || { rm -rf "$pkglock"; exit 1; }
+rm -rf "$pkglock"
 
 if [ "$mode" = "test" ]; then
     # xcodebuild passes only TEST_RUNNER_-prefixed variables (prefix stripped) to
@@ -295,8 +324,9 @@ quiet_flag=""
 [ "${PCODE_XCODE_VERBOSE:-0}" = 1 ] || quiet_flag="-quiet"
 arch_flag=""
 if [ "$config" = release ]; then
+    # GhosttyKit is this machine's arch unless ZIG_FLAGS asks for universal.
     case " ${ZIG_FLAGS:-} " in
-        *" -Dxcframework-target="*) ;;
+        *" -Dxcframework-target=universal "*) ;;
         *) arch_flag="-arch $(uname -m)" ;;
     esac
 fi

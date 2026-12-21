@@ -47,14 +47,8 @@ struct PCodeSettingsSearchTests {
     /// is drawn somewhere, so a renamed or removed row can't leave a dead search hit.
     @Test func paneAnchorsAndIndexAgree() throws {
         let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        let candidates = [
-            here.appendingPathComponent("../PCode"),  // app/macos/Tests -> app/macos/PCode
-            here.appendingPathComponent("../../../Sources/Features/PCode"),  // the synced Xcode tree
-        ].map(\.standardizedFileURL)
-        // In the synced tree, ../PCode is the test directory itself. Look for a source file.
-        let sources = try #require(candidates.first {
-            FileManager.default.fileExists(atPath: $0.appendingPathComponent("PCodeSettingsSearch.swift").path)
-        })
+        let sources = here.appendingPathComponent("../PCode").standardizedFileURL  // app/macos/Tests -> app/macos/PCode
+        #expect(FileManager.default.fileExists(atPath: sources.appendingPathComponent("PCodeSettingsSearch.swift").path))
         let files = try FileManager.default.contentsOfDirectory(at: sources, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "swift" }
         let pattern = try NSRegularExpression(pattern: #"\.settingsAnchor\("([^"\\]+)"\)"#)

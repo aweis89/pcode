@@ -430,7 +430,7 @@
 				SWIFT_OBJC_BRIDGING_HEADER = "App/ghostty-bridging-header.h";
 				SWIFT_VERSION = 5.0;
 				CODE_SIGN_ENTITLEMENTS = PCodeReleaseLocal.entitlements;
-				PRODUCT_BUNDLE_IDENTIFIER = com.pcode.terminal;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pcode.terminal.unbranded;
 				GCC_OPTIMIZATION_LEVEL = fast;
 			};
 			name = Release;

@@ -13,19 +13,15 @@ import UniformTypeIdentifiers
 /// tabs or windows: every one lives in this window, and switching only swaps
 /// which pane is shown, so a hidden session keeps running.
 ///
-/// On by default (see `PCodeWorkspaceMode.enabled` to turn it off). pcode runs
+/// pcode runs
 /// as `$PCODE_COMMAND` (default `pcode`) through the user's login shell,
 /// resumed with `-c <id>` in the session's own directory.
 enum PCodeWorkspaceMode {
-    /// On unless turned off: `PCODE_WORKSPACE=0`, or
-    /// `defaults write com.pcode.terminal PCodeWorkspace -bool false` for
-    /// Ghostty's own terminal windows, tabs and splits.
-    static let enabled: Bool = {
-        if let env = ProcessInfo.processInfo.environment["PCODE_WORKSPACE"], !env.isEmpty {
-            return env != "0"
-        }
-        return UserDefaults.standard.object(forKey: "PCodeWorkspace") as? Bool ?? true
-    }()
+    /// Always on: the workspace window is Pcode.app's only window since the app
+    /// stopped building inside upstream Ghostty's (which had terminal windows
+    /// to fall back to). Kept as a flag so menu and settings code stay testable
+    /// both ways.
+    static let enabled = true
 
     static var command: String {
         let value = ProcessInfo.processInfo.environment["PCODE_COMMAND"] ?? ""

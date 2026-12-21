@@ -121,7 +121,7 @@ while ! mkdir "$lockdir" 2>/dev/null; do
         rm -rf "$lockdir"
         continue
     fi
-    if [ -z "$holder" ] && [ "$waited" -ge 30 ]; then
+    if [ -z "$holder" ] && [ -z "$(find "$lockdir" -maxdepth 0 -mmin -1 2>/dev/null)" ]; then
         echo "reclaiming GhosttyKit build lock with no pid" >&2
         rm -rf "$lockdir"
         continue
@@ -135,7 +135,9 @@ while ! mkdir "$lockdir" 2>/dev/null; do
     waited=$((waited + 2))
 done
 echo $$ > "$lockdir/pid"
-trap 'rm -rf "$lockdir"' EXIT INT TERM
+trap 'rm -rf "$lockdir"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Another build may have made it while this one waited.
 if [ -d "$dest/GhosttyKit.xcframework" ]; then
@@ -165,9 +167,11 @@ echo "building GhosttyKit $key (upstream $lock)"
 zig_build "$src"
 assemble "$src" "$dest"
 
-# Keep the three most recently used builds.
+# Keep the three most recently used builds, and any used in the last week
+# (another worktree's GhosttyKit link may point at it).
 # shellcheck disable=SC2012
-ls -1t "$cache" | tail -n +4 | while IFS= read -r old; do
+ls -1t "$cache" | grep -v '\.tmp$' | tail -n +4 | while IFS= read -r old; do
+    [ -n "$(find "$cache/$old" -maxdepth 0 -mtime -7 2>/dev/null)" ] && continue
     rm -rf "${cache:?}/$old"
 done
 

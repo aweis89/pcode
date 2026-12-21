@@ -38,8 +38,8 @@ fi
 # PCodeAppHooksImpl.openDocument passes them on to the next browser.
 # PCodeSystemURLHandler receives the links. Test builds with their own
 # BUNDLE_ID declare these too, so they and the real app see each other as
-# "another browser". Appended (not replaced) so upstream entries survive;
-# skipped when already present so rerunning on the same bundle is harmless.
+# "another browser". Appended (not replaced) so Pcode-Info.plist's entries
+# survive; skipped when already present so rerunning on the same bundle is harmless.
 array_count() { plutil -extract "$1" raw "$plist" 2>/dev/null || echo; }
 if ! plutil -p "$plist" | grep -q '"https"'; then
     n=$(array_count CFBundleURLTypes)
@@ -168,7 +168,7 @@ if [ "$hardened_runtime" = "1" ]; then
         entitlements="$here/macos/PCodeRelease.entitlements"
         if [ "$identity" = "-" ]; then
             # Ad-hoc binaries carry no Team ID, so Hardened Runtime requires
-            # disable-library-validation to load bundled frameworks (Sparkle).
+            # disable-library-validation to load bundled frameworks.
             # Real certificate builds use PCodeRelease.entitlements directly
             # with library validation enabled.
             tmp_entitlements=$(mktemp "${TMPDIR:-/tmp}/pcode-entitlements.XXXXXX")

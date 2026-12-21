@@ -8,7 +8,6 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
 
     var appDisplayName: String { "Pcode" }
 
-    var replacesTerminalWindows: Bool { PCodeWorkspaceMode.enabled }
 
     func applicationWillFinishLaunching() {
         PCodeHangWatchdog.shared.start()
@@ -66,7 +65,6 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     var configOverrideFilePath: String? {
-        guard replacesTerminalWindows else { return nil }
         return PCodeTypography.shared.syncGhosttyOverrideFile()
     }
 
@@ -109,7 +107,6 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     // AppKit calls both on the main thread.
-    var terminatesImmediately: Bool { MainActor.assumeIsolated { PCodeRestart.terminating } }
 
     func restart() {
         MainActor.assumeIsolated {
@@ -118,16 +115,6 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     // MARK: Window actions
-
-    func cancelKeyboardPicker(in window: NSWindow?) -> Bool {
-        guard let picker = PCode.keyboardPicker(in: window) else { return false }
-        picker.cancel()
-        return true
-    }
-
-    func hasKeyboardPicker(in window: NSWindow?) -> Bool {
-        PCode.keyboardPicker(in: window) != nil
-    }
 
     func keyboardOverlay(in window: NSWindow?) -> Ghostty.SurfaceView? {
         PCode.keyboardOverlay(in: window)

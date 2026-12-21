@@ -13,9 +13,6 @@ import SwiftUI
 protocol PCodeAppHooks: AnyObject {
     // MARK: App
 
-    /// pcode's workspace window replaces Ghostty's terminal windows, tabs and
-    /// splits (and their state restoration).
-    var replacesTerminalWindows: Bool { get }
 
     /// End of `applicationWillFinishLaunching`: the last point to install Apple
     /// event handlers that must catch the event that launched the app.
@@ -34,8 +31,6 @@ protocol PCodeAppHooks: AnyObject {
     /// File > New Window.
     func newWindow(_ ghostty: Ghostty.App)
 
-    /// Quit without asking: a restart already confirmed and is relaunching.
-    var terminatesImmediately: Bool { get }
 
     /// App menu > Restart.
     func restart()
@@ -73,11 +68,7 @@ protocol PCodeAppHooks: AnyObject {
 
     // MARK: Window actions
 
-    /// Cancel a native picker with the keyboard in `window`; false if none has it.
-    func cancelKeyboardPicker(in window: NSWindow?) -> Bool
 
-    /// Whether a native picker has the keyboard in `window`.
-    func hasKeyboardPicker(in window: NSWindow?) -> Bool
 
     /// An overlay terminal with the keyboard in `window`, which close and
     /// reset act on instead of the window's focused surface.

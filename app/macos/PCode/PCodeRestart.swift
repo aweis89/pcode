@@ -211,7 +211,7 @@ enum PCodeRelaunch {
     /// What the relaunched app needs from this one's environment: `open`
     /// starts it with launchd's, not ours. Unset ones stay unset.
     private static let forwarded = [
-        "GHOSTTY_DEBUG_SOCKET", "PCODE_COMMAND", "PCODE_WORKSPACE", "PCODE_SESSION_DIR",
+        "GHOSTTY_DEBUG_SOCKET", "PCODE_COMMAND", "PCODE_SESSION_DIR",
         "PCODE_HOST_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "PCODE_BACKGROUND_LAUNCH",
     ]
 

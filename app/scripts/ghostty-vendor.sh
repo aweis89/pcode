@@ -24,9 +24,14 @@ vendor=app/macos/Ghostty
 work=$(mktemp -d "${TMPDIR:-/tmp}/ghostty-vendor.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 git clone --quiet --filter=blob:none --no-checkout "$url" "$work/up"
-git -C "$work/up" fetch --quiet origin "$old" "$new"
+git -C "$work/up" fetch --quiet origin "$new"
+new=$(git -C "$work/up" rev-parse FETCH_HEAD)
+git -C "$work/up" fetch --quiet origin "$old"
+if [ "$new" = "$old" ]; then
+    echo "error: $new is already app/ghostty.lock; run this before make app-lock" >&2
+    exit 1
+fi
 
-conflicts=0
 # Every vendored file maps to macos/Sources/<same relative path> upstream.
 find "$vendor" -type f ! -name README.md | sort | while IFS= read -r ours; do
     rel=${ours#"$vendor"/}
@@ -39,7 +44,7 @@ find "$vendor" -type f ! -name README.md | sort | while IFS= read -r ours; do
     git -C "$work/up" show "$new:$path" > "$work/theirs"
     if ! git merge-file -L pcode -L "$old" -L "$new" "$ours" "$work/base" "$work/theirs"; then
         echo "CONFLICT: $rel"
-        conflicts=1
+        : > "$work/conflict"
     fi
 done
 
@@ -54,4 +59,4 @@ for dir in Ghostty Helpers; do
 done
 
 echo "merged upstream $old..$new into $vendor; resolve any CONFLICT above, then build"
-[ "$conflicts" = 0 ]
+[ ! -e "$work/conflict" ]
