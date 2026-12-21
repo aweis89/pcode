@@ -718,6 +718,11 @@ struct PCodeBrowserExtensionTests {
         #expect(PCodeBitwardenSession.Sites.startPage(URL(string: "https://example.test:8443/oauth/authorize?x=1#test"))?.absoluteString == "https://example.test:8443/oauth/authorize?x=1#test")
         #expect(PCodeBitwardenSession.Sites.startPage(URL(string: "http://example.test/login")) == nil)
         #expect(PCodeBitwardenSession.Sites.startPage(URL(string: "https://user@example.test/")) == nil)
+        let start = URL(string: "https://example.test/login?next=1")
+        #expect(PCodeBitwardenBrowser.returnPage(URL(string: "https://example.test/inbox?code=1#token=2"), start: start)?.absoluteString == "https://example.test/inbox")
+        #expect(PCodeBitwardenBrowser.returnPage(URL(string: "https://idp.example.test/authorize"), start: start) == nil)
+        #expect(PCodeBitwardenBrowser.returnPage(URL(string: "http://example.test/inbox"), start: start) == nil)
+        #expect(PCodeBitwardenBrowser.returnPage(URL(string: "https://example.test/inbox"), start: nil) == nil)
         let vault = UUID()
         let session = try PCodeBitwardenSession(profile: vault, sites: sites)
         defer { session.close() }
@@ -748,7 +753,7 @@ struct PCodeBrowserExtensionTests {
         private var serving = Set<ObjectIdentifier>()
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard !serving.contains(ObjectIdentifier(webView)), let url = navigationAction.request.url,
-                  url.path == "/login", url.scheme == "https" else { return .allow }
+                  ["/login", "/account"].contains(url.path), url.scheme == "https" else { return .allow }
             loads += 1
             serving.insert(ObjectIdentifier(webView))
             webView.loadHTMLString("<script>document.title = document.cookie.includes('fixture=active') ? 'Signed in' : 'Signed out'</script>",
@@ -756,6 +761,9 @@ struct PCodeBrowserExtensionTests {
             return .cancel
         }
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            serving.remove(ObjectIdentifier(webView))
+        }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             serving.remove(ObjectIdentifier(webView))
         }
     }
@@ -808,9 +816,13 @@ struct PCodeBrowserExtensionTests {
         let blocked = await store.performRPCAction("snapshot", params: [:])
         #expect(blocked["ok"] as? Bool == false)
         _ = try await page.webView.evaluateJavaScript("document.cookie = 'fixture=active; Path=/; Secure'")
+        // Done returns to the page the user ended on, minus any token-bearing query or fragment.
+        page.open(try #require(URL(string: base + "/account?code=secret#access_token=x")))
+        try await waitUntil { page.committedURL?.path == "/account" }
         browser.finish(in: session.store)
         try await waitUntil { view.window === panel && view.title == "Signed in" }
-        #expect(fixture.loads == 2)
+        #expect(fixture.loads == 3)
+        #expect(view.url?.absoluteString == base + "/account")
         #expect(view.window === panel && view.title == "Signed in")
         #expect(store.activeTab === original && original.webView === view && page.isClosed)
         #expect(settings.requiresPageApproval(original.historyProfileID) && !settings.loginPaused)

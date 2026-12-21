@@ -20,6 +20,7 @@ struct PCodeBitwardenProfileSetting: View {
                     Button(profile.profileID == nil ? "Set up…" : "Open Bitwarden") {
                         // Prefer the page the user was last on, wherever it is shown.
                         if let page = PCodeBrowserWebView.lastFocused, let window = page.window,
+                           !page.isHiddenOrHasHiddenAncestor, !page.visibleRect.isEmpty,
                            let tab = page.browserTab, !tab.isClosed, tab.webView === page,
                            !tab.settings.isBitwardenIsolated {
                             window.makeKeyAndOrderFront(nil)

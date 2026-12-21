@@ -633,19 +633,31 @@ final class PCodeBitwardenBrowser: ObservableObject {
         }
     }
 
-    /// Only an explicit Done navigates the original tab: to the page the user ended
-    /// on in the protected view, falling back to where they started.
+    /// Only an explicit Done navigates the original tab, which an agent may reach. A manual
+    /// sign-in returns to the page the user ended on in the protected view, but only on the
+    /// starting site and without its query or fragment, where callbacks carry tokens. An agent
+    /// pause returns to the requested origin.
     func finish(in store: PCodeInspectorBrowserStore) {
         pruneClosedSlots()
         guard let (id, slot) = slots.first(where: { $0.value.session?.store === store || (!$0.value.manual && reviewBrowser === store) }) else { return }
         let tab = slot.source
         let sites = slot.session?.sites
-        let root = PCodeBitwardenSession.Sites.startPage(store.activeTab.committedURL)
-            ?? (slot.manual ? nil : login?.origin) ?? sites?.start
+        // The first tab is the site's own; later ones are popups such as an SSO window.
+        let ended = slot.manual ? Self.returnPage(store.tabs.first?.committedURL, start: sites?.start) : nil
+        let root = ended ?? (slot.manual ? nil : login?.origin) ?? sites?.start
         let shared = sites?.valid == true || reviewBrowser === store
         end(sourceID: id)
         guard shared, let tab, !tab.isClosed, tab.documentSerial == slot.serial, let root else { return }
         tab.open(root)
+    }
+
+    static func returnPage(_ url: URL?, start: URL?) -> URL? {
+        guard let url = PCodeBitwardenSession.Sites.startPage(url), let start,
+              PCodeBrowserAuthHandoff.root(url) == PCodeBrowserAuthHandoff.root(start),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.query = nil
+        parts.fragment = nil
+        return parts.url
     }
 
     private func pruneClosedSlots() {
