@@ -34,7 +34,7 @@ enum PCodeComposerDraftMode: Equatable {
 /// tray with an elevated card, integrated toolbar (model, context, files, send mode,
 /// send/stop), and a quiet activity row that appears only while work or a plan is active.
 struct PCodeNativeSessionPaneContent: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject var pane: PCodeSessionPane
@@ -127,7 +127,7 @@ struct PCodeNativeSessionPaneContent: View {
     }
 
     private var baseBackgroundNSColor: NSColor {
-        surfaceBackground ?? NSColor(ghostty.config.backgroundColor)
+        surfaceBackground ?? NSColor(surfaceColors.background)
     }
 
     private var baseBackgroundColor: Color {
@@ -137,7 +137,7 @@ struct PCodeNativeSessionPaneContent: View {
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
             background: baseBackgroundNSColor,
-            foreground: NSColor(ghostty.config.foregroundColor))
+            foreground: NSColor(surfaceColors.foreground))
     }
 
     private var colorScheme: ColorScheme {
@@ -178,7 +178,7 @@ struct PCodeNativeSessionPaneContent: View {
         case .command:
             return Color(nsColor: theme.accent).opacity(contrast == .increased ? 0.9 : (isFocused ? 0.50 : 0.28))
         case .normal, .partialCommand:
-            return ghostty.config.foregroundColor.opacity(contrast == .increased ? 0.5 : (isFocused ? 0.12 : 0.04))
+            return surfaceColors.foreground.opacity(contrast == .increased ? 0.5 : (isFocused ? 0.12 : 0.04))
         }
     }
 
@@ -490,7 +490,7 @@ struct PCodeNativeSessionPaneContent: View {
                             .padding(.bottom, joined ? 4 : 0)
                             .overlay(alignment: .bottom) {
                                 if joined {
-                                    Rectangle().fill(ghostty.config.foregroundColor.opacity(0.09))
+                                    Rectangle().fill(surfaceColors.foreground.opacity(0.09))
                                         .frame(height: 1).padding(.horizontal, 14).allowsHitTesting(false)
                                 }
                             }
@@ -533,7 +533,7 @@ struct PCodeNativeSessionPaneContent: View {
                         } else if interactive, let suggestion = dictation.suggestion(for: session) {
                             // The user just fixed a dictated word: offer to remember it.
                             PCodeDictationSuggestionChip(
-                                offer: suggestion.offer, foreground: ghostty.config.foregroundColor,
+                                offer: suggestion.offer, foreground: surfaceColors.foreground,
                                 surface: cardSurfaceColor, accent: theme.accent, isDark: theme.isDark)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .transition(PCodeMotion.toastTransition(reduceMotion: reduceMotion))
@@ -704,7 +704,7 @@ struct PCodeNativeSessionPaneContent: View {
             .overlay(
                 shape
                     .strokeBorder(
-                        ghostty.config.foregroundColor.opacity(theme.isDark ? 0.11 : 0.12), lineWidth: 1)
+                        surfaceColors.foreground.opacity(theme.isDark ? 0.11 : 0.12), lineWidth: 1)
                     .allowsHitTesting(false))
             .contentShape(shape)
     }
@@ -776,8 +776,8 @@ struct PCodeNativeSessionPaneContent: View {
                             .font(Font(PCodeTypography.shared.snapshot.proseNSFont()))
                             .foregroundStyle(
                                 draft.isEmpty
-                                    ? ghostty.config.foregroundColor.opacity(0.38)
-                                    : ghostty.config.foregroundColor)
+                                    ? surfaceColors.foreground.opacity(0.38)
+                                    : surfaceColors.foreground)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             .padding(.horizontal, PCodeComposerEditorView.horizontalInset + 5)
                             .padding(.vertical, PCodeComposerEditorView.verticalInset)
@@ -1106,7 +1106,7 @@ struct PCodeNativeSessionPaneContent: View {
     private func toastPill(_ toast: String) -> some View {
         Text(toast)
             .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(ghostty.config.foregroundColor.opacity(0.88))
+            .foregroundStyle(surfaceColors.foreground.opacity(0.88))
             .padding(.horizontal, 11)
             .padding(.vertical, 5)
             .background(
@@ -1115,7 +1115,7 @@ struct PCodeNativeSessionPaneContent: View {
                     .shadow(color: .black.opacity(theme.isDark ? 0.30 : 0.10), radius: 8, y: 2))
             .overlay(
                 Capsule(style: .continuous)
-                    .strokeBorder(ghostty.config.foregroundColor.opacity(0.12), lineWidth: 1))
+                    .strokeBorder(surfaceColors.foreground.opacity(0.12), lineWidth: 1))
     }
 
     /// Startup and turn-error notices above the composer: approval, trust, host/agent failure, or interrupted/failed turn.
@@ -1483,7 +1483,7 @@ struct PCodeComposerCompletionLayer: View {
 
 /// A card above the composer for a startup state, with optional buttons.
 private struct PCodeComposerNotice: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let title: String
     let detail: String
     let isError: Bool
@@ -1498,10 +1498,10 @@ private struct PCodeComposerNotice: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ghostty.config.foregroundColor.opacity(0.9))
+                    .foregroundStyle(surfaceColors.foreground.opacity(0.9))
                 Text(detail)
                     .font(.system(size: 11))
-                    .foregroundStyle(ghostty.config.foregroundColor.opacity(0.65))
+                    .foregroundStyle(surfaceColors.foreground.opacity(0.65))
                     .lineLimit(8)
                     .textSelection(.enabled)
             }
@@ -1516,10 +1516,10 @@ private struct PCodeComposerNotice: View {
         .padding(.vertical, 9)
         .background(
             RoundedRectangle(cornerRadius: 9)
-                .fill(ghostty.config.backgroundColor)
+                .fill(surfaceColors.background)
                 .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 3))
         .overlay(
             RoundedRectangle(cornerRadius: 9)
-                .strokeBorder(isError ? Color.red.opacity(0.45) : ghostty.config.splitDividerColor, lineWidth: 1))
+                .strokeBorder(isError ? Color.red.opacity(0.45) : surfaceColors.divider, lineWidth: 1))
     }
 }

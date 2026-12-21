@@ -73,7 +73,7 @@ enum PCodeWindowTitleBarMetrics {
 /// Uses a three-zone layout: project/worktree pill on the left, centered active
 /// session title + activity indicator, and model + telemetry pills on the right.
 struct PCodeWindowTitleBar: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var sidebar: PCodeSidebarAutoHide
     /// Redraw the hints that name a shortcut when the user rebinds it.
@@ -96,7 +96,7 @@ struct PCodeWindowTitleBar: View {
     }
 
     private var titlebarColorScheme: ColorScheme {
-        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+        NSColor(surfaceColors.background).isLightColor ? .light : .dark
     }
 
     private static let toggleWidth: CGFloat = PCodeWindowTitleBarMetrics.toggleWidth
@@ -146,7 +146,7 @@ struct PCodeWindowTitleBar: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            PCodeChromeStyle.frameBackground(for: NSColor(ghostty.config.backgroundColor))
+            PCodeChromeStyle.frameBackground(for: NSColor(surfaceColors.background))
                 .allowsHitTesting(false)
             // Clicks that no title-bar control claims land here and move the window.
             PCodeWindowDragArea()

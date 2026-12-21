@@ -277,7 +277,7 @@ enum PCodeTaskDateFormatter {
 
 struct PCodeTaskDetailSheet: View {
     @ObservedObject var workspace: PCodeWorkspace
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject private var typography = PCodeTypography.shared
 
     let projectPath: String
@@ -327,11 +327,11 @@ struct PCodeTaskDetailSheet: View {
     }
 
     private var surfaceBackground: Color {
-        ghostty.config.backgroundColor
+        surfaceColors.background
     }
 
     private var foregroundColor: NSColor {
-        NSColor(ghostty.config.foregroundColor)
+        NSColor(surfaceColors.foreground)
     }
 
     private var isDark: Bool {
@@ -1189,7 +1189,7 @@ private struct CommandReturnShortcutIf: ViewModifier {
 /// prose font and toolbar, with the model and effort pills and a Start button in place
 /// of the send-mode (steering) pill and Send. ⌘↩ starts.
 struct PCodeTaskPromptEditor: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject private var typography = PCodeTypography.shared
 
     @Binding var text: String
@@ -1213,12 +1213,12 @@ struct PCodeTaskPromptEditor: View {
 
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
-            background: NSColor(ghostty.config.backgroundColor),
-            foreground: NSColor(ghostty.config.foregroundColor))
+            background: NSColor(surfaceColors.background),
+            foreground: NSColor(surfaceColors.foreground))
     }
 
     private var cardSurfaceColor: Color {
-        let base = NSColor(ghostty.config.backgroundColor)
+        let base = NSColor(surfaceColors.background)
         let lifted = theme.isDark
             ? base.blended(withFraction: 0.075, of: .white)
             : base.blended(withFraction: 0.035, of: theme.foreground)
@@ -1233,14 +1233,14 @@ struct PCodeTaskPromptEditor: View {
                 if text.isEmpty {
                     Text(placeholder)
                         .font(Font(font))
-                        .foregroundStyle(ghostty.config.foregroundColor.opacity(0.38))
+                        .foregroundStyle(surfaceColors.foreground.opacity(0.38))
                         .padding(.horizontal, 15)
                         .padding(.vertical, 10)
                         .allowsHitTesting(false)
                 }
                 TextEditor(text: $text)
                     .font(Font(font))
-                    .foregroundStyle(ghostty.config.foregroundColor)
+                    .foregroundStyle(surfaceColors.foreground)
                     .lineSpacing(3)
                     .scrollContentBackground(.hidden)
                     .padding(.horizontal, 10)
@@ -1284,7 +1284,7 @@ struct PCodeTaskPromptEditor: View {
                     y: theme.isDark ? 3 : 2))
         .overlay(
             shape
-                .strokeBorder(ghostty.config.foregroundColor.opacity(theme.isDark ? 0.12 : 0.10), lineWidth: 1)
+                .strokeBorder(surfaceColors.foreground.opacity(theme.isDark ? 0.12 : 0.10), lineWidth: 1)
                 .allowsHitTesting(false))
         .onChange(of: editorFocused) { _, focused in
             if focused { onEngage() }
@@ -1788,7 +1788,7 @@ struct PCodeTaskDocumentBody: View {
 /// Floating hover-peek card for sidebar backlog items, mounted inside `PCodePeekOverlay`.
 struct PCodeTaskPeekCard: View {
     @ObservedObject var workspace: PCodeWorkspace
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject private var typography = PCodeTypography.shared
 
     let projectPath: String
@@ -1808,11 +1808,11 @@ struct PCodeTaskPeekCard: View {
     }
 
     private var surfaceBackground: Color {
-        ghostty.config.backgroundColor
+        surfaceColors.background
     }
 
     private var foregroundColor: NSColor {
-        NSColor(ghostty.config.foregroundColor)
+        NSColor(surfaceColors.foreground)
     }
 
     private var isDark: Bool {

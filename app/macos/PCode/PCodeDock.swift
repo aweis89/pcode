@@ -373,7 +373,6 @@ final class PCodeDock: NSObject, ObservableObject {
 /// that slot without leaving the view tree, so it keeps keyboard focus and the
 /// drawer's content and hint bar never go underneath it.
 struct PCodeDockedSurface: View {
-    @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var surfaceView: Ghostty.SurfaceView
     @ObservedObject var dock: PCodeDock
     @ObservedObject var drawer: PCodeDrawer
@@ -525,7 +524,7 @@ private struct PCodeDockedDrawerLayer: View {
 /// Before `pcode;ready` the same card fills the pane, unclipped: the view
 /// tree stays put, so the terminal keeps its focus when it shrinks to the card.
 private struct PCodeDockCard: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var docked: Ghostty.SurfaceView
     @ObservedObject var dock: PCodeDock
@@ -602,12 +601,12 @@ private struct PCodeDockCard: View {
             .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
             .overlay(
                 RoundedRectangle(cornerRadius: Self.cornerRadius)
-                    .strokeBorder(inDrawer ? ghostty.config.splitDividerColor : .clear, lineWidth: 1)
+                    .strokeBorder(inDrawer ? surfaceColors.divider : .clear, lineWidth: 1)
                     .allowsHitTesting(false)
             )
             .background(
                 RoundedRectangle(cornerRadius: Self.cornerRadius)
-                    .fill(ghostty.config.backgroundColor)
+                    .fill(surfaceColors.background)
                     .shadow(
                         color: inDrawer ? .clear : .black.opacity(0.28),
                         radius: inDrawer ? 0 : 18,
@@ -625,11 +624,12 @@ private struct PCodeDockCard: View {
 /// and live pending counts + send-mode pill (`steering` / `queue`) on the right.
 struct PCodeComposerStatusStrip: View {
     @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     let status: PCodeComposerStatus
     let startedAt: Date?
 
     private var stripColorScheme: ColorScheme {
-        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+        NSColor(surfaceColors.background).isLightColor ? .light : .dark
     }
 
     private var activityBadges: [String] {
@@ -720,7 +720,7 @@ struct PCodeComposerStatusStrip: View {
         }
         .frame(height: PCodeDock.statusStripHeight)
         .clipped()
-        .background(ghostty.config.backgroundColor)
+        .background(surfaceColors.background)
         .environment(\.colorScheme, stripColorScheme)
     }
 

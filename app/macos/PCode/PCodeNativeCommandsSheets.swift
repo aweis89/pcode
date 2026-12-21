@@ -61,7 +61,7 @@ enum PCodeNativeSheetPresenter {
             ).frame(minWidth: 420, minHeight: 300).background(Color(nsColor: .windowBackgroundColor)))
             size = pickerSheetSize
         }
-        sheet.contentViewController = NSHostingController(rootView: content.environmentObject(ghostty))
+        sheet.contentViewController = NSHostingController(rootView: content.pcodeGhostty(ghostty))
         sheet.setContentSize(size)
         window.beginSheet(sheet) { _ in
             // Closed by the window going away: a picker's caller still gets its nil.

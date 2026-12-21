@@ -241,6 +241,7 @@ private struct PCodeWorkspaceShortcutKeys: View {
 
 struct PCodeWorkspaceView: View {
     @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var sidebar: PCodeSidebarAutoHide
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -304,7 +305,7 @@ struct PCodeWorkspaceView: View {
                         ? (search.reflows ? panelWidth : sidebarWidth)
                         : PCodeChromeStyle.panelOuterInset
                     let frameBackground = PCodeChromeStyle.frameBackground(
-                        for: NSColor(ghostty.config.backgroundColor)
+                        for: NSColor(surfaceColors.background)
                     )
                     ZStack(alignment: .leading) {
                         // Snap detailPane straight to its target width/position so transcript
@@ -520,11 +521,11 @@ struct PCodeWorkspaceView: View {
         }
         .sheet(item: $workspace.inProgressTarget) { target in
             PCodeInProgressView(workspace: workspace, pane: target.pane, sessionID: target.id)
-                .environmentObject(ghostty)
+                .pcodeGhostty(ghostty)
         }
         .sheet(item: $workspace.reviewTarget) { target in
             PCodeReviewView(workspace: workspace, sessionID: target.id)
-                .environmentObject(ghostty)
+                .pcodeGhostty(ghostty)
         }
         .sheet(item: $workspace.editingTask) { target in
             PCodeTaskDetailSheet(
@@ -534,7 +535,7 @@ struct PCodeWorkspaceView: View {
                 startInEditMode: target.startInEditMode,
                 onDismiss: { workspace.editingTask = nil }
             )
-            .environmentObject(ghostty)
+            .pcodeGhostty(ghostty)
         }
         .sheet(item: $workspace.editingSchedule) { target in
             PCodeScheduleSheet(workspace: workspace, target: target) { workspace.editingSchedule = nil }
@@ -552,19 +553,19 @@ struct PCodeWorkspaceView: View {
                 if let pane = workspace.terminalPane {
                     PCodeTerminalSpace(workspace: workspace, pane: pane)
                         .id(pane.id)
-                        .pcodeInsetPanel(background: ghostty.config.backgroundColor,
-                                         isDark: !NSColor(ghostty.config.backgroundColor).isLightColor)
+                        .pcodeInsetPanel(background: surfaceColors.background,
+                                         isDark: !NSColor(surfaceColors.background).isLightColor)
                 } else {
                     Text("Open a session to use its terminal.").foregroundStyle(.secondary)
                 }
             case .board:
                 PCodeBoardView(filter: workspace.boardFilter, workspace: workspace)
-                    .pcodeInsetPanel(background: ghostty.config.backgroundColor,
-                                     isDark: !NSColor(ghostty.config.backgroundColor).isLightColor)
+                    .pcodeInsetPanel(background: surfaceColors.background,
+                                     isDark: !NSColor(surfaceColors.background).isLightColor)
             case .browser:
                 PCodeGlobalBrowserView(workspace: workspace, sidebar: sidebar, store: workspace.displayedBrowserStore)
-                    .pcodeInsetPanel(background: ghostty.config.backgroundColor,
-                                     isDark: !NSColor(ghostty.config.backgroundColor).isLightColor)
+                    .pcodeInsetPanel(background: surfaceColors.background,
+                                     isDark: !NSColor(surfaceColors.background).isLightColor)
             }
         }
     }
@@ -602,7 +603,7 @@ struct PCodeWorkspaceView: View {
                 isOverlay: conductorUseOverlay
             )
 
-            let panelIsDark = !NSColor(ghostty.config.backgroundColor).isLightColor
+            let panelIsDark = !NSColor(surfaceColors.background).isLightColor
 
             ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
@@ -619,7 +620,7 @@ struct PCodeWorkspaceView: View {
                                         .id(pane.id)
 
                                     if let activePromotion = workspace.peekPromotion, activePromotion.matches(pane: pane) {
-                                        let bgNSColor = NSColor(ghostty.config.backgroundColor)
+                                        let bgNSColor = NSColor(surfaceColors.background)
                                         let leftPaneWidth = conductorIsSplit
                                             ? max(1, totalWidth - PCodeConductorLayout.reservedSplitWidth(cardWidth: conductorCardWidth))
                                             : totalWidth
@@ -650,7 +651,7 @@ struct PCodeWorkspaceView: View {
                             PCodeProjectLauncher(workspace: workspace, mode: .inline)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .pcodeInsetPanel(
-                                    background: ghostty.config.backgroundColor,
+                                    background: surfaceColors.background,
                                     isDark: panelIsDark
                                 )
                         }
@@ -771,7 +772,7 @@ private struct PCodeSidebarHostRoot: View {
                 spaceEditor: $spaceEditor,
                 onEditProjectSettings: onEditProjectSettings
             )
-            .environmentObject(ghostty)
+            .pcodeGhostty(ghostty)
         )
     }
 }
@@ -884,12 +885,12 @@ private struct PCodeTerminalSpace: View {
 /// up with the header's 10pt inset (with Ghostty's own `window-padding-x`) instead of running
 /// into the card's edges. The inset is filled with the terminal's background.
 private struct PCodeShellInset: ViewModifier {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
     func body(content: Content) -> some View {
         content
             .padding(PCodeShellDrawerLayout.surfaceInset)
-            .background(ghostty.config.backgroundColor.opacity(ghostty.config.backgroundOpacity))
+            .background(surfaceColors.background.opacity(surfaceColors.backgroundOpacity))
     }
 }
 
@@ -1131,7 +1132,7 @@ struct PCodeSessionPaneView: View {
     var onInteract: (() -> Void)? = nil
     /// Optional background override (e.g. Conductor's lifted side-card surface).
     var surfaceBackground: NSColor? = nil
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.pcodeWorkspace) private var workspace
     /// The shell's height, set by dragging its top edge; shared by every session.
     @AppStorage("PCodeWorkspaceShellHeight") private var shellHeight: Double = 200
@@ -1225,7 +1226,7 @@ struct PCodeSessionPaneView: View {
     /// and never steals clicks from the drawer header buttons below.
     private func handle(totalHeight: CGFloat, clampedHeight: CGFloat) -> some View {
         Rectangle()
-            .fill(ghostty.config.splitDividerColor)
+            .fill(surfaceColors.divider)
             .frame(height: 1)
             .overlay(alignment: .bottom) {
                 Color.clear

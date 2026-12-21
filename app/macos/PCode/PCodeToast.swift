@@ -96,7 +96,7 @@ final class PCodeToast: ObservableObject {
 /// The toast, centered over the active editor just above its box, or near
 /// the bottom when the cursor is unknown.
 struct PCodeToastLayer: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var toast: PCodeToast
     @ObservedObject private var typography = PCodeTypography.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -135,16 +135,16 @@ struct PCodeToastLayer: View {
         let fonts = PCodePickFonts(typography: typography.snapshot)
         return Text(text)
             .font(PCodePickFonts.small(fonts, fallbackSize: 12, weight: .medium))
-            .foregroundStyle(ghostty.config.foregroundColor)
+            .foregroundStyle(surfaceColors.foreground)
             .lineLimit(2)
             .multilineTextAlignment(.center)
             .padding(.horizontal, Self.horizontalPadding)
             .padding(.vertical, Self.verticalPadding)
-            .background(ghostty.config.backgroundColor)
+            .background(surfaceColors.background)
             .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
             .overlay(
                 RoundedRectangle(cornerRadius: Self.cornerRadius)
-                    .strokeBorder(ghostty.config.splitDividerColor, lineWidth: 1))
+                    .strokeBorder(surfaceColors.divider, lineWidth: 1))
             .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 4)
             .padding(.horizontal, 24)
             .environment(\.colorScheme, colorScheme)
@@ -164,6 +164,6 @@ struct PCodeToastLayer: View {
 
     /// The toast's own scheme: its background is the terminal's, not the system's.
     private var colorScheme: ColorScheme {
-        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+        NSColor(surfaceColors.background).isLightColor ? .light : .dark
     }
 }

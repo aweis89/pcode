@@ -208,7 +208,7 @@ final class PCodeBoardFilter: ObservableObject {
 struct PCodeBoardView: View {
     @ObservedObject var filter: PCodeBoardFilter
     @ObservedObject var workspace: PCodeWorkspace
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
 
     @State private var showingCompletionSettings = false
     @State private var showingJiraPicker = false
@@ -245,14 +245,14 @@ struct PCodeBoardView: View {
     }
 
     private var cardBackground: Color {
-        let base = NSColor(ghostty.config.backgroundColor)
+        let base = NSColor(surfaceColors.background)
         let tint: NSColor = base.isLightColor ? .white : .white
         let fraction: CGFloat = base.isLightColor ? 0.65 : 0.055
         return Color(nsColor: base.blended(withFraction: fraction, of: tint) ?? base)
     }
 
     private var columnBackground: Color {
-        let base = NSColor(ghostty.config.backgroundColor)
+        let base = NSColor(surfaceColors.background)
         let tint: NSColor = base.isLightColor ? .black : .white
         let fraction: CGFloat = base.isLightColor ? 0.03 : 0.032
         return Color(nsColor: base.blended(withFraction: fraction, of: tint) ?? base)
@@ -266,7 +266,7 @@ struct PCodeBoardView: View {
             // Running/needs-you counts describe the board, not just the cards the filter shows.
             boardHeader(columns: allColumns)
             Divider()
-                .overlay(ghostty.config.splitDividerColor)
+                .overlay(surfaceColors.divider)
 
             if activeProjectPath.isEmpty {
                 emptyNoProject
@@ -287,7 +287,7 @@ struct PCodeBoardView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ghostty.config.backgroundColor, ignoresSafeAreaEdges: [])
+        .background(surfaceColors.background, ignoresSafeAreaEdges: [])
         .sheet(isPresented: $showingJiraPicker) {
             PCodeJiraPicker(
                 projectPath: activeProjectPath,
@@ -602,7 +602,7 @@ struct PCodeBoardView: View {
                                 projectPath: activeProjectPath,
                                 card: card,
                                 background: cardBackground,
-                                dividerColor: ghostty.config.splitDividerColor
+                                dividerColor: surfaceColors.divider
                             )
                         }
                     }
@@ -617,7 +617,7 @@ struct PCodeBoardView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .stroke(
-                    isTargeted ? Color.accentColor.opacity(0.85) : ghostty.config.splitDividerColor.opacity(0.6),
+                    isTargeted ? Color.accentColor.opacity(0.85) : surfaceColors.divider.opacity(0.6),
                     lineWidth: isTargeted ? 1.5 : 1
                 )
         )
@@ -770,7 +770,7 @@ struct PCodeBoardView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .stroke(
-                    isTargeted ? Color.accentColor.opacity(0.85) : ghostty.config.splitDividerColor.opacity(0.6),
+                    isTargeted ? Color.accentColor.opacity(0.85) : surfaceColors.divider.opacity(0.6),
                     lineWidth: isTargeted ? 1.5 : 1
                 )
         )

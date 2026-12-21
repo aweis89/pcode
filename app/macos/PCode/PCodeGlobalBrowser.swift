@@ -294,13 +294,13 @@ struct PCodeGlobalBrowserView: View {
     static let inlineSidebarWidth: CGFloat = 224
     @State private var paneWidth: CGFloat = 0
 
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var sidebar: PCodeSidebarAutoHide
     @ObservedObject var store: PCodeInspectorBrowserStore
 
     private var colorScheme: ColorScheme {
-        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+        NSColor(surfaceColors.background).isLightColor ? .light : .dark
     }
 
     private var escapeEnabled: Bool {
@@ -360,7 +360,7 @@ struct PCodeGlobalBrowserView: View {
                 }
             }
         }
-        .background(ghostty.config.backgroundColor)
+        .background(surfaceColors.background)
         .background(
             PCodeInspectorEscapeMonitor(enabled: escapeEnabled, allowInWebView: false) {
                 workspace.dismissGlobalBrowser()
@@ -410,7 +410,7 @@ struct PCodeGlobalBrowserTitleContent: View {
 
 /// Root SwiftUI view hosted inside the popped-out Browser `NSWindow`.
 private struct PCodeGlobalBrowserWindowView: View {
-    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @ObservedObject var workspace: PCodeWorkspace
     /// Redraw the hints that name a shortcut when the user rebinds it.
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
@@ -418,7 +418,7 @@ private struct PCodeGlobalBrowserWindowView: View {
         UserDefaults.standard.bool(forKey: "browser.followActiveProject")
 
     private var colorScheme: ColorScheme {
-        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+        NSColor(surfaceColors.background).isLightColor ? .light : .dark
     }
 
     var body: some View {
@@ -453,7 +453,7 @@ private struct PCodeGlobalBrowserWindowView: View {
                                     mode: request.mode) { workspace.browserPalette = nil }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ghostty.config.backgroundColor)
+        .background(surfaceColors.background)
         .environment(\.colorScheme, colorScheme)
     }
 }
@@ -492,7 +492,7 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
 
         let rootView = PCodeGlobalBrowserWindowView(workspace: workspace)
             .frame(minWidth: 680, minHeight: 360)
-            .environmentObject(ghostty)
+            .pcodeGhostty(ghostty)
         let hosting = NSHostingController(rootView: rootView)
         hosting.sizingOptions = [.minSize]
         window.contentViewController = hosting

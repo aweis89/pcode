@@ -11,6 +11,7 @@ import SwiftUI
 /// flips to true, and stops its `TimelineView` once dismissed.
 struct PCodeStartupOverlay: View {
     @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeSurfaceColors) private var surfaceColors
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -91,7 +92,7 @@ struct PCodeStartupOverlay: View {
                     if let caption {
                         Text(caption)
                             .font(.system(size: 12, weight: .regular, design: .monospaced))
-                            .foregroundStyle(ghostty.config.foregroundColor.opacity(0.48))
+                            .foregroundStyle(surfaceColors.foreground.opacity(0.48))
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -103,7 +104,7 @@ struct PCodeStartupOverlay: View {
                 .opacity(appeared ? 1 : 0)
                 .background(
                     RoundedRectangle(cornerRadius: 12)
-                        .fill(ghostty.config.backgroundColor)
+                        .fill(surfaceColors.background)
                         .shadow(color: .black.opacity(0.28), radius: 18, x: 0, y: -2)
                 )
                 .padding(.horizontal, PCodeDock.bottomMargin)
@@ -117,7 +118,7 @@ struct PCodeStartupOverlay: View {
 
     private var fullCover: some View {
             ZStack {
-                ghostty.config.backgroundColor
+                surfaceColors.background
 
                 let colors = PCodeGyroSpinner.paletteColors(for: ghostty.config)
                 VStack(spacing: 18) {
@@ -132,7 +133,7 @@ struct PCodeStartupOverlay: View {
                     if let caption {
                         Text(caption)
                             .font(.system(size: 12, weight: .regular, design: .monospaced))
-                            .foregroundStyle(ghostty.config.foregroundColor.opacity(0.48))
+                            .foregroundStyle(surfaceColors.foreground.opacity(0.48))
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
