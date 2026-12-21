@@ -793,7 +793,8 @@ private struct PCodeActivePaneUsageCard: View {
             }
         }
         .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: covered)
-        .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: reserve)
+        // Slide across when the Inspector opens or closes, but track its divider while resizing.
+        .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: reserve > 0)
     }
 }
 
