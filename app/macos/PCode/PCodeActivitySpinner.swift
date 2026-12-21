@@ -29,8 +29,10 @@ enum PCodeActivityState: Int, CaseIterable, Equatable {
             return .responding
         }
 
-        // Check command-execution phrases before `.waiting`'s generic `"starting"` prefix.
+        // Check command-execution phrases before `.waiting`'s generic `"starting"` / `"waiting"` prefixes.
         if phase.hasPrefix("starting command")
+            || phase.hasPrefix("waiting on command")
+            || phase.hasPrefix("waiting for command")
             || phase.hasPrefix("running")
             || phase.hasPrefix("checking")
             || phase.hasPrefix("stopping command")
@@ -78,6 +80,16 @@ enum PCodeActivityState: Int, CaseIterable, Equatable {
             || phase.hasPrefix("Running ") && phase.hasSuffix(" tools")
     }
 
+    /// Sub-agent delegation or active worker coordination, distinct from local command execution.
+    static func isDelegating(_ rawPhase: String) -> Bool {
+        let phase = rawPhase
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if phase.hasPrefix("delegating") { return true }
+        return phase.hasPrefix("working with ")
+            && (phase.hasSuffix(" agent") || phase.hasSuffix(" agents"))
+    }
+
     static func needsInput(_ phase: String) -> Bool {
         let lower = phase.lowercased()
         return lower.hasPrefix("waiting for trust") || lower.hasPrefix("waiting for approval")
@@ -119,18 +131,26 @@ struct PCodeActivityMorphEngine: Equatable {
     private(set) var velocities: [Double]
     private(set) var attentionWeight: Double
     private(set) var attentionVelocity: Double
+    private(set) var delegatingWeight: Double
+    private(set) var delegatingVelocity: Double
     private(set) var settledTarget: PCodeActivityState
     private(set) var pendingTarget: PCodeActivityState?
     private(set) var pendingSince: Double?
     private(set) var lastTime: Double?
 
-    init(initial: PCodeActivityState = .thinking, attention: Bool = false) {
+    init(
+        initial: PCodeActivityState = .thinking,
+        attention: Bool = false,
+        delegating: Bool = false
+    ) {
         var w = Array(repeating: 0.0, count: Self.stateCount)
         w[initial.rawValue] = 1.0
         self.weights = w
         self.velocities = Array(repeating: 0.0, count: Self.stateCount)
         self.attentionWeight = attention ? 1.0 : 0.0
         self.attentionVelocity = 0.0
+        self.delegatingWeight = delegating ? 1.0 : 0.0
+        self.delegatingVelocity = 0.0
         self.settledTarget = initial
         self.pendingTarget = nil
         self.pendingSince = nil
@@ -150,6 +170,7 @@ struct PCodeActivityMorphEngine: Equatable {
     mutating func step(
         rawTarget: PCodeActivityState,
         attention: Bool,
+        delegating: Bool = false,
         at time: Double,
         paused: Bool = false,
         dwellSeconds: Double = Self.dwellSeconds
@@ -169,6 +190,8 @@ struct PCodeActivityMorphEngine: Equatable {
             velocities = Array(repeating: 0.0, count: Self.stateCount)
             attentionWeight = attention ? 1.0 : 0.0
             attentionVelocity = 0.0
+            delegatingWeight = delegating ? 1.0 : 0.0
+            delegatingVelocity = 0.0
             settledTarget = rawTarget
             pendingTarget = nil
             pendingSince = nil
@@ -213,6 +236,31 @@ struct PCodeActivityMorphEngine: Equatable {
 
         let omega = Self.springOmega
         let expTerm = exp(-omega * dt)
+
+        // Update the sub-agent blend only while settled on and targeting executing:
+        // hold during dwell out of executing so leaving `Working with N agents` never
+        // flashes `>_`, snap before executing becomes visible, and spring smoothly
+        // when switching between command and sub-agent.
+        if settledTarget == .executing && rawTarget == .executing {
+            let delTarget = delegating ? 1.0 : 0.0
+            if weights[PCodeActivityState.executing.rawValue] < 0.01 {
+                delegatingWeight = delTarget
+                delegatingVelocity = 0.0
+            } else {
+                let (nextDel, nextDelV) = Self.springStep(
+                    x: delegatingWeight,
+                    v: delegatingVelocity,
+                    target: delTarget,
+                    omega: omega,
+                    dt: dt,
+                    expTerm: expTerm
+                )
+                delegatingWeight = max(0.0, min(1.0, nextDel))
+                delegatingVelocity = nextDelV
+            }
+        } else {
+            delegatingVelocity = 0.0
+        }
 
         var sum = 0.0
         for i in 0..<Self.stateCount {
