@@ -985,8 +985,9 @@ enum PCodeGlyphsSpinner {
                 add(k, line(-len * cos(a), -len * sin(a), len * cos(a), len * sin(a)), 1.0, f.w[1])
             }
         }
-        let execCmd = f.w[2] * (1.0 - f.delegating)
-        let execSub = f.w[2] * f.delegating
+        let del = M.clamp01(f.delegating)
+        let execCmd = f.w[2] * (1.0 - del)
+        let execSub = f.w[2] * del
         if execCmd > 0.001 {
             // A shell prompt: the chevron nudges forward, the cursor blinks.
             let nudge = 0.10 * pow(max(0.0, sin(M.fract(t / 0.9) * M.tau)), 2.0)

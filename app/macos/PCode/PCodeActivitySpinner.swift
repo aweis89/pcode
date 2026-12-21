@@ -237,10 +237,11 @@ struct PCodeActivityMorphEngine: Equatable {
         let omega = Self.springOmega
         let expTerm = exp(-omega * dt)
 
-        // Update the sub-agent blend only while executing: snap before executing becomes
-        // visible so Thinking/Responding morph directly to or from the fork without
-        // flashing `>_`, and spring smoothly when switching between command and sub-agent.
-        if settledTarget == .executing {
+        // Update the sub-agent blend only while settled on and targeting executing:
+        // hold during dwell out of executing so leaving `Working with N agents` never
+        // flashes `>_`, snap before executing becomes visible, and spring smoothly
+        // when switching between command and sub-agent.
+        if settledTarget == .executing && rawTarget == .executing {
             let delTarget = delegating ? 1.0 : 0.0
             if weights[PCodeActivityState.executing.rawValue] < 0.01 {
                 delegatingWeight = delTarget
@@ -257,6 +258,8 @@ struct PCodeActivityMorphEngine: Equatable {
                 delegatingWeight = max(0.0, min(1.0, nextDel))
                 delegatingVelocity = nextDelV
             }
+        } else {
+            delegatingVelocity = 0.0
         }
 
         var sum = 0.0
