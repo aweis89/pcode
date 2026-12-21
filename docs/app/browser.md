@@ -36,11 +36,11 @@ With **Open Links In** set to **Pcode Browser**, a web link clicked in a live se
 - If the session's browser sidepanel is open, the link opens in it.
 - Otherwise Browser opens beside Sessions. In a narrow window, or when Sessions isn't showing, Browser takes the whole window instead.
 
-In Peek, the link belongs to the session you're previewing, not the one selected behind it. If the session is closed, the link opens in the current Space's Browser with the project's profile, without reopening the session.
+In Peek, the link belongs to the session you're previewing, not the one selected behind it. If the session is closed, the link opens in the current Space's Browser with the project's profile, without reopening the session. Use `⌘`-click to open it in the background.
 
 When the page opens beside your conversation, the conversation keeps the keyboard, so you can read the page and keep typing. A Browser in its own window comes forward without taking the keyboard. If a link changed the layout, by opening Browser beside Sessions or full width, closing the tabs links opened there puts the previous layout back. Once you resize, swap or rearrange the panes, the layout stays yours. Press `⌃⌘\` to switch between the focused surface and the pair at any time.
 
-| Click | Opens |
+| Click in a live session | Opens |
 | --- | --- |
 | Click | Where the **Session Links** setting says (**Automatic** by default, as described above) |
 | `⌘`-click | In a background tab, without changing the layout |

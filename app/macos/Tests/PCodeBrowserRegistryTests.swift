@@ -11,6 +11,20 @@ struct PCodeBrowserRegistryTests {
         }
     }
 
+    @Test func backgroundLinkFromSavedPeekLeavesTheSelectedTabAlone() throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
+        let registry = PCodeBrowserRegistry(file: nil)
+        defer { registry.stop(); global.teardown() }
+        registry.sync(global: global, sessions: [])
+        let selected = global.newTab()
+        let url = URL(string: "https://example.org/peek")!
+        let tab = try #require(registry.openExternalLink(
+            url, profileID: PCodeBrowserProfile.defaultID, in: registry.activeSpaceID, activate: false))
+        #expect(tab.addressBarText == url.absoluteString)
+        #expect(global.activeTabID == selected.id)
+    }
+
     @Test func rapidSelectionSwitchesImmediatelyButDefersRecencyUntilTheNextTurn() async {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)

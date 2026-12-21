@@ -463,12 +463,12 @@ extension PCodeWorkspace {
     /// Opens an external web link (e.g. from `pcode open-url`) in Global Browser using
     /// `profileID`. The caller already resolved the destination presentation.
     @discardableResult
-    func openExternalWebLink(_ url: URL, profileID: UUID) -> PCodeBrowserTab? {
-        guard let tab = browserRegistry.openExternalLink(url, profileID: profileID, in: activeSpaceID) else {
-            return nil
+    func openExternalWebLink(_ url: URL, profileID: UUID, activate: Bool = true) -> PCodeBrowserTab? {
+        let tab = browserRegistry.openExternalLink(url, profileID: profileID, in: activeSpaceID, activate: activate)
+        if activate, tab != nil {
+            globalBrowser.focusStore = nil
+            openGlobalBrowser()
         }
-        globalBrowser.focusStore = nil
-        openGlobalBrowser()
         return tab
     }
     // MARK: ⌘T command palette

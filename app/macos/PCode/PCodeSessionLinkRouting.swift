@@ -29,7 +29,7 @@ struct PCodeWebLinks {
         // the session or handing the link to the agent in the selected pane.
         let profile = PCodeBrowserSettingsStore.shared.profileForLink(
             projectPath: projectPath, spaceProfileID: destination.activeSpace.profileID)
-        return destination.openExternalWebLink(url, profileID: profile.id) != nil
+        return destination.openExternalWebLink(url, profileID: profile.id, activate: disposition != .background) != nil
     }
 
     @MainActor
