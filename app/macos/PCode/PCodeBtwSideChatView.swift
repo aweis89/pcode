@@ -525,9 +525,9 @@ struct PCodeBtwSideChatCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Side thread composer")
         .onAppear {
-            input.onOpenFilePicker = { openFilePicker() }
             if drawer.consumePendingInputFocus() { input.focus() }
         }
+        .onChange(of: input.filePickerToken) { openFilePicker() }
         .onChange(of: drawer.focusInputGeneration) {
             _ = drawer.consumePendingInputFocus()
             input.focus()

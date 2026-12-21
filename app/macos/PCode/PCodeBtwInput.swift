@@ -12,8 +12,8 @@ final class PCodeBtwInput: ObservableObject {
     /// keeps the thread's own (or the conversation's, for a new thread).
     @Published var targetModel: String?
     @Published var targetEffort: String?
-    /// The Insert File shortcut: the card anchors the picker, so it opens it.
-    var onOpenFilePicker: (() -> Void)?
+    /// Bumped by the Insert File shortcut: the card anchors the picker, so it opens it.
+    @Published private(set) var filePickerToken = 0
     /// Set while dictation edits the text (`PCodeDictationTarget`).
     var settingText = false
 
@@ -21,8 +21,19 @@ final class PCodeBtwInput: ObservableObject {
     /// Up/Down recall of what was asked here; side questions leave no draft files.
     private let history = PCodePromptHistory()
     /// A first question sent from a new thread and still in the input, waiting for its
-    /// thread to open: sending it again would start a second thread.
-    private var sentFirstQuestion: String?
+    /// thread to open.
+    private struct SentQuestion {
+        let text: String
+        let target: String?
+        /// The threads there were already: opening one of these is not its answer.
+        let threads: Set<String>
+        let at: Date
+    }
+    private var sentFirstQuestion: SentQuestion?
+    /// How long sending the same first question again is taken for a double press, which
+    /// would start a second thread. A refusal shows only in the conversation, so after
+    /// this it can be sent again unchanged.
+    var resendDelay: TimeInterval = 3
     /// Focus was asked for before the text view was in a window.
     private var wantsFocus = false
     private var editorMade = false
@@ -63,7 +74,8 @@ final class PCodeBtwInput: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self, let textView = self.textView,
                           self.session?.insertPasted(pasted, into: textView) == true else { return }
-                    self.focus()
+                    // Closed meanwhile: the image waits in the draft, without asking for focus.
+                    if textView.window != nil { self.focus() }
                 }
             }
             return true
@@ -121,9 +133,11 @@ final class PCodeBtwInput: ObservableObject {
         targetModel = nil
         targetEffort = nil
         // A first question stays in the input until its thread opens (`submitBtw`).
-        guard thread != PCodeComposerSession.newBtwThread, let sent = sentFirstQuestion else { return }
+        guard thread != PCodeComposerSession.newBtwThread, let sent = sentFirstQuestion,
+              !sent.threads.contains(thread) else { return }
         sentFirstQuestion = nil
-        guard let text = textView?.string, text.trimmingCharacters(in: .whitespacesAndNewlines) == sent else { return }
+        guard let text = textView?.string,
+              text.trimmingCharacters(in: .whitespacesAndNewlines) == sent.text else { return }
         history.send(text)
         clearText()
     }
@@ -135,12 +149,14 @@ final class PCodeBtwInput: ObservableObject {
         session.btwCompletion.close()
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, session.btwDrawer.isOpen, let thread = session.btwDrawer.thread?.thread else { return }
-        let isFirst = thread == PCodeComposerSession.newBtwThread
-        if isFirst {
-            guard sentFirstQuestion != text else { return }
-            sentFirstQuestion = text
-        }
         let target = PCodeComposerSession.btwTargetWord(model: targetModel, effort: targetEffort)
+        if thread == PCodeComposerSession.newBtwThread {
+            if let sent = sentFirstQuestion, sent.text == text, sent.target == target,
+               Date().timeIntervalSince(sent.at) < resendDelay { return }
+            sentFirstQuestion = SentQuestion(
+                text: text, target: target,
+                threads: Set(PCodeComposerSession.threads(session.asideList)), at: Date())
+        }
         let accepted = session.submitBtw(text, target: target) { [weak self] restored in
             guard let self, !self.hasDraft else { return }
             self.replaceText(with: restored)
@@ -235,7 +251,7 @@ final class PCodeBtwInput: ObservableObject {
         case .complete:
             completion.complete(in: textView)
         case .openFilePicker:
-            onOpenFilePicker?()
+            filePickerToken &+= 1
         case .showPlan:
             session.togglePlan()
         case .escape, .toggleBtw:

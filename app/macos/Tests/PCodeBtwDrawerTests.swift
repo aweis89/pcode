@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import Testing
 @testable import Pcode
@@ -262,6 +263,34 @@ struct PCodeBtwDrawerTests {
         text.keyDown(with: Self.key("\u{f700}", code: 126))
         #expect(text.string == "Why?")
         text.keyDown(with: Self.key("\u{f701}", code: 125))
+        #expect(text.string == "")
+    }
+
+    @MainActor
+    @Test func refusedFirstSideQuestionIsKeptAndCanBeSentAgain() {
+        let session = Self.openSession(asides: [Self.answered])
+        defer { session.stop() }
+        var sends = 0
+        let observer = session.userSubmits.sink { _ in sends += 1 }
+        defer { observer.cancel() }
+        session.startNewBtwThread()
+        let input = session.btwInput
+        let text = input.editor.textView
+        text.insertText("Why?", replacementRange: text.selectedRange())
+        input.submit()
+        input.submit()
+        #expect(sends == 1)
+        // A different effort is a different request.
+        input.targetEffort = "high"
+        input.submit()
+        #expect(sends == 2)
+        input.resendDelay = 0
+        input.submit()
+        #expect(sends == 3)
+        // An older thread is not the one it started; a thread that is new clears it.
+        session.selectBtwThread("t1")
+        #expect(text.string == "Why?")
+        session.openBtw(thread: "t2")
         #expect(text.string == "")
     }
 
