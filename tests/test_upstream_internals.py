@@ -128,6 +128,7 @@ OWN_HELPERS = {
         "_task_group",
         "_wait_step",
     },
+    "pcode.antigravity_tools.LoadBridgedCapabilities": {"_load"},
     "pcode.claude_sdk.model.ClaudeModel": {"_lineage"},
     "pcode.fallback_chains.FailoverModel": {
         "_candidate_entries",

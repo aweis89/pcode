@@ -53,6 +53,7 @@ from uuid import uuid4
 
 import anyio
 from pydantic_ai import CustomEvent, ModelRetry, RunContext
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.messages import (
     BinaryContent,
@@ -518,6 +519,38 @@ def _exposed_names(
         for name in dict.fromkeys(candidates)
         if name not in excluded and manager.get_tool_def(name) is not None
     ]
+
+
+class LoadBridgedCapabilities(AbstractCapability):
+    """Load the deferred capabilities bridged to Antigravity before its request.
+
+    `agy` is offered their tools outright, with no `load_capability` step, and
+    since Pydantic AI 2.82 a deferred capability's tools only exist once it is
+    loaded. agy runs them during its own request through that step's tool
+    manager, which a load from `before_model_request` only reaches on the next
+    step, so they load in `before_run`; `before_model_request` covers a switch
+    to Antigravity mid-run. Nothing happens for any other model.
+    """
+
+    async def before_run(self, ctx):
+        self._load(ctx, ctx.model)
+
+    async def before_model_request(self, ctx, request_context):
+        self._load(ctx, request_context.model)
+        return request_context
+
+    def _load(self, ctx, model) -> None:
+        if unwrap(model) is None:
+            return
+        active = ctx.active_capability_ids
+        for cap_id, capability in (ctx.capabilities or {}).items():
+            if (
+                capability.defer_loading is True
+                and cap_id not in active
+                and _is_bridged_capability(cap_id, capability)
+            ):
+                with contextlib.suppress(UserError):
+                    ctx.load_capability(cap_id)
 
 
 def _revealed(manager: Any, name: str) -> Any:

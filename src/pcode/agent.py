@@ -30,6 +30,7 @@ from pydantic_ai_harness.sub_agents import ModelOption, SubAgent
 from pydantic_ai_harness.tool_output_limits import ToolOutputLimits
 
 from pcode import remote_profile
+from pcode.antigravity_tools import LoadBridgedCapabilities
 from pcode.background_delegation import BackgroundDelegation
 from pcode.cache_settings import ProviderCacheSettings, model_settings
 from pcode.cache_warnings import CacheBustReporting
@@ -422,6 +423,7 @@ def _worker_capabilities(capabilities: Sequence) -> list:
         ToolOutputLimits,
         ModelOutputLimits,
         ImageGate,
+        LoadBridgedCapabilities,
         StringifiedArgs,
         CacheBustReporting,
         TurnLimits,
@@ -510,6 +512,7 @@ def _delegation(
             FirstEventTimeout(),
             StreamCoalescing(),
             ImageGate(),
+            LoadBridgedCapabilities(),
             StringifiedArgs(),
             *([replace(cache_notices)] if cache_notices else []),
             ProviderCacheSettings(),
@@ -564,6 +567,7 @@ def create_coder(
         FirstEventTimeout(),
         StreamCoalescing(),
         ImageGate(),
+        LoadBridgedCapabilities(),
         StringifiedArgs(),
         PcodeDocs(),
         *turn_limits(),
@@ -1147,6 +1151,7 @@ def create_conductor_capabilities(
         FirstEventTimeout(),
         StreamCoalescing(),
         ImageGate(),
+        LoadBridgedCapabilities(),
         StringifiedArgs(),
         *turn_limits(),
     ]
@@ -1219,6 +1224,7 @@ def _conductor_delegation(
             FirstEventTimeout(),
             StreamCoalescing(),
             ImageGate(),
+            LoadBridgedCapabilities(),
             StringifiedArgs(),
             *([replace(cache_notices)] if cache_notices else []),
             ProviderCacheSettings(),

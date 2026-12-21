@@ -6063,7 +6063,8 @@ def test_bridged_work_start_uses_the_saved_session(fake_agy, tmp_path, monkeypat
         agent = Agent(
             AntigravityModel("fake-neon"),
             model_settings={CWD_SETTING: str(tmp_path)},
-            capabilities=exts.capabilities,
+            # As `create_agent` adds it: deferred extensions load for agy's request.
+            capabilities=[*exts.capabilities, antigravity_tools.LoadBridgedCapabilities()],
         )
         runtime = AgentRuntime(
             agent, session_factory=lambda: SavedSession.create("antigravity:fake-neon", tmp_path)
@@ -6095,7 +6096,8 @@ def test_antigravity_executes_deferred_bundled_extensions_without_load_capabilit
         agent = Agent(
             AntigravityModel("fake-neon"),
             model_settings={CWD_SETTING: str(tmp_path)},
-            capabilities=exts.capabilities,
+            # As `create_agent` adds it: deferred extensions load for agy's request.
+            capabilities=[*exts.capabilities, antigravity_tools.LoadBridgedCapabilities()],
         )
         first = await streamed(agent, mcp_prompt("task_list", {}))
         second = await streamed(agent, mcp_prompt("schedule_list", {}), first.all_messages())

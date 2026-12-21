@@ -13,6 +13,7 @@ context left and says nothing.
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -161,12 +162,23 @@ def call_mcp(server, name, arguments, cancel_after=None):
     return result["result"]
 
 
+def unframe(text):
+    """A delegated task's own text: since Pydantic AI 2.82 it arrives as a data frame
+    after a note, which names the frame too, so the body follows the last opening tag."""
+    *before, body = re.split(r"<pyai:data[^>]*>", text)
+    return body.replace("</pyai:data>", "").strip() if before else text
+
+
 def prompt(request):
     params = request["params"]
     session = params["sessionId"]
     blocks = [b.get("text", "") for b in params["prompt"] if b.get("type") == "text"]
     text = " ".join(blocks)
-    trigger = blocks[-1] if blocks else ""
+    # The application's own blocks (a capability loaded for this request states
+    # its instructions after the prompt) are never what the user asked.
+    asked = [b for b in blocks if not b.lstrip().startswith("<system>")] or blocks
+    framed = "<pyai:data" in " ".join(asked)
+    trigger = unframe(" ".join(asked)) if framed else (asked[-1] if asked else "")
     if trigger.startswith("/compact"):
         # As agy does: no reply text, and the context it reports afterwards.
         update(session, {"sessionUpdate": "usage_update", "used": 800, "size": 1000})
@@ -627,7 +639,7 @@ def prompt(request):
     content = [{"type": "diff", "path": "a.txt", "newText": "x"}]
     body = {"sessionUpdate": "tool_call_update", "status": "completed", "content": content, **call}
     update(session, body)
-    chunk(session, "agent_message_chunk", f"got: {text[-40:]}")
+    chunk(session, "agent_message_chunk", f"got: {unframe(text)[-40:]}")
     if "TITLE" in text and "LATER_TITLE" not in text:
         title_update = {"sessionUpdate": "session_info_update", "title": 'Title: "Fix parser bug."'}
         update(session, title_update)
