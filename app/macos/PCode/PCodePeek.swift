@@ -1069,6 +1069,12 @@ final class PCodePeekController: ObservableObject {
 
     var isShowing: Bool { target != nil }
 
+    /// A split isn't modal. Pinning doesn't transfer focus, so it must not change
+    /// the destination halfway through a sequence of effort adjustments.
+    func composerShortcutTarget(activeOwnsFocus: Bool) -> PCodePeekTarget? {
+        placement.splitWidth != nil && activeOwnsFocus ? nil : target
+    }
+
     func startMonitoring() {
         stopMonitoring()
         isMonitoring = true
@@ -1956,8 +1962,11 @@ struct PCodePeekPlacement: Equatable {
         var placement = Self(trailingReserve: trailingReserve)
         guard canSplit, let target, target.taskTarget == nil, !target.hasTerminalSurface else { return placement }
         // Protect wide code, tables and diffs as well as prose from rewrapping on hover.
-        let activeWidth = PCodeTranscriptDocumentView.readingMeasures(for: typography).wide
-            + 2 * PCodeTranscriptDocumentView.horizontalPadding
+        let activeWidth = max(
+            PCodeTranscriptDocumentView.readingMeasures(for: typography).wide
+                + 2 * PCodeTranscriptDocumentView.horizontalPadding,
+            PCodeNativeSessionPaneContent.cardWidth(for: typography)
+                + 2 * PCodeNativeSessionPaneContent.horizontalPadding)
         let free = floor(totalWidth - trailingReserve - activeWidth)
         let channel = PCodeChromeStyle.panelChannelWidth
         guard free >= PCodePeekOverlay.minimumCardWidth + channel else { return placement }

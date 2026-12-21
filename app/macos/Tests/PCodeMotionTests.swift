@@ -155,8 +155,11 @@ struct PCodeMotionTests {
 
     @Test @MainActor func sidebarPeekProtectsReadingWidthAndAccountsForOtherPanels() {
         let typography = PCodeTypography.shared.snapshot
-        let active = PCodeTranscriptDocumentView.readingMeasures(for: typography).wide
-            + 2 * PCodeTranscriptDocumentView.horizontalPadding
+        let active = max(
+            PCodeTranscriptDocumentView.readingMeasures(for: typography).wide
+                + 2 * PCodeTranscriptDocumentView.horizontalPadding,
+            PCodeNativeSessionPaneContent.cardWidth(for: typography)
+                + 2 * PCodeNativeSessionPaneContent.horizontalPadding)
         let minimum = active + PCodeChromeStyle.panelChannelWidth + PCodePeekOverlay.minimumCardWidth
         let session = PCodePeekTarget(sessionID: "saved", title: "Saved", subtitle: nil, directory: "/tmp",
                                       turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)

@@ -520,6 +520,24 @@ struct PCodeTaskStoreTests {
         }
     }
 
+    @Test @MainActor func splitPeekShortcutsFollowFocusNotPinning() {
+        let clock = PeekClock()
+        let controller = PCodePeekController()
+        clock.attach(to: controller)
+        controller.pointerLocation = { CGPoint(x: 100, y: 100) }
+        let row = PCodePeekTarget(sessionID: "live", title: "Live", subtitle: nil, directory: "/tmp",
+                                  turnsHint: nil, updatedDate: nil, isOpen: true, paneID: UUID(), info: nil)
+        controller.rowHoverChanged(row, hovering: true)
+        clock.advance(by: 0.2)
+        #expect(controller.composerShortcutTarget(activeOwnsFocus: true) == row) // Floating
+        controller.placement = PCodePeekPlacement(splitWidth: 480)
+        #expect(controller.composerShortcutTarget(activeOwnsFocus: true) == nil)
+        controller.engage()
+        #expect(controller.composerShortcutTarget(activeOwnsFocus: true) == nil)
+        #expect(controller.composerShortcutTarget(activeOwnsFocus: false) == row)
+        #expect(controller.composerShortcutTarget(activeOwnsFocus: true) == nil)
+    }
+
     @Test @MainActor func splitPeekBridgesNearbyHoversAndShortScrollsButNotExplicitDismissal() {
         let clock = PeekClock()
         let controller = PCodePeekController()

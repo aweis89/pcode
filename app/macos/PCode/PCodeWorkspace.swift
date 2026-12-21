@@ -3219,13 +3219,8 @@ final class PCodeWorkspace: ObservableObject {
         return self
     }
 
-    /// A pinned split is not modal. Clicking back into the active conversation must
-    /// route composer shortcuts there without requiring the reader to close Peek.
     private var composerShortcutPeek: PCodePeekTarget? {
-        if peek.pinned, peek.placement.splitWidth != nil, selectedPane?.ownsFocus(window?.firstResponder) == true {
-            return nil
-        }
-        return peek.target
+        peek.composerShortcutTarget(activeOwnsFocus: selectedPane?.ownsFocus(window?.firstResponder) == true)
     }
 
     /// Route ⌘L to Conductor when it is focused (or in narrow overlay mode), to the
