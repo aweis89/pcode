@@ -8440,6 +8440,8 @@ struct PCodeTranscriptTests {
         }
 
         reducer.apply(.turnStarted(prompt: "Read", isSide: false, runID: "r1"), reveal: false)
+        // Already settled, so the first card has something to group with: a lone call keeps its row.
+        reducer.apply(.toolSummary(callID: "t0", parentCallID: "", name: "read_file", detail: "seed.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
         call("t1")
         try await Task.sleep(nanoseconds: 1_500_000_000)
         call("t2")

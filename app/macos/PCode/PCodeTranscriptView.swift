@@ -549,7 +549,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// starts the next batch, so the last calls of a burst are as readable as the first.
     var minimumLiveCardSeconds: CFTimeInterval = 4
     /// How long after its last call settles a run waits before its settled cards fold, and
-    /// the least time any one card stays up (unless prose or the turn's end folds it).
+    /// the least time any one card stays up (unless other rows land below its run, or the
+    /// turn ends).
     static let foldQuietSeconds: CFTimeInterval = 2
     private var cardQuietSeconds: CFTimeInterval { min(minimumLiveCardSeconds, Self.foldQuietSeconds) }
     private var groupIDByRawItemID: [String: String] = [:]
