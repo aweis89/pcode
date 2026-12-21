@@ -953,6 +953,50 @@ struct PCodeClosedPeekResultView<Fallback: View>: View {
     }
 }
 
+/// Fixed height so inspecting a long prompt never reflows the answer below it.
+struct PCodeAnswerHeading: View {
+    static let height: CGFloat = 56
+    let prompt: String
+    let elapsed: String?
+    let theme: PCodeTranscriptTheme
+    @State private var showingPrompt = false
+
+    var body: some View {
+        let accent = Color(nsColor: theme.accent)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 7) {
+                Image(systemName: "sparkle")
+                Text("Answer").fontWeight(.semibold)
+                Rectangle().fill(accent.opacity(0.32)).frame(height: 1)
+                if let elapsed {
+                    Text(elapsed).monospacedDigit().foregroundStyle(Color(nsColor: theme.secondaryForeground))
+                }
+            }
+            .foregroundStyle(accent)
+            Button { showingPrompt.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "text.bubble")
+                    Text(verbatim: PCodeConversationTurnNode.singleLineExcerpt(prompt, limit: 300)).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
+                .foregroundStyle(Color(nsColor: theme.secondaryForeground))
+            }
+            .buttonStyle(.plain)
+            .help("Show full prompt")
+            .popover(isPresented: $showingPrompt) {
+                ScrollView {
+                    Text(verbatim: prompt).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding()
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(width: 420).frame(maxHeight: 320)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.system(size: 12))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+}
+
 // MARK: - Transcript footer
 
 /// Hosts a pane's result below the last row of its transcript
