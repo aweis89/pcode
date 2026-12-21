@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// The native composer's completion menu: `/` commands and their arguments from the
@@ -144,6 +145,22 @@ final class PCodeComposerCompletion: ObservableObject {
     var chosen: Row? { selected.map { rows[$0] } }
 
     func row(_ index: Int) -> Row? { rows.indices.contains(index) ? rows[index] : nil }
+
+    /// Put `row` into the draft it was offered for, and close.
+    func take(_ row: Row, into textView: NSTextView) {
+        if row.range.location >= 0, NSMaxRange(row.range) <= (textView.string as NSString).length {
+            // Through `insertText` so undo and the change notification work as for typing.
+            textView.insertText(row.insertion, replacementRange: row.range)
+        }
+        close()
+    }
+
+    /// Tab with the menu closed: open it on what is at `textView`'s caret.
+    func complete(in textView: NSTextView) {
+        reopen(text: textView.string, caret: textView.selectedRange().location)
+        // One candidate: take it, as prompt_toolkit inserts the common part.
+        if rows.count == 1, let only = rows.first { take(only, into: textView) }
+    }
 
     /// `text` with `row` put in, and where the caret goes.
     static func apply(_ row: Row, to text: String) -> (text: String, caret: Int) {

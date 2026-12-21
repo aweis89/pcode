@@ -435,7 +435,7 @@ struct PCodeToolGroupPayload: Equatable {
     let windowRows: Int?
     /// The entry a one-row window keeps showing although a newer call has started: set by
     /// the document while that entry's line has not been up long enough to read
-    /// (`PCodeTranscriptDocumentView.minimumRunningLookSeconds`).
+    /// (`PCodeTranscriptDocumentView.minimumTickerSeconds`).
     let pinnedWindowEntryID: String?
     /// Number of demoted narration notes folded into this work group (`0` for a pure tool group).
     let noteCount: Int

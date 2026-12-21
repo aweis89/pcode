@@ -393,15 +393,15 @@ final class PCodeDictationHoldKeyMonitor: ObservableObject {
 
     /// A worker editor (possibly Alongside) must never fall through to Main's saved draft.
     static func workerSelected(responder: NSResponder?, pane: PCodeSessionPane?) -> Bool {
-        if let editor = responder as? PCodeComposerTextView { return editor.composerSession == nil }
+        if let editor = responder as? PCodeComposerTextView { return editor.dictationTarget == nil }
         return pane?.activeAgentsUI.selectedAgentID != nil
     }
 
     /// The composer that has the keyboard, else the selected session's in the front window.
-    static func focusedComposer() -> PCodeComposerSession? {
+    static func focusedComposer() -> (any PCodeDictationTarget)? {
         guard let window = NSApp.keyWindow else { return nil }
-        if let editor = window.firstResponder as? PCodeComposerTextView, let session = editor.composerSession {
-            return session
+        if let editor = window.firstResponder as? PCodeComposerTextView, let target = editor.dictationTarget {
+            return target
         }
         guard let workspace = PCodeWorkspaceController.existing?.workspace, workspace.window === window,
               let composer = workspace.selectedPane?.composer
