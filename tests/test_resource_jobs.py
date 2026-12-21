@@ -180,20 +180,20 @@ def test_app_build_recognition_is_narrow_and_adds_system_path(tmp_path):
     (tmp_path / "app/scripts").mkdir(parents=True)
     (tmp_path / "app/scripts/build.sh").touch()
     (tmp_path / "app/ghostty.lock").touch()
-    for cmd in ["make app", "make app-check", "make app-test ONLY='Foo/test\\(\\)'"]:
-        assert _app_build(tmp_path, cmd)
+    assert _app_build(tmp_path, "make app")
     for cmd in [
         "make app-build",
+        "make app-test",
         "echo make app",
         "make app\nid",
         "make app | cat",
-        "make app-test ONLY=$(id)",
+        "make app ONLY=$(id)",
     ]:
         assert not _app_build(tmp_path, cmd)
     (tmp_path / "make").write_text('#!/bin/sh\necho "$PATH"\n')
     (tmp_path / "make").chmod(0o755)
     jobs = registry()
-    job = jobs.launch("make app-test", cwd=tmp_path, env={"PATH": f"{tmp_path}:{os.defpath}"})
+    job = jobs.launch("make app", cwd=tmp_path, env={"PATH": f"{tmp_path}:{os.defpath}"})
     wait(jobs, lambda: not job.running)
     assert job.resource == "app-build" and job.ticket
     assert "/usr/sbin" in jobs.read_output(job)[0].strip().split(os.pathsep)

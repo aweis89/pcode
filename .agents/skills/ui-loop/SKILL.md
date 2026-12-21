@@ -142,8 +142,7 @@ launch. `--json` prints the raw reply.
 - **Synthetic ⌘V doesn't paste** (not even text): test image paste with
   `/paste-image`, which takes the same save-and-insert path.
 - **`make app-test` builds what it needs.** It builds the app and the
-  `PcodeTests` bundle in this checkout's own DerivedData, incrementally, and
-  shares it with `app/scripts/build.sh --no-install` and local `--out` builds
+  `PcodeTests` bundle incrementally in one of the shared build slots, as do `app/scripts/build.sh --no-install` and local `--out` builds
   (pass `ONLY=PCodeFooTests` to run a single test class). You don't need to
   run `build.sh --no-install` before `make app-test`.
 - **The preview model never plans, runs jobs or answers `/btw`.** Drive the
