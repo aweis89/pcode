@@ -111,12 +111,18 @@ struct PCodeSessionResults: Equatable {
         let added: Int
         let removed: Int
         let files: [ChangedFile]
+        /// Whether these changes are in the default branch. Nil when unknown.
+        var mergeState: PCodeMergeState?
 
-        init(fileCount: Int, added: Int, removed: Int, files: [ChangedFile] = []) {
+        init(
+            fileCount: Int, added: Int, removed: Int, files: [ChangedFile] = [],
+            mergeState: PCodeMergeState? = nil
+        ) {
             self.fileCount = fileCount
             self.added = added
             self.removed = removed
             self.files = files
+            self.mergeState = mergeState
         }
     }
 
@@ -217,6 +223,8 @@ struct PCodeSessionResults: Equatable {
     ///   - reviewable: the review sheet can open on that item right now.
     ///   - commands: `pane.commandsStore.commands`, read only to give an attached check its
     ///     observed result. Nil where no command history is loaded (a closed session).
+    ///   - mergeState: where `changes` stand against the default branch
+    ///     (`PCodeGitDiffProvider.mergeState`). A merged pull request overrides it.
     static func build(
         tree: PCodeConversationTree,
         plan: [PCodePlanItem] = [],
@@ -225,6 +233,7 @@ struct PCodeSessionResults: Equatable {
         reviewCheckedAt: Date? = nil,
         reviewable: Bool = false,
         changes: [PCodeFileDiff] = [],
+        mergeState: PCodeMergeState? = nil,
         commands: [PCodeInspectorCommandItem]? = nil,
         trackedWork: [PCodeTrackedWorkItem] = []
     ) -> PCodeSessionResults {
@@ -234,7 +243,8 @@ struct PCodeSessionResults: Equatable {
         results.pending = pending(in: tree, isRunning: isRunning)
 
         results.work = work(
-            review: review, reviewCheckedAt: reviewCheckedAt, reviewable: reviewable, changes: changes)
+            review: review, reviewCheckedAt: reviewCheckedAt, reviewable: reviewable, changes: changes,
+            mergeState: mergeState)
         results.checks = checks(for: trackedWork, commands: commands)
         results.commandsLoaded = commands != nil
 
@@ -488,7 +498,8 @@ struct PCodeSessionResults: Equatable {
         review: PCodeWorkSnapshot?,
         reviewCheckedAt: Date?,
         reviewable: Bool,
-        changes: [PCodeFileDiff]
+        changes: [PCodeFileDiff],
+        mergeState: PCodeMergeState?
     ) -> Work? {
         var work = Work()
         if let review {
@@ -521,9 +532,18 @@ struct PCodeSessionResults: Equatable {
                         kind: $0.kind,
                         added: $0.added,
                         removed: $0.removed)
-                })
+                },
+                mergeState: mergedPullRequestBase(review).map { .merged(base: $0, pushed: nil) } ?? mergeState)
         }
         guard work.pullRequest != nil || work.changes != nil || work.canReview else { return nil }
         return work
+    }
+
+    /// A squash or rebase merge leaves the session's commits outside the base branch, so
+    /// GitHub's word that the pull request merged beats the local ancestry check.
+    private static func mergedPullRequestBase(_ review: PCodeWorkSnapshot?) -> String? {
+        guard let review, review.source == .pullRequest, review.prState?.uppercased() == "MERGED",
+              !review.base.isEmpty else { return nil }
+        return review.base
     }
 }

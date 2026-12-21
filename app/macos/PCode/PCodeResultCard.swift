@@ -479,6 +479,9 @@ struct PCodeResultCard: View {
                 .buttonStyle(.plain)
                 .help(changedFilesExpanded ? "Hide changed files" : "Show changed files")
 
+                if let state = changes.mergeState {
+                    chip(state.label, systemImage: state.symbol, tint: state.tint).help(state.detail)
+                }
                 if !branchSummary.isEmpty { branchLabel(branchSummary) }
                 Spacer(minLength: 8)
                 if let openChanges = actions.openChanges {
@@ -547,14 +550,19 @@ struct PCodeResultCard: View {
     }
 
     private func statusChip(_ status: PCodeWorkSnapshot.Status) -> some View {
+        chip(status.label, systemImage: status.symbol, tint: status.tint)
+    }
+
+    private func chip(_ label: String, systemImage: String, tint: Color) -> some View {
         HStack(spacing: 4) {
-            Image(systemName: status.symbol).font(.system(size: 9.5, weight: .semibold))
-            Text(status.label).font(.system(size: 10.5, weight: .semibold))
+            Image(systemName: systemImage).font(.system(size: 9.5, weight: .semibold))
+            Text(label).font(.system(size: 10.5, weight: .semibold)).lineLimit(1)
         }
-        .foregroundStyle(status.tint)
+        .foregroundStyle(tint)
         .padding(.horizontal, 7)
         .frame(height: 18)
-        .background(Capsule().fill(status.tint.opacity(isDark ? 0.18 : 0.12)))
+        .background(Capsule().fill(tint.opacity(isDark ? 0.18 : 0.12)))
+        .fixedSize()
     }
 
     // MARK: Plan
@@ -661,6 +669,7 @@ struct PCodePaneResultView: View {
     var canOpenInspector = true
     /// Peek: leave the result and read the transcript.
     var onShowTranscript: (() -> Void)?
+    @State private var mergeState: PCodeMergeState?
 
     init(
         pane: PCodeSessionPane, session: PCodeComposerSession, workspace: PCodeWorkspace,
@@ -695,8 +704,36 @@ struct PCodePaneResultView: View {
             reviewCheckedAt: item?.checkedAt,
             reviewable: review?.showsChange ?? false,
             changes: changesStore.sessionFiles,
+            mergeState: mergeState,
             commands: commandsStore.commands,
             trackedWork: sessionID.map { workspace.trackedWork(for: $0) } ?? [])
+    }
+
+    /// What the merge state depends on. Rechecked when the files or the turn change, and
+    /// every minute in between, since a merge can happen outside the session.
+    private struct MergeCheck: Hashable {
+        let directory: String
+        let paths: [String]
+        let isRunning: Bool
+    }
+
+    private var mergeCheck: MergeCheck {
+        let paths = changesStore.sessionFiles.map { file -> String in
+            if let absolute = file.absolutePath { return absolute }
+            return file.path.hasPrefix("/") ? file.path : (pane.directory as NSString).appendingPathComponent(file.path)
+        }
+        return MergeCheck(directory: pane.directory, paths: paths, isRunning: pane.isTurnInFlight)
+    }
+
+    private func watchMergeState(_ check: MergeCheck) async {
+        guard !check.isRunning, !check.paths.isEmpty else { return }
+        let provider = PCodeGitDiffProvider()
+        while !Task.isCancelled {
+            let state = await provider.mergeState(in: check.directory, absolutePaths: check.paths)
+            guard !Task.isCancelled else { return }
+            if state != mergeState { mergeState = state }
+            try? await Task.sleep(for: .seconds(60))
+        }
     }
 
     private var actions: PCodeResultCardActions {
@@ -771,6 +808,7 @@ struct PCodePaneResultView: View {
                     directory: pane.directory, actions: actions)
             }
         }
+        .task(id: mergeCheck) { await watchMergeState(mergeCheck) }
         .onAppear { pane.flushDeferredInspectorEvents() }
         .onChange(of: pane.sessionID) { _, _ in pane.flushDeferredInspectorEvents() }
         .onReceive(pane.deferredInspectorEventsBuffered) {
@@ -975,5 +1013,46 @@ enum PCodeTranscriptResultFooter {
         host.pane = pane
         host.workspace = workspace
         document.installResultFooter(host)
+    }
+}
+
+// MARK: - Merge state
+
+extension PCodeMergeState {
+    var label: String {
+        switch self {
+        case .uncommitted: return "Uncommitted"
+        case .unmerged(let base): return "Not merged into \(base)"
+        case .merged(let base, let pushed): return pushed == false ? "Merged into \(base), not pushed" : "Merged into \(base)"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .uncommitted(let base): return "Some changed files aren't committed, so they aren't in \(base) yet"
+        case .unmerged(let base): return "Committed on a branch that \(base) doesn't contain yet"
+        case .merged(let base, let pushed):
+            switch pushed {
+            case true?: return "\(base) and origin/\(base) contain these changes"
+            case false?: return "Local \(base) contains these changes; origin/\(base) doesn't yet"
+            case nil: return "\(base) contains these changes"
+            }
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .uncommitted: return "pencil.circle"
+        case .unmerged: return "arrow.triangle.branch"
+        case .merged: return "checkmark.circle.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .uncommitted: return .orange
+        case .unmerged: return .secondary
+        case .merged: return .green
+        }
     }
 }
