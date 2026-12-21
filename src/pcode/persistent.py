@@ -1,4 +1,9 @@
-"""Responses beta support until Pydantic AI knows Astra's hosted clock.
+"""What Pydantic AI's `openai_reasoning_deadline` doesn't cover of Astra's Persistent mode.
+
+Upstream sends the deadline and hosted clock, and keeps and replays the timing
+items. Left here: switching a conversation to Persistent after its first
+request, carrying a deadline across compaction, readable errors, and Codex,
+which has no hosted clock.
 
 https://developers.openai.com/api/docs/guides/persistent-reasoning
 """
@@ -7,17 +12,16 @@ from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+from openai import omit
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelResponse, UserPromptPart
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.openai_codex import OpenAICodexModel
 
 _TIMING = {"reasoning_deadline", "current_time_reminder", "clock_call", "clock_call_output"}
-# Mapping a response doesn't receive the settings. Scope replay to this request,
-# not the model instance (shared with compaction and concurrent asides).
-_replay = ContextVar("replay_clock", default=False)
-# Per request too: the run whose first request gets the switch, and the input
-# index its prompt starts at.
+# Mapping a request doesn't receive the settings, and the model instance is
+# shared with compaction and concurrent asides. The run whose first request
+# gets the switch, and the input index its prompt starts at.
 _opening = ContextVar("persistent_opening", default=None)
 _CLOCK = {"type": "clock"}
 _PERSISTENT = {"experimental": {"persistent": {"deadline": "24h"}}}
@@ -36,6 +40,19 @@ def _from_model(item):
     return role == "assistant" or not (
         kind == "configuration_update" or str(kind).endswith("_output")
     )
+
+
+def _paired_clocks(items):
+    """`items` without hosted clock calls whose output never came, or the reverse.
+
+    A stream cut between the two leaves a half on the saved response.
+    """
+    ids = {
+        kind: {x.get("call_id") for x in items if x.get("type") == kind}
+        for kind in ("clock_call", "clock_call_output")
+    }
+    paired = ids["clock_call"] & ids["clock_call_output"]
+    return [x for x in items if x.get("type") not in ids or x.get("call_id") in paired]
 
 
 class PersistentError(RuntimeError):
@@ -78,27 +95,33 @@ class AstraResponsesModel(OpenAIResponsesModel):
         build = super()._build_responses_request_params
         if not model_settings.get("pcode_persistent"):
             return await build(messages, model_settings, model_request_parameters, profile)
-        settings = dict(model_settings)
-        for key in ("openai_reasoning_effort", "openai_reasoning_mode", "openai_truncation"):
+        settings = {**model_settings, "openai_reasoning_deadline": "24h"}
+        for key in ("openai_reasoning_effort", "openai_truncation"):
             settings.pop(key, None)
         opening = {
             "run_id": messages[-1].run_id if messages else None,
             "index": None,
             "item": None,
         }
-        replay, opened = _replay.set(True), _opening.set(opening)
+        opened = _opening.set(opening)
         try:
             params = await build(messages, settings, model_request_parameters, profile)
         finally:
             _opening.reset(opened)
-            _replay.reset(replay)
+        # The prompt's index is only a fallback, so find it before filtering moves it.
         items = list(params.input or [])
+        if opening["item"] is None and opening["index"] is not None:
+            opening["index"] = len(_paired_clocks(items[: opening["index"]]))
+        items = params.input = _paired_clocks(items)
         start = next((i for i, x in enumerate(items) if _from_model(x)), len(items))
         if start == len(items) or any(x.get("type") == "reasoning_deadline" for x in items[:start]):
-            params.reasoning = {**(params.reasoning or {}), **_PERSISTENT}
-            params.reasoning.pop("effort", None)
-            params.tools = [*(params.tools or []), dict(_CLOCK)]
             return params
+        # The switch carries the deadline and clock instead of the request.
+        reasoning = {k: v for k, v in params.reasoning.items() if k != "experimental"}
+        params.reasoning = reasoning or omit
+        params.tools = [tool for tool in params.tools if tool != _CLOCK]
+        if not params.tools:
+            params.tools = params.tool_choice = omit
         # Earlier runs' deadlines would precede the switch, so they go. Every
         # request of a run puts the switch where its first request did.
         # Upstream can still add leading system items after mapping, so find
@@ -114,29 +137,7 @@ class AstraResponsesModel(OpenAIResponsesModel):
             raise PersistentError(
                 "Persistent deadline expired. Start a new turn or use /persistent off."
             )
-        details = super()._process_provider_details(response) or {}
-        # Save only what upstream drops, not another copy of reasoning and tool data.
-        timing = [
-            [i, item.model_dump(mode="json", exclude_unset=True, warnings=False)]
-            for i, item in enumerate(response.output)
-            if item.type in _TIMING
-        ]
-        if timing:
-            details["pcode_clock"] = timing
-        return details or None
-
-    def _process_response(self, response, model_settings, model_request_parameters):
-        # Older SDKs parse unknown output items as messages without content.
-        # Exclude them from both text and refusal mapping on non-streamed calls.
-        if not any(item.type in _TIMING for item in response.output):
-            return super()._process_response(response, model_settings, model_request_parameters)
-        details = self._process_provider_details(response)
-        filtered = response.model_copy(
-            update={"output": [item for item in response.output if item.type not in _TIMING]}
-        )
-        result = super()._process_response(filtered, model_settings, model_request_parameters)
-        result.provider_details = {**(result.provider_details or {}), **details}
-        return result
+        return super()._process_provider_details(response)
 
     async def _map_model_request(self, message, context):
         opening = _opening.get()
@@ -161,21 +162,12 @@ class AstraResponsesModel(OpenAIResponsesModel):
             await super()._map_model_request(message, context)
         # Harness replaces the dropped history with a summary request. Retain
         # the cutoff from that history only on its originating endpoint.
-        if _replay.get() and (cutoff := (message.metadata or {}).get("pcode_deadline")):
+        if context.persistent and (cutoff := (message.metadata or {}).get("pcode_deadline")):
             origin = ModelResponse(
                 parts=[], provider_name=cutoff["provider_name"], provider_url=cutoff["provider_url"]
             )
             if self.accepts_server_state(origin) and cutoff["item"]["type"] == "reasoning_deadline":
                 context.openai_messages.append(cutoff["item"])
-
-    def _map_model_response(self, message_index, message, context):
-        start = len(context.openai_messages)
-        super()._map_model_response(message_index, message, context)
-        if not _replay.get() or not self.accepts_server_state(message):
-            return
-        for index, item in (message.provider_details or {}).get("pcode_clock", ()):
-            if item["type"] in _TIMING:
-                context.openai_messages.insert(start + index, item)
 
 
 class AstraCodexModel(OpenAICodexModel):

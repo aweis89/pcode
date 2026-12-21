@@ -215,6 +215,7 @@ struct PCodeNativeSessionPaneContent: View {
             // `claude-3-5-sonnet` order stays as it is.
             var parts = name.dropFirst(7).split(separator: "-").map(String.init)
             if let last = parts.last, last.count == 8, last.allSatisfy(\.isNumber) { parts.removeLast() }
+            if parts.count == 2, parts[1] == "latest" { return "\(parts[0].capitalized) (latest)" }
             guard let family = parts.first, family.allSatisfy(\.isLetter),
                   (2...3).contains(parts.count),
                   parts.dropFirst().allSatisfy({ !$0.isEmpty && $0.count <= 2 && $0.allSatisfy(\.isNumber) })

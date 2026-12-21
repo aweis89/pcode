@@ -82,3 +82,21 @@ def test_controller_flashes_unless_the_setting_is_off():
     save_preferences(claude_rate_limit_notices="off")
     SessionController.rate_limit_notice(controller, "Claude: again")
     assert flashed == ["Claude: limit"]
+
+
+def test_model_swaps_ignore_aliases_snapshots_and_context_sizes():
+    seen = []
+    claude_notices.set_model_notifier(seen.append)
+    claude_notices.report_model("opus", "claude-opus-5-6")
+    claude_notices.report_model("claude-haiku-4-5", "claude-haiku-4-5-20251001")
+    claude_notices.report_model("claude-opus-5-6[1m]", "claude-opus-5-6")
+    claude_notices.report_model("claude-opus-5-6", "claude-opus-5-6[1m]")
+    claude_notices.report_model("claude-opus-latest", "claude-opus-5-6")
+    claude_notices.report_model("claude-opus-4-0", "claude-opus-4-20250514")
+    assert seen == []
+    claude_notices.report_model("claude-opus-5-6", "claude-opus-5-5")
+    claude_notices.report_model("claude-opus-5-6", "claude-opus-5-6")
+    claude_notices.report_model("claude-opus-5-6", "claude-opus-5-5")
+    assert len(seen) == 1
+    claude_notices.report_model("claude-opus-5-6", "claude-haiku-5-5")
+    assert len(seen) == 2

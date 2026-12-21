@@ -885,7 +885,9 @@ def check_model_allowed(
             "delegation is refused until it is fixed.",
         )
 
-    allowed_set = set(policy.allowed_models)
+    from pcode.models import with_latest
+
+    allowed_set = with_latest(policy.allowed_models)
     allowed_display = ", ".join(policy.allowed_models)
 
     # Check FailoverModel candidates so failover cannot escape `allowed_models`.

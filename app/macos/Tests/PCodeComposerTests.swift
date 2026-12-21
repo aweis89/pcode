@@ -151,6 +151,7 @@ struct PCodeComposerTests {
         #expect(PCodeNativeSessionPaneContent.modelLabel("gpt-6.3-astra") == "GPT-6.3 Astra")
         #expect(PCodeNativeSessionPaneContent.modelLabel("custom-local") == "custom-local")
         #expect(PCodeNativeSessionPaneContent.modelLabel("claude-opus-5-5") == "Opus 5.5")
+        #expect(PCodeNativeSessionPaneContent.modelLabel("claude-opus-latest") == "Opus (latest)")
         #expect(PCodeNativeSessionPaneContent.modelLabel("claude-sonnet-4-5-20250929") == "Sonnet 4.5")
         #expect(PCodeNativeSessionPaneContent.modelLabel("claude-opus-4-20250514") == "Opus 4")
         #expect(PCodeNativeSessionPaneContent.modelLabel("claude-3-5-sonnet-20241022") == "claude-3-5-sonnet-20241022")

@@ -69,7 +69,7 @@ Under **Advanced**, turn on **When a plan runs hot, send workers to:** and list 
 
 When quota spill is on, pcode conserves a lead subscription when usage is ahead of pace or remaining quota reaches your **Reserve**. It picks the opted-in worker in your configured list (`implementation-routing.json`) with the most quota to spare, as long as it has more headroom than the lead and is outside its own reserve, even if that worker is a little ahead of pace too. List order breaks ties and ranks models without usage data. Once a route starts, it stays until the lead is comfortably back under the line so it does not flip back and forth.
 
-Each profile uses its own quota data, and the app keeps syncing it while the window is hidden for up to an hour after you last used that profile. Without recent usage for the lead, or when no worker has headroom (or you are logged out of it), workers stay on the lead's model. Quota spill never changes workers already running, and it does not change how much the lead delegates. Only add providers to your worker list that you want workers to use.
+Each profile uses its own quota data, and the app keeps syncing it while the window is hidden for up to an hour after you last used that profile. Without recent usage for the lead, or when no worker has headroom (or you are logged out of it), workers stay on the lead's model. Quota spill never changes workers already running, and it does not change how much the lead delegates. Only add providers to your worker list that you want workers to use. A worker ending in `-latest`, such as `claude:claude-opus-latest`, always means the newest model of that family that pcode knows.
 
 ## Live Plan Usage meters (`⇧⌘U`)
 

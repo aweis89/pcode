@@ -11,6 +11,7 @@ from pydantic_ai.messages import (
     ModelResponse,
     SystemPromptPart,
     TextPart,
+    ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -137,7 +138,10 @@ def test_compaction_keeps_the_original_reasoning_deadline(monkeypatch):
     monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "100000")
     source = history()
     deadline = {"type": "reasoning_deadline", "deadline": "2026-12-08T14:00:00Z"}
-    source[1].provider_details = {"pcode_clock": [[0, deadline]]}
+    source[1].parts = [
+        ThinkingPart("", provider_details={"timing_item": deadline}),
+        *source[1].parts,
+    ]
     result = asyncio.run(summarize(source, model=summary_model([])))
     assert result.changed
     assert reasoning_deadline(result.messages)["item"] == deadline

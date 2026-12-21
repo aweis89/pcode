@@ -119,7 +119,7 @@ def test_persistent_rejects_unsupported_models(model):
 
 
 def test_persistent_deadline_and_shortcuts_follow_the_current_turn(monkeypatch):
-    from pydantic_ai.messages import ModelResponse
+    from pydantic_ai.messages import ModelResponse, ThinkingPart
 
     app, _ = make_app("openai:gpt-6.3-astra")
     app.handle("/persistent on")
@@ -128,7 +128,9 @@ def test_persistent_deadline_and_shortcuts_follow_the_current_turn(monkeypatch):
     monkeypatch.setattr(app.controller, "turn_running", lambda: True)
     deadline = {"type": "reasoning_deadline", "deadline": "2026-12-08T14:00:00Z"}
     app.runtime.context_history = [
-        ModelResponse(parts=[], run_id="old", provider_details={"pcode_clock": [[0, deadline]]})
+        ModelResponse(
+            parts=[ThinkingPart("", provider_details={"timing_item": deadline})], run_id="old"
+        )
     ]
     app.runtime.context = SimpleNamespace(run_id="new")
     assert not app.controller.reasoning_deadline()

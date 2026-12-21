@@ -504,6 +504,7 @@ class ClaudeSession:
                             # A request of its own (a nudge after a thinking-only
                             # reply, output-limit recovery, a retried tool call).
                             self._diverge("a message pcode did not ask for")
+                        self._report_model(event)
                     elif kind == "content_block_start":
                         block = event.get("content_block") or {}
                         if block.get("type") == "tool_use":
@@ -571,6 +572,14 @@ class ClaudeSession:
         )
         stopped.__cause__ = error
         self._queue.put_nowait(("error", stopped, None))
+
+    def _report_model(self, event: dict) -> None:
+        # A notice is a courtesy: it must never end the turn.
+        try:
+            served = (event.get("message") or {}).get("model")
+            claude_notices.report_model(self.config.model, served)
+        except Exception:
+            logger.warning("Claude model notice failed", exc_info=True)
 
     def _check_results(self, message) -> None:
         """Notice the CLI answering one of pcode's calls itself (a refused input).

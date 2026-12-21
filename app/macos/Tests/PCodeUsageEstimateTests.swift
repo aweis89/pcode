@@ -636,7 +636,7 @@ struct PCodeImplementationRoutingTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let routing = PCodeImplementationRouting(directory: dir)
         #expect(routing.mode == "off")
-        #expect(routing.models == ["antigravity:gemini-4-neon", "claude:claude-opus-5-5"])
+        #expect(routing.models == ["antigravity:gemini-4-neon", "claude:claude-opus-latest"])
         routing.models = ["antigravity:gemini-4-hydrogen", "claude:claude-sonnet-5"]
         #expect(routing.models == ["antigravity:gemini-4-hydrogen", "claude:claude-sonnet-5"])
         routing.models = []
@@ -681,7 +681,21 @@ struct PCodeImplementationRoutingTests {
         #expect(profiles[other.uuidString.lowercased()]?["updated_at"] as? Double == now.timeIntervalSince1970)
     }
 
-    @Test @MainActor func olderConfigWithoutVersionDecodesAndWritesVersionOne() throws {
+    @Test @MainActor func versionOneMovesItsPinnedOpusToLatestOnce() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("implementation-routing.json")
+        let old = #"{"mode":"off","models":["claude:claude-opus-5-5","google:b"],"profiles":{},"reserve":0,"version":1}"#
+        try Data(old.utf8).write(to: file)
+        let routing = PCodeImplementationRouting(directory: dir)
+        #expect(routing.models == ["claude:claude-opus-latest", "google:b"])
+        // A pin chosen after the move stays pinned.
+        routing.models = ["claude:claude-opus-5-5"]
+        #expect(PCodeImplementationRouting(directory: dir).models == ["claude:claude-opus-5-5"])
+    }
+
+    @Test @MainActor func olderConfigWithoutVersionDecodesAndWritesCurrentVersion() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -698,7 +712,7 @@ struct PCodeImplementationRoutingTests {
 
         routing.reserve = 20
         let root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-        #expect(root["version"] as? Int == 1)
+        #expect(root["version"] as? Int == PCodeImplementationRouting.schemaVersion)
         #expect(root["mode"] as? String == "off")
         #expect(root["expires_at"] == nil)
     }

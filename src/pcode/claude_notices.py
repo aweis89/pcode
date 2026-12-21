@@ -1,4 +1,4 @@
-"""Turn the Claude Code CLI's plan rate-limit events into one-line notices.
+"""Turn the Claude Code CLI's plan rate-limit events and model swaps into one-line notices.
 
 `claude:` sessions (`pcode.claude_sdk.session`) pass each `RateLimitEvent`'s
 info here; the controller registers the notifier that flashes it. This module
@@ -9,8 +9,12 @@ The limits are the account's, not a process's, so every warm CLI can report
 the same change. State is kept per window (5-hour, weekly, ...): a window's
 notice repeats only when its status or reset time moves, and a plain `allowed`
 speaks only after that window warned, when it means the window reset.
+
+The CLI also answers with another model than the one asked for when the
+account's organization restricts it or a safeguard redirects the request.
 """
 
+import re
 import weakref
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -19,6 +23,9 @@ from types import MethodType
 # A weak reference, so a controller that was replaced (/attach, /detach) is
 # not kept alive by having registered.
 _notifier: Callable[[], Callable[[str], None] | None] | None = None
+_model_notifier: Callable[[], Callable[[str], None] | None] | None = None
+# (requested, served) pairs already warned about.
+_swapped: set[tuple[str, str]] = set()
 _last: dict[str | None, tuple[str, int | None]] = {}
 
 _WINDOWS = {
@@ -30,22 +37,32 @@ _WINDOWS = {
 }
 
 
-def set_notifier(notifier: Callable[[str], None] | None) -> None:
-    """Send future notices to `notifier` (the latest registration wins)."""
-    global _notifier
+def _reference(notifier: Callable[[str], None] | None):
     if notifier is None:
-        _notifier = None
-    elif isinstance(notifier, MethodType):
-        _notifier = weakref.WeakMethod(notifier)
-    else:
-        _notifier = lambda: notifier  # noqa: E731
+        return None
+    if isinstance(notifier, MethodType):
+        return weakref.WeakMethod(notifier)
+    return lambda: notifier
+
+
+def set_notifier(notifier: Callable[[str], None] | None) -> None:
+    """Send future plan-usage notices to `notifier` (the latest registration wins)."""
+    global _notifier
+    _notifier = _reference(notifier)
+
+
+def set_model_notifier(notifier: Callable[[str], None] | None) -> None:
+    """Send future model-swap warnings to `notifier` (the latest registration wins)."""
+    global _model_notifier
+    _model_notifier = _reference(notifier)
 
 
 def reset() -> None:
-    """Forget the notifier and every window's state (for tests)."""
-    global _notifier
-    _notifier = None
+    """Forget the notifiers and everything already reported (for tests)."""
+    global _notifier, _model_notifier
+    _notifier = _model_notifier = None
     _last.clear()
+    _swapped.clear()
 
 
 def _when(timestamp: int | None, now: datetime) -> str:
@@ -100,3 +117,30 @@ def report(info) -> None:
     text = notice(info)
     if text:
         notifier(text)
+
+
+def _exact(model: str) -> str:
+    """`model` without its context size (`[1m]`), snapshot date or `-0` minor version."""
+    return re.sub(r"[-@]\d{8}$", "", model.partition("[")[0]).removesuffix("-0")
+
+
+def report_model(requested: str, served: str | None) -> None:
+    """Warn when `served` answers instead of `requested`, once for each such pair.
+
+    A lead and its workers can share a model and be treated differently, so a
+    normal answer in between is not news.
+    """
+    # An alias (`opus`, `claude-opus-latest`) names no exact model to compare.
+    if not served or not requested.startswith("claude-") or requested.endswith("-latest"):
+        return
+    if _exact(served) == _exact(requested):
+        return
+    notifier = _model_notifier() if _model_notifier is not None else None
+    if notifier is None or (requested, served) in _swapped:
+        return
+    _swapped.add((requested, served))
+    notifier(
+        f"Claude Code answered with {served}, not {requested}. Your organization's settings "
+        "may restrict that model, or a safeguard redirected the request. "
+        "Use /model to choose another."
+    )

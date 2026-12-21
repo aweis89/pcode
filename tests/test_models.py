@@ -386,3 +386,19 @@ def test_offered_models_uses_stable_order_and_newest_per_family(monkeypatch):
         ],
     )
     assert models_module.offered_models() == ["claude:claude-opus-5-5", "openai:gpt-6"]
+
+
+def test_latest_alias_resolves_to_the_newest_of_its_family():
+    from pcode.models import latest_models, model_catalog, resolve_latest
+
+    newest = [n for n in latest_models(model_catalog({"claude"})) if "-opus-" in n]
+    assert [resolve_latest("claude:claude-opus-latest")] == newest
+    named = resolve_latest("claude@work:claude-opus-latest")
+    assert named == newest[0].replace("claude:", "claude@work:", 1)
+
+
+@pytest.mark.parametrize("spec", ["claude:claude-opus-5-5", "claude:nothing-latest", "chain:work"])
+def test_other_specs_are_not_aliases(spec):
+    from pcode.models import resolve_latest
+
+    assert resolve_latest(spec) == spec

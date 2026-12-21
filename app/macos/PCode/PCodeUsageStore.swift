@@ -6,9 +6,12 @@ import Foundation
 final class PCodeImplementationRouting: ObservableObject {
     static let shared = PCodeImplementationRouting()
 
-    nonisolated static let preferredWorkers = ["antigravity:gemini-4-neon", "claude:claude-opus-5-5"]
+    /// Pcode resolves `-latest` to the newest model of the family (`resolve_latest` in
+    /// `src/pcode/models.py`), so a new Opus needs no change here.
+    nonisolated static let latestOpus = "claude:claude-opus-latest"
+    nonisolated static let preferredWorkers = ["antigravity:gemini-4-neon", latestOpus]
     /// Schema version written to `implementation-routing.json`.
-    nonisolated static let schemaVersion = 1
+    nonisolated static let schemaVersion = 2
     /// Maximum age of a quota sync before Auto routing treats it as stale.
     /// Mirrored in `src/pcode/implementation_routing.py` (Python); keep in sync.
     nonisolated static let freshnessWindow: TimeInterval = 900
@@ -49,9 +52,13 @@ final class PCodeImplementationRouting: ObservableObject {
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            version = try container.decodeIfPresent(Int.self, forKey: .version) ?? PCodeImplementationRouting.schemaVersion
+            version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
             mode = try container.decode(String.self, forKey: .mode)
             models = try container.decode([String].self, forKey: .models)
+            if version < 2 {
+                // Version 1 saved its default as a pinned Opus.
+                models = models.map { $0 == "claude:claude-opus-5-5" ? PCodeImplementationRouting.latestOpus : $0 }
+            }
             reserve = try container.decode(Int.self, forKey: .reserve)
             profiles = try container.decode([String: Decision].self, forKey: .profiles)
         }

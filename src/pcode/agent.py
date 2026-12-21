@@ -730,7 +730,6 @@ def codex_model(model: str, *, profile: str | None = None) -> OpenAICodexModel:
     # The tool-search deferral and addition modes come from the provider's
     # profile, which layers `OpenAIProvider.model_profile` under the Codex
     # dialect since AI 2.49.0 (pydantic/pydantic-ai#8693).
-    from pcode.models import unlisted_openai_profile
     from pcode.preferences import supports_persistent
 
     model_type = OpenAICodexModel
@@ -740,40 +739,27 @@ def codex_model(model: str, *, profile: str | None = None) -> OpenAICodexModel:
         model_type = AstraCodexModel
     return model_type(
         model_id,
-        profile=OpenAIModelProfile(
-            **{
-                **(unlisted_openai_profile(OpenAICodexProvider, model_id) or {}),
-                "openai_supports_prompt_cache_breakpoints": False,
-            }
-        ),
+        profile=OpenAIModelProfile(openai_supports_prompt_cache_breakpoints=False),
         **({"provider": provider} if provider is not None else {}),
     )
 
 
 def openai_model(model: str, provider_factory=None) -> Model | str:
-    """Leave `openai:` to Pydantic AI, except an unlisted model, which gets its twin's
-    profile, and a model with Persistent mode, which needs pcode's hosted-clock support.
+    """Leave `openai:` to Pydantic AI, except a model with Persistent mode.
 
     `provider_factory` builds the provider (as for `infer_model`) when one is built.
     """
-    from pcode.models import unlisted_openai_model
     from pcode.preferences import supports_persistent
 
-    model_id = model.partition(":")[2]
-    # Checked before importing the OpenAI SDK, which every listed model defers.
-    unlisted = unlisted_openai_model(model_id) is not None
-    if not unlisted and not supports_persistent(model):
+    # Checked before importing the OpenAI SDK, which every other model defers.
+    if not supports_persistent(model):
         return model
     from pydantic_ai.providers import infer_provider
-    from pydantic_ai.providers.openai import OpenAIProvider
 
-    from pcode.models import unlisted_openai_profile
     from pcode.persistent import AstraResponsesModel
 
     return AstraResponsesModel(
-        model_id,
-        provider=(provider_factory or infer_provider)("openai"),
-        **({"profile": unlisted_openai_profile(OpenAIProvider, model_id)} if unlisted else {}),
+        model.partition(":")[2], provider=(provider_factory or infer_provider)("openai")
     )
 
 
