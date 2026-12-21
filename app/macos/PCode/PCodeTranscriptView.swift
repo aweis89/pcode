@@ -3843,7 +3843,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         finishStreamingMessage(reveal: reveal)
         isTurnStreaming = true
         if isSide { sideTurnOpen = true } else { mainTurnStreaming = true }
-        startAnswerClock(reveal: reveal)
+        if !isSide && isMainTurn { startAnswerClock(reveal: reveal) }
         lastTurnAnswer = nil
         streamingTurnCounter += 1
         failedTurnTail = nil
@@ -4442,12 +4442,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         finishStreamingMessage(reveal: reveal)
         // The turn's closing rows still arrive as part of it.
         defer {
+            let wasSide = sideTurnOpen
             if sideTurnOpen { sideTurnOpen = false } else { mainTurnStreaming = false }
             isTurnStreaming = mainTurnStreaming
-            if status == .complete, !isTurnStreaming, !isReloadingHistory {
-                installAnswerHeading(live: reveal)
+            if !wasSide {
+                if status == .complete, !isReloadingHistory { installAnswerHeading(live: reveal) }
+                answerStartedAt = nil
             }
-            answerStartedAt = nil
             if !followsLiveOutput { completeUnseenRevealsUnlessFollowing() }
         }
         let answer = lastTurnAnswer
@@ -4973,6 +4974,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     private func clearAnswerHeading(duringReset: Bool = false) {
         guard answerHeading != nil else { return }
+        let index = answerHeadingID.flatMap { itemIndexByID[$0] }
         let compensate = !duringReset && headingAboveViewport() && !stickyBottom.shouldProgrammaticallyPin
         answerHeading?.removeFromSuperview()
         answerTint?.removeFromSuperview()
@@ -4983,6 +4985,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         layoutEngine.setAnswerHeader(before: nil, height: 0)
         if compensate, let scroll = enclosingScrollView {
             scrollClip(toY: scroll.contentView.bounds.minY - PCodeAnswerHeading.height, in: scroll)
+        } else if let index, index > 0, layoutEngine.entries.indices.contains(index),
+                  layoutEngine.entries[index].yOffset < pcodeClipViewportRect.maxY {
+            // An incoming turn can start while the reader is still on this answer. Let
+            // the normal shrink hold release the gap once the text is safely offscreen.
+            let previous = layoutEngine.entries[index - 1]
+            heldShrinkIDs.insert(previous.id)
+            _ = layoutEngine.updateHeight(at: index - 1, measuredHeight: previous.height + PCodeAnswerHeading.height,
+                                          viewportTop: pcodeClipViewportRect.minY, isPinnedToBottom: false)
         }
     }
 
@@ -4997,8 +5007,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         default: return
         }
         guard let prompt = items[..<answer.index].last(where: {
-            if case .prompt(_, _, let side) = $0.payload { return side || $0.isMainTurnPrompt }
-            return false
+            $0.kind == .prompt && $0.isMainTurnPrompt
         }), case .prompt(_, let text, false) = prompt.payload, !text.isEmpty else { return }
         let elapsed = answerStartedAt.map { PCodeComposerStatus.formatElapsed(CACurrentMediaTime() - $0) }
         let heading = NSHostingView(rootView: PCodeAnswerHeading(prompt: text, elapsed: elapsed, theme: theme))
@@ -6597,7 +6606,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let before = layoutEngine.entries[index]
         // A first measurement only corrects an estimate; it was never shown at that height.
         guard before.isMeasured, measured < before.height - 0.5,
-              Self.mayHoldShrink(item.kind), !userResizedIDs.contains(item.id),
+              (heldShrinkIDs.contains(item.id) || Self.mayHoldShrink(item.kind)), !userResizedIDs.contains(item.id),
               before.yOffset + before.height > viewportTop + 0.5
         else { return false }
         return answerTextVisible(below: index, viewportTop: viewportTop, viewportHeight: viewportHeight)

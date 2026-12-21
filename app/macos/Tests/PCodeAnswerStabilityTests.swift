@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Ghostty
 
@@ -696,8 +697,27 @@ extension PCodeTranscriptTests {
         doc.resolvePendingAnswerReveal()
         let restored = try #require(doc.answerHeading)
         #expect(abs(restored.frame.minY - scroll.contentView.bounds.minY - scroll.contentInsets.top - 12) < 1)
-        doc.beginStreamingTurn(prompt: "Next")
+        let restoredY = try #require(Self.screenY(id, doc, scroll))
+        doc.beginStreamingTurn(prompt: "Next", forcePin: false)
+        doc.layoutSubtreeIfNeeded()
         #expect(doc.answerHeading == nil)
+        #expect(Self.screenY(id, doc, scroll) == restoredY)
+    }
+
+    @Test @MainActor func mainAnswerHeadingSurvivesSideAndSteeringPrompts() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        defer { withExtendedLifetime(scroll) {} }
+        doc.installResultFooter(NSView())
+        doc.beginStreamingTurn(prompt: "Main task")
+        doc.beginStreamingTurn(prompt: "Aside", isSide: true)
+        doc.finishStreamingTurn(status: .complete)
+        doc.beginStreamingTurn(prompt: "Also check", isMainTurn: false)
+        doc.beginStreamingMessage(id: "answer")
+        doc.appendStreamingDelta("Done.")
+        doc.finishStreamingTurn(status: .complete)
+        let heading = try #require(doc.answerHeading)
+        #expect(heading.rootView.prompt == "Main task")
+        #expect(heading.rootView.elapsed != nil)
     }
 
     @Test @MainActor func resultFooterNeverMovesTextTheReaderIsOn() throws {
