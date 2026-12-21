@@ -753,6 +753,48 @@ TERMINAL_ONLY_ENV = frozenset(
 )
 
 
+def workspace_env(
+    workspace: Path, environ: Mapping[str, str] | None = None, *, timeout: float = 30.0
+) -> dict[str, str] | None:
+    """The environment a terminal opened in `workspace` would have, or None to inherit.
+
+    A host inherits the environment of whatever spawns it. Started from
+    another project's session (Conductor's `start_session`, an auto-resume),
+    that is the other project's direnv: its tokens and keys, not this
+    workspace's, so a provider key exported by this project's `.envrc` is
+    missing and the host fails to start. `direnv exec` unloads the caller's
+    direnv and loads the workspace's, as `pcode.launch` does for a terminal.
+    None, meaning inherit as before, when direnv is absent, no `.envrc`
+    applies and none is loaded, or direnv fails (say, an `.envrc` not yet
+    allowed).
+    """
+    import shutil
+
+    environ = os.environ if environ is None else environ
+    direnv = shutil.which("direnv", path=environ.get("PATH"))
+    if direnv is None:
+        return None
+    applies = any((directory / ".envrc").is_file() for directory in (workspace, *workspace.parents))
+    if not applies and not environ.get("DIRENV_DIR"):
+        return None
+    try:
+        result = subprocess.run(
+            [direnv, "exec", str(workspace), "/usr/bin/env", "-0"],
+            env=dict(environ),
+            cwd=workspace,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return None
+    if result.returncode != 0:
+        return None
+    pairs = (item.partition(b"=") for item in result.stdout.split(b"\0") if b"=" in item)
+    return {key.decode(errors="replace"): value.decode(errors="replace") for key, _, value in pairs}
+
+
 def app_host_id(directory: Path | None = None) -> str | None:
     """The host id Pcode.app chose for this pane, consumed so only the first host uses it.
 

@@ -8,8 +8,10 @@ dev/development.md#session-hosts.
 import asyncio
 import inspect
 import io
+import logging
 import re
 import threading
+import time
 from collections.abc import Callable
 from contextlib import aclosing, suppress
 from dataclasses import replace
@@ -360,6 +362,9 @@ QueuedCommand = tuple[int, str, bool, object, str]
 
 # The mode `take_typed` gives a slash command among the messages it returns.
 COMMAND_MODE = "command"
+# How long queued messages may wait with nothing running before
+# `_check_stalled_queue` logs what holds them.
+STALL_SECONDS = 60
 
 STARTUP_FAILED = "Agent startup failed; choose another model with /model or restart pcode."
 
@@ -947,6 +952,11 @@ class SessionController:
             self.turn_compaction_idle,
         ):
             idle.set()
+        # For `_check_stalled_queue`: the running `consume`, and since when
+        # messages have waited with nothing working.
+        self._consume_task: asyncio.Task | None = None
+        self._stalled_since: float | None = None
+        self._stall_reported = False
         self.live_task: asyncio.Task | None = None
         # The queue mode of the message `live_task` runs ("shell" for a `!command`).
         self.live_mode: str | None = None
@@ -2835,6 +2845,7 @@ class SessionController:
 
     async def consume(self) -> None:
         """Run queued messages one at a time, each once nothing holds the queue."""
+        self._consume_task = asyncio.current_task()
         await self.ready.wait()
         while self.running:
             await self.idle()
@@ -3603,7 +3614,47 @@ class SessionController:
             # Refresh even while busy so the footer count stays current.
             if self.refresh_jobs() or changed:
                 self.view.redraw()
+            self._check_stalled_queue()
             await asyncio.sleep(1)
+
+    def _check_stalled_queue(self, now: float | None = None) -> None:
+        """Log once what holds messages that wait with nothing working.
+
+        Queued messages start as soon as nothing holds them, so a minute of
+        waiting with no turn, MCP work, compaction or sign-in running means a
+        gate never reopened or `consume` is gone. Neither says so on its own;
+        the session just reports busy forever.
+        """
+        now = time.monotonic() if now is None else now
+        if not self.activity.queued_prompts or self.working():
+            self._stalled_since = None
+            self._stall_reported = False
+            return
+        if self._stalled_since is None:
+            self._stalled_since = now
+        if self._stall_reported or now - self._stalled_since < STALL_SECONDS:
+            return
+        self._stall_reported = True
+        gates = ", ".join(
+            f"{name}={'open' if getattr(self, name).is_set() else 'held'}"
+            for name in ("ready", "command_idle", "mcp_idle", "compact_idle", "handoff_idle")
+        )
+        task = self._consume_task
+        if task is None or task.done():
+            where = "consume is not running"
+        else:
+            frames = task.get_stack()
+            where = "consume waits at " + (
+                " <- ".join(f"{f.f_code.co_name}:{f.f_lineno}" for f in reversed(frames))
+                or "an unknown point"
+            )
+        logging.getLogger(__name__).warning(
+            "%d queued message(s) have waited %ds with nothing running (%s); %s",
+            len(self.activity.queued_prompts),
+            now - self._stalled_since,
+            gates,
+            where,
+        )
 
     def refresh_jobs(self) -> bool:
         """Recompute the job count and watched tail. Returns whether they changed.

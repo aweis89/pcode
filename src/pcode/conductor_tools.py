@@ -783,8 +783,11 @@ def build_start_session_tool(
             raise ModelRetry("Provide a non-empty prompt when wait=True.")
 
         directory = host_dir()
+        # The project's own direnv, not this session's: its provider keys and tokens.
+        env = await asyncio.to_thread(remote.workspace_env, spawn_workspace)
         try:
             identity, process, log = remote.spawn_host(
+                env=env,
                 model=chosen_model,
                 effort=chosen_effort or None,
                 workspace=spawn_workspace,

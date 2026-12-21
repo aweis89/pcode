@@ -543,6 +543,38 @@ def test_a_later_turn_titles_an_untitled_session_from_its_first_prompt(
     asyncio.run(run())
 
 
+def test_a_crashed_turn_loop_is_restarted_and_the_next_message_still_runs(
+    tmp_path, host_dir, capsys
+):
+    """A loop that died used to leave the host busy forever with its queue untouched."""
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        controller = host.controller
+        real = controller._run_message
+        crashes = []
+
+        async def crash_once(*args, **kwargs):
+            if not crashes:
+                crashes.append(args[0])
+                raise OSError(28, "No space left on device")
+            return await real(*args, **kwargs)
+
+        controller._run_message = crash_once
+        try:
+            terminal, view, _ = await attach(host)
+            terminal.submit("lost to the crash", "queue")
+            await until(lambda: crashes)
+            terminal.submit("next", "queue")
+            await until(lambda: Message("Echo: next") in view.events())
+            terminal.close()
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+    assert "consume crashed; restarting it" in capsys.readouterr().err
+
+
 def test_a_first_turn_that_fails_before_any_output_is_still_titled(tmp_path, host_dir, monkeypatch):
     from pcode.preferences import save_preferences
 

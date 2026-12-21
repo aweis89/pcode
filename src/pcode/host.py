@@ -1387,12 +1387,46 @@ class SessionHost:
     def start(self) -> None:
         """Run the controller's loops: turns, commands, and background jobs."""
         controller = self.controller
-        for work in (controller.consume(), controller.consume_commands(), controller.watch_jobs()):
-            self.tasks.append(asyncio.create_task(work))
+        for loop in (controller.consume, controller.consume_commands, controller.watch_jobs):
+            self._run_loop(loop)
         controller.ready.set()
         # A resumed conversation restored its plan before anything was sent.
         self.refresh_plan()
         self.refresh_session_context()
+
+    def _run_loop(self, loop) -> None:
+        """Run one of the controller's `while running` loops, restarting it if it crashes.
+
+        A loop that ended with an error used to leave the host up and
+        reporting busy with nothing taking its queue: every later message
+        waited forever, silently. Say what killed it, here and in the
+        session's errors.log, and start it again a second later.
+        """
+        task = asyncio.create_task(loop())
+        self.tasks.append(task)
+
+        def ended(task: asyncio.Task) -> None:
+            with contextlib.suppress(ValueError):
+                self.tasks.remove(task)
+            if task.cancelled() or self.stopped.is_set() or not self.controller.running:
+                return
+            error = task.exception()
+            reason = f"{loop.__name__} ended" if error is None else f"{loop.__name__} crashed"
+            print(f"{reason}; restarting it", file=sys.stderr, flush=True)
+            if error is not None:
+                from pcode.diagnostics import error_report
+
+                print(error_report(error), file=sys.stderr, flush=True)
+                session = getattr(self.controller.runtime, "session", None)
+                if session is not None:
+                    session.record_error(error, run_id=f"host loop {loop.__name__}")
+            asyncio.get_running_loop().call_later(1.0, self._restart_loop, loop)
+
+        task.add_done_callback(ended)
+
+    def _restart_loop(self, loop) -> None:
+        if not self.stopped.is_set() and self.controller.running:
+            self._run_loop(loop)
 
     async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self.connections += 1

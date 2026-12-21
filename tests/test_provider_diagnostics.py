@@ -77,6 +77,18 @@ def test_unverified_openai_organisation_is_pointed_at_show_thinking_off():
     assert "show-thinking" not in other
 
 
+def test_missing_provider_env_var_is_named():
+    from pydantic_ai.exceptions import UserError
+
+    error = UserError(
+        "Set the `OPENAI_API_KEY` environment variable or pass it via "
+        "`OpenAIProvider(api_key=...)` to use the OpenAI provider."
+    )
+    message = error_message(error)
+    assert message.startswith("OPENAI_API_KEY is not set")
+    assert "UserError" not in message
+
+
 def test_unrelated_error_keeps_generic_guidance():
     assert "Check the model string" in error_message(RuntimeError("unrelated"))
 

@@ -189,6 +189,28 @@ def test_a_failed_turn_drops_what_was_queued_behind_it():
     asyncio.run(run())
 
 
+def test_messages_waiting_with_nothing_running_are_reported_once(caplog):
+    from pcode.controller import STALL_SECONDS
+
+    session = Session()
+    controller = session.controller
+    controller.prompts.put("never taken", "queue")
+    controller.mcp_idle.clear()
+    with caplog.at_level("WARNING", logger="pcode.controller"):
+        controller._check_stalled_queue(now=100.0)
+        controller._check_stalled_queue(now=100.0 + STALL_SECONDS - 1)
+        assert not caplog.records
+        controller._check_stalled_queue(now=100.0 + STALL_SECONDS)
+        controller._check_stalled_queue(now=200.0 + STALL_SECONDS)
+    [record] = caplog.records
+    assert "mcp_idle=held" in record.getMessage()
+    assert "consume is not running" in record.getMessage()
+    # Once the queue drains, a later stall is reported afresh.
+    controller.prompts.clear()
+    controller._check_stalled_queue(now=300.0)
+    assert controller._stalled_since is None and not controller._stall_reported
+
+
 def test_steering_releases_a_shell_wait_only_while_a_turn_runs():
     async def run():
         session = Session()
