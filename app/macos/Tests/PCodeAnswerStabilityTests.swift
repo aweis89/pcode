@@ -528,6 +528,54 @@ extension PCodeTranscriptTests {
         #expect(doc.layoutEngine.totalHeight == bareHeight)
     }
 
+    @Test @MainActor func turnPhaseNeverMovesUpWhenARowAboveShrinks() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        var items = (0..<30).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }
+        items.append(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: true), isExpanded: false), spacingAfter: 5))
+        doc.setItems(items, pinToBottom: true)
+        let phase = NSView()
+        doc.setTurnPhaseView(phase)
+        doc.layoutSubtreeIfNeeded()
+        func phaseScreenY() -> CGFloat { phase.frame.minY - scroll.contentView.bounds.origin.y }
+        func lastRowBottom() -> CGFloat {
+            let entry = doc.layoutEngine.entries[doc.items.count - 1]
+            return entry.yOffset + entry.height
+        }
+        let toolIdx = try #require(doc.indexOfItem(id: "call-t"))
+        let liveHeight = doc.layoutEngine.entries[toolIdx].height
+        let start = phaseScreenY()
+        #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
+
+        // The command settles to one line with no answer below it, so it shrinks at once:
+        // the phase stays put instead of jumping up into the space it left.
+        doc.upsertItem(PCodeTranscriptItem(id: "call-t", payload: .tool(Self.liveShell(running: false), isExpanded: false), spacingAfter: 5))
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.layoutEngine.entries[toolIdx].height < liveHeight)
+        #expect(phaseScreenY() >= start - 0.5)
+        #expect(phase.frame.minY >= lastRowBottom())
+
+        // A short row arriving fills the gap above it first: still no upward move, no overlap.
+        doc.upsertItem(Self.prose("after", "Next."), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        #expect(phaseScreenY() >= start - 0.5)
+        #expect(phase.frame.minY >= lastRowBottom())
+        #expect(phase.frame.maxY <= scroll.contentView.bounds.maxY + 0.5)
+
+        // With a command running, a short line lands and then the command settles above it:
+        // the phase never rises on screen.
+        doc.upsertItem(PCodeTranscriptItem(id: "call-u", payload: .tool(Self.liveShell(running: true), isExpanded: false), spacingAfter: 5))
+        doc.layoutSubtreeIfNeeded()
+        var lowest = phaseScreenY()
+        doc.upsertItem(Self.prose("line", "One more line."), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        #expect(phaseScreenY() >= lowest - 0.5)
+        lowest = max(lowest, phaseScreenY())
+        doc.upsertItem(PCodeTranscriptItem(id: "call-u", payload: .tool(Self.liveShell(running: false), isExpanded: false), spacingAfter: 5))
+        doc.layoutSubtreeIfNeeded()
+        #expect(phaseScreenY() >= lowest - 0.5)
+        #expect(phase.frame.minY >= lastRowBottom())
+    }
+
     @Test @MainActor func resultFooterNeverMovesTextTheReaderIsOn() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         var items = (0..<30).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }

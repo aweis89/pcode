@@ -668,7 +668,7 @@ enum PCodeActivitySpinnerStyle: String, CaseIterable {
         }
     }
 
-    static let defaultStyle: Self = .nebula
+    static let defaultStyle: Self = .glyphs
 
     /// The style for a stored preference. One that no longer names a style
     /// (the retired `gyro`, `helix` and `shimmer+dot`) gets the default.
