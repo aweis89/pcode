@@ -236,8 +236,9 @@ struct PCodeNativePickerView: View {
         RowText(title: row.label, subtitle: row.marker == PCodePicker.customMarker ? "Custom" : row.detail)
     }
 
-    /// A model row's name over its provider: `anthropic:claude-x` is "claude-x" over
-    /// "Anthropic", `team:duo` is "duo" over "Team · lead → worker"; a typed custom id says so.
+    /// A model row's name over its provider (and its detail, such as the Workers tab's effort):
+    /// `anthropic:claude-x` is "claude-x" over "Anthropic", `team:duo` is "duo" over
+    /// "Team · lead → worker"; a typed custom id says so.
     static func modelText(_ row: PCodePicker.Row) -> RowText {
         let parts = row.id.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return defaultText(row) }
@@ -258,7 +259,8 @@ struct PCodeNativePickerView: View {
             return RowText(title: parts[1], subtitle: subtitle)
         }
         let provider = PCodeNativeCommands.providerNames[parts[0]] ?? parts[0]
-        return RowText(title: parts[1], subtitle: custom ? "Custom model · \(provider)" : provider)
+        if custom { return RowText(title: parts[1], subtitle: "Custom model · \(provider)") }
+        return RowText(title: parts[1], subtitle: row.detail.isEmpty ? provider : "\(provider) · \(row.detail)")
     }
 
     /// A file row's name over the folder it is in (`src/app/main.swift` is "main.swift"

@@ -29,6 +29,7 @@ From then on, every session led by Fable sends its workers to Opus, while sessio
 - **Pcode.app:** open the model picker (`⌘L`) and pick the current lead's worker on the **Workers** tab. The model pill in the composer then shows `Lead → Worker`.
 - **CLI and composer:** `/agents model SPEC --save` pairs `SPEC` with the current lead; `/agents model same --save` removes the pairing (and pins the lead to itself if another provider's pairing for the same model would still apply). `--save` also clears this session's `/agents model` override so the pairing takes effect. A bare model name (`claude-opus-5-5`) takes the session's provider when that provider lists it.
 - A pairing matches the lead's exact `provider:model`. If none matches exactly, a pairing for the same model name under another provider or account still applies, so a pairing saved on `claude:` also covers `anthropic:`.
+- **Worker effort:** a lead can also pin the thinking effort its workers run at (Low, Medium, High, Extra high), set from the `⌘L` **Workers** tab or **Settings → Agents**. Without one, workers use their model's own `/effort`. It applies only while workers run on the paired model (or on the lead, for Same as lead), so a model you pass explicitly for a second opinion keeps its own effort. `/agents status` shows it.
 
 ### How the worker model is chosen
 
@@ -93,6 +94,9 @@ All keys are optional. Missing keys in a session file inherit from global `agent
   "workers": {
     "claude:claude-fable-5-2": "claude:claude-opus-5-5"
   },
+  "worker_efforts": {
+    "claude:claude-fable-5-2": "low"
+  },
   "max_concurrent": 10,
   "token_budget": 0,
   "allowed_models": []
@@ -102,6 +106,7 @@ All keys are optional. Missing keys in a session file inherit from global `agent
 - `usage`: `"off"`, `"auto"`, or `"prefer"`.
 - `model`: unset (the default), `"same"`, or a `provider:model` spec. `same` means "workers use this session's model": in a session file it beats any pairing, and globally it applies to leads without a pairing and skips quota spill and the legacy defaults. Leave it unset globally to let quota spill and the legacy defaults decide. `"auto"` is still accepted from older files and means the same as unset; `/agents model auto` clears the session override like `inherit`.
 - `workers`: pairings from lead model to worker model, each an exact `provider:model` (or `chain:NAME`). Global file only; a `workers` key in a session file is ignored, and a malformed entry is skipped rather than blocking delegation.
+- `worker_efforts`: the effort each lead's workers run at (`"low"`, `"medium"`, `"high"`, or `"xhigh"`), matched to the lead the same way as `workers` and applied only while workers run on the paired model. `"default"` means the worker model's own effort and stops another provider's entry for the same model from applying. Global file only.
 - `max_concurrent`: maximum concurrent workers per session (default `10`; `0` means unlimited).
 - `token_budget`: optional worker token cap per session (default `0`, unlimited). When reached, the agent stops launching new workers and finishes with what it has.
 - `allowed_models`: optional list of exact `provider:model` specs that restricts which models delegated workers may run on. This controls worker model selection only; it does not change what tools, MCP servers, or main-session providers can see.
