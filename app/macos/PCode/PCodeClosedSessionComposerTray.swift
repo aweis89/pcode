@@ -65,10 +65,9 @@ struct PCodeClosedSessionComposerTray: View {
             model: modelDisplay,
             isRateLimitFallback: !seed.rateLimitFallbackFrom.isEmpty,
             effort: effortLabel,
-            context: seed.context.isEmpty ? "" : PCodeNativeSessionPaneContent.contextUsageText(seed.context),
+            context: seed.context.isEmpty ? "" : PCodeNativeSessionPaneContent.contextLabel(seed.context),
             access: seed.sandbox.enabled ? "Sandbox" : "Full access",
-            sendMode: seed.sendMode,
-            contextHasRing: PCodeSessionMetadataDisplay.contextFillRatio(seed.context) != nil)
+            sendMode: seed.sendMode)
     }
 
     var body: some View {

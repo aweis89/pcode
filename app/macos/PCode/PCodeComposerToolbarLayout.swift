@@ -69,8 +69,6 @@ struct PCodeComposerToolbarLayout: Equatable {
         var sendMode = "steering"
         /// The dictation microphone beside Send.
         var showsMic = false
-        /// The context reads as a percentage beside a ring rather than as token counts.
-        var contextHasRing = false
 
         /// The default send mode needs no pill (`showsSendModePill`).
         var showsSendMode: Bool { PCodeComposerToolbarLayout.showsSendModePill(sendMode) }
@@ -112,8 +110,6 @@ struct PCodeComposerToolbarLayout: Equatable {
     /// In `compact` a long model label truncates to this rather than costing the row
     /// its send mode and context (`claude-opus-5-5 → gemini…`).
     static let compactModelCap: CGFloat = 150
-    /// The context usage ring's diameter, before scaling.
-    static let contextRingSide: CGFloat = 11
 
     /// Composer controls follow the reading font up, never down, to a fifth larger, so
     /// a large font setting reads in the toolbar without crowding it at the default.
@@ -193,8 +189,7 @@ struct PCodeComposerToolbarLayout: Equatable {
         // The spacer between the leading and trailing groups.
         items.append(spacerMinLength)
         if !content.context.isEmpty, layout.contextInline {
-            let ring = content.contextHasRing ? (contextRingSide + 4) * scale : 0
-            items.append(8 * scale + ring + textWidth(content.context, size: 10.5 * scale, monospacedDigits: true))
+            items.append(8 * scale + textWidth(content.context, size: 10.5 * scale, monospacedDigits: true))
         }
         if let access = content.access, layout.access != .menu {
             items.append(pillWidth(label: layout.access == .full ? access : nil, padding: 8, scale: scale))

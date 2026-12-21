@@ -261,15 +261,7 @@ struct PCodeNativeSessionPaneContent: View {
         return used.isEmpty ? text : "\(used) tokens"
     }
 
-    /// What the toolbar's context indicator reads: a percentage beside its ring when the
-    /// window's size is known (`21%`), else the token count (`33.9k tokens`).
-    static func contextUsageText(_ raw: String) -> String {
-        guard let ratio = PCodeSessionMetadataDisplay.contextFillRatio(raw) else { return contextLabel(raw) }
-        let percent = Int((ratio * 100).rounded())
-        return percent == 0 && ratio > 0 ? "<1%" : "\(percent)%"
-    }
-
-    /// The indicator's tooltip, with the token counts its percentage leaves out.
+    /// The context indicator's tooltip, spelling out its token counts.
     static func contextUsageHelp(_ raw: String) -> String {
         let parts = raw.replacingOccurrences(of: "·", with: "")
             .split(separator: "/", maxSplits: 1)
@@ -309,6 +301,12 @@ struct PCodeNativeSessionPaneContent: View {
 
     private var activeContext: String {
         !session.state.context.isEmpty ? session.state.context : pane.contextUsage
+    }
+
+    /// The context meter rides the row above the editor when that row is shown;
+    /// otherwise it stays in the card beside the send button.
+    private var contextAboveEditor: Bool {
+        !overviewHidesComposer && placement.showsAboveEditor(hasTitleControls: hasTitleControls)
     }
 
     private var draftProject: PCodeDraftProjectControls? {
@@ -482,6 +480,10 @@ struct PCodeNativeSessionPaneContent: View {
                                         pane.commandsStore.clearPostTurnFailedJobs()
                                         pane.inspectorState.openCommand(callID: targetID)
                                     } : nil)
+                                if contextAboveEditor, !activeContext.isEmpty {
+                                    PCodeContextUsageIndicator(raw: activeContext, scale: controlScale)
+                                        .layoutPriority(1)
+                                }
                             }
                             .padding(.horizontal, joined ? 8 : 4)
                             .padding(.top, joined ? 5 : Self.stripShelfTopPadding)
@@ -808,7 +810,7 @@ struct PCodeNativeSessionPaneContent: View {
 
                 if !dictation.isActive(for: session) {
                     HStack(spacing: 5) {
-                        if !activeContext.isEmpty, width >= 330 {
+                        if !contextAboveEditor, !activeContext.isEmpty, width >= 330 {
                             PCodeContextUsageIndicator(raw: activeContext, scale: controlScale)
                         }
                         if showsMic {
@@ -890,7 +892,6 @@ struct PCodeNativeSessionPaneContent: View {
             )) {
                 ForEach(PCodeComposerSession.sendModes, id: \.self) { mode in Text(mode).tag(mode) }
             }
-            if !activeContext.isEmpty { Text(Self.contextUsageHelp(activeContext)) }
         } label: {
             Image(systemName: "plus").font(.system(size: 14, weight: .medium))
                 .foregroundStyle(.secondary).frame(width: 22, height: 24)
