@@ -18,6 +18,31 @@ extension PCodeTranscriptTests {
         return (scrollView, doc)
     }
 
+    @Test @MainActor func sidebarPeekPreservesAnswerHeightThroughSlide() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        let typography = PCodeTypography.shared.snapshot
+        let target = PCodePeekTarget(sessionID: "saved", title: "Saved", subtitle: nil, directory: "/tmp",
+                                     turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)
+        let width = PCodeTranscriptDocumentView.readingMeasures(for: typography).wide + 700
+        let placement = PCodePeekPlacement.sidebar(target: target, totalWidth: width, trailingReserve: 0,
+                                                     canSplit: true, typography: typography)
+        let reserved = placement.leadingReserve + placement.balanceInset
+        #expect(reserved > 0)
+        func resize(_ width: CGFloat) {
+            scroll.frame.size.width = width
+            scroll.layoutSubtreeIfNeeded()
+        }
+        resize(width)
+        let paragraph = String(repeating: "A paragraph of text that wraps across several lines. ", count: 12)
+        doc.setItems([Self.prose("answer", paragraph)], pinToBottom: true)
+        let height = try #require(doc.mountedRow(forItemID: "answer")).frame.height
+        for progress: CGFloat in [0.5, 1, 0.5, 0] {
+            resize(width - reserved * progress)
+            let row = try #require(doc.mountedRow(forItemID: "answer"))
+            #expect(row.frame.height == height)
+        }
+    }
+
     @Test @MainActor func workerLifecycleNeverReservesTranscriptSpace() throws {
         let dir = FileManager.default.temporaryDirectory.path
         let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,

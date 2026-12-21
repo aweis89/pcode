@@ -2971,7 +2971,7 @@ final class PCodeWorkspace: ObservableObject {
                         sessionID: info.id,
                         wasLiveCard: promoted.wasLiveCard,
                         wasTerminalPane: promoted.wasTerminalPane,
-                        cardTrailingReserve: promoted.cardTrailingReserve
+                        placement: promoted.placement
                     )
                     select(pane, preservePeekPromotion: true)
                 } else {
@@ -3219,6 +3219,15 @@ final class PCodeWorkspace: ObservableObject {
         return self
     }
 
+    /// A pinned split is not modal. Clicking back into the active conversation must
+    /// route composer shortcuts there without requiring the reader to close Peek.
+    private var composerShortcutPeek: PCodePeekTarget? {
+        if peek.pinned, peek.placement.splitWidth != nil, selectedPane?.ownsFocus(window?.firstResponder) == true {
+            return nil
+        }
+        return peek.target
+    }
+
     /// Route ⌘L to Conductor when it is focused (or in narrow overlay mode), to the
     /// currently peeked session when Peek is showing, else to the active pane's composer.
     func openModelPickerForActiveOrPeek() {
@@ -3228,7 +3237,7 @@ final class PCodeWorkspace: ObservableObject {
             return
         }
         guard !isGlobalBrowserFullWidth else { return }
-        if let target = peek.target, target.taskTarget == nil {
+        if let target = composerShortcutPeek, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
                let pane = panes.first(where: { $0.id == paneID }),
                let composer = pane.composer {
@@ -3251,7 +3260,7 @@ final class PCodeWorkspace: ObservableObject {
             return
         }
         guard !isGlobalBrowserFullWidth else { return }
-        if let target = peek.target, target.taskTarget == nil {
+        if let target = composerShortcutPeek, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
                let pane = panes.first(where: { $0.id == paneID }),
                let composer = pane.composer {
@@ -3281,7 +3290,7 @@ final class PCodeWorkspace: ObservableObject {
             return
         }
         guard !isGlobalBrowserFullWidth else { return }
-        if let target = peek.target, target.taskTarget == nil {
+        if let target = composerShortcutPeek, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
                let pane = panes.first(where: { $0.id == paneID }),
                let composer = pane.composer, !composer.state.plan.isEmpty {

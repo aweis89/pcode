@@ -379,6 +379,7 @@ struct PCodePeekRevealClipShape: Shape {
 struct PCodePeekRevealOverlay: NSViewRepresentable {
     let token: UUID
     let detailWidth: CGFloat
+    var splitWidth: CGFloat? = nil
     let wasTerminalPane: Bool
     let surfaceBackground: NSColor
     let showsOuterVeil: Bool
@@ -393,12 +394,16 @@ struct PCodePeekRevealOverlay: NSViewRepresentable {
     static func startInsets(
         containerWidth: CGFloat,
         detailWidth: CGFloat,
+        splitWidth: CGFloat? = nil,
         wasTerminalPane: Bool
     ) -> EdgeInsets {
         if wasTerminalPane {
             return EdgeInsets(top: 1, leading: 1, bottom: 1, trailing: 1)
         }
         let mainWidth = max(0, containerWidth)
+        if let splitWidth {
+            return EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: max(0, mainWidth - splitWidth))
+        }
         let effectiveDetailWidth = detailWidth > 1 ? detailWidth : mainWidth
         let gutter = max(PCodePeekOverlay.cardSideInset, (effectiveDetailWidth - PCodePeekOverlay.cardMaxWidth) / 2)
         let leading = min(gutter, mainWidth)
@@ -447,6 +452,7 @@ final class PCodePeekRevealHostView: NSView {
     private struct Config {
         let token: UUID
         let detailWidth: CGFloat
+        let splitWidth: CGFloat?
         let wasTerminalPane: Bool
         let surfaceBackground: NSColor
         let showsOuterVeil: Bool
@@ -498,6 +504,7 @@ final class PCodePeekRevealHostView: NSView {
         let config = Config(
             token: overlay.token,
             detailWidth: overlay.detailWidth,
+            splitWidth: overlay.splitWidth,
             wasTerminalPane: overlay.wasTerminalPane,
             surfaceBackground: overlay.surfaceBackground,
             showsOuterVeil: overlay.showsOuterVeil,
@@ -617,6 +624,7 @@ final class PCodePeekRevealHostView: NSView {
         let insets = PCodePeekRevealOverlay.startInsets(
             containerWidth: bounds.width,
             detailWidth: config.detailWidth,
+            splitWidth: config.splitWidth,
             wasTerminalPane: config.wasTerminalPane
         )
         let startRect = CGRect(

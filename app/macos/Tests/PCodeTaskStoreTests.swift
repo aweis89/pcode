@@ -520,6 +520,55 @@ struct PCodeTaskStoreTests {
         }
     }
 
+    @Test @MainActor func splitPeekBridgesNearbyHoversAndShortScrollsButNotExplicitDismissal() {
+        let clock = PeekClock()
+        let controller = PCodePeekController()
+        clock.attach(to: controller)
+        controller.pointerLocation = { CGPoint(x: 100, y: 100) }
+        let rows = (0..<3).map { i in
+            PCodePeekTarget(sessionID: "s\(i)", title: "S\(i)", subtitle: nil, directory: "/tmp",
+                            turnsHint: nil, updatedDate: nil, isOpen: true, paneID: UUID(), info: nil)
+        }
+        controller.rowHoverChanged(rows[0], hovering: true)
+        clock.advance(by: 0.2)
+        controller.placement = PCodePeekPlacement(splitWidth: 480)
+        var closes = 0
+        controller.onTargetChange = { [weak controller] in if controller?.target == nil { closes += 1 } }
+        controller.rowHoverChanged(rows[0], hovering: false)
+        clock.advance(by: 0.35)
+        #expect(controller.target == rows[0])
+        controller.rowHoverChanged(rows[1], hovering: true)
+        clock.advance(by: 0.2)
+        #expect(controller.target == rows[1])
+        controller.noteScroll()
+        controller.rowHoverChanged(rows[1], hovering: false)
+        controller.rowHoverChanged(rows[2], hovering: true)
+        clock.advance(by: 0.5)
+        #expect(controller.target == rows[2])
+        #expect(closes == 0)
+
+        // Continuous scrolling still closes the old card. A new hover can be pinned or
+        // closed explicitly without waiting for the debounce timer.
+        for _ in 0..<5 {
+            controller.noteScroll()
+            clock.advance(by: 0.1)
+        }
+        #expect(controller.target == nil)
+        clock.advance(by: 0.4)
+        #expect(controller.target == rows[2])
+        controller.rowHoverChanged(rows[2], hovering: false)
+        controller.engage()
+        clock.advance(by: 0.6)
+        #expect(controller.target == rows[2])
+        controller.dismiss()
+        #expect(controller.target == nil)
+        controller.rowHoverChanged(rows[0], hovering: true)
+        clock.advance(by: 0.2)
+        controller.rowHoverChanged(rows[0], hovering: false)
+        clock.advance(by: PCodePeekController.splitCloseGrace)
+        #expect(controller.target == nil)
+    }
+
     @Test @MainActor func hoverOpensOnRestAndSweepsDebounceAfterTwoFreeSwitches() {
         let targets = (0..<8).map { i in
             PCodePeekTarget.task(PCodeTask(id: "task\(i)aaaa", title: "T\(i)", body: ""), projectPath: "/tmp/proj")

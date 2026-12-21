@@ -83,14 +83,14 @@ A session becomes **unread** whenever a turn finishes while you are not looking 
 
 ## Peek and quick-reply without switching sessions
 
-Hover over any sidebar row (or hold `⌥` while pointing to open immediately) to float a **Peek** card beside the sidebar. From the keyboard, choose **Peek** from a row's menu, or press `⌥Return` on a result in session search. For a finished session it shows just the [result](transcript.md#the-result-at-the-end): the question, the final answer, the plan and the session's work. Choose **Show transcript** under it to read the full conversation. A session that is still running shows its live transcript instead. Either way the card embeds that session's own composer at the bottom.
+Hover over any sidebar row (or hold `⌥` while pointing to open immediately) to open a **Peek** card beside the sidebar. From the keyboard, choose **Peek** from a row's menu, or press `⌥Return` on a result in session search. For a finished session it shows just the [result](transcript.md#the-result-at-the-end): the question, the final answer, the plan and the session's work. Choose **Show transcript** under it to read the full conversation. A session that is still running shows its live transcript instead. Either way the card embeds that session's own composer at the bottom.
 
 ![Floating Peek card over the main session showing a session's latest answer and quick-message composer](../assets/screenshots/app/peek-card-light.png#only-light)
 ![Floating Peek card over the main session showing a session's latest answer and quick-message composer](../assets/screenshots/app/peek-card-dark.png#only-dark)
 
-*Peek floats a session's conversation and composer right over the active pane so you can check progress or reply without losing your place.*
+When there's room, Peek opens on the left and your current conversation stays visible on the right. Peek uses the empty margin first and keeps its place as you move between rows. In narrower windows it floats over the conversation, as shown above.
 
-Clicking into the Peek composer pins the card open so you can steer a running agent, change its model or effort, and send a reply without leaving your current session. Press `Esc` when done to drop back to where you were. If you Peek an asleep or saved session, clicking the composer starts it in place so you can message it immediately.
+Clicking into the Peek composer pins the card open so you can steer a running agent, change its model or effort, and send a reply without leaving your current session. With the sessions side by side, you can click back into your current session and keep Peek open. Press `Esc` to close it. If you Peek an asleep or saved session, clicking the composer starts it in place so you can message it immediately.
 
 ## Session work in the Inbox
 

@@ -112,7 +112,7 @@ Running ten agents across repos is where a terminal UI breaks down. Four Pcode.a
 *Status-grouped sidebar with a floating Peek card so you can read and reply without switching sessions.*
 
 - **Status-grouped sidebar and Unread (`⌃⌘U`):** each project pins sessions needing your attention (questions, approvals, failures, unread answers) at the top, active runs beneath, and idle sessions folded under **IDLE**. Jump straight through waiting sessions with `⌃⌘U`.
-- **Peek and quick reply:** hover (or `⌥`-hover) any sidebar row to float a **Peek** card over your workspace, read its latest reply, and type a follow-up or mid-turn nudge without switching panes.
+- **Peek and quick reply:** hover (or `⌥`-hover) any sidebar row to open **Peek** beside your session when space permits, or over it in a narrower window, read its latest reply, and type a follow-up or mid-turn nudge without switching panes.
 - **One-click answers on notifications:** agents raise notifications only when they genuinely need input (`Question`, `Blocked`, `Incomplete`). Suggested choices appear as buttons on the notification card so one click answers and unblocks the session.
 - **Agent-filed Backlog and Task Board (`⌥⌘B`):** when an agent spots an unrelated bug or cleanup mid-turn, it files a Backlog item tagged with the session that found it instead of derailing your diff. Launch any Backlog card into its own worktree session from the [Task Board](board.md).
 

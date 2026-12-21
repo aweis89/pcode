@@ -74,6 +74,9 @@ final class PCodePeekTargetMirror: ObservableObject {
     @Published private(set) var target: PCodePeekTarget?
     private var subscription: AnyCancellable?
 
+    static let inactive = PCodePeekTargetMirror()
+    private init() {}
+
     init(peek: PCodePeekController) {
         self.target = peek.target
         self.subscription = peek.$target
@@ -921,9 +924,8 @@ struct PCodePeekPromotion: Equatable {
     let sessionID: String?
     let wasLiveCard: Bool
     let wasTerminalPane: Bool
-    /// The floating card's `trailingReserve` when promoted, so the reveal starts where the card
-    /// was even if the promoted session's Inspector differs from the previous one's.
-    var cardTrailingReserve: CGFloat = 0
+    /// Preserve the card's position even if the promoted session has a different Inspector.
+    var placement = PCodePeekPlacement()
 
     func matches(pane: PCodeSessionPane) -> Bool {
         if let paneID, paneID == pane.id { return true }
@@ -935,9 +937,8 @@ struct PCodePeekPromotion: Equatable {
 /// Manages hover and menu-triggered Peek state for `PCodeWorkspaceView`. Resting the
 /// pointer on a sidebar row opens Peek; holding `⌥` skips most of the wait.
 final class PCodePeekController: ObservableObject {
-    /// The trailing reserve the floating card is laid out with (see `PCodePeekOverlay`).
-    /// Not published: only read when building a promotion.
-    var cardTrailingReserve: CGFloat = 0
+    /// Last rendered position, for promotion and keyboard routing, never a layout input.
+    var placement = PCodePeekPlacement()
 
     struct ClosedPreview {
         let journal: PCodeSettledJournal
@@ -1061,6 +1062,8 @@ final class PCodePeekController: ObservableObject {
     private static let seedCacheLimit = 16
     static let hoverOpenDelay: TimeInterval = 0.05
     static let hoverCloseGrace: TimeInterval = 0.22
+    /// Bridge nearby rows and short scrolls without sending the conversation back and forth.
+    static let splitCloseGrace: TimeInterval = 0.48
     /// Quiet time after the last scroll event (momentum included) before hovers count again.
     static let scrollSettleDelay: TimeInterval = 0.2
 
@@ -1125,17 +1128,27 @@ final class PCodePeekController: ObservableObject {
         if !isScrolling {
             isScrolling = true
             cancelPendingOpen()
-            if let open = target, !pinned {
-                let row = hoveredRow
-                dismiss(restoreFocus: false)
-                hoveredRow = row
-                targetClosedByScroll = open
+            if target != nil, !pinned {
+                if placement.splitWidth != nil {
+                    // A short scroll can settle on the next row before the split closes.
+                    scheduleClose(allowAimExtension: false)
+                } else {
+                    closeForScroll()
+                }
             }
         }
         scrollSettleWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.scrollDidSettle() }
         scrollSettleWork = work
         scheduleAfter(Self.scrollSettleDelay, work)
+    }
+
+    private func closeForScroll() {
+        let row = hoveredRow
+        let open = target
+        dismiss(restoreFocus: false)
+        hoveredRow = row
+        targetClosedByScroll = open
     }
 
     func scrollDidSettle() {
@@ -1230,11 +1243,11 @@ final class PCodePeekController: ObservableObject {
         }
         if hovering {
             hoveredRow = rowTarget
+            // Rows sliding under the pointer must not reset the split's close timer.
+            if isScrolling { return }
             closeWork?.cancel()
             closeWork = nil
             optionPressed = Self.isOptionOnly(NSEvent.modifierFlags)
-            // The row slid under the pointer mid-scroll; `scrollDidSettle` picks it up.
-            if isScrolling { return }
 
             if target != nil && !pinned {
                 // Already peeking in hover mode: moving rightward toward the Peek card holds
@@ -1271,7 +1284,7 @@ final class PCodePeekController: ObservableObject {
             if pendingOpenRow == rowTarget {
                 cancelPendingOpen()
             }
-            if target != nil && !pinned && !hoveringOverlay && hoveredRow == nil {
+            if target != nil && !isScrolling && !pinned && !hoveringOverlay && hoveredRow == nil {
                 scheduleClose(allowAimExtension: true)
             }
         }
@@ -1347,7 +1360,7 @@ final class PCodePeekController: ObservableObject {
             sessionID: sessionID ?? current.sessionID,
             wasLiveCard: current.isOpen,
             wasTerminalPane: current.isOpen && isTerminalPane,
-            cardTrailingReserve: cardTrailingReserve
+            placement: placement
         )
         cancelPendingOpen()
         closeWork?.cancel()
@@ -1740,14 +1753,19 @@ final class PCodePeekController: ObservableObject {
         let startedAt = now()
         scheduleCloseCheck(
             startedAt: startedAt,
-            delay: Self.hoverCloseGrace,
+            delay: placement.splitWidth == nil ? Self.hoverCloseGrace : Self.splitCloseGrace,
             allowAimExtension: allowAimExtension
         )
     }
 
     private func scheduleCloseCheck(startedAt: TimeInterval, delay: TimeInterval, allowAimExtension: Bool) {
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.pinned, !self.hoveringOverlay, self.hoveredRow == nil else { return }
+            guard let self, !self.pinned, !self.hoveringOverlay else { return }
+            if self.isScrolling {
+                self.closeForScroll()
+                return
+            }
+            guard self.hoveredRow == nil else { return }
             if allowAimExtension {
                 let current = self.now()
                 _ = self.recordPointerSample(at: current)
@@ -1762,7 +1780,7 @@ final class PCodePeekController: ObservableObject {
                     return
                 }
             }
-            self.dismiss()
+            self.dismiss(restoreFocus: self.placement.splitWidth == nil)
         }
         closeWork = work
         scheduleAfter(delay, work)
@@ -1921,9 +1939,39 @@ private struct PCodePeekScrollShield: NSViewRepresentable {
     }
 }
 
-/// Scrollable floating preview of a session, in a card centered over the detail area (minus the
-/// selected session's split Inspector, so it stays near the sidebar) that is capped
-/// at `cardMaxWidth` so the selected session stays visible behind it. A session's card has a
+/// Compute from the unsplit conversation width, never the resized transcript. Changing
+/// Peek targets or pinning the card must not feed a new width back into this decision.
+struct PCodePeekPlacement: Equatable {
+    var trailingReserve: CGFloat = 0
+    var splitWidth: CGFloat?
+    /// Balance the leading inset inside the active panel so centered text stays put.
+    var balanceInset: CGFloat = 0
+
+    var leadingReserve: CGFloat { splitWidth.map { $0 + PCodeChromeStyle.panelChannelWidth } ?? 0 }
+
+    @MainActor static func sidebar(
+        target: PCodePeekTarget?, totalWidth: CGFloat, trailingReserve: CGFloat,
+        canSplit: Bool, typography: PCodeTypographySnapshot
+    ) -> Self {
+        var placement = Self(trailingReserve: trailingReserve)
+        guard canSplit, let target, target.taskTarget == nil, !target.hasTerminalSurface else { return placement }
+        // Protect wide code, tables and diffs as well as prose from rewrapping on hover.
+        let activeWidth = PCodeTranscriptDocumentView.readingMeasures(for: typography).wide
+            + 2 * PCodeTranscriptDocumentView.horizontalPadding
+        let free = floor(totalWidth - trailingReserve - activeWidth)
+        let channel = PCodeChromeStyle.panelChannelWidth
+        guard free >= PCodePeekOverlay.minimumCardWidth + channel else { return placement }
+        // Prefer a compact card. Only grow beyond that when the existing left gutter
+        // can absorb the extra width without moving the reader's column.
+        let gutter = floor(free / 2) - channel
+        placement.splitWidth = min(free - channel, PCodePeekOverlay.cardMaxWidth, max(480, gutter))
+        placement.balanceInset = min(placement.leadingReserve, free - placement.leadingReserve)
+        return placement
+    }
+}
+
+/// A session preview beside the active conversation when it fits, otherwise a floating
+/// card centered over it, clear of a split Inspector. A session's card has a
 /// header row with its name and the open and close buttons:
 /// - For open (non-selected) sessions: mounts the live pane (does not switch selection or
 ///   mark unseen responses as read). Its transcript takes clicks so the per-turn actions
@@ -1933,6 +1981,7 @@ private struct PCodePeekScrollShield: NSViewRepresentable {
 /// - For closed (saved) sessions: renders the saved transcript, with per-turn fork actions.
 struct PCodePeekOverlay: View {
     static let cardMaxWidth: CGFloat = 780
+    static let minimumCardWidth: CGFloat = 400
     /// Keep a clickable way back to the active pane even when the card fills its available width.
     static let cardSideInset: CGFloat = 56
 
@@ -1941,10 +1990,9 @@ struct PCodePeekOverlay: View {
     static func searchLayout(totalWidth: CGFloat, panelWidth: CGFloat) -> (leading: CGFloat, sideInset: CGFloat) {
         let available = totalWidth - PCodeChromeStyle.panelOuterInset
         let gutter: CGFloat = 16
-        let minimumCard: CGFloat = 400
         let beside = available - panelWidth
-        guard beside >= minimumCard + 2 * gutter else { return (0, gutter) }
-        return (panelWidth, min(cardSideInset, (beside - minimumCard) / 2))
+        guard beside >= minimumCardWidth + 2 * gutter else { return (0, gutter) }
+        return (panelWidth, min(cardSideInset, (beside - minimumCardWidth) / 2))
     }
 
     /// Gap above and below the floating card. The docked Conductor card shares it so the two
@@ -1963,9 +2011,16 @@ struct PCodePeekOverlay: View {
     @ObservedObject private var typography = PCodeTypography.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var sideInset: CGFloat = Self.cardSideInset
-    /// Trailing width a floating card centers away from (the selected session's split
-    /// inspector), so it sits over the session rather than the whole detail area.
-    var trailingReserve: CGFloat = 0
+    var placement = PCodePeekPlacement()
+
+    func placed(_ placement: PCodePeekPlacement) -> some View {
+        var overlay = self
+        overlay.placement = placement
+        return overlay
+            .frame(width: placement.splitWidth)
+            .onChange(of: placement, initial: true) { _, next in peek.placement = next }
+            .onDisappear { peek.placement = PCodePeekPlacement() }
+    }
     let resolveLivePane: (UUID) -> PCodeSessionPane?
     /// Fork a saved session into a new one from a turn (turn ID, turn number, prompt excerpt).
     let onForkFromTurn: (PCodePeekTarget, String, Int?, String) -> Void
@@ -1990,6 +2045,11 @@ struct PCodePeekOverlay: View {
             foreground: NSColor(surfaceColors.foreground))
     }
 
+    var hasSessionCard: Bool {
+        guard let target = peek.target, target.taskTarget == nil else { return false }
+        return showsBackdrop(for: target)
+    }
+
     private func showsBackdrop(for target: PCodePeekTarget) -> Bool {
         if target.taskTarget != nil { return true }
         if target.isOpen, let paneID = target.paneID, let livePane = resolveLivePane(paneID) {
@@ -2009,7 +2069,7 @@ struct PCodePeekOverlay: View {
             : PCodeMotion.peek(isOpen: isOpen, reduceMotion: reduceMotion)
 
         ZStack {
-            if let target = peek.target, showsBackdrop(for: target) {
+            if placement.splitWidth == nil, let target = peek.target, showsBackdrop(for: target) {
                 Color.black.opacity(peek.pinned ? 0.28 : 0.14)
                     .animation(animation, value: peek.pinned)
                     .contentShape(Rectangle())
@@ -2073,20 +2133,27 @@ struct PCodePeekOverlay: View {
 
     /// Keep the gutters outside the hover region so stopping there dismisses a passive Peek.
     private func floatingCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let split = placement.splitWidth != nil
+        let shape = RoundedRectangle(cornerRadius: split ? PCodeChromeStyle.panelCornerRadius : 12, style: .continuous)
         return content()
             .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
             .clipShape(shape)
             .background(
                 shape
                     .fill(surfaceColors.background)
-                    .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
+                    .shadow(color: split ? .clear : .black.opacity(0.42), radius: split ? 0 : 24, y: 10)
             )
+            .overlay {
+                if split {
+                    shape.strokeBorder(PCodeChromeStyle.panelBorderColor(isDark: transcriptColorScheme == .dark), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
             .contentShape(Rectangle())
             .onHover { peek.overlayHoverChanged($0) }
-            .padding(.horizontal, sideInset)
-            .padding(.vertical, Self.cardVerticalInset)
-            .padding(.trailing, trailingReserve)
+            .padding(.horizontal, split ? 0 : sideInset)
+            .padding(.vertical, split ? 0 : Self.cardVerticalInset)
+            .padding(.trailing, split ? 0 : placement.trailingReserve)
     }
 
     @ViewBuilder

@@ -153,6 +153,36 @@ struct PCodeMotionTests {
         #expect(abs(tiny.trailing - 0) < 0.01)
     }
 
+    @Test @MainActor func sidebarPeekProtectsReadingWidthAndAccountsForOtherPanels() {
+        let typography = PCodeTypography.shared.snapshot
+        let active = PCodeTranscriptDocumentView.readingMeasures(for: typography).wide
+            + 2 * PCodeTranscriptDocumentView.horizontalPadding
+        let minimum = active + PCodeChromeStyle.panelChannelWidth + PCodePeekOverlay.minimumCardWidth
+        let session = PCodePeekTarget(sessionID: "saved", title: "Saved", subtitle: nil, directory: "/tmp",
+                                      turnsHint: nil, updatedDate: nil, isOpen: false, paneID: nil, info: nil)
+        func layout(_ target: PCodePeekTarget?, _ width: CGFloat, reserve: CGFloat = 0, allowed: Bool = true) -> PCodePeekPlacement {
+            PCodePeekPlacement.sidebar(target: target, totalWidth: width, trailingReserve: reserve,
+                                       canSplit: allowed, typography: typography)
+        }
+        #expect(layout(nil, minimum).leadingReserve == 0)
+        #expect(layout(session, minimum - 1).splitWidth == nil)
+        #expect(layout(session, minimum).splitWidth == PCodePeekOverlay.minimumCardWidth)
+        #expect(layout(session, minimum + 300, reserve: 301).splitWidth == nil)
+        let beside = layout(session, minimum + 500, reserve: 300)
+        #expect(beside.trailingReserve == 300)
+        #expect(minimum + 500 - beside.leadingReserve - beside.balanceInset - beside.trailingReserve == active)
+        #expect(beside.balanceInset > 0 && beside.balanceInset < beside.leadingReserve)
+        let wide = layout(session, minimum + 900)
+        #expect(wide.leadingReserve == wide.balanceInset)
+        #expect(layout(session, minimum + 1600).splitWidth == PCodePeekOverlay.cardMaxWidth)
+        #expect(layout(session, minimum, allowed: false).leadingReserve == 0)
+        var terminal = session
+        terminal.hasTerminalSurface = true
+        #expect(layout(terminal, minimum).splitWidth == nil)
+        let task = PCodePeekTarget.task(PCodeTask(id: "taskaaaa", title: "Task", body: ""), projectPath: "/tmp")
+        #expect(layout(task, minimum).splitWidth == nil)
+    }
+
     @Test func peekControllerPromotesMatchingLiveSessionAndExpands() {
         let controller = PCodePeekController()
         let paneID = UUID()
@@ -172,7 +202,11 @@ struct PCodeMotionTests {
         #expect(controller.isShowing)
         #expect(controller.lastDismissStyle == .fadeOut)
 
+        controller.placement = PCodePeekPlacement(trailingReserve: 350, splitWidth: 620)
         let promotion = controller.promoteToActive(paneID: paneID, sessionID: "sess-live-1", isTerminalPane: false)
+        let insets = PCodePeekRevealOverlay.startInsets(
+            containerWidth: 980, detailWidth: 1600, splitWidth: promotion?.placement.splitWidth, wasTerminalPane: false)
+        #expect(insets == EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 360))
         #expect(promotion != nil)
         #expect(promotion?.paneID == paneID)
         #expect(promotion?.sessionID == "sess-live-1")

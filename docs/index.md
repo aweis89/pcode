@@ -112,7 +112,7 @@ Click the agent count above the editor to open the [Sub-agent Overview](app/agen
 
 Juggling ten agents in terminal tabs means constantly losing track of who is waiting on you. Pcode.app groups your sidebar by status so sessions needing input stay at the top, active runs sit underneath, and idle chats fold out of the way. Jump through waiting sessions with <kbd>⌃</kbd><kbd>⌘</kbd><kbd>U</kbd>, or unblock an agent in one click right from its notification card.
 
-Hover any session row (or hold <kbd>⌥</kbd>) to float a **Peek** card over your workspace. Read the latest answer and send a quick reply or mid-turn nudge from the card's own composer without switching away from what you are working on.
+Hover any session row (or hold <kbd>⌥</kbd>) to open a **Peek** card. On wide windows it sits beside your active session. Read the latest answer and send a quick reply or mid-turn nudge from the card's own composer without switching away from what you are working on.
 
 [Projects and sessions →](app/sessions.md){ .pcode-feature-row__link }
 </div>

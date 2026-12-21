@@ -371,6 +371,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     /// without mutating `inspectorState.isOpen`, so the session stays uncovered and the inspector
     /// returns automatically when that panel closes.
     let suppressInspector: Bool
+    let sidebarPeek: PCodePeekOverlay?
+    @ObservedObject private var peekTarget: PCodePeekTargetMirror
     let mainContent: () -> MainContent
 
     @State private var dragStartFraction: CGFloat?
@@ -382,10 +384,13 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     init(
         pane: PCodeSessionPane,
         suppressInspector: Bool = false,
+        sidebarPeek: PCodePeekOverlay? = nil,
         @ViewBuilder mainContent: @escaping () -> MainContent
     ) {
         self.pane = pane
         self.suppressInspector = suppressInspector
+        self.sidebarPeek = sidebarPeek
+        self.peekTarget = sidebarPeek?.workspace.peekTargetMirror ?? .inactive
         self.inspectorState = pane.inspectorState
         self.changesStore = pane.changesStore
         self.filesStore = pane.filesStore
@@ -602,7 +607,17 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 : nil
             // Panels beside the transcript leave it following the bottom; ones over its text
             // (overlay or expanded inspector, floating `/btw` card) pause it.
-            let transcriptCovered = detailCovered || isOverlay || isExpanded || btwIsFloatingOverlay
+            let covered = detailCovered || isOverlay || isExpanded || btwIsFloatingOverlay
+            let searching = sidebarPeek?.workspace.sessionSearchActive == true
+            let trailingReserve = isSplit ? inspectorWidth + PCodeChromeStyle.panelChannelWidth
+                : (btwIsSplit ? PCodeBtwSideChatLayout.reservedSplitWidth(cardWidth: btwCardWidth) : 0)
+            let placement = PCodePeekPlacement.sidebar(
+                target: peekTarget.target, totalWidth: totalWidth, trailingReserve: trailingReserve,
+                canSplit: !searching && !covered && pane.surface == nil && sidebarPeek?.hasSessionCard == true,
+                typography: typography.snapshot)
+            let transcriptCovered = covered || (peekTarget.target != nil && placement.splitWidth == nil)
+            // Promotion has its own reveal. Resize only on entry/exit, not target swaps.
+            let slide = sidebarPeek?.peek.lastDismissStyle == .expandIntoActive ? nil : panelAnimation
             return ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
                     PCodeAgentOverviewSplit(
@@ -611,12 +626,15 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                         foreground: surfaceColors.foreground, inspectorOverlays: useOverlay, covered: transcriptCovered,
                         conversation: mainContent)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.trailing, placement.balanceInset)
                         .pcodeInsetPanel(
                             background: surfaceColors.background,
                             isDark: colorScheme == .dark
                         )
                         .allowsHitTesting(!isExpanded)
                         .accessibilityHidden(isExpanded)
+                        .padding(.leading, placement.leadingReserve)
+                        .animation(slide, value: placement.splitWidth != nil)
 
                     if isSplit {
                         Color.clear.frame(width: PCodeChromeStyle.panelChannelWidth)
@@ -736,6 +754,9 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 .allowsHitTesting(btwOpen)
                 .animation(panelAnimation, value: btwOpen)
                 .zIndex(6)
+            }
+            .overlay(alignment: .leading) {
+                if !searching, let sidebarPeek { sidebarPeek.placed(placement) }
             }
             .background(
                 PCodeInspectorEscapeMonitor(

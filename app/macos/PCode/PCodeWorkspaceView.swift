@@ -570,12 +570,9 @@ struct PCodeWorkspaceView: View {
         }
     }
 
-    private func peekOverlay(
-        sideInset: CGFloat = PCodePeekOverlay.cardSideInset, trailingReserve: CGFloat = 0
-    ) -> some View {
+    private func peekOverlay(sideInset: CGFloat = PCodePeekOverlay.cardSideInset) -> PCodePeekOverlay {
         PCodePeekOverlay(
             workspace: workspace, peek: workspace.peek, sideInset: sideInset,
-            trailingReserve: trailingReserve,
             resolveLivePane: { paneID in
                 guard paneID != workspace.selected, paneID != workspace.alongsideID else { return nil }
                 return workspace.panes.first { $0.id == paneID && workspace.otherOwner(of: $0) == nil }
@@ -617,7 +614,9 @@ struct PCodeWorkspaceView: View {
                             // rest so Metal surfaces, transcript scroll views, and WKWebView pay zero mask/
                             // shadow compositor overhead. Scope the transient Peek -> Active reveal strictly
                             // to the main session pane so it never sweeps across the right inspector/activity panel.
-                            PCodeInspectorSplit(pane: pane, suppressInspector: suppressInspector) {
+                            PCodeInspectorSplit(
+                                pane: pane, suppressInspector: suppressInspector, sidebarPeek: peekOverlay()
+                            ) {
                                 ZStack {
                                     PCodeSessionPaneView(pane: pane, showInspector: false, canOpenInspector: true)
                                         .environment(\.pcodeWorkspace, workspace)
@@ -632,7 +631,8 @@ struct PCodeWorkspaceView: View {
                                             token: activePromotion.token,
                                             // Where the card was laid out: clear of the then-selected
                                             // session's split Inspector.
-                                            detailWidth: max(1, leftPaneWidth - activePromotion.cardTrailingReserve),
+                                            detailWidth: max(1, leftPaneWidth - activePromotion.placement.trailingReserve),
+                                            splitWidth: activePromotion.placement.splitWidth,
                                             wasTerminalPane: activePromotion.wasTerminalPane,
                                             surfaceBackground: bgNSColor,
                                             showsOuterVeil: !activePromotion.wasTerminalPane,
@@ -647,7 +647,6 @@ struct PCodeWorkspaceView: View {
                                 }
                             }
                             .modifier(PCodeDetailCoverage(
-                                peek: workspace.peek,
                                 coveredByPanel: conductorIsOverlay
                                     || workspace.showingDirectoryPicker
                                     || workspace.showingQuickAddTask))
@@ -660,15 +659,7 @@ struct PCodeWorkspaceView: View {
                                     background: surfaceColors.background,
                                     isDark: panelIsDark
                                 )
-                        }
-
-                        if !workspace.sessionSearchActive {
-                            // Center floating Peek cards on the session, not on its split Inspector.
-                            PCodeInspectorReserveReader(
-                                inspectorState: workspace.selectedPane?.inspectorState,
-                                suppressInspector: suppressInspector,
-                                onReserveChange: { workspace.peek.cardTrailingReserve = $0 }
-                            ) { peekOverlay(trailingReserve: $0) }
+                            if !workspace.sessionSearchActive { peekOverlay() }
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -721,47 +712,6 @@ struct PCodeWorkspaceView: View {
     static func accessibilityLabel(fromHelp help: String) -> String {
         guard help.hasSuffix(")"), let open = help.lastIndex(of: "(") else { return help }
         return help[..<open].trimmingCharacters(in: .whitespaces)
-    }
-}
-
-/// Passes `content` the trailing width the selected session's split Inspector takes from
-/// this container (0 without one), tracking the Inspector as it opens, closes and resizes.
-/// Watches only the three inputs that decide the column, not the whole (busy) Inspector
-/// state, and keeps one structure with or without a pane so `content` never remounts.
-private struct PCodeInspectorReserveReader<Content: View>: View {
-    let inspectorState: PCodeInspectorState?
-    let suppressInspector: Bool
-    /// Told the current reserve, for state that must outlive this layout (Peek promotion).
-    var onReserveChange: (CGFloat) -> Void = { _ in }
-    @ViewBuilder let content: (CGFloat) -> Content
-
-    private struct Inputs: Equatable {
-        var isOpen = false
-        var isExpanded = false
-        var splitFraction: CGFloat = 0
-    }
-
-    @State private var inputs = Inputs()
-
-    private var inputsPublisher: AnyPublisher<Inputs, Never> {
-        guard let state = inspectorState else { return Just(Inputs()).eraseToAnyPublisher() }
-        return Publishers.CombineLatest3(state.$isOpen, state.$isExpanded, state.$splitFraction)
-            .map { Inputs(isOpen: $0, isExpanded: $1, splitFraction: $2) }
-            .removeDuplicates()
-            .eraseToAnyPublisher()
-    }
-
-    var body: some View {
-        GeometryReader { proxy in
-            let reserve = PCodeInspectorSplit<EmptyView>.reservedSplitWidth(
-                isOpen: inputs.isOpen, isExpanded: inputs.isExpanded, splitFraction: inputs.splitFraction,
-                in: max(1, proxy.size.width), suppressInspector: suppressInspector)
-            content(reserve)
-                .onAppear { onReserveChange(reserve) }
-                .onChange(of: reserve) { onReserveChange($0) }
-        }
-        .onReceive(inputsPublisher) { if inputs != $0 { inputs = $0 } }
-        .onDisappear { onReserveChange(0) }
     }
 }
 
@@ -1327,15 +1277,14 @@ enum PCodeDestinationLayout {
 }
 
 /// Tells the main session's transcript when workspace-level surfaces cover its text (an
-/// overlay Conductor with its scrim, Peek over the detail area, or full-window modal overlays
+/// overlay Conductor with its scrim or full-window modal overlays
 /// like the directory picker and Quick Add Task), so it pauses following the bottom. A split
 /// Conductor and the Usage card sit beside or above the text and don't.
 private struct PCodeDetailCoverage: ViewModifier {
-    @ObservedObject var peek: PCodePeekController
     @Environment(\.pcodeDetailCovered) private var coveredBySearch
     let coveredByPanel: Bool
 
     func body(content: Content) -> some View {
-        content.environment(\.pcodeDetailCovered, coveredBySearch || coveredByPanel || peek.isShowing)
+        content.environment(\.pcodeDetailCovered, coveredBySearch || coveredByPanel)
     }
 }
