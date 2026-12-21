@@ -814,8 +814,8 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         from pcode import agent_policy
         from pcode.agent import with_effort
 
-        lead = getattr(ctx, "model", None)
         try:
+            lead = getattr(ctx, "model", None)
             effort = agent_policy.worker_effort(lead, key)
         except Exception:
             # A worker never fails over an unreadable effort; it runs as it would have.

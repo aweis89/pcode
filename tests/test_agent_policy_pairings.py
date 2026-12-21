@@ -433,12 +433,25 @@ def test_worker_effort_parses_and_applies_only_to_the_paired_worker(caplog):
     assert "Worker effort: low" in status
 
 
-def test_set_pairing_keeps_worker_efforts():
+def test_worker_effort_follows_the_pairing_and_skips_chains(tmp_path):
     _write_global({"worker_efforts": {FABLE: "high"}})
     set_pairing(FABLE, OPUS)
     data = json.loads(global_policy_path().read_text())
     assert data["worker_efforts"] == {FABLE: "high"}
     assert data["workers"] == {FABLE: OPUS}
+    # The effort is the lead's: re-pairing carries it to the new worker.
+    set_pairing(FABLE, SONNET)
+    assert agent_policy.worker_effort(FABLE, SONNET) == "high"
+    assert agent_policy.worker_effort(FABLE, OPUS) is None
+    # A chain has no effort of its own to set.
+    set_pairing(FABLE, "chain:fast")
+    assert agent_policy.worker_effort(FABLE, "chain:fast") is None
+    assert "Worker effort" not in format_policy_status(FABLE)
+    # Status follows the worker that runs: a session override of `same` beats the pairing.
+    set_pairing(FABLE, OPUS)
+    assert "Worker effort: high" in format_policy_status(FABLE)
+    set_session(tmp_path, "model", "same")
+    assert "Worker effort" not in format_policy_status(FABLE, directory=tmp_path)
 
 
 def test_worker_runs_with_the_leads_worker_effort(monkeypatch):

@@ -365,7 +365,9 @@ struct PCodeAgentsSettingsPane: View {
                             set: { store.setPairing(lead: lead, worker: $0.isEmpty ? nil : $0) }),
                         placeholder: "Same as lead",
                         extra: [worker])
-                    workerEffortMenu(lead: lead)
+                    if PCodeAgentSettings.takesWorkerEffort(worker.isEmpty ? lead : worker) {
+                        workerEffortMenu(lead: lead)
+                    }
                     Button { store.removePairing(lead: lead) } label: {
                         Image(systemName: "minus.circle")
                     }

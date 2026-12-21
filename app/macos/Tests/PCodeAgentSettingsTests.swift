@@ -358,6 +358,11 @@ struct PCodeAgentSettingsTests {
         #expect(settings.workerEffort(lead: fable, worker: opus) == "low")
         #expect(settings.workerEffort(lead: fable, worker: nil) == nil)
         #expect(settings.workerEffort(lead: agFable, worker: opus) == "low")
+        // The effort is the lead's, so it follows a new pairing; a chain takes none.
+        settings.workers = [fable: "claude:claude-sonnet-5"]
+        #expect(settings.workerEffort(lead: fable, worker: "claude:claude-sonnet-5") == "low")
+        settings.workers = [fable: "chain:fast"]
+        #expect(settings.workerEffort(lead: fable, worker: "chain:fast") == nil)
 
         // Clearing pins "default" where another provider's entry would still match.
         try PCodeAgentSettings.setWorkerEffort(lead: agFable, effort: nil, directory: dir)

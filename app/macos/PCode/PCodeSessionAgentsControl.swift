@@ -425,11 +425,18 @@ enum PCodeModelPickerWorkers {
         show(picker: picker, lead: lead, store: store, query: picker.query, selected: picker.current?.id)
     }
 
+    /// Whether `lead`'s workers, as paired now, can run at a set effort (not on a chain).
+    @MainActor
+    static func takesEffort(lead: String, store: PCodeAgentSettingsStore) -> Bool {
+        PCodeAgentSettings.takesWorkerEffort(current(lead: lead, workers: store.settings.workers) ?? lead)
+    }
+
     /// ⌥⌘N / ⌥⌘P (the effort pill's chords) on the Workers tab: step its lead's worker effort.
     @MainActor
     static func stepEffort(up: Bool, picker: PCodePicker, store: PCodeAgentSettingsStore? = nil) {
         guard let lead = picker.layerTag else { return }
         let store = store ?? .shared
+        guard takesEffort(lead: lead, store: store) else { return }
         let next = PCodeAgentSettings.steppedWorkerEffort(effort(lead: lead, store: store), up: up)
         setEffort(next, picker: picker, store: store)
     }
@@ -546,7 +553,14 @@ struct PCodeModelPickerWorkersRow: View {
                 .lineLimit(1)
                 .help("Sub-agents use the checked model when \(lead) leads. Saved for every session.")
                 Spacer(minLength: 4)
-                effortMenu(lead: lead)
+                if PCodeModelPickerWorkers.takesEffort(lead: lead, store: store) {
+                    effortMenu(lead: lead)
+                } else {
+                    Text("Chain members keep their own effort")
+                        .cardFont(.detail)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
             } else if let lead {
                 let current = PCodeModelPickerWorkers.current(lead: lead, workers: store.settings.workers)
                 let effort = PCodeModelPickerWorkers.effort(lead: lead, store: store)
