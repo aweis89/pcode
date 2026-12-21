@@ -486,10 +486,19 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     static func reservedSplitWidth(
         state: PCodeInspectorState, in totalWidth: CGFloat, suppressInspector: Bool
     ) -> CGFloat {
-        guard state.isOpen, !suppressInspector, !state.isExpanded,
+        reservedSplitWidth(
+            isOpen: state.isOpen, isExpanded: state.isExpanded, splitFraction: state.splitFraction,
+            in: totalWidth, suppressInspector: suppressInspector)
+    }
+
+    static func reservedSplitWidth(
+        isOpen: Bool, isExpanded: Bool, splitFraction: CGFloat,
+        in totalWidth: CGFloat, suppressInspector: Bool
+    ) -> CGFloat {
+        guard isOpen, !suppressInspector, !isExpanded,
               !PCodeInspectorState.shouldUseOverlay(containerWidth: totalWidth)
         else { return 0 }
-        return PCodeInspectorState.clampedWidth(in: totalWidth, fraction: state.splitFraction)
+        return PCodeInspectorState.clampedWidth(in: totalWidth, fraction: splitFraction)
             + PCodeChromeStyle.panelChannelWidth
     }
 

@@ -628,13 +628,11 @@ struct PCodeWorkspaceView: View {
                                         let leftPaneWidth = conductorIsSplit
                                             ? max(1, totalWidth - PCodeConductorLayout.reservedSplitWidth(cardWidth: conductorCardWidth))
                                             : totalWidth
-                                        // The card centered on the session, clear of its split Inspector.
-                                        let inspectorReserve = PCodeInspectorSplit<EmptyView>.reservedSplitWidth(
-                                            state: pane.inspectorState, in: leftPaneWidth,
-                                            suppressInspector: suppressInspector)
                                         PCodePeekRevealOverlay(
                                             token: activePromotion.token,
-                                            detailWidth: max(1, leftPaneWidth - inspectorReserve),
+                                            // Where the card was laid out: clear of the then-selected
+                                            // session's split Inspector.
+                                            detailWidth: max(1, leftPaneWidth - activePromotion.cardTrailingReserve),
                                             wasTerminalPane: activePromotion.wasTerminalPane,
                                             surfaceBackground: bgNSColor,
                                             showsOuterVeil: !activePromotion.wasTerminalPane,
@@ -668,7 +666,8 @@ struct PCodeWorkspaceView: View {
                             // Center floating Peek cards on the session, not on its split Inspector.
                             PCodeInspectorReserveReader(
                                 inspectorState: workspace.selectedPane?.inspectorState,
-                                suppressInspector: suppressInspector
+                                suppressInspector: suppressInspector,
+                                onReserveChange: { workspace.peek.cardTrailingReserve = $0 }
                             ) { peekOverlay(trailingReserve: $0) }
                         }
                     }
@@ -727,30 +726,42 @@ struct PCodeWorkspaceView: View {
 
 /// Passes `content` the trailing width the selected session's split Inspector takes from
 /// this container (0 without one), tracking the Inspector as it opens, closes and resizes.
+/// Watches only the three inputs that decide the column, not the whole (busy) Inspector
+/// state, and keeps one structure with or without a pane so `content` never remounts.
 private struct PCodeInspectorReserveReader<Content: View>: View {
     let inspectorState: PCodeInspectorState?
     let suppressInspector: Bool
+    /// Told the current reserve, for state that must outlive this layout (Peek promotion).
+    var onReserveChange: (CGFloat) -> Void = { _ in }
     @ViewBuilder let content: (CGFloat) -> Content
 
-    var body: some View {
-        if let inspectorState {
-            Observing(state: inspectorState, suppressInspector: suppressInspector, content: content)
-        } else {
-            content(0)
-        }
+    private struct Inputs: Equatable {
+        var isOpen = false
+        var isExpanded = false
+        var splitFraction: CGFloat = 0
     }
 
-    private struct Observing: View {
-        @ObservedObject var state: PCodeInspectorState
-        let suppressInspector: Bool
-        let content: (CGFloat) -> Content
+    @State private var inputs = Inputs()
 
-        var body: some View {
-            GeometryReader { proxy in
-                content(PCodeInspectorSplit<EmptyView>.reservedSplitWidth(
-                    state: state, in: max(1, proxy.size.width), suppressInspector: suppressInspector))
-            }
+    private var inputsPublisher: AnyPublisher<Inputs, Never> {
+        guard let state = inspectorState else { return Just(Inputs()).eraseToAnyPublisher() }
+        return Publishers.CombineLatest3(state.$isOpen, state.$isExpanded, state.$splitFraction)
+            .map { Inputs(isOpen: $0, isExpanded: $1, splitFraction: $2) }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let reserve = PCodeInspectorSplit<EmptyView>.reservedSplitWidth(
+                isOpen: inputs.isOpen, isExpanded: inputs.isExpanded, splitFraction: inputs.splitFraction,
+                in: max(1, proxy.size.width), suppressInspector: suppressInspector)
+            content(reserve)
+                .onAppear { onReserveChange(reserve) }
+                .onChange(of: reserve) { onReserveChange($0) }
         }
+        .onReceive(inputsPublisher) { if inputs != $0 { inputs = $0 } }
+        .onDisappear { onReserveChange(0) }
     }
 }
 

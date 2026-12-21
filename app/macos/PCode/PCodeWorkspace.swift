@@ -2970,7 +2970,8 @@ final class PCodeWorkspace: ObservableObject {
                         paneID: pane.id,
                         sessionID: info.id,
                         wasLiveCard: promoted.wasLiveCard,
-                        wasTerminalPane: promoted.wasTerminalPane
+                        wasTerminalPane: promoted.wasTerminalPane,
+                        cardTrailingReserve: promoted.cardTrailingReserve
                     )
                     select(pane, preservePeekPromotion: true)
                 } else {

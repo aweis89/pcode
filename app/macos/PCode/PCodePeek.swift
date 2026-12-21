@@ -921,6 +921,9 @@ struct PCodePeekPromotion: Equatable {
     let sessionID: String?
     let wasLiveCard: Bool
     let wasTerminalPane: Bool
+    /// The floating card's `trailingReserve` when promoted, so the reveal starts where the card
+    /// was even if the promoted session's Inspector differs from the previous one's.
+    var cardTrailingReserve: CGFloat = 0
 
     func matches(pane: PCodeSessionPane) -> Bool {
         if let paneID, paneID == pane.id { return true }
@@ -932,6 +935,10 @@ struct PCodePeekPromotion: Equatable {
 /// Manages hover and menu-triggered Peek state for `PCodeWorkspaceView`. Resting the
 /// pointer on a sidebar row opens Peek; holding `⌥` skips most of the wait.
 final class PCodePeekController: ObservableObject {
+    /// The trailing reserve the floating card is laid out with (see `PCodePeekOverlay`).
+    /// Not published: only read when building a promotion.
+    var cardTrailingReserve: CGFloat = 0
+
     struct ClosedPreview {
         let journal: PCodeSettledJournal
         let seed: PCodeSessionSeed
@@ -1339,7 +1346,8 @@ final class PCodePeekController: ObservableObject {
             paneID: paneID ?? current.paneID,
             sessionID: sessionID ?? current.sessionID,
             wasLiveCard: current.isOpen,
-            wasTerminalPane: current.isOpen && isTerminalPane
+            wasTerminalPane: current.isOpen && isTerminalPane,
+            cardTrailingReserve: cardTrailingReserve
         )
         cancelPendingOpen()
         closeWork?.cancel()
