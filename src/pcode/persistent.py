@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import ModelRequest, ModelResponse, UserPromptPart
+from pydantic_ai.messages import ModelResponse, UserPromptPart
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.openai_codex import OpenAICodexModel
 
@@ -16,42 +16,26 @@ _TIMING = {"reasoning_deadline", "current_time_reminder", "clock_call", "clock_c
 # Mapping a response doesn't receive the settings. Scope replay to this request,
 # not the model instance (shared with compaction and concurrent asides).
 _replay = ContextVar("replay_clock", default=False)
-# Per request too: the `configuration_update` that opens each run whose mode
-# differs from the run before it, by run id.
-_switches = ContextVar("persistent_switches", default=None)
+# Per request too: the run whose first request gets the switch, and the input
+# index its prompt starts at.
+_opening = ContextVar("persistent_opening", default=None)
 _CLOCK = {"type": "clock"}
 _PERSISTENT = {"experimental": {"persistent": {"deadline": "24h"}}}
+_SWITCH_ON = {
+    "type": "configuration_update",
+    "reasoning": _PERSISTENT,
+    "tools": {"add": [{"definition": _CLOCK}]},
+}
 
 
-def _run_modes(messages, current):
-    """Whether each run in `messages` used Persistent mode, by run id in order.
-
-    The server opens a persistent run's first response with a `reasoning_deadline`
-    (`activated` or `turn_start`). A run with neither one nor a user prompt
-    continues the one before it. The last run is the one being sent: `current`.
-    """
-    runs = {}
-    for message in messages:
-        runs.setdefault(message.run_id, []).append(message)
-    last = messages[-1].run_id if messages else None
-    modes, previous = {}, False
-    for run_id, run in runs.items():
-        if run_id == last:
-            mode = current
-        elif any(
-            isinstance(m, ModelResponse) and (m.provider_details or {}).get("pcode_clock")
-            for m in run
-        ):
-            mode = True
-        elif any(
-            isinstance(m, ModelRequest) and any(isinstance(p, UserPromptPart) for p in m.parts)
-            for m in run
-        ):
-            mode = False
-        else:
-            mode = previous
-        modes[run_id] = previous = mode
-    return modes
+def _from_model(item):
+    """Whether an input item replays model output, which ends a window's opening."""
+    kind, role = item.get("type"), item.get("role")
+    if kind in _TIMING or role in ("user", "system", "developer"):
+        return False
+    return role == "assistant" or not (
+        kind == "configuration_update" or str(kind).endswith("_output")
+    )
 
 
 class PersistentError(RuntimeError):
@@ -80,50 +64,42 @@ class AstraResponsesModel(OpenAIResponsesModel):
     async def _build_responses_request_params(
         self, messages, model_settings, model_request_parameters, profile
     ):
-        """Send Persistent mode the way the window's first request set it.
+        """Send Persistent mode the way the API reads the replayed window.
 
-        The API fixes request-level reasoning and the clock tool at a window's
-        first request: switching either way later is a 400 ("Use a
+        The API treats a window as opening in Persistent mode when a
+        `reasoning_deadline` comes before any replayed model output, and then
+        expects request-level reasoning and the clock tool. Otherwise Persistent
+        needs a `configuration_update` that adds the clock, ahead of every
+        deadline it replays; request-level settings are a 400 ("Use a
         configuration_update to switch to persistent reasoning after the first
-        request", or "Include a hosted clock"). Every later switch, back to the
-        opening of the run that made it, goes in as a `configuration_update`
-        item that changes the reasoning and adds or removes the clock.
+        request"). Normal turns replay no timing items, which the API accepts
+        after either opening, so nothing ever has to switch back off.
         """
         build = super()._build_responses_request_params
-        current = bool(model_settings.get("pcode_persistent"))
-        modes = _run_modes(messages, current)
-        if not any(modes.values()):
+        if not model_settings.get("pcode_persistent"):
             return await build(messages, model_settings, model_request_parameters, profile)
-        baseline = next(
-            (modes[m.run_id] for m in messages if isinstance(m, ModelResponse)), current
-        )
         settings = dict(model_settings)
-        # Persistent reasoning rejects `truncation`; Astra has no reasoning mode.
-        for key in ("openai_reasoning_mode", "openai_truncation"):
+        for key in ("openai_reasoning_effort", "openai_reasoning_mode", "openai_truncation"):
             settings.pop(key, None)
-        if current:
-            settings.pop("openai_reasoning_effort", None)
-        # An update can't clear the effort, so a switch off names one.
-        effort = settings.get("openai_reasoning_effort") or "medium"
-        switches, previous = {}, baseline
-        for run_id, mode in modes.items():
-            if mode != previous:
-                switches[run_id] = (
-                    {"reasoning": _PERSISTENT, "tools": {"add": [{"definition": _CLOCK}]}}
-                    if mode
-                    else {"reasoning": {"effort": effort}, "tools": {"remove": [_CLOCK]}}
-                )
-            previous = mode
-        replay, switched = _replay.set(True), _switches.set(switches)
+        opening = {"run_id": messages[-1].run_id if messages else None, "index": None}
+        replay, opened = _replay.set(True), _opening.set(opening)
         try:
             params = await build(messages, settings, model_request_parameters, profile)
         finally:
-            _switches.reset(switched)
+            _opening.reset(opened)
             _replay.reset(replay)
-        if baseline:
+        items = list(params.input or [])
+        start = next((i for i, x in enumerate(items) if _from_model(x)), len(items))
+        if start == len(items) or any(x.get("type") == "reasoning_deadline" for x in items[:start]):
             params.reasoning = {**(params.reasoning or {}), **_PERSISTENT}
             params.reasoning.pop("effort", None)
             params.tools = [*(params.tools or []), dict(_CLOCK)]
+            return params
+        # Earlier runs' deadlines would precede the switch, so they go. Every
+        # request of a run puts the switch where its first request did.
+        at = len(items) if opening["index"] is None else opening["index"]
+        kept = [x for x in items[:at] if x.get("type") not in _TIMING]
+        params.input = [*kept, dict(_SWITCH_ON), *items[at:]]
         return params
 
     def _process_provider_details(self, response):
@@ -156,23 +132,20 @@ class AstraResponsesModel(OpenAIResponsesModel):
         return result
 
     async def _map_model_request(self, message, context):
-        switch = (_switches.get() or {}).get(message.run_id)
-        opens_run = switch is not None and message is next(
-            (
-                m
-                for m in context.messages
-                if isinstance(m, ModelRequest) and m.run_id == message.run_id
-            ),
-            None,
-        )
-        if opens_run:
+        opening = _opening.get()
+        if (
+            opening
+            and opening["index"] is None
+            and message.run_id is not None
+            and message.run_id == opening["run_id"]
+        ):
             # After any tool results answering the previous run, before its prompt.
             parts = message.parts
             cut = next(
                 (i for i, p in enumerate(parts) if isinstance(p, UserPromptPart)), len(parts)
             )
             await super()._map_model_request(replace(message, parts=parts[:cut]), context)
-            context.openai_messages.append({"type": "configuration_update", **switch})
+            opening["index"] = len(context.openai_messages)
             await super()._map_model_request(replace(message, parts=parts[cut:]), context)
         else:
             await super()._map_model_request(message, context)
