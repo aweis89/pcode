@@ -1569,8 +1569,10 @@ async def test_start_session_detached_name_bare_model_peek_effort_and_cancel_cle
 
         # 2. Cancellation during socket-wait terminates the spawned process and releases claim.
         terminated: list[bool] = []
+        spawned = asyncio.Event()
 
         def fake_spawn_hanging(**kwargs):
+            spawned.set()
             proc = SimpleNamespace(
                 pid=os.getpid(),
                 poll=lambda: None,
@@ -1582,7 +1584,9 @@ async def test_start_session_detached_name_bare_model_peek_effort_and_cancel_cle
         runner = asyncio.create_task(
             fn(ctx, project=str(project), task_id=cancel_task.id, wait=False)
         )
-        await asyncio.sleep(0.15)
+        # Cancel once the host is spawned: the tool is then waiting for its socket.
+        # A fixed sleep raced a slow CI runner that had not reached the spawn yet.
+        await asyncio.wait_for(spawned.wait(), timeout=30)
         runner.cancel()
         with pytest.raises(asyncio.CancelledError):
             await runner

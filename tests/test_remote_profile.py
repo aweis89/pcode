@@ -89,7 +89,10 @@ def test_the_policy_hides_listener_state_and_the_keychain(profile, tmp_path):
         rules.seatbelt_profile()
     )
     remote_profile.activate(None)
-    assert sandbox.Policy.build([tmp_path], config={}).deny_services == []
+    # Locally the keychain stays reachable by default; only the clipboard is closed.
+    assert sandbox.Policy.build([tmp_path], config={}).deny_services == list(
+        sandbox.PASTEBOARD_SERVICES
+    )
 
 
 @pytest.mark.skipif(sandbox.backend() != "seatbelt", reason="needs macOS sandbox-exec")
