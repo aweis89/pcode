@@ -106,7 +106,7 @@ extension PCodeWorkspace {
             guard isGlobalBrowserFullWidth, !showingBoard, !peek.isShowing, !showingQuickAddTask,
                   !showingDirectoryPicker, editingTask == nil,
                   !isConductorFocused, !isConductorSplitOverlay else { return nil }
-        } else if !isGlobalBrowserPoppedOut || !(window.windowController is PCodeGlobalBrowserWindowController) {
+        } else if !globalBrowser.isPoppedOut || !(window.windowController is PCodeGlobalBrowserWindowController) {
             return nil
         }
         guard PCodeBrowserKeyFocus.allows(window.firstResponder) else { return nil }
@@ -130,7 +130,7 @@ extension PCodeWorkspace {
             }
             return browserKeyTab(in: window)
         }
-        if isGlobalBrowserPoppedOut, window.windowController is PCodeGlobalBrowserWindowController {
+        if globalBrowser.isPoppedOut, window.windowController is PCodeGlobalBrowserWindowController {
             if let focused = PCodeBrowserKeyFocus.focusedBrowserTab(for: window.firstResponder) {
                 return focused
             }
@@ -161,7 +161,7 @@ extension PCodeWorkspace {
             // Outside full-width/popped-out Browser, let ⌘P fall through to Quick File Picker
             // when the inspector browser tab is blank.
             let isDedicatedBrowser = isGlobalBrowserFullWidth
-                || (isGlobalBrowserPoppedOut && event.window?.windowController is PCodeGlobalBrowserWindowController)
+                || (globalBrowser.isPoppedOut && event.window?.windowController is PCodeGlobalBrowserWindowController)
             if !tab.canPrint, !isDedicatedBrowser { return false }
             guard !tab.settings.isBitwardenIsolated else { return true }
             if !tab.printPage() { NSSound.beep() }

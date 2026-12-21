@@ -130,7 +130,7 @@ struct PCodeWindowTitleBar: View {
     }
 
     private var showingBrowserToolbar: Bool {
-        showingGlobalBrowserTitle && workspace.globalBrowserSplitTabIDs.isEmpty
+        showingGlobalBrowserTitle && workspace.globalBrowser.splitTabIDs.isEmpty
     }
 
     private var browserLeadingClearance: CGFloat {
@@ -166,8 +166,8 @@ struct PCodeWindowTitleBar: View {
                     .onChange(of: PCodeBrowserTitleBarLayout.fitsAddress(
                         width: titleBarWidth - browserLeadingClearance - trailing
                     ), initial: true) { _, fits in
-                        if workspace.browserToolbarFitsAddress != fits {
-                            workspace.browserToolbarFitsAddress = fits
+                        if workspace.globalBrowser.toolbarFitsAddress != fits {
+                            workspace.globalBrowser.toolbarFitsAddress = fits
                         }
                     }
                 } else if showingGlobalBrowserTitle {
@@ -499,7 +499,7 @@ private struct PCodeSpaceLayoutMenu: View {
                 .disabled(!layout.isSplit && !layout.maximized)
             Divider()
             Button("Pop Out Browser") { workspace.popOutGlobalBrowser() }
-                .disabled(workspace.isGlobalBrowserPoppedOut)
+                .disabled(workspace.globalBrowser.isPoppedOut)
         } label: {
             Image(systemName: "rectangle.split.2x1")
                 .font(PCodeChromeStyle.titleBarIconFont)

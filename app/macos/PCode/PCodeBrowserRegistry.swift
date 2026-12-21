@@ -253,10 +253,10 @@ final class PCodeBrowserRegistry: ObservableObject {
         globalBrowserSplitTabIDs = { [weak workspace] in
             var ids = Set<UUID>()
             for scene in workspace?.presentations ?? [] where scene.isGlobalBrowserVisible {
-                if scene.globalBrowserSplitTabIDs.isEmpty {
+                if scene.globalBrowser.splitTabIDs.isEmpty {
                     ids.insert(scene.globalBrowserStore.activeTabID)
                 } else {
-                    ids.formUnion(scene.globalBrowserSplitTabIDs)
+                    ids.formUnion(scene.globalBrowser.splitTabIDs)
                 }
             }
             return ids

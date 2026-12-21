@@ -692,7 +692,7 @@ final class PCodeOpenURLServer {
         guard destination.openExternalWebLink(request.url, profileID: profile.id) != nil else {
             return Response(ok: false, fallback: true, error: "could not open link")
         }
-        bringToFront(destination, !destination.isGlobalBrowserPoppedOut)
+        bringToFront(destination, !destination.globalBrowser.isPoppedOut)
         return Response(ok: true, profile: profile.name, space: destination.activeSpace.name)
     }
 

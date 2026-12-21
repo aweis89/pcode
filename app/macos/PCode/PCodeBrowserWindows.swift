@@ -280,7 +280,7 @@ extension PCodeWorkspace {
             }
             home = (entry.folder, entry.spaceID, entry.customTitle)
             // A split can't show a tab that has left the registry.
-            if globalBrowserSplitState.tabIDs.contains(tabID) { clearGlobalBrowserSplit() }
+            if globalBrowser.splitState.tabIDs.contains(tabID) { clearGlobalBrowserSplit() }
             entry.store.transferTab(tabID, to: store)
         } else {
             // Swap the store's lazy placeholder for a tab in the current space's profile.

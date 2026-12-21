@@ -43,6 +43,7 @@ test-all: test test-socket test-tmux ## Run everything: the fast suite in-proces
 lint: ## Check formatting and lint rules
 	uv run ruff check .
 	uv run ruff format --check .
+	uv run python scripts/swift_boundaries.py
 
 fmt: ## Apply formatting and autofixes
 	uv run ruff check --fix .
