@@ -1,41 +1,25 @@
 import AppKit
 import Darwin
 
-/// Restart Pcode: move every session in the workspace into a background
-/// pcode host, quit, and start the newest build, whose workspace reopens the
-/// sessions (`pcode -c <id>` attaches to their hosts).
-///
-/// pcode moves its session into a host and exits 0 on SIGUSR2 (mid-turn too).
-/// A pcode without that support dies of the signal, which is fine as well:
-/// its session is saved, and reopens the ordinary way.
+/// Restart Pcode: quit and start the newest build, whose workspace reopens the
+/// sessions. Each session already runs in a background pcode host, which keeps
+/// running (`beginRestart` stops panes closing hosts) and the relaunched pane
+/// reattaches to it.
 @MainActor
 final class PCodeRestart {
     private static var current: PCodeRestart?
     /// Set once quitting to relaunch, so the quit is not confirmed again.
     static private(set) var terminating = false
 
-    /// How long to wait for the sessions to move before relaunching anyway;
-    /// any pcode still running then is ended by the quit, its session saved.
-    private static let timeout: TimeInterval = 30
-
     private let workspace: PCodeWorkspace?
-    private var waiting: [pid_t] = []
-    private var total = 0
-    private var started = Date()
-    private var timer: Timer?
-    private var panel: NSPanel?
-    private var detail: NSTextField?
 
     private init(workspace: PCodeWorkspace?) {
         self.workspace = workspace
     }
 
-    /// Ask, then restart. A second request while one runs only shows it.
+    /// Ask, then restart. A second request while one is being confirmed does nothing.
     static func begin(workspace: PCodeWorkspace?) {
-        if let current {
-            current.panel?.makeKeyAndOrderFront(nil)
-            return
-        }
+        guard current == nil else { return }
         let restart = PCodeRestart(workspace: workspace)
         current = restart
         restart.confirm()
@@ -78,110 +62,12 @@ final class PCodeRestart {
     private func proceed() {
         // From here on, panes whose pcode exits leave the saved list alone.
         workspace?.beginRestart()
-        // A native-composer pane has no pcode client to signal: its host keeps running
-        // (`beginRestart` stops panes closing hosts) and the relaunched pane reattaches.
-        for pane in workspace?.panes ?? [] {
-            guard let surface = pane.surface else { continue }
-            for pid in PCodeProcess.pids(in: surface) where kill(pid, SIGUSR2) == 0 {
-                waiting.append(pid)
-            }
-        }
-        total = waiting.count
-        guard total > 0 else { return relaunch() }
-        started = Date()
-        showProgress()
-        // In the common modes, so it keeps firing while a menu tracks or a
-        // sheet runs modally.
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.poll() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        relaunch()
     }
-
-    private func poll() {
-        waiting.removeAll { !Self.alive($0) }
-        if waiting.isEmpty || Date().timeIntervalSince(started) > Self.timeout { return relaunch() }
-        detail?.stringValue = progressText
-    }
-
-    private static func alive(_ pid: pid_t) -> Bool {
-        kill(pid, 0) == 0 || errno == EPERM
-    }
-
-    private var progressText: String {
-        "\(total - waiting.count) of \(total) done. Turns keep running in the background."
-    }
-
-    private func showProgress() {
-        let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 120),
-            styleMask: [.titled], backing: .buffered, defer: false)
-        panel.title = "Restart Pcode"
-        panel.isReleasedWhenClosed = false
-
-        let spinner = NSProgressIndicator()
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.startAnimation(nil)
-        let noun = total == 1 ? "session" : "sessions"
-        let title = NSTextField(labelWithString: "Moving \(total) \(noun) to the background…")
-        title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
-        let detail = NSTextField(labelWithString: progressText)
-        detail.textColor = .secondaryLabelColor
-        detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        self.detail = detail
-        let now = NSButton(title: "Restart Now", target: self, action: #selector(restartNow))
-        now.keyEquivalent = "\r"
-        now.toolTip = "Don't wait: pcode still running is ended by the quit; its session is saved."
-
-        let heading = NSStackView(views: [spinner, title])
-        heading.spacing = 8
-        let text = NSStackView(views: [heading, detail])
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 6
-        let buttons = NSStackView(views: [NSView(), now])
-        buttons.distribution = .fill
-        let stack = NSStackView(views: [text, buttons])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 16
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 16, right: 20)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let content = NSView()
-        content.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: content.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            buttons.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40),
-            content.widthAnchor.constraint(greaterThanOrEqualToConstant: 400),
-        ])
-        panel.contentView = content
-        self.panel = panel
-        if let window = sheetWindow {
-            window.beginSheet(panel)
-        } else {
-            panel.center()
-            panel.makeKeyAndOrderFront(nil)
-        }
-    }
-
-    @objc private func restartNow() { relaunch() }
 
     private func relaunch() {
-        // Once: "Restart Now" can race the last pcode exiting.
         guard !Self.terminating else { return }
         Self.terminating = true
-        timer?.invalidate()
-        timer = nil
-        // AppKit refuses to terminate while a sheet is up.
-        if let panel {
-            if let parent = panel.sheetParent { parent.endSheet(panel) }
-            panel.orderOut(nil)
-        }
         let app = PCodeRelaunch.target()
         if !PCodeRelaunch.openWhenGone(app) {
             let alert = NSAlert()
@@ -189,69 +75,13 @@ final class PCodeRestart {
             alert.informativeText = "Pcode quits now; open it yourself and the sessions reopen."
             alert.runModal()
         }
-        // On the next turn, after the sheet (or the confirm alert, when
-        // nothing needed waiting for) has fully closed.
+        // On the next turn, after the confirm alert has fully closed.
         DispatchQueue.main.async { NSApp.terminate(nil) }
     }
 }
 
-/// pcode's process in a workspace pane's terminal.
+/// Recognizing pcode's processes by their command line.
 enum PCodeProcess {
-    /// The pcode in `view`'s terminal, if one is running.
-    ///
-    /// Not the terminal's child, nor its foreground process group: on macOS
-    /// Ghostty starts commands through `login(1)`, which stays on as pcode's
-    /// parent and holds the foreground group, and a `$PCODE_COMMAND` such as
-    /// `uv run … pcode` adds a layer of its own. So: of the processes on the
-    /// pane's tty, the outermost that is pcode: any with a pcode anywhere
-    /// above it (a pcode started from a shell pcode runs) is left out. All
-    /// of them when several unrelated ones remain.
-    @MainActor
-    static func pids(in view: Ghostty.SurfaceView) -> [pid_t] {
-        guard let tty = view.surfaceModel?.ttyName else { return [] }
-        return pids(onTTY: tty)
-    }
-
-    static func pids(onTTY name: String) -> [pid_t] {
-        let path = name.hasPrefix("/") ? name : "/dev/" + name
-        var info = stat()
-        guard stat(path, &info) == 0 else { return [] }
-        let processes = Self.processes(tty: info.st_rdev)
-        let parents = Dictionary(processes.map { ($0.pid, $0.ppid) }, uniquingKeysWith: { first, _ in first })
-        let pcode = Set(processes.map(\.pid).filter(isPCode))
-        // Up the whole chain, past processes off the tty too.
-        func underPCode(_ pid: pid_t) -> Bool {
-            var seen: Set<pid_t> = [pid]
-            var parent = parents[pid] ?? parentPID(pid)
-            while let current = parent, current > 1, seen.insert(current).inserted {
-                if pcode.contains(current) || (parents[current] == nil && isPCode(current)) { return true }
-                parent = parents[current] ?? parentPID(current)
-            }
-            return false
-        }
-        return pcode.filter { !underPCode($0) }.sorted()
-    }
-
-    private static func parentPID(_ pid: pid_t) -> pid_t? {
-        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        var info = kinfo_proc()
-        var size = MemoryLayout<kinfo_proc>.stride
-        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
-        return info.kp_eproc.e_ppid
-    }
-
-    private static func processes(tty: dev_t) -> [(pid: pid_t, ppid: pid_t)] {
-        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_TTY, tty]
-        var size = 0
-        guard sysctl(&mib, 4, nil, &size, nil, 0) == 0, size > 0 else { return [] }
-        let stride = MemoryLayout<kinfo_proc>.stride
-        // Room for processes started between the two calls.
-        size += 8 * stride
-        var buffer = [kinfo_proc](repeating: kinfo_proc(), count: size / stride)
-        guard sysctl(&mib, 4, &buffer, &size, nil, 0) == 0 else { return [] }
-        return buffer.prefix(size / stride).map { ($0.kp_proc.p_pid, $0.kp_eproc.e_ppid) }
-    }
-
     /// Whether `pid`'s command line is pcode: `…/pcode ARGS` (renamed by
     /// `pcode.proctitle`, or a binary), or `…/python3 …/pcode ARGS`.
     static func isPCode(_ pid: pid_t) -> Bool { isPCode(arguments: arguments(pid)) }

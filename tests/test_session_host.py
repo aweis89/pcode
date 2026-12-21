@@ -2846,14 +2846,9 @@ def test_spawned_host_inherits_the_terminal_environment_and_its_own_session(host
     assert log == host_dir / "logs" / f"{identity}.log"
 
 
-def test_spawned_host_leaves_out_the_app_panes_terminal_env(host_dir, tmp_path):
-    """Pcode.app's editor flags are for its pane's terminal, not the host or its children."""
-    app_env = {
-        "PCODE_EDITOR_ONLY": "1",
-        "PCODE_NATIVE_TRANSCRIPT": "1",
-        "PCODE_DOCK": "1",
-        "PCODE_HOST_ID": "0123abcd",
-    }
+def test_spawned_host_leaves_out_the_app_panes_host_id(host_dir, tmp_path):
+    """Pcode.app's chosen host id is for the first host only, not the host's children."""
+    app_env = {"PCODE_HOST_ID": "0123abcd"}
     with patch("pcode.remote.subprocess.Popen") as popen:
         with patch.dict(os.environ, app_env):
             spawn_host(model="m", workspace=tmp_path, no_worktree=True)
@@ -3310,67 +3305,6 @@ def test_a_terminal_whose_host_restarted_elsewhere_says_where_it_went():
     app.host_closed()
     assert "restarting on the current pcode as bbbb2222" in output.getvalue()
     assert "/attach bbbb2222" in output.getvalue()
-
-
-def test_an_app_pane_exits_when_its_host_is_stopped_elsewhere():
-    """`pcode --kill-hosts` stops a host an app pane shows: the pane's pcode exits so it closes."""
-
-    class Host:
-        remote = True
-        id, pid, session_id, lost = "aaaa1111", 4242, "session-1", False
-
-    app = PreviewApp(model="m", runtime=Host(), console=Console(file=StringIO(), width=200))
-    app.editor_only = True
-    app.controller.host_stopped = True
-    app.host_closed()
-    assert not app.running and app.session_over
-
-
-def test_an_app_pane_stays_open_while_restart_replaces_its_host(monkeypatch, host_dir):
-    """`/restart` with nothing to resume stops the host itself; the pane must not exit."""
-
-    async def run():
-        class Host:
-            remote = True
-            id, pid, session_id, lost = "aaaa1111", 4242, "", False
-
-            def stop(self, *, keep_worktree=False):
-                # The host answers its stop with `host_closed` and goes away.
-                app.controller.host_stopped = True
-                app.host_closed()
-
-        async def wait_for_exit(pid, timeout=30.0):
-            return True
-
-        started = []
-
-        async def start_host_session(resume, note=None):
-            started.append(resume)
-
-        monkeypatch.setattr("pcode.remote.wait_for_exit", wait_for_exit)
-        app = PreviewApp(model="m", runtime=Host(), console=Console(file=StringIO(), width=200))
-        app.editor_only = True
-        app.start_host_session = start_host_session
-        await app.restart_host()
-        assert app.running and not app.session_over
-        assert started == [""]
-
-    asyncio.run(run())
-
-
-def test_an_app_pane_whose_host_vanished_says_so_in_the_editor():
-    """Its transcript goes nowhere, so a crashed host is reported where the pane shows text."""
-
-    class Host:
-        remote = True
-        id, pid, session_id, lost = "aaaa1111", 4242, "session-1", False
-
-    app = PreviewApp(model="m", runtime=Host(), console=Console(file=StringIO(), width=200))
-    app.editor_only = True
-    app.activity.busy = True
-    app.host_closed()
-    assert app.running and not app.activity.busy
-    assert "aaaa1111 has exited" in app.activity.notice
 
 
 def test_restart_lets_the_host_start_its_successor_and_attaches_to_it(monkeypatch, host_dir):

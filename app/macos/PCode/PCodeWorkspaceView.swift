@@ -634,10 +634,8 @@ struct PCodeWorkspaceView: View {
                                             // session's split Inspector.
                                             detailWidth: max(1, leftPaneWidth - activePromotion.placement.trailingReserve),
                                             splitWidth: activePromotion.placement.splitWidth,
-                                            wasTerminalPane: activePromotion.wasTerminalPane,
                                             surfaceBackground: bgNSColor,
-                                            showsOuterVeil: !activePromotion.wasTerminalPane,
-                                            startCornerRadius: activePromotion.wasTerminalPane ? 4 : 12,
+                                            startCornerRadius: 12,
                                             reduceMotion: reduceMotion,
                                             onComplete: {
                                                 workspace.clearPeekPromotion(token: activePromotion.token)
@@ -810,26 +808,6 @@ private struct PCodeChromeHighlight: ViewModifier {
             }
             .opacity(enabled ? 1 : 0.4)
             .onHover { hovering = $0 }
-    }
-}
-
-/// The pane's boot cover. A resumed session's is sized like the dock card, from
-/// the same cell height and rows the transcript reserves room for, so the two
-/// always agree and the card's arrival moves nothing.
-private struct PCodePaneStartupOverlay: View {
-    @ObservedObject var pane: PCodeSessionPane
-    @ObservedObject var surface: Ghostty.SurfaceView
-    @ObservedObject var dock: PCodeDock
-
-    var body: some View {
-        let cell = surface.cellSize.height > 0 ? surface.cellSize.height : 18
-        PCodeStartupOverlay(
-            isReady: pane.isReady,
-            label: PCodeProjectGroup.displayName(
-                forPath: pane.projectPath,
-                profileName: { PCodeProfileStore.shared.profile(id: $0)?.name }),
-            resuming: pane.resuming,
-            compactCardHeight: pane.resuming ? PCodeDock.cardHeight(rows: dock.rows, cell: cell) : nil)
     }
 }
 
@@ -1125,7 +1103,7 @@ private struct PCodeShellDrawerHeader: View {
     }
 }
 
-/// A session: pcode's terminal with everything pcode lays over it, and the bottom shell.
+/// A session: its native transcript and composer, and the bottom shell.
 struct PCodeSessionPaneView: View {
     @ObservedObject var pane: PCodeSessionPane
     var showInspector = true
@@ -1174,27 +1152,19 @@ struct PCodeSessionPaneView: View {
                 // A session's own pane draws the banner itself, with its transcript
                 // (`PCodeNativeSessionPaneContent`).
                 if interactive, let workspace, !PCodeSessionResultPlacement.applies(
-                    interactive: interactive, isConductor: pane.composer?.isConductor ?? true,
+                    interactive: interactive, isConductor: pane.composer.isConductor,
                     inPeek: onInteract != nil, isBlank: pane.isBlank)
                 {
                     PCodeSessionAttentionHost(workspace: workspace, pane: pane)
                 }
-                ZStack {
-                    if let surface = pane.surface {
-                        Ghostty.InspectableSurface(surfaceView: surface, isSplit: false)
-                        PCodeSurfaceOverlay(surfaceView: surface)
-                        PCodePaneStartupOverlay(pane: pane, surface: surface, dock: surface.pcodeDock)
-                    } else if let composer = pane.composer {
-                        PCodeNativeSessionPaneContent(
-                            pane: pane,
-                            session: composer,
-                            agentUI: pane.activeAgentsUI,
-                            interactive: interactive,
-                            canOpenInspector: effectiveCanOpenInspector,
-                            onInteract: onInteract,
-                            surfaceBackground: surfaceBackground)
-                    }
-                }
+                PCodeNativeSessionPaneContent(
+                    pane: pane,
+                    session: pane.composer,
+                    agentUI: pane.activeAgentsUI,
+                    interactive: interactive,
+                    canOpenInspector: effectiveCanOpenInspector,
+                    onInteract: onInteract,
+                    surfaceBackground: surfaceBackground)
                 if pane.shellVisible, let shell = pane.shell {
                     let clampedHeight = PCodeShellDrawerLayout.clampedHeight(
                         requested: CGFloat(shellHeight),
@@ -1221,7 +1191,7 @@ struct PCodeSessionPaneView: View {
                 }
             }
             .transformPreference(PCodeInspectorOverlayBottomInsetKey.self) { value in
-                if pane.composer != nil && shellChromeHeight > 0 {
+                if shellChromeHeight > 0 {
                     value += shellChromeHeight
                 }
             }

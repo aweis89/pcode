@@ -6,14 +6,11 @@ from time import time
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.input import create_pipe_input
-from prompt_toolkit.layout import Window
-from prompt_toolkit.layout.mouse_handlers import MouseHandlers
-from prompt_toolkit.layout.screen import Screen, WritePosition
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 
 from pcode import ui
-from pcode.ui import TerminalOutput, _MeasuredSplit
+from pcode.ui import TerminalOutput
 
 
 def test_streamed_deltas_redraw_once_per_interval(monkeypatch):
@@ -58,18 +55,3 @@ def test_streamed_redraw_outside_the_apps_loop_redraws_at_once(monkeypatch):
         output.redraw_streamed()
         output.redraw_streamed()
     assert len(redraws) == 2
-
-
-def test_measured_split_keeps_the_height_its_frame_was_measured_at():
-    root = _MeasuredSplit([Window(height=3), Window(height=2)])
-    root.preferred_height(40, 20)  # between redraws: not this frame's measurement
-    root.begin_frame()
-    root.write_to_screen(Screen(), MouseHandlers(), WritePosition(0, 0, 40, 5), "", False, None)
-    assert root.drawn is None  # the frame was drawn without measuring the root
-
-    root.begin_frame()
-    assert root.preferred_height(40, 20).preferred == 5
-    root.write_to_screen(Screen(), MouseHandlers(), WritePosition(0, 0, 40, 5), "", False, None)
-    assert root.drawn == (40, 20, 5)
-    root.preferred_height(30, 10)  # a later read leaves the drawn frame's alone
-    assert root.drawn == (40, 20, 5)

@@ -136,7 +136,7 @@ extension PCodeWorkspace {
     }
 
     var isConductorRunning: Bool {
-        resources.conductorPane?.activity == .running || resources.conductorPane?.composer?.isBusy == true
+        resources.conductorPane?.activity == .running || resources.conductorPane?.composer.isBusy == true
     }
 
     func setConductorScope(_ scope: PCodeConductorScope) {
@@ -215,7 +215,7 @@ extension PCodeWorkspace {
         if let existing = conductorPane {
             let oldHostID = existing.hostID ?? existing.launchHostID
             let oldSessionID = existing.sessionID
-            existing.composer?.stop()
+            existing.composer.stop()
             resources.conductorCancellable = nil
             conductorPane = nil
 
@@ -251,7 +251,7 @@ extension PCodeWorkspace {
             let fresh = self.ensureConductorPane(attachExistingHost: false)
             if self.conductor.isShowing || self.conductor.isPoppedOut {
                 DispatchQueue.main.async { [weak fresh] in
-                    fresh?.composer?.focus()
+                    fresh?.composer.focus()
                 }
             }
         }
@@ -467,7 +467,7 @@ extension PCodeWorkspace {
                 guard self.conductor.isShowing || self.conductor.isPoppedOut else { return }
                 let fresh = self.ensureConductorPane(attachExistingHost: false)
                 DispatchQueue.main.async { [weak fresh] in
-                    fresh?.composer?.focus()
+                    fresh?.composer.focus()
                 }
             }
             return
@@ -475,7 +475,7 @@ extension PCodeWorkspace {
         guard resources.conductorPendingStopSessionID == nil else { return }
         let pane = ensureConductorPane()
         DispatchQueue.main.async { [weak pane] in
-            pane?.composer?.focus()
+            pane?.composer.focus()
         }
     }
 
@@ -541,7 +541,7 @@ extension PCodeWorkspace {
             || peek.isShowing
             || sessionSearchOwnsEscape
             || hasKeyboardPickerOrOverlay
-        let hasActiveConductorPopoverOrMenu = conductorPane?.composer?.hasActivePopoverOrMenu == true
+        let hasActiveConductorPopoverOrMenu = conductorPane?.composer.hasActivePopoverOrMenu == true
         let hasFindBarOrTranscriptSelection: Bool = {
             guard let scroll = conductorPane?.transcriptScrollView else { return false }
             if scroll.isFindBarVisible { return true }
@@ -674,7 +674,8 @@ extension PCodeWorkspace {
         let trimmed = prompt?.trimmingCharacters(in: .whitespacesAndNewlines)
         let nextPrompt = (trimmed?.isEmpty == false) ? trimmed : nil
         let profileID = effectiveConductorProfileID()
-        if let existing = conductorPane, let composer = existing.composer {
+        if let existing = conductorPane {
+            let composer = existing.composer
             // Check `.failed` before `isBusy` so a failed host with a queued outbox can still recover.
             if case .failed = composer.connection {
                 let oldHostID = existing.hostID ?? existing.launchHostID
@@ -690,10 +691,10 @@ extension PCodeWorkspace {
                 }
                 let fresh = ensureConductorPane(attachExistingHost: false)
                 if let nextPrompt {
-                    _ = fresh.composer?.submitPrompt(nextPrompt)
+                    _ = fresh.composer.submitPrompt(nextPrompt)
                 }
                 DispatchQueue.main.async { [weak fresh] in
-                    fresh?.composer?.focus()
+                    fresh?.composer.focus()
                 }
                 return
             }
@@ -716,7 +717,7 @@ extension PCodeWorkspace {
         PCodeConductor.saveSessionID(nil, forProfile: profileID)
         let fresh = ensureConductorPane()
         if let nextPrompt {
-            _ = fresh.composer?.submitPrompt(nextPrompt)
+            _ = fresh.composer.submitPrompt(nextPrompt)
         }
     }
 
@@ -733,14 +734,14 @@ extension PCodeWorkspace {
                 guard let self, self.resources.conductorProfileSwitchGeneration == generation,
                       let pane = self.conductorPane
                 else { return }
-                _ = pane.composer?.submitPrompt(prompt)
-                pane.composer?.focus()
+                _ = pane.composer.submitPrompt(prompt)
+                pane.composer.focus()
             }
             return
         }
         let pane = ensureConductorPane()
-        _ = pane.composer?.submitPrompt(prompt)
-        pane.composer?.focus()
+        _ = pane.composer.submitPrompt(prompt)
+        pane.composer.focus()
     }
 
     /// Ask Conductor to inspect Inbox sessions and report which are actually done vs need attention.
@@ -767,7 +768,7 @@ extension PCodeWorkspace {
         let msg = count == 0
             ? "No unread sessions."
             : "Marked \(count) session\(count == 1 ? "" : "s") read."
-        conductorPane?.composer?.showToast(msg)
+        conductorPane?.composer.showToast(msg)
     }
 
     /// Apply a Conductor model or effort change made in Settings to a live Conductor session.
@@ -796,7 +797,7 @@ extension PCodeWorkspace {
         resources.conductorStoppingSessionIDs.removeAll()
         conductor.isShowing = false
         conductor.isPoppedOut = false
-        resources.conductorPane?.composer?.stop()
+        resources.conductorPane?.composer.stop()
         conductorPane = nil
     }
 }

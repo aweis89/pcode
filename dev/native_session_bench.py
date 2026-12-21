@@ -89,7 +89,6 @@ def environment(root: Path) -> dict[str, str]:
         PCODE_SPARE_HOST="0",
         PCODE_HUSH_LOGIN="1",
         PCODE_NO_UPDATE_CHECK="1",
-        PCODE_NATIVE_COMPOSER="1",
         PCODE_BACKGROUND_LAUNCH="1",
     )
 

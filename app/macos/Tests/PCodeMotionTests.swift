@@ -82,8 +82,7 @@ struct PCodeMotionTests {
         // Wide window with inspector split open: detail = 1575, main pane = 913, card = 780.
         let wideWithInspector = PCodePeekRevealOverlay.startInsets(
             containerWidth: 913,
-            detailWidth: 1575,
-            wasTerminalPane: false
+            detailWidth: 1575
         )
         #expect(abs(wideWithInspector.leading - 397.5) < 0.01)
         #expect(abs(wideWithInspector.trailing - 0) < 0.01)
@@ -94,8 +93,7 @@ struct PCodeMotionTests {
         // trailing clamps to 0 so the reveal never crosses into the inspector.
         let mediumWithInspector = PCodePeekRevealOverlay.startInsets(
             containerWidth: 782,
-            detailWidth: 1350,
-            wasTerminalPane: false
+            detailWidth: 1350
         )
         #expect(abs(mediumWithInspector.leading - 285) < 0.01)
         #expect(abs(mediumWithInspector.trailing - 0) < 0.01)
@@ -103,8 +101,7 @@ struct PCodeMotionTests {
         // Narrow window where the main pane is smaller than cardMaxWidth.
         let narrowWithInspector = PCodePeekRevealOverlay.startInsets(
             containerWidth: 550,
-            detailWidth: 950,
-            wasTerminalPane: false
+            detailWidth: 950
         )
         #expect(abs(narrowWithInspector.leading - 85) < 0.01)
         #expect(abs(narrowWithInspector.trailing - 0) < 0.01)
@@ -112,25 +109,15 @@ struct PCodeMotionTests {
         // Even a narrow detail area leaves room to dismiss on either side.
         let narrowNoInspector = PCodePeekRevealOverlay.startInsets(
             containerWidth: 760,
-            detailWidth: 760,
-            wasTerminalPane: false
+            detailWidth: 760
         )
         #expect(abs(narrowNoInspector.leading - 56) < 0.01)
         #expect(abs(narrowNoInspector.trailing - 56) < 0.01)
 
-        // Terminal pane peek uses 1pt uniform insets inside the main pane.
-        let terminal = PCodePeekRevealOverlay.startInsets(
-            containerWidth: 913,
-            detailWidth: 1575,
-            wasTerminalPane: true
-        )
-        #expect(terminal == EdgeInsets(top: 1, leading: 1, bottom: 1, trailing: 1))
-
         // Zero/degenerate width never produces negative insets.
         let empty = PCodePeekRevealOverlay.startInsets(
             containerWidth: 0,
-            detailWidth: 0,
-            wasTerminalPane: false
+            detailWidth: 0
         )
         #expect(empty.leading == 0)
         #expect(empty.trailing == 0)
@@ -138,16 +125,14 @@ struct PCodeMotionTests {
         // Fallback to containerWidth when detailWidth is not yet measured, and leading clamp on tiny widths.
         let unmeasuredDetail = PCodePeekRevealOverlay.startInsets(
             containerWidth: 900,
-            detailWidth: 0,
-            wasTerminalPane: false
+            detailWidth: 0
         )
         #expect(abs(unmeasuredDetail.leading - 60) < 0.01)
         #expect(abs(unmeasuredDetail.trailing - 60) < 0.01)
 
         let tiny = PCodePeekRevealOverlay.startInsets(
             containerWidth: 4,
-            detailWidth: 4,
-            wasTerminalPane: false
+            detailWidth: 4
         )
         #expect(abs(tiny.leading - 4) < 0.01)
         #expect(abs(tiny.trailing - 0) < 0.01)
@@ -179,9 +164,6 @@ struct PCodeMotionTests {
         #expect(wide.leadingReserve == wide.balanceInset)
         #expect(layout(session, minimum + 1600).splitWidth == PCodePeekOverlay.cardMaxWidth)
         #expect(layout(session, minimum, allowed: false).leadingReserve == 0)
-        var terminal = session
-        terminal.hasTerminalSurface = true
-        #expect(layout(terminal, minimum).splitWidth == nil)
         let task = PCodePeekTarget.task(PCodeTask(id: "taskaaaa", title: "Task", body: ""), projectPath: "/tmp")
         #expect(layout(task, minimum).splitWidth == nil)
     }
@@ -206,15 +188,14 @@ struct PCodeMotionTests {
         #expect(controller.lastDismissStyle == .fadeOut)
 
         controller.placement = PCodePeekPlacement(trailingReserve: 350, splitWidth: 620)
-        let promotion = controller.promoteToActive(paneID: paneID, sessionID: "sess-live-1", isTerminalPane: false)
+        let promotion = controller.promoteToActive(paneID: paneID, sessionID: "sess-live-1")
         let insets = PCodePeekRevealOverlay.startInsets(
-            containerWidth: 980, detailWidth: 1600, splitWidth: promotion?.placement.splitWidth, wasTerminalPane: false)
+            containerWidth: 980, detailWidth: 1600, splitWidth: promotion?.placement.splitWidth)
         #expect(insets == EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 360))
         #expect(promotion != nil)
         #expect(promotion?.paneID == paneID)
         #expect(promotion?.sessionID == "sess-live-1")
         #expect(promotion?.wasLiveCard == true)
-        #expect(promotion?.wasTerminalPane == false)
         #expect(!controller.isShowing)
         #expect(controller.lastDismissStyle == .expandIntoActive)
     }
@@ -234,12 +215,10 @@ struct PCodeMotionTests {
         )
 
         controller.peekFromMenu(target)
-        let promotion = controller.promoteToActive(paneID: nil, sessionID: "sess-saved-42", isTerminalPane: true)
+        let promotion = controller.promoteToActive(paneID: nil, sessionID: "sess-saved-42")
         #expect(promotion != nil)
         #expect(promotion?.sessionID == "sess-saved-42")
         #expect(promotion?.wasLiveCard == false)
-        // Saved sessions always peek in the floating card, even when terminal mode is active.
-        #expect(promotion?.wasTerminalPane == false)
         #expect(!controller.isShowing)
         #expect(controller.lastDismissStyle == .expandIntoActive)
     }
@@ -338,9 +317,7 @@ struct PCodeMotionTests {
         let overlay = PCodePeekRevealOverlay(
             token: UUID(),
             detailWidth: 1200,
-            wasTerminalPane: false,
             surfaceBackground: .black,
-            showsOuterVeil: true,
             startCornerRadius: 12,
             reduceMotion: false,
             onComplete: { completedCount += 1 }
@@ -374,9 +351,7 @@ struct PCodeMotionTests {
         reduceView.configure(with: PCodePeekRevealOverlay(
             token: UUID(),
             detailWidth: 1200,
-            wasTerminalPane: false,
             surfaceBackground: .black,
-            showsOuterVeil: true,
             startCornerRadius: 12,
             reduceMotion: true,
             onComplete: {}
@@ -392,9 +367,7 @@ struct PCodeMotionTests {
         replaceView.configure(with: PCodePeekRevealOverlay(
             token: UUID(),
             detailWidth: 1200,
-            wasTerminalPane: false,
             surfaceBackground: .black,
-            showsOuterVeil: true,
             startCornerRadius: 12,
             reduceMotion: false,
             onComplete: { firstCompleted = true }
@@ -404,9 +377,7 @@ struct PCodeMotionTests {
         replaceView.configure(with: PCodePeekRevealOverlay(
             token: UUID(),
             detailWidth: 1200,
-            wasTerminalPane: false,
             surfaceBackground: .black,
-            showsOuterVeil: true,
             startCornerRadius: 12,
             reduceMotion: false,
             onComplete: { secondCompleted = true }

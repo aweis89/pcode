@@ -19,7 +19,7 @@ struct PCodeWorkTarget: Identifiable {
     }
 
     private static func checkout(_ pane: PCodeSessionPane, in workspace: PCodeWorkspace) -> String? {
-        checkout(sessionID: pane.sessionID, host: pane.composer?.currentState,
+        checkout(sessionID: pane.sessionID, host: pane.composer.currentState,
                  saved: workspace.info(for: pane)?.workspace)
     }
 
@@ -75,7 +75,8 @@ struct PCodeWorkTarget: Identifiable {
         } else if let sessionID {
             pane = workspace.openSessionFromNotification(sessionID: sessionID, allowWorkspaceFallback: false)
         } else { return false }
-        guard let pane, let composer = pane.composer else { return false }
+        guard let pane else { return false }
+        let composer = pane.composer
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         func awaitingHost() -> Bool {
             switch composer.connection {
@@ -89,7 +90,7 @@ struct PCodeWorkTarget: Identifiable {
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
         }
         guard !Task.isCancelled, workspace.panes.contains(where: { $0 === pane }),
-              pane.composer === composer, pane.sessionID == sessionID, canSend(to: composer),
+              pane.sessionID == sessionID, canSend(to: composer),
               PCodeFolderTrust.shared.isTrusted(project) else { return false }
         composer.sendSessionCommand(command)
         workspace.select(pane)

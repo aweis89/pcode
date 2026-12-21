@@ -92,7 +92,3 @@ That installs both Pcode.app and the `pcode` CLI. Sign in under **Settings >
 Profiles > AI Logins** (`⌘,`) and press `⇧⌘N` to open a repository. See
 [getting started](../getting-started.md) and
 [settings, profiles and usage](settings.md).
-
-!!! note "Using the terminal editor inside the app"
-    Set `pcode config set native_composer off` if you prefer pcode's terminal
-    editor over the native composer.

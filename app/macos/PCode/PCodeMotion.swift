@@ -51,9 +51,6 @@ enum PCodeMotion {
     static let peekEnterDuration: TimeInterval = 0.16
     static let peekExitDuration: TimeInterval = 0.10
     static let peekExpandDuration: TimeInterval = 0.16
-    /// Startup boot cover fade in/out.
-    static let startupFadeInDuration: TimeInterval = 0.16
-    static let startupFadeOutDuration: TimeInterval = 0.20
     /// Sidebar status-group reorder base spring.
     static let listReorderDuration: TimeInterval = 0.17
     /// Transcript tool-group fold/collapse and chevron rotation.
@@ -380,9 +377,7 @@ struct PCodePeekRevealOverlay: NSViewRepresentable {
     let token: UUID
     let detailWidth: CGFloat
     var splitWidth: CGFloat? = nil
-    let wasTerminalPane: Bool
     let surfaceBackground: NSColor
-    let showsOuterVeil: Bool
     let startCornerRadius: CGFloat
     let reduceMotion: Bool
     let onComplete: () -> Void
@@ -394,12 +389,8 @@ struct PCodePeekRevealOverlay: NSViewRepresentable {
     static func startInsets(
         containerWidth: CGFloat,
         detailWidth: CGFloat,
-        splitWidth: CGFloat? = nil,
-        wasTerminalPane: Bool
+        splitWidth: CGFloat? = nil
     ) -> EdgeInsets {
-        if wasTerminalPane {
-            return EdgeInsets(top: 1, leading: 1, bottom: 1, trailing: 1)
-        }
         let mainWidth = max(0, containerWidth)
         if let splitWidth {
             return EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: max(0, mainWidth - splitWidth))
@@ -453,9 +444,7 @@ final class PCodePeekRevealHostView: NSView {
         let token: UUID
         let detailWidth: CGFloat
         let splitWidth: CGFloat?
-        let wasTerminalPane: Bool
         let surfaceBackground: NSColor
-        let showsOuterVeil: Bool
         let startCornerRadius: CGFloat
         let reduceMotion: Bool
         let onComplete: () -> Void
@@ -505,9 +494,7 @@ final class PCodePeekRevealHostView: NSView {
             token: overlay.token,
             detailWidth: overlay.detailWidth,
             splitWidth: overlay.splitWidth,
-            wasTerminalPane: overlay.wasTerminalPane,
             surfaceBackground: overlay.surfaceBackground,
-            showsOuterVeil: overlay.showsOuterVeil,
             startCornerRadius: overlay.startCornerRadius,
             reduceMotion: overlay.reduceMotion,
             onComplete: overlay.onComplete
@@ -624,8 +611,7 @@ final class PCodePeekRevealHostView: NSView {
         let insets = PCodePeekRevealOverlay.startInsets(
             containerWidth: bounds.width,
             detailWidth: config.detailWidth,
-            splitWidth: config.splitWidth,
-            wasTerminalPane: config.wasTerminalPane
+            splitWidth: config.splitWidth
         )
         let startRect = CGRect(
             x: insets.leading,
@@ -653,19 +639,15 @@ final class PCodePeekRevealHostView: NSView {
         } else {
             reduceMotionLayer.isHidden = true
 
-            if config.showsOuterVeil {
-                veilLayer.isHidden = false
-                veilLayer.frame = bounds
-                veilLayer.fillColor = scrimCGColor
-                veilLayer.path = PCodePeekRevealOverlay.evenOddPath(
-                    outer: bounds,
-                    inner: bounds,
-                    cornerRadius: 0.01
-                )
-                veilLayer.opacity = 0
-            } else {
-                veilLayer.isHidden = true
-            }
+            veilLayer.isHidden = false
+            veilLayer.frame = bounds
+            veilLayer.fillColor = scrimCGColor
+            veilLayer.path = PCodePeekRevealOverlay.evenOddPath(
+                outer: bounds,
+                inner: bounds,
+                cornerRadius: 0.01
+            )
+            veilLayer.opacity = 0
         }
         CATransaction.commit()
 
@@ -683,31 +665,29 @@ final class PCodePeekRevealHostView: NSView {
             fade.timingFunction = fadeTiming
             reduceMotionLayer.add(fade, forKey: "peekReduceFade")
         } else {
-            if config.showsOuterVeil {
-                let startPath = PCodePeekRevealOverlay.evenOddPath(
-                    outer: bounds,
-                    inner: startRect,
-                    cornerRadius: config.startCornerRadius
-                )
-                let endPath = PCodePeekRevealOverlay.evenOddPath(
-                    outer: bounds,
-                    inner: bounds,
-                    cornerRadius: 0.01
-                )
-                let pathAnim = CABasicAnimation(keyPath: "path")
-                pathAnim.fromValue = startPath
-                pathAnim.toValue = endPath
-                pathAnim.duration = duration
-                pathAnim.timingFunction = timing
-                veilLayer.add(pathAnim, forKey: "peekVeilPath")
+            let startPath = PCodePeekRevealOverlay.evenOddPath(
+                outer: bounds,
+                inner: startRect,
+                cornerRadius: config.startCornerRadius
+            )
+            let endPath = PCodePeekRevealOverlay.evenOddPath(
+                outer: bounds,
+                inner: bounds,
+                cornerRadius: 0.01
+            )
+            let pathAnim = CABasicAnimation(keyPath: "path")
+            pathAnim.fromValue = startPath
+            pathAnim.toValue = endPath
+            pathAnim.duration = duration
+            pathAnim.timingFunction = timing
+            veilLayer.add(pathAnim, forKey: "peekVeilPath")
 
-                let veilFade = CABasicAnimation(keyPath: "opacity")
-                veilFade.fromValue = Float(1)
-                veilFade.toValue = Float(0)
-                veilFade.duration = fadeDuration
-                veilFade.timingFunction = fadeTiming
-                veilLayer.add(veilFade, forKey: "peekVeilFade")
-            }
+            let veilFade = CABasicAnimation(keyPath: "opacity")
+            veilFade.fromValue = Float(1)
+            veilFade.toValue = Float(0)
+            veilFade.duration = fadeDuration
+            veilFade.timingFunction = fadeTiming
+            veilLayer.add(veilFade, forKey: "peekVeilFade")
         }
         CATransaction.commit()
 

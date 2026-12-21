@@ -683,22 +683,13 @@ struct PCodeSidebarTests {
         #expect(group.unreadCount(["new"]) == 1)
     }
 
-    private func composer(jobs: Int = 0, btwReady: Int = 0, draft: Bool? = false) throws -> PCodeComposerStatus {
-        let draftField = draft.map { ",\"draft\":\($0)" } ?? ""
-        let json = """
-        {"busy":false,"phase":"","send_mode":"steering","send_mode_once":false,"starting":false,"steering_pending":0,"queued":0,"jobs":\(jobs),"btw_running":0,"btw_ready":\(btwReady),"cache_note":""\(draftField)}
-        """
-        return try #require(PCodeComposerStatus.decode(base64: Data(json.utf8).base64EncodedString()))
-    }
-
     @Test func hibernatesOnlyAnIdleHiddenPaneWithNothingToLose() throws {
         func decide(
             hiddenFor: TimeInterval = 700, after: TimeInterval = 600, ready: Bool = true,
             activity: PCodeSessionPane.Activity = .idle, hostState: String? = "idle",
-            composer: PCodeComposerStatus? = nil, hasShell: Bool = false, turns: Int = 3
+            work: PCodePaneWork? = PCodePaneWork(), hasShell: Bool = false, turns: Int = 3
         ) -> Bool {
-            let work = composer == nil ? PCodePaneWork() : PCodePaneWork(status: composer)
-            return PCodeWorkspace.shouldHibernate(
+            PCodeWorkspace.shouldHibernate(
                 hiddenFor: hiddenFor, after: after, ready: ready, activity: activity,
                 hostState: hostState, work: work, hasShell: hasShell, turns: turns)
         }
@@ -712,10 +703,10 @@ struct PCodeSidebarTests {
         #expect(!decide(hostState: "working"))
         #expect(!decide(hasShell: true), "its shell would be killed")
         #expect(!decide(turns: 0), "its host would delete a turnless session")
-        #expect(!decide(composer: try composer(draft: true)), "unsent text")
-        #expect(!decide(composer: try composer(jobs: 1)))
-        #expect(!decide(composer: try composer(btwReady: 1)))
-        #expect(!decide(composer: try composer(draft: nil)), "a pcode too old to report drafts")
+        #expect(!decide(work: PCodePaneWork(draft: true)), "unsent text")
+        #expect(!decide(work: PCodePaneWork(jobs: 1)))
+        #expect(!decide(work: PCodePaneWork(asidesReady: 1)))
+        #expect(!decide(work: nil), "can't tell what stopping would lose")
         #expect(PCodePaneWork(queued: 1).isQuiet == false, "a native composer's queued prompt")
         #expect(!PCodeWorkspace.shouldHibernate(
             hiddenFor: 700, after: 600, ready: true, activity: .idle, hostState: "idle",

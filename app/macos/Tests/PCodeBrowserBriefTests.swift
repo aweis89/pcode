@@ -40,16 +40,7 @@ struct PCodeBrowserBriefTests {
         #expect(!cleaned.contains(PCodeBrowserBrief.header))
     }
 
-    @Test func terminalTextIsOneLineWithNoReturnOrTab() throws {
-        let draft = try #require(PCodeBrowserBrief.terminalText(for: "first\n\n  second\r\nthird\tcol\r"))
-        #expect(draft == "\(PCodeBrowserBrief.header) first second third col \(PCodeBrowserBrief.footer) ")
-        #expect(!draft.contains("\n"))
-        #expect(!draft.contains("\r"))
-        #expect(!draft.contains("\t"))
-    }
-
     @Test func emptyTextHasNoDraft() {
         #expect(PCodeBrowserBrief.composerText(for: " \n\u{1b}\u{200B} ") == nil)
-        #expect(PCodeBrowserBrief.terminalText(for: "\r\n\t") == nil)
     }
 }

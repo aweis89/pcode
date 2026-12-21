@@ -15,7 +15,7 @@ extension PCodeWorkspace {
     func ownsSessionEdits(_ pane: PCodeSessionPane, sessionID: String) -> Bool {
         pane.sessionID == sessionID && panes.contains { $0 === pane }
             && pane.changesStore.editSessionID == sessionID
-            && PCodeInProgressSnapshot.matchesIdentity(sessionID, composerID: pane.composer?.state.sessionID,
+            && PCodeInProgressSnapshot.matchesIdentity(sessionID, composerID: pane.composer.state.sessionID,
                                                        hostSessionID: pane.hostStatus?.sessionID)
     }
 
@@ -23,7 +23,7 @@ extension PCodeWorkspace {
     fileprivate func isInProgress(_ pane: PCodeSessionPane, sessionID: String) -> Bool {
         let project = projectPath(for: pane)
         guard PCodeInProgressSnapshot.eligible(
-            sessionID: sessionID, composerID: pane.composer?.state.sessionID,
+            sessionID: sessionID, composerID: pane.composer.state.sessionID,
             hostSessionID: pane.hostStatus?.sessionID, activity: activity(for: .pane(pane)),
             hidden: hiddenFolders.contains(project),
             archived: tasksByProject[project]?.contains { $0.archived && $0.sessionID == sessionID } == true

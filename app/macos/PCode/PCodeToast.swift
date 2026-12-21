@@ -74,22 +74,8 @@ final class PCodeToast: ObservableObject {
     }
 
     /// Where the active editor sits in the pane, in points.
-    ///
-    /// With a dock shown, uses the dock's cursor and card bounds in this
-    /// terminal's coordinates so toasts center over the docked card (including
-    /// inside `/btw`) and clear its rounded border.
     func placement(in size: CGSize) -> Placement {
-        guard let surfaceView else {
-            return Placement(cursor: nil, minX: 0, width: size.width, minBottomGap: 0)
-        }
-        guard let dock = surfaceView.existingPCodeDock,
-              let layout = dock.cardLayout(in: size, drawer: surfaceView.existingPCodeDrawer)
-        else {
-            return Placement(cursor: surfaceView.pcodeCursorCell, minX: 0, width: size.width, minBottomGap: 0)
-        }
-        let cursor = surfaceView.pcodeCursorCell?.offsetBy(dx: layout.editorRect.minX, dy: layout.editorRect.minY)
-        let width = layout.editorRect.width > 0 ? layout.editorRect.width : size.width
-        return Placement(cursor: cursor, minX: layout.editorRect.minX, width: width, minBottomGap: layout.cardTopFromBottom)
+        Placement(cursor: surfaceView?.pcodeCursorCell, minX: 0, width: size.width, minBottomGap: 0)
     }
 }
 

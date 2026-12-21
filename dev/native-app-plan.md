@@ -458,11 +458,12 @@ the router and with `TERMINAL_COMMANDS`.
 
 #### Cutover and what is still not native (2026-11-28)
 
-`native_composer` defaults to `on`: new session panes run no terminal for the
-session. `native_composer off` (or `PCODE_NATIVE_COMPOSER=0`) brings back the
-editor-only terminal client in new panes; both paths were smoke-tested. While
-both exist a pane runs exactly one of them (`PCodeSessionPane.surface` xor
-`composer`).
+Session panes run no terminal for the session. The `native_composer`
+preference that brought back the editor-only terminal client was removed in
+December 2026, with `PCodeDock`, `PCodeDockedSurface`, the APC composer status
+(`pcode;composer`, `pcode;ready`, `pcode;dock-rows`, `pcode;startup-input`),
+Peek's scroll shield, hidden-pane presizing and the in-place surface relaunch:
+`PCodeSessionPane.composer` is now required and the pane has no `surface`.
 
 The `/btw` drawer in native panes: `read_asides` (bare `/btw`) and a fresh
 answer (when the composer is empty) open the newest thread; Ctrl+\ steps
@@ -490,9 +491,9 @@ Still not native, or not verified natively:
   them by session or saved host id on relaunch.
 - The launcher's Enter can open two "New session" panes (seen with the flag on
   and off; not investigated).
-- Peek's scroll shield and the terminal-only dock code (`PCodeDock`,
-  `PCodeDockedSurface`, the APC composer status) stay for the flag-off path;
-  removing them, and step 4, wait on deciding to drop that path.
+- Some `PCodeHooks` entries are dead since the flag-off path went
+  (`clickableHeight`, `clicksThroughOnFocus`, `didMouseUp`, `willKeyDown`); they
+  stay until the patch series drops their call sites.
 
 ### 4. Swap the container (only if 3b is done)
 

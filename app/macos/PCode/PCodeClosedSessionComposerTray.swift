@@ -124,7 +124,7 @@ struct PCodeClosedSessionComposerTray: View {
                 PCodeThinkingToggle(shown: showsThinking, action: onToggleThinking)
                     .layoutPriority(0.9)
             }
-            .frame(height: PCodeDock.statusStripHeight)
+            .frame(height: PCodeComposerStatus.stripHeight)
             .padding(.horizontal, 6)
 
             // Composer card matching `PCodeNativeSessionPaneContent.composerCard`.

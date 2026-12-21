@@ -1,7 +1,5 @@
 import io
-import os
 import sys
-import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -465,7 +463,6 @@ def test_explicit_host_without_a_model_stays_in_process_in_a_terminal(monkeypatc
     monkeypatch.setattr(sys, "argv", ["pcode", "--host", "--no-worktree", "-C", str(tmp_path)])
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    monkeypatch.delenv("PCODE_EDITOR_ONLY", raising=False)
     with (
         patch("pcode.app.load_preferences", return_value={}),
         patch("pcode.app._run_hosted", side_effect=AssertionError("hosted")),
@@ -473,27 +470,3 @@ def test_explicit_host_without_a_model_stays_in_process_in_a_terminal(monkeypatc
     ):
         main()
     assert app.call_args.kwargs.get("host") is None
-
-
-def test_explicit_host_without_a_model_starts_a_preview_host(monkeypatch, tmp_path):
-    # Pcode.app runs every pane as `pcode --host`, model or not.
-    monkeypatch.setattr(sys, "argv", ["pcode", "--host", "--no-worktree", "-C", str(tmp_path)])
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    monkeypatch.setenv("PCODE_EDITOR_ONLY", "1")
-    monkeypatch.setenv("PCODE_HOST_ID", "0123abcd")
-    hosts = Path(tempfile.mkdtemp(dir="/tmp"))  # Socket paths have a short limit.
-    monkeypatch.setenv("PCODE_HOST_DIR", str(hosts))
-    with (
-        patch("pcode.project_trust.prompt_trust"),
-        patch("pcode.remote.spawn_host", return_value=("h1", None, tmp_path / "log")) as spawn,
-        patch("pcode.app._tidy_stopped_host"),
-        patch("pcode.app.PreviewApp") as app,
-    ):
-        main()
-    assert spawn.call_args.kwargs["model"] is None
-    # The id the app picked, so closing the pane stops this host before it reports one.
-    assert spawn.call_args.kwargs["identity"] == "0123abcd"
-    assert "PCODE_HOST_ID" not in os.environ
-    assert app.call_args.kwargs["host"] is not None
-    hosts.rmdir()

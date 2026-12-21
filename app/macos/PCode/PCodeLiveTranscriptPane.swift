@@ -75,8 +75,6 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// Receives `(isManual, unavailableDuration)` where `unavailableDuration` is how long
     /// the host has been missing/unreachable in this wait cycle.
     var onRequestRelaunch: ((_ isManual: Bool, _ unavailableDuration: TimeInterval) -> RelaunchOutcome)?
-    /// Called once connected so the workspace can reset retry counters for this pane.
-    var onConnected: (() -> Void)?
     /// Forwarded every decoded host event (including initial history and catch-up calls)
     /// so the pane's Session Inspector stores stay in sync with the transcript.
     var onHostEvent: ((PCodeHostEvent) -> Void)?
@@ -94,8 +92,6 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// Live `thinking_mode` already known by an attached composer session (covers hosts
     /// started before `HostEntry.show_thinking` existed, without waiting for `welcome`).
     var liveThinkingMode: (() -> String?)?
-    /// Non-zero when this pane was just created by an automatic host relaunch.
-    var initialRelaunchAttempt: Int = 0
     var maxRelaunchAttempts: Int = 2
 
     private let socketClient = PCodeHostSocketClient()
@@ -324,9 +320,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
             onHostEvent?(.sessionMetadata(model: "", effort: "", context: "", rateLimitFallbackFrom: "", team: nil))
             onHostEvent?(.sessionContext(PCodeSessionContext()))
         }
-        connectionState = initialRelaunchAttempt > 0
-            ? .relaunching(attempt: initialRelaunchAttempt, maxAttempts: maxRelaunchAttempts)
-            : .starting
+        connectionState = .starting
 
         let newReducer = PCodeTranscriptEventReducer(documentView: documentView)
         newReducer.onActiveAgentCount = onActiveAgentCount
@@ -429,9 +423,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
     private func resume(documentView: PCodeTranscriptDocumentView, reducer: PCodeTranscriptEventReducer) {
         attachGeneration &+= 1
         let gen = attachGeneration
-        connectionState = initialRelaunchAttempt > 0
-            ? .relaunching(attempt: initialRelaunchAttempt, maxAttempts: maxRelaunchAttempts)
-            : .starting
+        connectionState = .starting
         if let sockPath = resolveHostTarget(sessionID: attachedSessionID, hostID: attachedHostID).socketPath {
             connectToHost(socketPath: sockPath, generation: gen, documentView: documentView, reducer: reducer)
         } else {
@@ -674,9 +666,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 self.unavailableSince = nil
                 self.waitStartedAt = nil
                 self.waitingAfterStop = false
-                self.initialRelaunchAttempt = 0
                 self.connectionState = .connected
-                self.onConnected?()
                 self.paceMode = welcome.pacedScrollback
                 documentView.paceMode = welcome.pacedScrollback
                 self.hostHistoryDrawn = true

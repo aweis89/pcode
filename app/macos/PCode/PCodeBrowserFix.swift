@@ -122,21 +122,6 @@ enum PCodeBrowserFixBrief {
         return "\(lead) \(what)\n\n\(block)\(tail)"
     }
 
-    /// The draft for a terminal composer, on one line (see `PCodeBrowserBrief.terminalText`).
-    static func terminalText(_ context: Context) -> String? {
-        let what = oneLine(description(context))
-        guard !what.isEmpty, let block = PCodeBrowserBrief.terminalText(for: untrustedBody(context)) else { return nil }
-        let tail = trailer(context).map { oneLine($0) + " " }.joined()
-        return "\(lead) \(what) \(block)\(tail)"
-    }
-
-    private static func oneLine(_ text: String) -> String {
-        PCodeBrowserBrief.sanitized(text).replacingOccurrences(of: "\t", with: " ")
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-    }
 }
 
 // MARK: - Source hints
@@ -267,9 +252,9 @@ enum PCodeBrowserFixHandoff {
 
         var context = base
         let composer = pane.composer
-        let sharing = share && composer != nil && !tab.isClosed && canStillShare()
+        let sharing = share && !tab.isClosed && canStillShare()
         context.sharesTab = sharing
-        if sharing, let composer {
+        if sharing {
             if composer.connection == .attached {
                 workspace.shareBrowser(.share(tab.id), with: pane, toast: { composer.showToast($0) })
             } else {
@@ -279,14 +264,8 @@ enum PCodeBrowserFixHandoff {
         }
 
         workspace.select(pane)
-        if let surface = pane.surface {
-            guard let draft = PCodeBrowserFixBrief.terminalText(context) else { return }
-            surface.surfaceModel?.sendText(draft)
-            DispatchQueue.main.async { Ghostty.moveFocus(to: surface) }
-        } else if let composer {
-            guard let draft = PCodeBrowserFixBrief.composerText(context) else { return }
-            composer.insert(draft)
-        }
+        guard let draft = PCodeBrowserFixBrief.composerText(context) else { return }
+        composer.insert(draft)
     }
 
     /// A new session's host isn't attached yet, and sharing needs it: share once it is.
@@ -390,10 +369,10 @@ struct PCodeBrowserFixReview: View {
         return all.first
     }
 
-    /// Only native composers can share a tab (`/browser`).
+    /// Whether the target can share a tab (`/browser`).
     private var targetCanShare: Bool {
         switch target {
-        case .pane(let id): return workspace.panes.first { $0.id == id }?.composer != nil
+        case .pane(let id): return workspace.panes.contains { $0.id == id }
         case .newSession: return true
         case nil: return false
         }

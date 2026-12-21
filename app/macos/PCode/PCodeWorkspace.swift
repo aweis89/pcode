@@ -559,8 +559,6 @@ final class PCodeWorkspace: ObservableObject {
             self.syncOcclusion()
             if !self.peek.isShowing {
                 self.sidebar.scheduleHideIfPointerOutside()
-                // Put a peeked pane back at the size it will have when shown.
-                self.schedulePresize()
             }
         }
         peek.windowProvider = { [weak self] in self?.window }
@@ -576,8 +574,7 @@ final class PCodeWorkspace: ObservableObject {
                 return .passThrough
             }
             if let paneID = self.peek.target?.paneID,
-               let pane = self.panes.first(where: { $0.id == paneID }),
-               let composer = pane.composer {
+               let composer = self.panes.first(where: { $0.id == paneID })?.composer {
                 if composer.completion.isOpen {
                     composer.completion.close()
                     return .consumed
@@ -697,13 +694,6 @@ final class PCodeWorkspace: ObservableObject {
             }
         })
         observers.append(center.addObserver(
-            forName: PCodeWorkspace.sessionChanged, object: nil, queue: .main
-        ) { [weak self] note in
-            guard let self, let view = note.object as? Ghostty.SurfaceView,
-                  let pane = self.panes.first(where: { $0.surface === view }) else { return }
-            self.presentation(for: pane).sessionReported(pane, sessionID: view.pcodeSession, hostID: view.pcodeHost)
-        })
-        observers.append(center.addObserver(
             forName: PCodeProfileStore.profileWillBeDeletedNotification,
             object: PCodeProfileStore.shared,
             queue: nil
@@ -819,7 +809,6 @@ final class PCodeWorkspace: ObservableObject {
         }
         pane.hostID = hostID
         if let hostID { pane.lastHostID = hostID }
-        pane.noteSessionReported()
         sessionIDChanged(pane, from: old)
         syncDetachedHostStatuses()
         saveOpen()
@@ -833,24 +822,10 @@ final class PCodeWorkspace: ObservableObject {
     /// reloads only on this window's own events, so sessions updated elsewhere
     /// (a terminal, another window, a worker) went missing or kept a stale age.
     private static let historyReconcileInterval: TimeInterval = 30
-    /// How long a new pane's pcode gets to start before its terminal is judged.
-    private static let reconcileGrace: TimeInterval = 10
 
-    /// Close panes whose pcode has exited when their close never arrived.
-    ///
-    /// A pane normally closes on Ghostty's close-surface notification, and the
-    /// sidebar lists every pane as open. When that notification is lost, the
-    /// pane outlives its process: an empty transcript, listed as open forever
-    /// and reopened on the next launch. This backstop checks each terminal
-    /// directly rather than trusting the event.
+    /// The periodic backstop: hibernate idle panes and reread saved sessions.
     @MainActor
     func reconcilePanes(now: Date = Date()) {
-        let dead = panes.filter { pane in
-            // A native pane has no terminal process to judge; its composer watches the host.
-            guard let surface = pane.surface else { return false }
-            return now.timeIntervalSince(pane.createdAt) > Self.reconcileGrace && Self.processGone(surface)
-        }
-        dead.forEach(close)
         hibernateIdlePanes(now: now)
         // Nobody sees the sidebar while the window is hidden; `syncOcclusion`
         // reloads when it shows again. Keep polling while unhosted CLI locks are
@@ -958,39 +933,10 @@ final class PCodeWorkspace: ObservableObject {
             self.panes.remove(at: index)
             // As `close` lets go of a pane, but leaving its host to `release`.
             // Out of `panes` first: a terminal's close notification finds no pane.
-            if let surface = pane.surface { PCode.retire(surface) }
             pane.detachAgentHandlers()
-            pane.composer?.stop()
+            pane.composer.stop()
             self.saveOpen()
         }
-    }
-
-    /// Whether `view`'s command has exited: Ghostty saw it exit, or no process
-    /// has its terminal as controlling terminal any more.
-    @MainActor
-    static func processGone(
-        _ view: Ghostty.SurfaceView,
-        ttyInUse: (String) -> Bool? = PCodeWorkspace.ttyInUse
-    ) -> Bool {
-        guard view.surface != nil else { return false }  // Already freed: closing.
-        if view.processExited { return true }
-        guard let tty = view.surfaceModel?.ttyName, !tty.isEmpty else { return false }
-        return ttyInUse(tty) == false  // nil (could not tell): leave it to the notification.
-    }
-
-    /// Whether any process has the terminal at `path` as its controlling
-    /// terminal; nil when that can't be read.
-    static func ttyInUse(_ path: String) -> Bool? {
-        let device = path.hasPrefix("/") ? path : "/dev/\(path)"
-        var info = Darwin.stat()
-        guard Darwin.lstat(device, &info) == 0, (info.st_mode & S_IFMT) == S_IFCHR else { return nil }
-        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_TTY, Int32(info.st_rdev)]
-        var size = 0
-        // Asked with no buffer, the kernel answers with room to spare.
-        guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0 else { return nil }
-        var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, u_int(mib.count), &buffer, &size, nil, 0) == 0 else { return nil }
-        return size >= MemoryLayout<kinfo_proc>.stride
     }
 
     private func syncDetachedHostStatuses() {
@@ -1110,9 +1056,6 @@ final class PCodeWorkspace: ObservableObject {
     func syncColorScheme() {
         for pane in panes { pane.surfaces.forEach(PCode.applyColorScheme) }
     }
-
-    /// Posted by a surface whose `pcodeSession` changed.
-    static let sessionChanged = Notification.Name("com.pcode.workspace.sessionChanged")
 
     var selectedPane: PCodeSessionPane? { panes.first { $0.id == selected } }
 
@@ -1441,35 +1384,27 @@ final class PCodeWorkspace: ObservableObject {
               current.id == event.id,
               PCodeSessionAttention.load(sessionID: sessionID)?.id == current.id else { return false }
         let existing = panes.first { $0.sessionID == sessionID }
-        guard existing != nil || PCodeNativeComposer.enabled else { return false }
         guard let pane = existing ?? notificationInfo(sessionID: sessionID).flatMap({ open($0, select: false) }),
               pane.sessionID == sessionID else { return false }
-        if let composer = pane.composer {
-            // Never queue an answer behind a trust prompt or reconnect. A newly opened
-            // pane can take a few seconds to attach, during which the question can change.
-            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-            while composer.connection == .starting && ContinuousClock.now < deadline {
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
-            }
-            guard composer.connection == .attached, pane.composer === composer,
-                  panes.contains(where: { $0 === pane }), pane.sessionID == sessionID,
-                  sessionAttention[sessionID]?.id == event.id,
-                  PCodeSessionAttention.load(sessionID: sessionID)?.id == event.id else { return false }
-            // Keep the composer's one-shot override for the user's next typed prompt.
-            let accepted: Bool = await withCheckedContinuation { continuation in
-                composer.request("submit", [answer, composer.sendMode]) { _, error in
-                    continuation.resume(returning: error == nil)
-                }
-            }
-            guard accepted else { return false }
-            composer.noteUserSubmit()
-        } else if inline, existing != nil, let surfaceModel = pane.surface?.surfaceModel {
-            // Preserve inline chips for a live terminal. Raw keystrokes have no acceptance
-            // signal, so never use them for a notification's background reply.
-            surfaceModel.sendText(answer + "\r")
-        } else {
-            return false
+        let composer = pane.composer
+        // Never queue an answer behind a trust prompt or reconnect. A newly opened
+        // pane can take a few seconds to attach, during which the question can change.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while composer.connection == .starting && ContinuousClock.now < deadline {
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
         }
+        guard composer.connection == .attached,
+              panes.contains(where: { $0 === pane }), pane.sessionID == sessionID,
+              sessionAttention[sessionID]?.id == event.id,
+              PCodeSessionAttention.load(sessionID: sessionID)?.id == event.id else { return false }
+        // Keep the composer's one-shot override for the user's next typed prompt.
+        let accepted: Bool = await withCheckedContinuation { continuation in
+            composer.request("submit", [answer, composer.sendMode]) { _, error in
+                continuation.resume(returning: error == nil)
+            }
+        }
+        guard accepted else { return false }
+        composer.noteUserSubmit()
         if sessionAttention[sessionID]?.id == current.id { dismissAttention(for: sessionID) }
         return true
     }
@@ -1569,7 +1504,7 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// Native-composer panes whose session had no id yet (no turn had run) are saved by
+    /// Panes whose session had no id yet (no turn had run) are saved by
     /// their host instead, so a restart reattaches them rather than orphaning the host.
     private static let openHostsKey = "PCodeWorkspaceOpenHosts"
 
@@ -1584,13 +1519,12 @@ final class PCodeWorkspace: ObservableObject {
         return (try? JSONDecoder().decode([SavedHostPane].self, from: data)) ?? []
     }
 
-    /// The saved host panes still worth reopening: native panes are on, their host is
-    /// alive, and it holds no session that is open already.
+    /// The saved host panes still worth reopening: their host is alive, and it holds
+    /// no session that is open already.
     static func reopenableHostPanes(
         _ saved: [SavedHostPane], live: [(id: String, pid: Int32, sessionID: String)],
-        openSessions: Set<String>, nativeEnabled: Bool
+        openSessions: Set<String>
     ) -> [(pane: SavedHostPane, sessionID: String?)] {
-        guard nativeEnabled else { return [] }
         return saved.compactMap { pane in
             guard PCode.valid(pane.hostID, length: 8...8, hex: true),
                   let entry = live.first(where: { $0.id == pane.hostID }) else { return nil }
@@ -1601,8 +1535,7 @@ final class PCodeWorkspace: ObservableObject {
 
     private func reopenHostPanes(_ saved: [SavedHostPane], live: [(id: String, pid: Int32, sessionID: String)]) {
         let reopenable = Self.reopenableHostPanes(
-            saved, live: live, openSessions: Set(panes.compactMap(\.sessionID)),
-            nativeEnabled: PCodeNativeComposer.enabled)
+            saved, live: live, openSessions: Set(panes.compactMap(\.sessionID)))
         for (savedPane, sessionID) in reopenable {
             let pane = makeNativePane(
                 directory: savedPane.directory, projectPath: savedPane.projectPath,
@@ -2562,7 +2495,7 @@ final class PCodeWorkspace: ObservableObject {
     /// destination's own draft, and a follow-up belongs to its existing conversation.
     var pickerDraft: PCodeComposerSession? {
         guard showingDirectoryPicker, let pane = selectedPane, pane.isBlank,
-              let composer = pane.composer, !composer.isConductor,
+              case let composer = pane.composer, !composer.isConductor,
               pane.hasDraft || composer.worktreeChoice != .automatic else { return nil }
         return composer
     }
@@ -2612,10 +2545,10 @@ final class PCodeWorkspace: ObservableObject {
                 in: candidates, directory: dir, allowDraft: reuseDraft && source == nil
             ) {
                 pane = panes[index]
-                if let destination = pane.composer { source?.moveDraft(to: destination) }
+                source?.moveDraft(to: pane.composer)
             } else {
                 guard let created = makePane(
-                    args: ["--host"], directory: dir, projectPath: dir, sessionID: nil,
+                    directory: dir, projectPath: dir, sessionID: nil,
                     allowHomeFallback: false, draftSource: source
                 ) else { return nil }
                 adopt(created)
@@ -2729,8 +2662,7 @@ final class PCodeWorkspace: ObservableObject {
             updatedDate: responseDate,
             isOpen: true,
             paneID: pane.id,
-            info: saved,
-            hasTerminalSurface: pane.surface != nil)
+            info: saved)
     }
 
     @MainActor
@@ -2929,11 +2861,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         var promoted: PCodePeekPromotion?
         if shouldSelect {
-            promoted = peek.promoteToActive(
-                paneID: nil,
-                sessionID: info.id,
-                isTerminalPane: !PCodeNativeComposer.enabled
-            )
+            promoted = peek.promoteToActive(paneID: nil, sessionID: info.id)
             showingDirectoryPicker = false
         }
         guard PCode.valid(info.id, length: 1...64) else { return nil }
@@ -2947,7 +2875,6 @@ final class PCodeWorkspace: ObservableObject {
                 collapsedFolders.remove(project)
             }
             guard let pane = makePane(
-                args: ["--host", "-c", info.id],
                 directory: info.workspace,
                 projectPath: project,
                 sessionID: info.id,
@@ -2961,7 +2888,6 @@ final class PCodeWorkspace: ObservableObject {
             // momentarily looks inactive mid-wake.
             panes.append(pane)
             if dormant.contains(where: { $0.id == info.id }) { dormant.removeAll { $0.id == info.id } }
-            schedulePresize()
             saveOpen()
             if shouldSelect {
                 if let promoted {
@@ -2970,7 +2896,6 @@ final class PCodeWorkspace: ObservableObject {
                         paneID: pane.id,
                         sessionID: info.id,
                         wasLiveCard: promoted.wasLiveCard,
-                        wasTerminalPane: promoted.wasTerminalPane,
                         placement: promoted.placement
                     )
                     select(pane, preservePeekPromotion: true)
@@ -3024,7 +2949,6 @@ final class PCodeWorkspace: ObservableObject {
             collapsedFolders.remove(normalizedProject)
             showingDirectoryPicker = false
             guard let pane = makePane(
-                args: ["--attach", hostID],
                 directory: normalizedDir,
                 projectPath: normalizedProject,
                 sessionID: cleanSessionID,
@@ -3048,7 +2972,6 @@ final class PCodeWorkspace: ObservableObject {
                 }
             }
             panes.insert(pane, at: 0)
-            schedulePresize()
             saveOpen()
             if shouldSelect {
                 select(pane)
@@ -3166,10 +3089,7 @@ final class PCodeWorkspace: ObservableObject {
         openForPeek(target) { [weak self] pane in
             guard let self else { return }
             MainActor.assumeIsolated { _ = self.presentWokenPeek(pane) }
-            guard let composer = pane.composer else {
-                DispatchQueue.main.async { pane.focusInput() }
-                return
-            }
+            let composer = pane.composer
             switch action {
             case .focusEditor:
                 DispatchQueue.main.async { composer.focus() }
@@ -3234,8 +3154,7 @@ final class PCodeWorkspace: ObservableObject {
         guard !isGlobalBrowserFullWidth else { return }
         if let target = composerShortcutPeek, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
-               let pane = panes.first(where: { $0.id == paneID }),
-               let composer = pane.composer {
+               let composer = panes.first(where: { $0.id == paneID })?.composer {
                 peek.engage()
                 composer.openModelPicker()
             } else if !target.isOpen {
@@ -3243,7 +3162,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             return
         }
-        selectedPane?.composer?.openModelPicker()
+        selectedPane?.composer.openModelPicker()
     }
 
     /// Route ⌘⌥N / ⌘⌥P to Conductor when it is focused (or in narrow overlay mode), to the
@@ -3257,15 +3176,14 @@ final class PCodeWorkspace: ObservableObject {
         guard !isGlobalBrowserFullWidth else { return }
         if let target = composerShortcutPeek, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
-               let pane = panes.first(where: { $0.id == paneID }),
-               let composer = pane.composer {
+               let composer = panes.first(where: { $0.id == paneID })?.composer {
                 peek.engage()
                 composer.adjustEffort(direction)
             } else if !target.isOpen {
                 openForPeek(target) { [weak self] pane in
                     guard let self else { return }
                     let host = MainActor.assumeIsolated { self.presentWokenPeek(pane) }
-                    pane.composer?.adjustEffort(direction)
+                    pane.composer.adjustEffort(direction)
                     // A mounted editor replaces search and its focused field. A
                     // newly live preview leaves search open for keyboard navigation.
                     if !host.peek.isShowing { DispatchQueue.main.async { pane.focusInput() } }
@@ -3273,7 +3191,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             return
         }
-        selectedPane?.composer?.adjustEffort(direction)
+        selectedPane?.composer.adjustEffort(direction)
     }
 
     /// Route ⇧⌘K to Conductor when it is focused (or in narrow overlay mode), to the
@@ -3287,14 +3205,14 @@ final class PCodeWorkspace: ObservableObject {
         guard !isGlobalBrowserFullWidth else { return }
         if let target = composerShortcutPeek, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
-               let pane = panes.first(where: { $0.id == paneID }),
-               let composer = pane.composer, !composer.state.plan.isEmpty {
+               let composer = panes.first(where: { $0.id == paneID })?.composer,
+               !composer.state.plan.isEmpty {
                 peek.engage()
                 composer.togglePlan()
             }
             return
         }
-        selectedPane?.composer?.togglePlan()
+        selectedPane?.composer.togglePlan()
     }
 
     // MARK: Session Forking
@@ -3385,7 +3303,7 @@ final class PCodeWorkspace: ObservableObject {
     func presentForkSheetForSelectedPane() {
         guard !showingDirectoryPicker, !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
         guard let target = forkTarget(for: pane) else {
-            pane.composer?.showToast("Nothing to fork yet: send a message first.")
+            pane.composer.showToast("Nothing to fork yet: send a message first.")
             return
         }
         presentForkSheet(target)
@@ -3418,15 +3336,7 @@ final class PCodeWorkspace: ObservableObject {
             if !request.switchToFork && prompt.isEmpty && sidebarSortMode == .byStatus {
                 revealActiveFork(sessionID: target.sourceSessionID)
             }
-            var args = ["--host", "-c", target.sourceSessionID, "--fork", "--worktree"]
-            if let turnID = target.turnID, !turnID.isEmpty {
-                args += ["--fork-turn", turnID]
-            }
-            if !PCodeNativeComposer.enabled, !prompt.isEmpty {
-                args += ["--", prompt]
-            }
             guard let pane = makePane(
-                args: args,
                 directory: target.directory,
                 projectPath: project,
                 sessionID: nil,
@@ -3435,16 +3345,15 @@ final class PCodeWorkspace: ObservableObject {
             pane.openedLabel = target.sourceTitle
             adopt(pane)
             panes.append(pane)
-            schedulePresize()
             saveOpen()
 
             if !prompt.isEmpty {
-                _ = pane.composer?.submit(prompt)
+                _ = pane.composer.submit(prompt)
             }
             if request.switchToFork {
                 select(pane)
             } else {
-                selectedPane?.composer?.showToast("Forked in background — check the sidebar.")
+                selectedPane?.composer.showToast("Forked in background — check the sidebar.")
             }
             createdPane = pane
         }
@@ -3481,7 +3390,7 @@ final class PCodeWorkspace: ObservableObject {
         var ids = Set<String>()
         for pane in panes where self.projectPath(for: pane) == normalized {
             if let id = pane.launchedTaskID { ids.insert(id) }
-            if let id = pane.composer?.pendingTaskID { ids.insert(id) }
+            if let id = pane.composer.pendingTaskID { ids.insert(id) }
         }
         return ids
     }
@@ -3567,7 +3476,7 @@ final class PCodeWorkspace: ObservableObject {
             } else if let info = savedSession(id) {
                 open(info)
             } else {
-                selectedPane?.composer?.showToast("Check-in session not found.")
+                selectedPane?.composer.showToast("Check-in session not found.")
             }
             return
         }
@@ -3787,7 +3696,7 @@ final class PCodeWorkspace: ObservableObject {
         let matching = panes.filter { pane in
             self.projectPath(for: pane) == normalized
                 && (pane.sessionID?.isEmpty ?? true)
-                && (pane.launchedTaskID == id || pane.composer?.pendingTaskID == id)
+                && (pane.launchedTaskID == id || pane.composer.pendingTaskID == id)
         }
         for pane in matching {
             close(pane, preserveLayout: true)
@@ -3827,11 +3736,11 @@ final class PCodeWorkspace: ObservableObject {
         var latest = PCodeTaskStore.get(id: task.id, projectPath: normalized) ?? task
         let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: taskPrerequisites(for: normalized))
         guard blockers.isEmpty else {
-            selectedPane?.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
+            selectedPane?.composer.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
             return nil
         }
-        if panes.contains(where: { $0.launchedTaskID == latest.id || $0.composer?.pendingTaskID == latest.id }) {
-            selectedPane?.composer?.showToast("Task \(latest.id) is already starting.")
+        if panes.contains(where: { $0.launchedTaskID == latest.id || $0.composer.pendingTaskID == latest.id }) {
+            selectedPane?.composer.showToast("Task \(latest.id) is already starting.")
             return nil
         }
         guard latest.sessionID.isEmpty, !latest.done else {
@@ -3841,7 +3750,7 @@ final class PCodeWorkspace: ObservableObject {
             return nil
         }
         if PCodeTaskStore.isClaimed(id: latest.id, projectPath: normalized) {
-            selectedPane?.composer?.showToast("Task \(latest.id) is already being started by another process.")
+            selectedPane?.composer.showToast("Task \(latest.id) is already being started by another process.")
             return nil
         }
         let addition = addingPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3849,7 +3758,7 @@ final class PCodeWorkspace: ObservableObject {
             let body = latest.body.trimmingCharacters(in: .whitespacesAndNewlines)
             latest.body = body.isEmpty ? addition : "\(body)\n\n\(addition)"
             guard let saved = saveTask(latest, projectPath: normalized) else {
-                selectedPane?.composer?.showToast("Could not save task \(latest.id).")
+                selectedPane?.composer.showToast("Could not save task \(latest.id).")
                 return nil
             }
             latest = saved
@@ -3858,12 +3767,7 @@ final class PCodeWorkspace: ObservableObject {
         collapsedFolders.remove(normalized)
         showingDirectoryPicker = false
 
-        var args = ["--host", "--task", latest.id]
-        if !PCodeNativeComposer.enabled, !latest.promptText.isEmpty {
-            args += ["--", latest.promptText]
-        }
         guard let pane = makePane(
-            args: args,
             directory: normalized,
             projectPath: normalized,
             sessionID: nil,
@@ -3885,11 +3789,10 @@ final class PCodeWorkspace: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + PCodeMotion.scaled(0.5)) { [weak pane] in
             pane?.launchGlideTaskID = nil
         }
-        schedulePresize()
         saveOpen()
         if !latest.promptText.isEmpty {
             // Literal prompt submission: never treat leading `/` or `!` as a slash/shell command.
-            _ = pane.composer?.submitPrompt(latest.promptText)
+            _ = pane.composer.submitPrompt(latest.promptText)
         }
         if switchToSession {
             select(pane)
@@ -3903,20 +3806,18 @@ final class PCodeWorkspace: ObservableObject {
         let latest = PCodeTaskStore.get(id: task.id, projectPath: project) ?? task
         let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: taskPrerequisites(for: project))
         guard blockers.isEmpty else {
-            pane.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
+            pane.composer.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
             return
         }
         guard latest.sessionID.isEmpty, !latest.done else {
-            pane.composer?.showToast("Task \(latest.id) is already started or done.")
+            pane.composer.showToast("Task \(latest.id) is already started or done.")
             return
         }
         if PCodeTaskStore.isClaimed(id: latest.id, projectPath: project) {
-            pane.composer?.showToast("Task \(latest.id) is already being started by another process.")
+            pane.composer.showToast("Task \(latest.id) is already being started by another process.")
             return
         }
-        guard let composer = pane.composer else {
-            return
-        }
+        let composer = pane.composer
         if let sid = pane.sessionID, !sid.isEmpty {
             _ = try? PCodeTaskStore.bindSession(sid, id: latest.id, projectPath: project)
             taskWatcher.reload(projectPath: project)
@@ -3941,7 +3842,7 @@ final class PCodeWorkspace: ObservableObject {
             open(info, select: true)
             return panes.first(where: { $0.sessionID == info.id })
         }
-        selectedPane?.composer?.showToast("Session \(String(needle.prefix(8))) not found.")
+        selectedPane?.composer.showToast("Session \(String(needle.prefix(8))) not found.")
         return nil
     }
 
@@ -3978,13 +3879,13 @@ final class PCodeWorkspace: ObservableObject {
 
     func canRetryBoardCard(_ card: PCodeBoardCard) -> Bool {
         guard let pane = pane(forBoardCard: card) else { return false }
-        return Self.canRetryBoardCard(card, connection: pane.composer?.connection)
+        return Self.canRetryBoardCard(card, connection: pane.composer.connection)
     }
 
     func retryBoardCard(_ card: PCodeBoardCard) {
         guard canRetryBoardCard(card),
               let pane = pane(forBoardCard: card) else { return }
-        pane.composer?.triggerManualReopen()
+        pane.composer.triggerManualReopen()
     }
 
     func returnBoardCardToBacklog(_ card: PCodeBoardCard) {
@@ -4040,7 +3941,7 @@ final class PCodeWorkspace: ObservableObject {
         resolution: PCodeSidebarStatus.Resolution
     ) -> PCodeBoardSessionSnapshot {
         let saved = info(for: pane)
-        let plan = pane.composer?.state.plan ?? []
+        let plan = pane.composer.state.plan
         let planCount = PCodePlanProgress.count(plan)
         let headline = PCodePlanProgress.headline(plan)
         let updated = sessionID.isEmpty
@@ -4076,7 +3977,7 @@ final class PCodeWorkspace: ObservableObject {
 
         for pane in panes where self.projectPath(for: pane) == normalized {
             let resolution = statusResolution(for: .pane(pane))
-            let taskID = [pane.launchedTaskID, pane.composer?.pendingTaskID]
+            let taskID = [pane.launchedTaskID, pane.composer.pendingTaskID]
                 .compactMap { $0 }
                 .first { !$0.isEmpty }
             if let sid = pane.sessionID, !sid.isEmpty {
@@ -4094,8 +3995,8 @@ final class PCodeWorkspace: ObservableObject {
             } else if let taskID, launchingSessions[taskID] == nil {
                 let activity = PCodeTaskBoard.launchingActivity(
                     resolution: resolution,
-                    composerConnection: pane.composer?.connection,
-                    composerIsBusy: pane.composer?.isBusy ?? false
+                    composerConnection: pane.composer.connection,
+                    composerIsBusy: pane.composer.isBusy
                 )
                 launchingSessions[taskID] = boardSessionSnapshot(
                     for: pane,
@@ -4539,71 +4440,8 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    // MARK: Hidden panes' sizes
-
-    /// The session area's size, measured by the view; hidden panes are sized to it.
-    var detailSize: CGSize = .zero {
-        didSet { if detailSize != oldValue { schedulePresize() } }
-    }
-
-    private var presizeWork: DispatchWorkItem?
-
-    /// Presize once things settle: not on every frame of a live window resize
-    /// (each one reflows every hidden terminal and signals every hidden pcode),
-    /// and after a newly shown pane has been laid out, so it can be measured.
-    func schedulePresize() {
-        presizeWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.presizeHidden() }
-        presizeWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
-    }
-
-    /// Give every hidden pane's terminals the size they will have when shown.
-    ///
-    /// A hidden pane is in no window, so nothing lays its terminals out: they
-    /// keep the size they were made with (a few dozen columns), pcode in them
-    /// draws to that, and showing one reflows everything at once. Sized to
-    /// match the shown pane, showing it changes nothing.
-    func presizeHidden() {
-        guard let window, detailSize.width > 0, detailSize.height > 0 else { return }
-        let scale = window.backingScaleFactor
-        let shown = selectedPane
-        let shownCard = shown?.surface?.existingPCodeDrawer?.isOpen == true
-            ? nil
-            : Self.pixels(shown?.surface)
-        for pane in panes where pane.id != selected && pane.id != alongsideID && otherOwner(of: pane) == nil {
-            guard let surface = pane.surface else { continue }  // Native: no terminal to size.
-            let cell = surface.cellSize.height > 0 ? surface.cellSize.height : 18
-            let heightPx = UInt32(max(1, PCodeDock.cardHeight(rows: PCodeDock.gridRows, cell: cell) * scale))
-            let card: (UInt32, UInt32)
-            if let drawer = surface.existingPCodeDrawer, drawer.isOpen {
-                let h = PCodeDock.horizontalLayout(
-                    in: detailSize.width,
-                    drawerOpen: true,
-                    drawerFraction: drawer.fraction)
-                card = (UInt32(max(1, h.cardWidth * scale)), heightPx)
-            } else {
-                let h = PCodeDock.horizontalLayout(in: detailSize.width)
-                card = shownCard ?? (UInt32(max(1, h.cardWidth * scale)), heightPx)
-            }
-            Self.setSize(surface, card, scale: scale)
-        }
-    }
-
-    private static func pixels(_ view: Ghostty.SurfaceView?) -> (UInt32, UInt32)? {
-        guard let view, view.window != nil, let surface = view.surface else { return nil }
-        let size = ghostty_surface_size(surface)
-        guard size.width_px > 0, size.height_px > 0 else { return nil }
-        return (size.width_px, size.height_px)
-    }
-
-    private static func setSize(_ view: Ghostty.SurfaceView, _ pixels: (UInt32, UInt32), scale: CGFloat) {
-        guard let surface = view.surface, view.window == nil else { return }
-        let current = ghostty_surface_size(surface)
-        guard current.width_px != pixels.0 || current.height_px != pixels.1 else { return }
-        ghostty_surface_set_content_scale(surface, scale, scale)
-        ghostty_surface_set_size(surface, pixels.0, pixels.1)
-    }
+    /// The session area's size, measured by the view.
+    var detailSize: CGSize = .zero
 
     private func adopt(_ pane: PCodeSessionPane) {
         // The creating presentation may disappear before the first turn. Bind
@@ -4679,7 +4517,7 @@ final class PCodeWorkspace: ObservableObject {
             self.resources.objectWillChange.send()
         }
         // Sending a prompt in a session is as deliberate as reading gets, and resolves prior errors.
-        pane.composer?.onUserSubmit = { [weak self, weak pane] in
+        pane.composer.onUserSubmit = { [weak self, weak pane] in
             guard let pane, let self = self?.presentation(for: pane) else { return }
             let key = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
             if self.statusGroupSticky?.key == key {
@@ -5016,7 +4854,7 @@ final class PCodeWorkspace: ObservableObject {
             pane.paneErrorDismissed = acknowledged
             if acknowledged {
                 pane.dismissFailure()
-                pane.composer?.dismissAuthRetry()
+                pane.composer.dismissAuthRetry()
             } else {
                 pane.restoreFailure()
             }
@@ -5670,7 +5508,7 @@ final class PCodeWorkspace: ObservableObject {
         guard spaceLayout.focused == .sessions, !isConductorSplitOverlay, let pane = selectedPane,
               !pane.inspectorState.isExpanded, pane.agentsStore.overview.mode != .expanded,
               !(pane.inspectorState.isOpen && pane.agentsStore.overview.inspectorOverlays),
-              pane.composer?.btwDrawer.isOpen != true else { return }
+              pane.composer.btwDrawer.isOpen != true else { return }
         pane.focusInput()
     }
 
@@ -5790,18 +5628,14 @@ final class PCodeWorkspace: ObservableObject {
         defer { PCodeHangWatchdog.shared.record(.selectEnd) }
         if recordHistory && (showingBoard || selected != pane.id) { leaveNavigationLocation() }
         if !preservePeekPromotion {
-            peekPromotion = peek.promoteToActive(
-                paneID: pane.id,
-                sessionID: pane.sessionID,
-                isTerminalPane: pane.surface != nil
-            )
+            peekPromotion = peek.promoteToActive(paneID: pane.id, sessionID: pane.sessionID)
         }
         spaceLayout.activate(.sessions)
         let previous = selectedPane
         let changing = selected != pane.id
         if changing, let leaving = previous {
             // The composer being left keeps its unsent text as a draft (`drafts.py`).
-            leaving.composer?.saveDrafts()
+            leaving.composer.saveDrafts()
             recordLastSeen(leaving)
             leaving.newDividerPosition = nil
         }
@@ -5835,9 +5669,8 @@ final class PCodeWorkspace: ObservableObject {
         conductor.previousResponder = nil
         // Docked Conductor takes the right edge `/btw` uses, so don't leave a hidden drawer open
         // on the newly selected pane (its Side pill would look active and swallow the first click).
-        if conductor.isDockedVisible,
-           let composer = pane.composer, composer.btwDrawer.isOpen {
-            composer.closeBtw()
+        if conductor.isDockedVisible, pane.composer.btwDrawer.isOpen {
+            pane.composer.closeBtw()
         }
         saveSelected()
         // A new session left untouched goes away rather than lingering in the sidebar.
@@ -5853,8 +5686,6 @@ final class PCodeWorkspace: ObservableObject {
         }
         if changing { restartDwell() }
         syncOcclusion()
-        // The pane just hidden keeps its size; the others follow the shown one.
-        schedulePresize()
         // After SwiftUI has put the pane's views in the window.
         let skipFocus = suppressNextSelectFocus
         DispatchQueue.main.async { [weak self, weak pane] in
@@ -5868,175 +5699,10 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Maximum automatic host relaunches before showing the fallback error card with Reopen.
     static let maxHostRelaunchAttempts = 2
-    /// How long a pane with a live host entry is allowed to boot before being treated as stuck.
-    private static let bootingHostGrace: TimeInterval = 30
 
-    /// Reset automatic relaunch state once a pane's transcript connects to its host.
-    func noteHostConnected(for surface: Ghostty.SurfaceView) {
-        surface.pcodeHostRelaunchAttempt = 0
-        if let pane = panes.first(where: { $0.surface === surface }) {
-            pane.hostRelaunchAttempts = 0
-            pane.sawOpenElsewhere = false
-        }
-    }
-
-    /// Decide whether a pane whose host never appeared (or stopped) should relaunch in place,
-    /// keep waiting, or show the fallback failure card. Pure decision helper for unit tests.
-    static func hostRecoveryAction(
-        attempts: Int,
-        maxAttempts: Int = maxHostRelaunchAttempts,
-        isManual: Bool,
-        needsInput: Bool,
-        hostEntryAlive: Bool,
-        unavailableDuration: TimeInterval,
-        openElsewhere: Bool,
-        sawOpenElsewhere: Bool = false
-    ) -> PCodeLiveTranscriptController.RelaunchOutcome? {
-        if !isManual {
-            if needsInput { return .keepWaiting }
-            if hostEntryAlive && unavailableDuration < bootingHostGrace { return .keepWaiting }
-        }
-        if openElsewhere {
-            if !isManual && !sawOpenElsewhere {
-                return .keepWaiting
-            }
-            return .failed("This session is open in another terminal.")
-        }
-        let effectiveAttempts = isManual ? 0 : attempts
-        if effectiveAttempts >= maxAttempts {
-            return nil // Caller attaches log tail and returns `.failed(...)`.
-        }
-        return .relaunched(attempt: effectiveAttempts + 1, maxAttempts: maxAttempts)
-    }
-
-    /// Relaunch a session pane's host in place when its host failed to start or died unexpectedly.
-    func handleHostUnavailable(
-        for surface: Ghostty.SurfaceView,
-        isManual: Bool,
-        unavailableDuration: TimeInterval = 0
-    ) -> PCodeLiveTranscriptController.RelaunchOutcome {
-        guard !restarting,
-              let index = panes.firstIndex(where: { $0.surface === surface })
-        else {
-            return .keepWaiting
-        }
-        let pane = panes[index]
-        let sessionID = pane.sessionID.flatMap { $0.isEmpty ? nil : $0 }
-        let entries = PCodeSessionInfo.liveHostEntries()
-        let hostEntryAlive = entries.contains { entry in
-            if let sid = sessionID, entry.sessionID == sid { return true }
-            if let hid = pane.hostID ?? pane.launchHostID, !hid.isEmpty, entry.id == hid { return true }
-            return false
-        }
-        let openElsewhere: Bool = {
-            guard let sid = sessionID else { return false }
-            let isHosted = entries.contains { $0.sessionID == sid }
-            return !isHosted && PCodeSessionInfo.isOpen(sid)
-        }()
-        let decision = Self.hostRecoveryAction(
-            attempts: pane.hostRelaunchAttempts,
-            maxAttempts: Self.maxHostRelaunchAttempts,
-            isManual: isManual,
-            needsInput: surface.existingPCodeDock?.needsInput == true,
-            hostEntryAlive: hostEntryAlive,
-            unavailableDuration: unavailableDuration,
-            openElsewhere: openElsewhere,
-            sawOpenElsewhere: pane.sawOpenElsewhere)
-        pane.sawOpenElsewhere = openElsewhere
-        guard let decision else {
-            let tail = PCodeSessionInfo.hostLogTail(hostID: pane.launchHostID)
-                ?? PCodeSessionInfo.hostLogTail(hostID: pane.hostID ?? pane.lastHostID)
-            return .failed(tail ?? "The session host didn't start in time.")
-        }
-        guard case .relaunched(let attempt, let maxAttempts) = decision else {
-            return decision
-        }
-        // Stop any stuck or broken host for this pane before spawning its replacement,
-        // so the new pane doesn't reattach to the same host or leak an orphan.
-        let oldHostID = pane.hostID ?? pane.lastHostID ?? pane.hostStatus?.hostID ?? pane.launchHostID
-        if Self.stopHost(hostID: oldHostID, sessionID: sessionID).isEmpty,
-           let launchHostID = pane.launchHostID {
-            for delay in [2.0, 6.0] {
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) {
-                    _ = Self.stopHost(hostID: launchHostID, sessionID: nil)
-                }
-            }
-        }
-        let args = sessionID.map { ["--host", "-c", $0] } ?? ["--host"]
-        guard let fresh = makePane(
-            args: args,
-            directory: pane.directory,
-            projectPath: pane.projectPath,
-            sessionID: sessionID
-        ) else {
-            return .failed("Could not start a new session pane.")
-        }
-        fresh.openedLabel = pane.openedLabel
-        fresh.unseen = pane.unseen
-        fresh.hostRelaunchAttempts = attempt
-        fresh.surface?.pcodeHostRelaunchAttempt = attempt
-        MainActor.assumeIsolated {
-            fresh.inspectorState.isOpen = pane.inspectorState.isOpen
-            fresh.inspectorState.activeTab = pane.inspectorState.activeTab
-            fresh.inspectorState.adoptFileList(from: pane.inspectorState)
-            fresh.inspectorState.viewerMode = pane.inspectorState.viewerMode
-            fresh.inspectorState.activityFilter = pane.inspectorState.activityFilter
-            fresh.inspectorState.activityToolFilter = pane.inspectorState.activityToolFilter
-            fresh.inspectorState.diffScope = pane.inspectorState.diffScope
-            fresh.inspectorState.uncommittedOnly = pane.inspectorState.uncommittedOnly
-            fresh.inspectorState.diffLayout = pane.inspectorState.diffLayout
-            fresh.inspectorState.splitFraction = pane.inspectorState.splitFraction
-            fresh.inspectorState.isExpanded = pane.inspectorState.isExpanded
-            fresh.inspectorState.focusedFilePath = pane.inspectorState.focusedFilePath
-            fresh.inspectorState.focusedAgentID = pane.inspectorState.focusedAgentID
-            fresh.inspectorState.focusedCommandID = pane.inspectorState.focusedCommandID
-            fresh.inspectorState.collapsedFiles = pane.inspectorState.collapsedFiles
-            fresh.inspectorState.followAgent = pane.inspectorState.followAgent
-        }
-        if !pane.shells.isEmpty {
-            pane.moveShells(to: fresh)
-            fresh.shellVisible = pane.shellVisible
-        }
-        adopt(fresh)
-        panes[index] = fresh
-        resources.pendingTakenTasks[fresh.id] = resources.pendingTakenTasks.removeValue(forKey: pane.id)
-        resources.spacePresentations.replacePaneID(pane.id, with: fresh.id)
-        for workspace in presentations {
-            workspace.rebindRecoveredPane(pane.id, to: fresh.id)
-        }
-        if let surface = pane.surface { PCode.retire(surface) }
-        pane.detachAgentHandlers()
-        pane.composer?.stop()
-        schedulePresize()
-        syncOcclusion()
-        if isManual, selected == fresh.id {
-            DispatchQueue.main.async { [weak self, weak fresh] in
-                guard let self, let fresh, self.selectedPane === fresh, self.window?.isKeyWindow == true,
-                      self.spaceLayout.focused == .sessions, !self.isConductorSplitOverlay else { return }
-                fresh.focusInput()
-            }
-        }
-        return .relaunched(attempt: attempt, maxAttempts: maxAttempts)
-    }
-
-    /// Recovery replaces a resource, not a navigation destination. Calling select
-    /// here would switch a window away from its current surface and settle pending clicks.
-    func rebindRecoveredPane(_ old: UUID, to replacement: UUID) {
-        peek.clearHover(paneID: old)
-        if alongsideID == old { alongsideID = replacement }
-        if pinnedTerminalID == old { pinnedTerminalID = replacement }
-        if selected == old {
-            selected = replacement
-            restartDwell()
-        }
-    }
-
-    /// Ask to close `pane`: pcode's terminal reports back through the close
-    /// notification, which confirms first if pcode is still running.
+    /// Close `pane`: it runs no terminal to ask, so this just stops its host.
     func requestClose(_ pane: PCodeSessionPane) {
-        // A native pane has no terminal to ask: closing it just stops its host.
-        guard let surface = pane.surface?.surface else { return close(pane) }
-        ghostty.requestClose(surface: surface)
+        close(pane)
     }
 
     /// Stop any running background host for `hostID` or `sessionID` (`SIGTERM`),
@@ -6095,9 +5761,8 @@ final class PCodeWorkspace: ObservableObject {
         let hostID = pane.hostID ?? pane.lastHostID ?? pane.hostStatus?.hostID ?? pane.launchHostID
         let sessionID = pane.sessionID
         for shell in pane.shells { PCode.retire(shell) }
-        if let surface = pane.surface { PCode.retire(surface) }
         pane.detachAgentHandlers()
-        pane.composer?.stop()
+        pane.composer.stop()
         if shouldStopHost, Self.stopHost(hostID: hostID, sessionID: sessionID).isEmpty,
            let launchHostID = pane.launchHostID {
             // Closed before its host registered: it may still be importing, so
@@ -6131,7 +5796,6 @@ final class PCodeWorkspace: ObservableObject {
                     conductor.previousResponder = nil
                     saveSelected()
                     syncOcclusion()
-                    schedulePresize()
                 } else {
                     select(fallback, recordHistory: false)
                 }
@@ -6140,8 +5804,9 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
+    /// The pane whose bottom shell `surface` is.
     func pane(for surface: Ghostty.SurfaceView) -> PCodeSessionPane? {
-        panes.first { $0.surface === surface }
+        panes.first { $0.surfaces.contains { $0 === surface } }
     }
 
     func toggleInspector() {
@@ -6162,7 +5827,7 @@ final class PCodeWorkspace: ObservableObject {
                 return
             }
             // Likewise an open inspector hidden behind `/btw`: ⌘I brings it back.
-            if pane.inspectorState.isOpen, pane.composer?.btwDrawer.isOpen == true {
+            if pane.inspectorState.isOpen, pane.composer.btwDrawer.isOpen == true {
                 pane.inspectorState.reveal()
                 return
             }
@@ -6366,7 +6031,7 @@ final class PCodeWorkspace: ObservableObject {
             profileID: profile.id,
             profileName: profile.name,
             paneID: pane.id,
-            hostID: pane.composer?.hostID ?? pane.launchHostID,
+            hostID: pane.composer.hostID ?? pane.launchHostID,
             socketPath: PCodeOpenURLServer.shared.socketPath,
             enableShims: enableShims,
             pcodeBinaryPath: PCodeWorkspaceMode.cachedCommandPath,
@@ -6384,7 +6049,6 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     private func makePane(
-        args: [String],
         directory: String,
         projectPath: String? = nil,
         sessionID: String?,
@@ -6419,84 +6083,21 @@ final class PCodeWorkspace: ObservableObject {
             resolvedDir = home
             resolvedProject = home
         }
-        if PCodeNativeComposer.enabled {
-            return makeNativePane(
-                directory: resolvedDir,
-                projectPath: resolvedProject,
-                sessionID: sessionID,
-                existingHostID: existingHostID,
-                fork: fork,
-                taskID: taskID,
-                model: model,
-                effort: effort,
-                initialInfo: initialInfo,
-                draftSource: resolvedDir == directory ? draftSource : nil
-            )
-        }
-        guard let app = ghostty.app else { return nil }
-        var config = Ghostty.SurfaceConfiguration()
-        let launch = PCodeWorkspaceMode.launchConfig(args, directory: resolvedDir)
-        config.command = launch.command
-        for (key, value) in launch.env where !PCodeProfileStore.credentialEnvKeys.contains(key) {
-            config.environmentVariables[key] = value
-        }
-        for key in PCodeProfileStore.credentialEnvKeys {
-            config.environmentVariables.removeValue(forKey: key)
-        }
-        for (key, value) in PCodeProfileStore.resolvedEnvironment(forProject: resolvedProject) {
-            config.environmentVariables[key] = value
-        }
-        config.workingDirectory = resolvedDir
-        // The pane's single surface runs pcode's editor-only host client (`PCodeDockCard`).
-        config.environmentVariables["PCODE_EDITOR_ONLY"] = "1"
-        // Tell pcode the native transcript renders the session, so it leaves out
-        // the editor rows only a terminal needs (tool rows, live command previews).
-        config.environmentVariables["PCODE_NATIVE_TRANSCRIPT"] = "1"
-        // Suppress macOS `login(1)` "Last login:" banner in pcode session panes.
-        config.environmentVariables["PCODE_HUSH_LOGIN"] = "1"
-        // The id of the host pcode starts, known here before the host boots and
-        // reports it, so closing the pane early still stops it. When attaching to an
-        // existing host (`existingHostID`), track that host's ID instead of inventing one.
-        let launchHostID = existingHostID ?? Self.newHostID()
-        if existingHostID == nil {
-            config.environmentVariables["PCODE_HOST_ID"] = launchHostID
-        }
-        let enableShims = MainActor.assumeIsolated {
-            PCodeBrowserSettingsStore.shared.isTerminalOpenRoutingEnabled
-        }
-        var existingForShim = ProcessInfo.processInfo.environment
-        existingForShim.merge(config.environmentVariables) { _, new in new }
-        let openURLEnv = PCodeOpenURLServer.terminalEnvironment(
-            projectPath: resolvedProject,
-            socketPath: PCodeOpenURLServer.shared.socketPath,
-            enableShims: enableShims,
-            pcodeBinaryPath: PCodeWorkspaceMode.cachedCommandPath,
-            existingEnv: existingForShim,
-            prependPath: true
-        )
-        for (key, value) in openURLEnv {
-            config.environmentVariables[key] = value
-        }
-        // pcode keeps its own startup errors on screen until Enter (`hold_failed_start`).
-        config.waitAfterCommand = false
-        let view = Ghostty.SurfaceView(app, baseConfig: config)
-        PCodeStartupTrace.paneCreated(launch.command.hasPrefix("/usr/bin/env") ? "direct" : "login-shell fallback")
-        view.pcodeSession = sessionID
-        // A resumed session has a transcript to show while pcode starts (`PCodeStartupOverlay`).
-        view.pcodeDock.bootCovered = sessionID != nil
-        PCode.applyColorScheme(to: view)
-        applyCurrentFontSize(to: view)
-        let pane = PCodeSessionPane(
-            surface: view,
+        return makeNativePane(
             directory: resolvedDir,
             projectPath: resolvedProject,
             sessionID: sessionID,
-            forkedFrom: fork?.sourceSessionID)
-        pane.launchHostID = launchHostID
-        return pane
+            existingHostID: existingHostID,
+            fork: fork,
+            taskID: taskID,
+            model: model,
+            effort: effort,
+            initialInfo: initialInfo,
+            draftSource: resolvedDir == directory ? draftSource : nil
+        )
     }
 
-    /// A native-composer pane: no terminal; the host is spawned headless and the composer
+    /// A session pane: no terminal; the host is spawned headless and the composer
     /// attaches to it over its socket (`PCodeComposerSession`).
     private func makeNativePane(
         directory: String,
@@ -6579,11 +6180,11 @@ final class PCodeWorkspace: ObservableObject {
 
     // MARK: Workspace-Wide Font Scaling
 
-    /// Every live Ghostty terminal surface owned by the workspace (editors, shells, and overlays).
+    /// Every live Ghostty terminal surface owned by the workspace (shells and their overlays).
     private var allLiveSurfaces: [Ghostty.SurfaceView] {
         var result = panes.flatMap(\.surfaces)
-        for pane in panes {
-            if let overlay = pane.surface?.existingPCodePopup?.slot?.surface,
+        for view in result {
+            if let overlay = view.existingPCodePopup?.slot?.surface,
                !result.contains(where: { $0 === overlay }) {
                 result.append(overlay)
             }
@@ -6651,18 +6252,6 @@ final class PCodeWorkspace: ObservableObject {
                 return
             }
             removeShellTab(view, from: pane)
-            return
-        }
-        guard let pane = panes.first(where: { $0.surface === view }) else { return }
-        guard processAlive, let window = view.window ?? NSApp.keyWindow else { return close(pane) }
-        let alert = NSAlert()
-        alert.messageText = "Close this session?"
-        alert.informativeText = "pcode is still running in it. The session is saved and can be reopened from the sidebar."
-        alert.addButton(withTitle: "Close")
-        alert.addButton(withTitle: "Cancel")
-        alert.beginSheetModal(for: window) { [weak self, weak pane] response in
-            guard response == .alertFirstButtonReturn, let self, let pane else { return }
-            self.close(pane)
         }
     }
 

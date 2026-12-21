@@ -162,7 +162,7 @@ extension PCodeWorkspace {
             try policy.save(project: project)
             forgetWork(sessionID)
             refreshBoardCompletion(project: project)
-        } catch { selectedPane?.composer?.showToast("Could not save the review policy: \(error.localizedDescription)") }
+        } catch { selectedPane?.composer.showToast("Could not save the review policy: \(error.localizedDescription)") }
     }
 
     func forgetWork(_ sid: String) {
@@ -460,17 +460,17 @@ extension PCodeWorkspace {
         workMonitor.generation[id, default: 0] &+= 1
         _ = try liveCard(item)
         let existing = panes.first { $0.sessionID == id }
-        guard existing != nil || PCodeNativeComposer.enabled,
-              let pane = existing ?? savedSessionInfo(id).flatMap({ open($0, select: false) }),
-              pane.sessionID == id, let composer = pane.composer else {
+        guard let pane = existing ?? savedSessionInfo(id).flatMap({ open($0, select: false) }),
+              pane.sessionID == id else {
             throw PCodeReviewError(error: "Open the original session to send feedback.")
         }
+        let composer = pane.composer
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while composer.connection == .starting && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(100))
         }
         _ = try liveCard(item)
-        guard pane.sessionID == id, pane.composer === composer, panes.contains(where: { $0 === pane }),
+        guard pane.sessionID == id, panes.contains(where: { $0 === pane }),
               composer.connection == .attached, !composer.isBusy else {
             throw PCodeReviewError(error: "The original session is not ready for feedback.")
         }

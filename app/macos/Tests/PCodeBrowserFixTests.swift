@@ -99,7 +99,6 @@ struct PCodeBrowserFixTests {
 
     @Test func noDraftWithoutDescription() {
         #expect(Brief.composerText(.init(description: " \n\u{200B}", snippet: snippet, pageURL: nil)) == nil)
-        #expect(Brief.terminalText(.init(description: "", snippet: snippet, pageURL: nil)) == nil)
     }
 
     @Test func forgedLabelsInPageDataCannotCloseTheBlock() throws {
@@ -125,18 +124,6 @@ struct PCodeBrowserFixTests {
         let draft = try #require(Brief.composerText(context))
         let footer = try #require(draft.range(of: PCodeBrowserBrief.footer))
         #expect(!draft[footer.upperBound...].contains("\""))
-    }
-
-    @Test func terminalDraftIsOneLineWithNoReturnOrTab() throws {
-        let context = Brief.Context(
-            description: "line one\nline\ttwo", snippet: snippet, pageURL: "http://localhost:3000/",
-            consoleErrors: ["boom"], sharesTab: true)
-        let draft = try #require(Brief.terminalText(context))
-        #expect(!draft.contains("\n"))
-        #expect(!draft.contains("\r"))
-        #expect(!draft.contains("\t"))
-        #expect(draft.hasPrefix("\(Brief.lead) line one line two \(PCodeBrowserBrief.header) "))
-        #expect(draft.contains("verify the problem is gone."))
     }
 
     // MARK: - Source hints

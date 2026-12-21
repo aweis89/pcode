@@ -200,7 +200,7 @@ struct PCodeTaskStripSummary: View {
         }
         .padding(.horizontal, 4)
         // The whole height of the strip takes the click, not just the glyphs.
-        .frame(height: PCodeDock.statusStripHeight)
+        .frame(height: PCodeComposerStatus.stripHeight)
         .contentShape(Rectangle())
 
         if let onToggle {

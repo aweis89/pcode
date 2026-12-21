@@ -30,9 +30,6 @@ struct PCodeSpacePresentationTests {
         #expect(store[work]?.hideInactiveProjects == true)
         #expect(store[personal]?.hideInactiveProjects == false)
         #expect(store[work]?.selection == state.selection)
-        let replacement = UUID()
-        store.replacePaneID(try #require(state.selection?.paneID), with: replacement)
-        #expect(store[work]?.selection?.paneID == replacement)
         #expect(store[personal]?.layout.focused == .sessions)
         #expect(store[personal]?.layout.right == nil)
         #expect(store[personal]?.boardProject == nil)
@@ -77,7 +74,7 @@ struct PCodeSpacePresentationTests {
             resources.spacePresentations[one] = nil
             resources.spacePresentations[two] = nil
             registry.stop()
-            for pane in panes { pane.browserStore.teardown(); pane.composer?.stop() }
+            for pane in panes { pane.browserStore.teardown(); pane.composer.stop() }
         }
         resources.panes = panes
         var saved = PCodeSpacePresentation()
@@ -148,7 +145,7 @@ struct PCodeSpacePresentationTests {
             resources.spacePresentations[one] = nil
             resources.spacePresentations[two] = nil
             registry.stop()
-            for pane in drafts { pane.browserStore.teardown(); pane.composer?.stop() }
+            for pane in drafts { pane.browserStore.teardown(); pane.composer.stop() }
         }
         resources.panes = drafts
         resources.activePresentations = { [weak first, weak second] in [second, first].compactMap { $0 } }
@@ -167,24 +164,6 @@ struct PCodeSpacePresentationTests {
         #expect(second.selectedPane === drafts[2])
         #expect(first.selectedPane === drafts[0])
         #expect(first.alongsidePane === drafts[1] && first.terminalPane === drafts[1])
-    }
-
-    @Test @MainActor func recoveryRebindsSplitsWithoutNavigating() throws {
-        let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
-        let workspace = PCodeWorkspace(ghostty: ghostty)
-        defer { workspace.browserRegistry.stop() }
-        let primary = UUID(), side = UUID(), newPrimary = UUID(), newSide = UUID()
-        workspace.selected = primary
-        workspace.alongsideID = side
-        workspace.pinnedTerminalID = side
-        workspace.spaceLayout.split(with: .browser, onLeft: false)
-        workspace.spaceLayout.activate(.browser)
-        let layout = workspace.spaceLayout
-        workspace.rebindRecoveredPane(side, to: newSide)
-        workspace.rebindRecoveredPane(primary, to: newPrimary)
-        #expect(workspace.selected == newPrimary)
-        #expect(workspace.alongsideID == newSide && workspace.pinnedTerminalID == newSide)
-        #expect(workspace.spaceLayout == layout && layout.focused == .browser)
     }
 
     /// Peek only draws over Sessions, so a notification's Peek from the browser has

@@ -719,14 +719,6 @@ struct PCodeComposerTests {
             == project + "/.worktrees")
     }
 
-    @Test func nativeComposerFlag() {
-        #expect(PCodeNativeComposer.enabled(environment: [:], preferences: [:]))  // On by default.
-        #expect(!PCodeNativeComposer.enabled(environment: [:], preferences: ["native_composer": "off"]))
-        #expect(PCodeNativeComposer.enabled(environment: [:], preferences: ["native_composer": "on"]))
-        #expect(!PCodeNativeComposer.enabled(environment: ["PCODE_NATIVE_COMPOSER": "0"], preferences: ["native_composer": "on"]))
-        #expect(PCodeNativeComposer.enabled(environment: ["PCODE_NATIVE_COMPOSER": "1"], preferences: [:]))
-    }
-
     @Test func taskBoardFlag() {
         #expect(PCodeTaskBoardVisibility.enabled(preferences: [:]))  // On by default.
         #expect(!PCodeTaskBoardVisibility.enabled(preferences: ["task_board": "off"]))
@@ -1055,12 +1047,11 @@ struct PCodeComposerTests {
         let live: [(id: String, pid: Int32, sessionID: String)] = [
             ("aaaa0001", 10, ""), ("aaaa0003", 12, "s3"),
         ]
-        let reopen = PCodeWorkspace.reopenableHostPanes(saved, live: live, openSessions: [], nativeEnabled: true)
+        let reopen = PCodeWorkspace.reopenableHostPanes(saved, live: live, openSessions: [])
         #expect(reopen.map(\.pane.hostID) == ["aaaa0001", "aaaa0003"])
         #expect(reopen.map(\.sessionID) == [nil, "s3"])
-        #expect(PCodeWorkspace.reopenableHostPanes(saved, live: live, openSessions: ["s3"], nativeEnabled: true)
+        #expect(PCodeWorkspace.reopenableHostPanes(saved, live: live, openSessions: ["s3"])
             .map(\.pane.hostID) == ["aaaa0001"])
-        #expect(PCodeWorkspace.reopenableHostPanes(saved, live: live, openSessions: [], nativeEnabled: false).isEmpty)
     }
 
     @Test func unencodableReplyIsAnError() {

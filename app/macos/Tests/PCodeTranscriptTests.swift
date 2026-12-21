@@ -4760,14 +4760,6 @@ struct PCodeTranscriptTests {
         #expect(messages(compacted) == ["A", "B", "D"])
     }
 
-    @Test func dockCardIgnoresTheFullPaneGridStillReportedAfterReady() {
-        let card = PCodeDock.cardHeight(rows: 4, cell: 20)
-        // A stale full-pane grid of 20 rows would add 20 rows of padding.
-        #expect(PCodeDock.cardHeight(rows: 4, cell: 20, surfaceRows: 20) == card)
-        // A grid a row short of `gridRows` is the card's own, with tall padding.
-        #expect(PCodeDock.cardHeight(rows: 4, cell: 20, surfaceRows: PCodeDock.gridRows - 1) == card + 20)
-    }
-
     @Test func hostWelcomeRedrawsOnlyWhatDiffersFromThePreload() {
         let history = Self.sampleHistory(turns: 3)
         func redraw(_ shown: [PCodeHostEvent]?, _ thinking: Bool? = nil) -> Bool {
@@ -5216,50 +5208,6 @@ struct PCodeTranscriptTests {
         PCodeTranscriptItemSync.apply([t1, t2, prose], to: doc)
         #expect(doc.rawItems.count == 3)
         #expect(doc.items.map(\.kind) == [.toolGroup, .prose])
-    }
-
-    @Test func hostRecoveryActionCapsRetriesAndGuardsConflicts() {
-        // Trust prompt / held error: keep waiting automatically, but manual Reopen still relaunches.
-        #expect(PCodeWorkspace.hostRecoveryAction(
-            attempts: 0, isManual: false, needsInput: true, hostEntryAlive: false, unavailableDuration: 15, openElsewhere: false
-        ) == .keepWaiting)
-        #expect(PCodeWorkspace.hostRecoveryAction(
-            attempts: 0, isManual: true, needsInput: true, hostEntryAlive: false, unavailableDuration: 15, openElsewhere: false
-        ) == .relaunched(attempt: 1, maxAttempts: 2))
-
-        // Live host still booting within grace: keep waiting; past grace: relaunch.
-        #expect(PCodeWorkspace.hostRecoveryAction(
-            attempts: 0, isManual: false, needsInput: false, hostEntryAlive: true, unavailableDuration: 12, openElsewhere: false
-        ) == .keepWaiting)
-        #expect(PCodeWorkspace.hostRecoveryAction(
-            attempts: 0, isManual: false, needsInput: false, hostEntryAlive: true, unavailableDuration: 35, openElsewhere: false
-        ) == .relaunched(attempt: 1, maxAttempts: 2))
-
-        // Open in another terminal without a host: first automatic sighting waits (transient lock),
-        // second consecutive sighting (or manual Reopen) fails without forking.
-        #expect(PCodeWorkspace.hostRecoveryAction(
-            attempts: 0, isManual: false, needsInput: false, hostEntryAlive: false, unavailableDuration: 15, openElsewhere: true, sawOpenElsewhere: false
-        ) == .keepWaiting)
-        #expect(PCodeWorkspace.hostRecoveryAction(
-            attempts: 0, isManual: false, needsInput: false, hostEntryAlive: false, unavailableDuration: 15, openElsewhere: true, sawOpenElsewhere: true
-        ) == .failed("This session is open in another terminal."))
-        #expect(PCodeWorkspace.hostRecoveryAction(
-            attempts: 0, isManual: true, needsInput: false, hostEntryAlive: false, unavailableDuration: 15, openElsewhere: true, sawOpenElsewhere: false
-        ) == .failed("This session is open in another terminal."))
-
-        // Capped retries, then exhausted (nil -> caller attaches host log tail); manual resets.
-        #expect(PCodeWorkspace.hostRecoveryAction(
-            attempts: 0, isManual: false, needsInput: false, hostEntryAlive: false, unavailableDuration: 15, openElsewhere: false
-        ) == .relaunched(attempt: 1, maxAttempts: 2))
-        #expect(PCodeWorkspace.hostRecoveryAction(
-            attempts: 1, isManual: false, needsInput: false, hostEntryAlive: false, unavailableDuration: 15, openElsewhere: false
-        ) == .relaunched(attempt: 2, maxAttempts: 2))
-        #expect(PCodeWorkspace.hostRecoveryAction(
-            attempts: 2, isManual: false, needsInput: false, hostEntryAlive: false, unavailableDuration: 15, openElsewhere: false
-        ) == nil)
-        #expect(PCodeWorkspace.hostRecoveryAction(
-            attempts: 2, isManual: true, needsInput: false, hostEntryAlive: false, unavailableDuration: 15, openElsewhere: false
-        ) == .relaunched(attempt: 1, maxAttempts: 2))
     }
 
     @Test func journalCacheEvictsOldestPastItsByteBudgetButKeepsTheNewest() throws {

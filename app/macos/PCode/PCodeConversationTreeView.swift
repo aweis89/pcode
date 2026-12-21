@@ -5,17 +5,14 @@ extension PCodeSessionPane {
     /// A navigation reply still belongs to this editor after a window switch,
     /// but must not focus it (or queue focus for its next mount).
     @MainActor func insertTreeDraft(_ draft: String) {
-        if let surface {
-            surface.surfaceModel?.sendText(draft)
-        } else if let textView = composer?.editor.textView {
-            textView.insertText(draft, replacementRange: textView.selectedRange())
-        }
+        let textView = composer.editor.textView
+        textView.insertText(draft, replacementRange: textView.selectedRange())
         refocusAfterTreeNavigation()
     }
 
     @MainActor func refocusAfterTreeNavigation() {
         DispatchQueue.main.async { [weak self] in
-            guard let self, (self.surface?.window ?? self.composer?.textView?.window)?.isKeyWindow == true else { return }
+            guard let self, self.composer.textView?.window?.isKeyWindow == true else { return }
             self.focusInput()
         }
     }
@@ -128,7 +125,7 @@ enum PCodeConversationTreePrimaryAction: Equatable, Sendable {
 extension PCodeSessionPane {
     /// The host to send control RPCs for this pane's session to.
     var controlHostID: String? {
-        surface?.pcodeHost ?? hostID ?? hostStatus?.hostID ?? lastHostID ?? launchHostID
+        hostID ?? hostStatus?.hostID ?? lastHostID ?? launchHostID
     }
 }
 

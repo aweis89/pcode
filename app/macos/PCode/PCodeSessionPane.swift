@@ -5,21 +5,15 @@ import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// One session shown in the workspace: pcode's terminal and its optional bottom shell.
+/// One session shown in the workspace: its native transcript and composer, and its
+/// optional bottom shell.
 final class PCodeSessionPane: ObservableObject, Identifiable {
     let id = UUID()
-    /// The terminal running pcode's editor-only client, or nil in a native-composer pane.
-    ///
-    /// Native-composer panes (`native_composer`, step 3b) run no terminal for the session:
-    /// the host is spawned headless and `composer` talks to it over its socket. Rather than
-    /// keep a hidden terminal so every caller still has a surface, the surface is optional
-    /// and the few things that need "the input" go through `focusInput()` and `composer`.
-    /// The bottom shell split stays a Ghostty surface either way.
-    let surface: Ghostty.SurfaceView?
-    /// The native composer's connection to the session host, when this pane has one.
-    let composer: PCodeComposerSession?
-    /// The most recently mounted transcript of a native pane (a terminal pane's is on its
-    /// surface, `pcodeTranscriptScrollView`), so a live peek scrolls this pane's.
+    /// The native composer's connection to the session host. The host is spawned
+    /// headless and the composer talks to it over its socket; the pane runs no terminal
+    /// for the session (the bottom shell split is the only Ghostty surface).
+    let composer: PCodeComposerSession
+    /// The most recently mounted transcript, so a live peek scrolls this pane's.
     weak var transcriptScrollView: PCodeTranscriptScrollView? {
         didSet {
             guard let scrollView = transcriptScrollView else { return }
@@ -41,10 +35,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     }
     /// The native transcript's thinking visibility, published for the composer's toggle.
     @Published private(set) var showsThinking = PCodeThinkingVisibility.loadDefaultFromPreferences()
-    /// The transcript this pane has on screen, native or beside a terminal editor.
-    var shownTranscript: PCodeTranscriptScrollView? {
-        transcriptScrollView ?? surface?.pcodeTranscriptScrollView
-    }
+    /// The transcript this pane has on screen.
+    var shownTranscript: PCodeTranscriptScrollView? { transcriptScrollView }
     let directory: String
 
     /// This pane's slice of the GUI Sandbox (`PCodeGUISandbox`); one per pane, so a
@@ -54,8 +46,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// The pane is going away: stop answering its host's browser and GUI requests, and
     /// quit (or rescue) the apps it launched on the GUI Sandbox.
     func detachAgentHandlers() {
-        composer?.onBrowserAction = nil
-        composer?.onGUIAction = nil
+        composer.onBrowserAction = nil
+        composer.onGUIAction = nil
         let key = guiSandboxKey
         MainActor.assumeIsolated { PCodeGUISandbox.shared.endSession(key) }
     }
@@ -66,7 +58,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     private(set) var resuming: Bool
     /// A new native session nothing has been sent from yet (`PCodeBlankPane`): it shows
     /// the empty-pane block and is listed as a draft. Once false, it stays false.
-    /// Always false in a terminal pane.
     @Published private(set) var isBlank = false
     private var blankSubscription: AnyCancellable?
     /// Called when `isBlank` turns false, so the sidebar regroups the row.
@@ -94,11 +85,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// The id the app asked pcode to start this pane's host with (`PCODE_HOST_ID`),
     /// so closing the pane stops that host even before it has reported itself.
     var launchHostID: String?
-    /// Automatic host relaunch attempts already made for this pane without a successful connect.
-    var hostRelaunchAttempts = 0
-    /// Whether the previous automatic recovery check saw `.lock` held without a host entry
-    /// (requiring two consecutive sightings avoids misclassifying a host's own startup/shutdown).
-    var sawOpenElsewhere = false
     /// When this pane was last on screen (shown or peeked); hibernation counts from here.
     var lastShownAt = Date()
     /// A `release` request for hibernating this pane is in flight.
@@ -106,19 +92,16 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     /// What stopping this pane's pcode would lose; nil when it can't tell.
     var work: PCodePaneWork? {
-        if let composer {
-            guard case .attached = composer.connection else { return nil }
-            let state = composer.state
-            return PCodePaneWork(
-                // Starting with nothing sent loses nothing, as the strip shows.
-                busy: state.busy, starting: state.startupPending && state.busy,
-                draft: !(composer.textView?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                queued: state.queuedPrompts.count + composer.outbox.count, jobs: state.jobCount,
-                asidesRunning: state.asidesRunning, asidesReady: state.asidesReady)
-        }
-        return PCodePaneWork(status: surface?.pcodeDock.composerStatus)
+        guard case .attached = composer.connection else { return nil }
+        let state = composer.state
+        return PCodePaneWork(
+            // Starting with nothing sent loses nothing, as the strip shows.
+            busy: state.busy, starting: state.startupPending && state.busy,
+            draft: !(composer.textView?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            queued: state.queuedPrompts.count + composer.outbox.count, jobs: state.jobCount,
+            asidesRunning: state.asidesRunning, asidesReady: state.asidesReady)
     }
-    /// True once pcode has painted its ready UI (dock ready, or fallback timeout).
+    /// True once the pane can take input (set as soon as its composer is observed).
     @Published private(set) var isReady = false
     /// The bottom shell's tabs, in order. Only `shell` (the active one) is mounted.
     @Published private(set) var shells: [Ghostty.SurfaceView] = []
@@ -147,19 +130,14 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     private var resolver = PCodePaneStateResolver()
     private var turnCycle = PCodePaneStateResolver.TurnCycle()
     private var isWaitingForTrust = false
-    static let surfaceKeyPressed = Notification.Name("PCodeSessionPaneSurfaceKeyPressed")
 
     private var titleSubscription: AnyCancellable?
     private var metadataSubscription: AnyCancellable?
     private var hostSubscription: AnyCancellable?
-    private var dockReadySubscription: AnyCancellable?
-    private var inputSubscription: AnyCancellable?
     private var progressSubscription: AnyCancellable?
     private var browserPauseSubscription: AnyCancellable?
     private var inspectorOpenSubscription: AnyCancellable?
     private var lastBrowserPaused = false
-    private var readyFallbackWork: DispatchWorkItem?
-    private var readySafetyWork: DispatchWorkItem?
 
     /// What the session is doing, from its host while hosted and the native composer
     /// or terminal (OSC 9;4): waiting on user input, a turn running, a failed/incomplete
@@ -186,7 +164,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     var newDividerPosition: PCodeNewDivider.Position?
     /// The viewport before background output moved the tail, including when pinned.
     var previousReadingPosition: PCodeTranscriptPosition?
-    /// When this pane was opened; used by `reconcilePanes` for its startup grace period.
+    /// When this pane was opened.
     let createdAt: Date = Date()
     /// Fallback sort key before a saved session's creation time is loaded; refreshed on `/new`.
     private(set) var sessionStartedAt: Date = Date()
@@ -245,8 +223,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     @MainActor
     func uncoverSearchResult(width: CGFloat) {
         if agentsStore.overview.mode == .expanded { agentsStore.overview.toggleExpanded() }
-        if composer?.btwDrawer.isOpen == true, PCodeBtwSideChatLayout.shouldUseOverlay(totalWidth: width) {
-            composer?.closeBtw()
+        if composer.btwDrawer.isOpen, PCodeBtwSideChatLayout.shouldUseOverlay(totalWidth: width) {
+            composer.closeBtw()
         }
         guard inspectorState.isOpen else { return }
         if PCodeInspectorState.shouldUseOverlay(containerWidth: width) {
@@ -536,7 +514,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     func showAgentOverview(in workspace: PCodeWorkspace? = nil, callID: String? = nil) {
         workspace?.prepareForAgentOverview(self)
         flushDeferredInspectorEvents()
-        if composer?.btwDrawer.isOpen == true { composer?.closeBtw() }
+        if composer.btwDrawer.isOpen { composer.closeBtw() }
         if inspectorState.isExpanded || inspectorState.activeTab == .activity || agentsStore.overview.inspectorOverlays {
             inspectorState.close()
         }
@@ -578,19 +556,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         return owner.openSessionLink(url, from: self, disposition: disposition)
     }
 
-    convenience init(
-        surface: Ghostty.SurfaceView,
-        directory: String,
-        projectPath: String? = nil,
-        sessionID: String?,
-        forkedFrom: String? = nil
-    ) {
-        self.init(
-            surface: surface, composer: nil, directory: directory, projectPath: projectPath,
-            sessionID: sessionID, forkedFrom: forkedFrom)
-    }
-
-    convenience init(
+    init(
         composer: PCodeComposerSession,
         directory: String,
         projectPath: String? = nil,
@@ -598,24 +564,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         restoringHost: Bool = false,
         forkedFrom: String? = nil
     ) {
-        self.init(
-            surface: nil, composer: composer, directory: directory,
-            projectPath: projectPath, sessionID: sessionID, restoringHost: restoringHost,
-            forkedFrom: forkedFrom)
-    }
-
-    private init(
-        surface: Ghostty.SurfaceView?,
-        composer: PCodeComposerSession?,
-        directory: String,
-        projectPath: String?,
-        sessionID: String?,
-        restoringHost: Bool = false,
-        forkedFrom: String? = nil
-    ) {
-        self.surface = surface
         self.composer = composer
-        surface?.pcodeIsSessionPane = true
         self.directory = directory
         self.projectPath = PCodeWorkspace.normalizePath(projectPath ?? directory)
         self.resuming = sessionID != nil || restoringHost || forkedFrom != nil
@@ -682,59 +631,55 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 self.lastBrowserPaused = paused
                 self.onActivityChange?()
             }
-        if let composer {
-            composer.onBrowserAction = { [weak self] action, params, completion in
-                Task { @MainActor in
-                    guard let self else {
-                        completion(["ok": false, "error": "Session closed"])
-                        return
-                    }
-                    if action != "open" && action != "cancel_handoff",
-                       self.composer?.state.browserPaneEnabled != true
-                    {
-                        completion(["ok": false, "error": "Side-pane browser control is off."])
-                        return
-                    }
-                    let background = ["new_tab", "switch_tab"].contains(action) && params["background"] as? Bool == true
-                    if !background && ["open", "navigate", "request_human", "screenshot", "resize_viewport", "upload", "new_tab", "switch_tab"].contains(action) {
-                        self.browserPreviewID = nil
-                        self.inspectorState.openBrowser()
-                    }
-                    let result = await self.browserStore.performRPCAction(action, params: params)
-                    completion(result)
+        composer.onBrowserAction = { [weak self] action, params, completion in
+            Task { @MainActor in
+                guard let self else {
+                    completion(["ok": false, "error": "Session closed"])
+                    return
                 }
+                if action != "open" && action != "cancel_handoff",
+                   self.composer.state.browserPaneEnabled != true
+                {
+                    completion(["ok": false, "error": "Side-pane browser control is off."])
+                    return
+                }
+                let background = ["new_tab", "switch_tab"].contains(action) && params["background"] as? Bool == true
+                if !background && ["open", "navigate", "request_human", "screenshot", "resize_viewport", "upload", "new_tab", "switch_tab"].contains(action) {
+                    self.browserPreviewID = nil
+                    self.inspectorState.openBrowser()
+                }
+                let result = await self.browserStore.performRPCAction(action, params: params)
+                completion(result)
             }
-            composer.onGUIAction = { [weak self, weak composer] action, params, completion in
-                Task { @MainActor in
-                    guard let self, let composer else {
-                        completion(["ok": false, "code": "no_app", "error": "Session closed"])
-                        return
-                    }
-                    let sandbox = PCodeGUISandbox.shared.session(self.guiSandboxKey, directory: self.directory)
-                    sandbox.requestActivation = { [weak composer] decide in
-                        // Never replace another prompt (a tool confirm): no answer, ask again later.
-                        guard let composer, composer.pendingApproval == nil else { return decide(nil) }
-                        composer.pendingApproval = PCodePendingApproval(
-                            title: "Let the agent use the GUI Sandbox?",
-                            message: "It can launch apps on Pcode's hidden virtual display and click, type and take screenshots in the apps it launches. It can't see or touch anything else.",
-                            detail: "",
-                            allowLabel: "Allow for This Session", denyLabel: "Don't Allow",
-                            settingsEntry: "agents.guiSandbox.enabled"
-                        ) { choice in
-                            switch choice {
-                            case .accept: decide(true)
-                            case .decline: decide(false)
-                            case .cancel: decide(nil)  // Dismissed or replaced, not refused.
-                            }
+        }
+        composer.onGUIAction = { [weak self, weak composer] action, params, completion in
+            Task { @MainActor in
+                guard let self, let composer else {
+                    completion(["ok": false, "code": "no_app", "error": "Session closed"])
+                    return
+                }
+                let sandbox = PCodeGUISandbox.shared.session(self.guiSandboxKey, directory: self.directory)
+                sandbox.requestActivation = { [weak composer] decide in
+                    // Never replace another prompt (a tool confirm): no answer, ask again later.
+                    guard let composer, composer.pendingApproval == nil else { return decide(nil) }
+                    composer.pendingApproval = PCodePendingApproval(
+                        title: "Let the agent use the GUI Sandbox?",
+                        message: "It can launch apps on Pcode's hidden virtual display and click, type and take screenshots in the apps it launches. It can't see or touch anything else.",
+                        detail: "",
+                        allowLabel: "Allow for This Session", denyLabel: "Don't Allow",
+                        settingsEntry: "agents.guiSandbox.enabled"
+                    ) { choice in
+                        switch choice {
+                        case .accept: decide(true)
+                        case .decline: decide(false)
+                        case .cancel: decide(nil)  // Dismissed or replaced, not refused.
                         }
                     }
-                    completion(await PCodeGUISandbox.shared.perform(action, params: params, session: sandbox))
                 }
+                completion(await PCodeGUISandbox.shared.perform(action, params: params, session: sandbox))
             }
-            observeComposer(composer)
-        } else if let surface {
-            observeSurface(surface)
         }
+        observeComposer(composer)
     }
 
     /// A native pane: title and activity come from the composer's host state, connection,
@@ -943,7 +888,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// Restore blank empty-state tracking after an in-place `/new` conversation reset
     /// (used by Conductor so its empty-state quick actions return on fresh conversations).
     func resetToBlank() {
-        guard let composer else { return }
         blankSubscription = nil
         resuming = false
         sessionID = nil
@@ -952,58 +896,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     /// Whether the composer holds unsent text (a pasted image is named in it).
     var hasDraft: Bool {
-        !(composer?.isSubmitting ?? false) && PCodeBlankPane.hasDraft(composer?.textView?.string ?? "")
-    }
-
-    private func observeSurface(_ surface: Ghostty.SurfaceView) {
-        titleSubscription = surface.$title.removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] title in
-                guard let self else { return }
-                self.resolver.oscTitle = title
-                self.resolve()
-            }
-        progressSubscription = surface.$progressReport
-            .map { report -> Activity in
-                switch report?.state {
-                case .set?, .indeterminate?, .pause?: return .running
-                case .error?: return .failed
-                default: return .idle
-                }
-            }
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] activity in
-                guard let self else { return }
-                self.resolver.setOSCActivity(activity)
-                self.resolve()
-            }
-        dockReadySubscription = surface.pcodeDock.$ready
-            .filter { $0 }
-            .first()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.markReady(via: "dock") }
-        // pcode asks the user something before its editor starts: show it now.
-        inputSubscription = surface.pcodeDock.$needsInput
-            .filter { $0 }
-            .first()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.markReady(via: "input") }
-
-        // Safety escape hatch: if pcode errors out or never enables the dock,
-        // drop the boot overlay so the terminal output is always visible.
-        let safety = DispatchWorkItem { [weak self] in self?.markReady(via: "safety timeout") }
-        readySafetyWork = safety
-        // A resumed pane shows its transcript meanwhile, and pcode reports a trust
-        // prompt or held startup error itself (`startup-input`), so it waits longer
-        // before giving up on a slow start and showing the bare terminal.
-        let patience: TimeInterval = surface.pcodeDock.bootCovered ? 15 : 4.5
-        DispatchQueue.main.asyncAfter(deadline: .now() + patience, execute: safety)
+        !composer.isSubmitting && PCodeBlankPane.hasDraft(composer.textView?.string ?? "")
     }
 
     deinit {
-        readyFallbackWork?.cancel()
-        readySafetyWork?.cancel()
         let browser = browserStore
         Task { @MainActor in
             browser.teardown()
@@ -1049,12 +945,11 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// A turn is running or waiting on the user. The host's own startup is not one.
     var isTurnInFlight: Bool { activity == .waiting || (activity == .running && !isStartingUp) }
 
-    private var isStartingUp: Bool { composer?.state.startupPending == true }
+    private var isStartingUp: Bool { composer.state.startupPending }
 
     /// Something asked to show a place in the transcript (a search hit, the conversation
     /// tree, an inspector row): show the main stream, or the scroll happens under a worker's.
     func showActivityForReveal() {
-        guard composer != nil else { return }
         pendingWorkerQuestionSelection = false
         activeAgentsUI.select(PCodeActiveAgents.mainID)
     }
@@ -1062,7 +957,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// Show `agentID`'s stream (e.g. clicking a worker-question cue in the status strip).
     @MainActor
     func showActiveAgent(_ agentID: String) {
-        guard let composer else { return }
         pendingWorkerQuestionSelection = false
         if agentsStore.overview.mode == .docked || agentsStore.overview.mode == .expanded {
             agentsStore.overview.collapse()
@@ -1076,7 +970,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     var workerActions: PCodeInspectorActions {
         PCodeInspectorActions(
             prefillWorkerAction: { [weak self] prompt in
-                guard let self, let composer else { return }
+                guard let self else { return }
                 showActiveAgent(PCodeActiveAgents.mainID)
                 // Nested workers are addressed through Main. Never overwrite a selection
                 // in its saved draft or submit that draft on the reader's behalf.
@@ -1101,7 +995,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// Opened from a review notification, review sheet, or past PR row: land on the result,
     /// which is the end of the transcript.
     func openForReview() {
-        guard composer != nil else { return }
         pendingWorkerQuestionSelection = false
         activeAgentsUI.select(PCodeActiveAgents.mainID)
         if let view = transcriptScrollView, view.window != nil {
@@ -1124,7 +1017,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// inline without opening the Inspector.
     @MainActor
     func openForWorkerQuestion(agentID: String? = nil) {
-        guard composer != nil else { return }
         flushDeferredInspectorEvents()
         let targetID = agentID ?? firstWaitingWorkerID()
         if let targetID {
@@ -1153,57 +1045,24 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         }
     }
 
-    /// Dismiss the startup overlay once pcode is live.
-    func markReady(via reason: String = "direct") {
-        guard !isReady else { return }
-        PCodeStartupTrace.paneReady(via: reason)
-        readyFallbackWork?.cancel()
-        readyFallbackWork = nil
-        readySafetyWork?.cancel()
-        readySafetyWork = nil
-        isReady = true
-        if let surface, surface.pcodeDock.bootCovered { surface.pcodeDock.bootCovered = false }
-    }
-
-    /// Called when pcode reports its session or host ID: if `pcode;ready` hasn't
-    /// arrived shortly after, dismiss the boot overlay anyway.
-    func noteSessionReported() {
-        // A resumed pane already shows its transcript under a compact boot card:
-        // dropping that early would swap in the full-pane terminal for a moment
-        // before the dock card. It waits for the dock (or the safety timeout).
-        guard !isReady, readyFallbackWork == nil, let surface, !surface.pcodeDock.bootCovered else { return }
-        let work = DispatchWorkItem { [weak self] in
-            self?.markReady(via: "session fallback")
-        }
-        readyFallbackWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
-    }
-
-    /// Every terminal this pane owns: pcode's editor and the bottom shell's tabs.
-    var surfaces: [Ghostty.SurfaceView] {
-        [surface].compactMap { $0 } + shells
-    }
-
-    /// The surface keys should go to: pcode's editor terminal (none in a native pane).
-    var keyboardSurface: Ghostty.SurfaceView? {
-        surface
-    }
+    /// Every terminal this pane owns: the bottom shell's tabs.
+    var surfaces: [Ghostty.SurfaceView] { shells }
 
     /// Alongside and Peek show the same editor without its overview. Read the mode live
     /// so restoring the conversation can focus it before SwiftUI delivers the change.
     @MainActor
     func setAgentOverviewMounted(_ mounted: Bool) {
         let overview = agentsStore.overview
-        composer?.mountedOverview = mounted ? overview : nil
+        composer.mountedOverview = mounted ? overview : nil
         guard mounted else { return }
         if overview.mode == .expanded {
-            composer?.clearPendingFocus()
-            guard let window = composer?.textView?.window ?? shownTranscript?.window,
+            composer.clearPendingFocus()
+            guard let window = composer.textView?.window ?? shownTranscript?.window,
                   ownsFocus(window.firstResponder) else { return }
             window.makeFirstResponder(nil)
         } else if overview.hidesComposerWhenDocked {
-            composer?.clearPendingFocus()
-            guard let textView = composer?.textView,
+            composer.clearPendingFocus()
+            guard let textView = composer.textView,
                   let window = textView.window,
                   let responder = window.firstResponder as? NSView,
                   responder === textView || responder.isDescendant(of: textView)
@@ -1212,15 +1071,13 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         }
     }
 
-    /// Give the keyboard to whatever takes this pane's typing: the editor terminal or the
-    /// native composer.
+    /// Give the keyboard to whatever takes this pane's typing: the selected worker's
+    /// editor or the composer.
     func focusInput() {
-        if let surface {
-            Ghostty.moveFocus(to: surface)
-        } else if activeAgentsUI.selectedAgentID != nil, let workerEditor, let window = workerEditor.window {
+        if activeAgentsUI.selectedAgentID != nil, let workerEditor, let window = workerEditor.window {
             window.makeFirstResponder(workerEditor)
         } else {
-            composer?.focus()
+            composer.focus()
         }
     }
 
@@ -1228,7 +1085,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     func ownsInput(_ view: NSView) -> Bool {
         if surfaces.contains(where: { view === $0 || view.isDescendant(of: $0) }) { return true }
         if let workerEditor, view === workerEditor || view.isDescendant(of: workerEditor) { return true }
-        guard let text = composer?.textView else { return false }
+        guard let text = composer.textView else { return false }
         return view === text || view.isDescendant(of: text)
     }
 
@@ -1306,13 +1163,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         return max(0, next)
     }
 
-    /// Hand every shell tab to another pane (a restarted session keeps its terminals).
-    func moveShells(to other: PCodeSessionPane) {
-        other.shells = shells
-        other.activeShellIndex = activeShellIndex
-        shells = []
-        activeShellIndex = 0
-    }
 }
 
 /// A detached session currently held by a live `pcode.host` process.
@@ -1351,15 +1201,6 @@ struct PCodePaneWork: Equatable {
 
     var isQuiet: Bool {
         !busy && !starting && !draft && queued == 0 && jobs == 0 && asidesRunning == 0 && asidesReady == 0
-    }
-
-    /// From a terminal pane's status strip; nil from a pcode too old to report a draft.
-    init?(status: PCodeComposerStatus?) {
-        guard let status, let draft = status.draft else { return nil }
-        self.init(
-            busy: status.busy, starting: status.starting, draft: draft,
-            queued: status.queued + status.steeringPending, jobs: status.jobs,
-            asidesRunning: status.btwRunning, asidesReady: status.btwReady)
     }
 
     init(

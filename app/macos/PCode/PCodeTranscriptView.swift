@@ -373,7 +373,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     weak var textFinder: NSTextFinder?
     var cachedSearchIndex: PCodeTranscriptSearchIndex?
     var accessibilityRowProxies: [String: PCodeTranscriptAccessibilityRowElement] = [:]
-    /// Called on plain click or non-navigation typing to hand keyboard focus back to `PCodeDockCard`.
+    /// Called on plain click or non-navigation typing to hand keyboard focus back to the composer.
     var onReturnFocusToComposer: (() -> Void)?
     var onInspectDiff: ((_ callID: String, _ path: String) -> Void)?
     var onInspectFile: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)?

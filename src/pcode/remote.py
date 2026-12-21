@@ -746,11 +746,9 @@ class HostLaunch:
 
 # The id Pcode.app picks for the host a pane starts (`app_host_id`).
 APP_HOST_ID_ENV = "PCODE_HOST_ID"
-# Pcode.app sets these for the editor on the pane's terminal. The host has no
-# terminal, and its shell commands and sub-agents must not think they run in one.
-TERMINAL_ONLY_ENV = frozenset(
-    {"PCODE_EDITOR_ONLY", "PCODE_NATIVE_TRANSCRIPT", "PCODE_DOCK", APP_HOST_ID_ENV}
-)
+# Pcode.app sets this for the process that starts the pane's host. The host's
+# shell commands and sub-agents must not inherit it.
+TERMINAL_ONLY_ENV = frozenset({APP_HOST_ID_ENV})
 
 
 def app_host_id(directory: Path | None = None) -> str | None:

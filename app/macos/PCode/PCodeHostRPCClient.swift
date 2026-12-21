@@ -771,7 +771,7 @@ struct PCodeHostClientState: Equatable {
         (busy && !isOnlyMCPWork) || promptState == "running"
     }
 
-    /// The turn status the strip shows, as `PreviewApp.native_composer_payload` words it,
+    /// The turn status the strip shows, worded as the terminal status bar words it,
     /// short of what only the terminal editor tracks (tool rows, sub-agents).
     var phase: String {
         // Only once a message waits on it: an idle session that is still starting is idle.

@@ -779,11 +779,7 @@ struct PCodePaneResultView: View {
                     onShowTranscript?()
                     DispatchQueue.main.async { pane.refocusAfterTreeNavigation() }
                 case .failure(let error):
-                    if let composer = pane.composer {
-                        composer.showToast(error.localizedDescription)
-                    } else {
-                        NSSound.beep()
-                    }
+                    pane.composer.showToast(error.localizedDescription)
                 }
             }
         }
@@ -1017,11 +1013,9 @@ enum PCodeTranscriptResultFooter {
             // The measured container is always there, so a result that goes away (the next
             // turn starts) reports a height of zero and gives its room back.
             VStack(spacing: 0) {
-                if let session = pane.composer {
-                    PCodePaneResultView(
-                        pane: pane, session: session, workspace: workspace,
-                        showsAnswer: false, theme: theme)
-                }
+                PCodePaneResultView(
+                    pane: pane, session: pane.composer, workspace: workspace,
+                    showsAnswer: false, theme: theme)
             }
             .frame(maxWidth: .infinity)
             .fixedSize(horizontal: false, vertical: true)

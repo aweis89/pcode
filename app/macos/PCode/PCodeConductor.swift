@@ -1536,7 +1536,7 @@ struct PCodeConductorHeader: View {
     }
 
     private var isRunning: Bool {
-        pane.activity == .running || pane.composer?.isBusy == true
+        pane.activity == .running || pane.composer.isBusy == true
     }
 
     var body: some View {
@@ -1730,7 +1730,7 @@ struct PCodeConductorHeader: View {
 
     private var canStartNewConversation: Bool {
         let isFailed: Bool = {
-            if case .failed = pane.composer?.connection { return true }
+            if case .failed = pane.composer.connection { return true }
             return false
         }()
         return (!pane.isBlank || isFailed) && (!isRunning || isFailed)
@@ -2518,7 +2518,7 @@ private struct PCodeConductorCardBorder: View {
     let isDark: Bool
 
     private var isLive: Bool {
-        pane.activity == .running || pane.composer?.isBusy == true
+        pane.activity == .running || pane.composer.isBusy == true
     }
 
     var body: some View {
@@ -2616,15 +2616,15 @@ private struct PCodeConductorWindowView: View {
         }
         .background(
             Group {
-                Button("") { workspace.conductorPane?.composer?.openModelPicker() }
+                Button("") { workspace.conductorPane?.composer.openModelPicker() }
                     .pcodeShortcut(.modelPicker, store: shortcuts)
-                Button("") { workspace.conductorPane?.composer?.adjustEffort(1) }
+                Button("") { workspace.conductorPane?.composer.adjustEffort(1) }
                     .pcodeShortcut(.effortUp, store: shortcuts)
-                Button("") { workspace.conductorPane?.composer?.adjustEffort(-1) }
+                Button("") { workspace.conductorPane?.composer.adjustEffort(-1) }
                     .pcodeShortcut(.effortDown, store: shortcuts)
                 Button("") { workspace.toggleConductor() }
                     .pcodeShortcut(.toggleConductor, store: shortcuts)
-                Button("") { workspace.conductorPane?.composer?.togglePlan() }
+                Button("") { workspace.conductorPane?.composer.togglePlan() }
                     .pcodeShortcut(.togglePlan, store: shortcuts)
             }
             .opacity(0)
@@ -2715,7 +2715,7 @@ final class PCodeConductorWindowController: NSWindowController, NSWindowDelegate
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         DispatchQueue.main.async { [weak workspace] in
-            workspace?.conductorPane?.composer?.focus()
+            workspace?.conductorPane?.composer.focus()
         }
     }
 

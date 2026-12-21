@@ -192,15 +192,14 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     func suppressesResizeOverlay(_ view: Ghostty.SurfaceView) -> Bool {
-        view.isPCodeOverlay || view.pcodeIsSessionPane
+        view.isPCodeOverlay
     }
 
-    func clickableHeight(_ view: Ghostty.SurfaceView) -> CGFloat? {
-        view.pcodeDockVisibleHeight
-    }
+    // Dead since session panes run no terminal (no docked editor card to clip);
+    // the hook goes once the patch series drops its call site.
+    func clickableHeight(_ view: Ghostty.SurfaceView) -> CGFloat? { nil }
 
-    // No-op since panes run on one surface (no dock handoff); removing the
-    // hook from PCodeHooks is pending, `dev/native-app-plan.md` step 7.
+    // Dead for the same reason as `clickableHeight`.
     func clicksThroughOnFocus(_ view: Ghostty.SurfaceView) -> Bool {
         false
     }
@@ -211,10 +210,11 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
 
     func didBecomeFirstResponder(_ view: Ghostty.SurfaceView) { view.pcodeDidFocus() }
 
-    // No-op for the same reason as `clicksThroughOnFocus` (plan step 7).
+    // Dead for the same reason as `clickableHeight`.
     func didMouseUp(_ view: Ghostty.SurfaceView) {}
 
-    func willKeyDown(_ view: Ghostty.SurfaceView, _ event: NSEvent) { view.pcodeWillKeyDown(event) }
+    // Dead: nothing watched the key-press notification it posted.
+    func willKeyDown(_ view: Ghostty.SurfaceView, _ event: NSEvent) {}
 
     func restorableSession(_ view: Ghostty.SurfaceView) -> String? { view.pcodeSession }
 
@@ -225,17 +225,11 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     // MARK: SwiftUI
 
     func surfaceContent(_ view: Ghostty.SurfaceView, isSplit: Bool) -> AnyView {
-        AnyView(PCodeDockedSurface(surfaceView: view, dock: view.pcodeDock, isSplit: isSplit))
+        AnyView(PCodeDrawerSurface(surfaceView: view, drawer: view.pcodeDrawer, isSplit: isSplit))
     }
 
     func surfaceOverlay(_ view: Ghostty.SurfaceView) -> AnyView {
-        // Workspace session panes mount their completion, toast and popup layers
-        // at pane level in `PCodeSessionPaneView` so they span the full pane even
-        // when the terminal surface is sized to the editor card.
-        if view.pcodeIsSessionPane {
-            return AnyView(EmptyView())
-        }
-        return AnyView(PCodeSurfaceOverlay(surfaceView: view))
+        AnyView(PCodeSurfaceOverlay(surfaceView: view))
     }
 
     // MARK: Debug socket

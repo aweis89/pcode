@@ -247,7 +247,7 @@ final class PCodeTranscriptAccessibilityRowElement: NSAccessibilityElement {
         let entry = doc.layoutEngine.entries[idx]
         let span = doc.rowSpan(at: idx)
         var localRect = CGRect(x: span.x, y: entry.yOffset, width: span.width, height: entry.height)
-        // Clip to unobstructed visible viewport so VoiceOver focus boxes never cover PCodeDockCard.
+        // Clip to unobstructed visible viewport so VoiceOver focus boxes never cover the composer.
         if let scrollView = doc.enclosingScrollView {
             var vis = doc.pcodeClipViewportRect
             let bottomInset = scrollView.contentInsets.bottom

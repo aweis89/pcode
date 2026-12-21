@@ -19,7 +19,6 @@ from prompt_toolkit.application import Application, get_app, get_app_or_none
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.completion import merge_completers
 from prompt_toolkit.cursor_shapes import ModalCursorShapeConfig
-from prompt_toolkit.data_structures import Size
 from prompt_toolkit.enums import EditingMode
 from prompt_toolkit.filters import Always, Condition, has_focus
 from prompt_toolkit.formatted_text import ANSI, StyleAndTextTuples
@@ -51,7 +50,7 @@ from rich.table import Table
 from rich.text import Text
 from rich.theme import Theme
 
-from pcode import dock, glyphs, kitty_spinner
+from pcode import glyphs, kitty_spinner
 from pcode.activity import NOTICE_SECONDS as NOTICE_SECONDS
 from pcode.activity import SYSTEM_COMMAND_LABELS, ActivityState
 from pcode.activity import TOOL_LINGER_SECONDS as TOOL_LINGER_SECONDS
@@ -1764,15 +1763,7 @@ async def suspended_editor(app: Application, *, atomic: bool = False):
     editor paint after a scrollback write.
     """
     # Offline harnesses pass a bare stand-in for the app; nothing to suspend.
-    # SPIKE: a docked editor is on its own terminal; scrollback never covers it.
-    # Editor-only, scrollback goes nowhere, but a popup or program taking the
-    # terminal takes the editor's: that handoff is a real one.
-    docked = dock.active()
-    if (
-        not isinstance(app, Application)
-        or not app._is_running
-        or (docked is not None and (atomic or not docked.owns_tty))
-    ):
+    if not isinstance(app, Application) or not app._is_running:
         yield Handoff(None)
         return
     # Chain to any handoff already in progress, as in_terminal does.
@@ -2290,9 +2281,6 @@ class TerminalOutput:
         self._queued_transient: list[tuple[tuple, int]] = []
         # Absolute index of ``rows[0]``: rows written or dropped so far.
         self._row_base = 0
-        # Editor-only (`dock.EditorOnly`): nobody sees this transcript, so
-        # queued writes, replays included, are dropped unrendered.
-        self.discard = False
 
     def regenerate(self, replay) -> None:
         """Clear the screen and write `replay()` on the next flush."""
@@ -2512,14 +2500,6 @@ class TerminalOutput:
 
     async def flush(self, *, drain: bool = False) -> None:
         """Write queued output; ``drain`` writes it all, as before a popup or exit."""
-        if self.discard:
-            # A replay's function only renders: the live state it resets is current.
-            self.pending.clear()
-            self.transient_pending = []
-            self._regenerate = None
-            self._written(len(self.rows))
-            self.changed.clear()
-            return
         async with self.lock:
             paced = self.paced and not drain
             due = typed = 0
@@ -2543,9 +2523,7 @@ class TerminalOutput:
                         # Snapshot after entering: input/model events can arrive while
                         # the handoff waits for CPR, but not during these sync writes.
                         width = max(1, self._screen_size().columns)
-                        rebuilt = False
                         if self._regenerate is not None:
-                            rebuilt = True
                             # Transient writes are not in the replay; keep those
                             # still queued as rows as well as those not rendered.
                             notes = [entry for entry, _ in self._queued_transient]
@@ -2558,14 +2536,8 @@ class TerminalOutput:
                             # The handoff has erased the editor. Clear the
                             # normal-screen history and home before replay; its
                             # exit will request fresh CPR and restore the draft.
-                            clear = "\x1b[H\x1b[2J\x1b[3J"
-                            if dock.active() is not None:
-                                # SPIKE: the transcript's terminal, not the editor's dock.
-                                self.console.file.write(clear)
-                                self.console.file.flush()
-                            else:
-                                self.app.output.write_raw(clear)
-                                self.app.output.flush()
+                            self.app.output.write_raw("\x1b[H\x1b[2J\x1b[3J")
+                            self.app.output.flush()
                             handoff.top_row = 1
                             self._enqueue(pending, width, replay=True)
                             # A rebuilt screen lands whole; pacing is for new output.
@@ -2579,10 +2551,7 @@ class TerminalOutput:
                         self._written(due)
                         self._typed = typed
                         counter = RowCounter(self.console.file)
-                        written = "".join(row.text for row in chunk)
-                        if (docked := dock.active()) is not None:
-                            written = self._docked_frame(docked, written, rebuilt=rebuilt)
-                        counter.write(written)
+                        counter.write("".join(row.text for row in chunk))
                         counter.flush()
                         handoff.rows_written = counter.rows
                 # The handoff already repainted the editor on exit.
@@ -2609,20 +2578,6 @@ class TerminalOutput:
         app.output.write_raw(SYNC_END)
         app.output.flush()
 
-    def _docked_frame(self, docked, written: str, *, rebuilt: bool) -> str:
-        """SPIKE: ``written``, for pcode's pane with the editor docked.
-
-        The pane holds only scrollback, so its cursor sits on the row after
-        the last one written (`Dock.pane_row`) and that row is blank.
-        """
-        rows = written.count("\n")
-        # Notices a resize first, so the pane's row is asked again (`Dock.raw_pane_rows`).
-        docked.pane_rows()
-        # A replay cleared and homed the pane: its scroll region goes again first.
-        written = docked.homed() + written if rebuilt else written
-        docked.wrote(rows)
-        return written
-
     async def run(self) -> None:
         if not isinstance(self.app, Application):
             await self._run_frames()
@@ -2636,10 +2591,7 @@ class TerminalOutput:
             self.app.after_render -= self._after_render
 
     def _screen_size(self):
-        """The transcript's terminal: the editor's, unless the editor is docked (SPIKE)."""
-        if dock.active() is not None:
-            columns, rows = os.get_terminal_size(self.console.file.fileno())
-            return Size(rows=rows, columns=columns)
+        """The transcript's terminal: the editor's."""
         return self.app.output.get_size()
 
     async def _run_frames(self) -> None:
@@ -2662,10 +2614,6 @@ class TerminalOutput:
                 # Height changes can scroll pieces of the live preview into
                 # history too; replay must clear those just like width reflow.
                 current = self._screen_size()
-                if dock.active() is not None and current.columns == size.columns:
-                    # SPIKE: docked, the pane holds only scrollback, which a
-                    # height change doesn't rewrap; only a width change reflows.
-                    current = size
                 if current != size:
                     size, resized_at = current, monotonic()
                 elif resized_at is not None and monotonic() - resized_at >= 0.25:
@@ -2735,33 +2683,6 @@ def _per_render(method):
     return cached
 
 
-class _MeasuredSplit(HSplit):
-    """The layout root, remembering the height it was measured at for its last frame.
-
-    The renderer measures the root and then draws it. Code that runs right
-    after a render (the dock's row report) reads that measurement from
-    `drawn` instead of walking the whole layout again, uncached once the
-    redraw is over.
-    """
-
-    _measured: tuple[int, int, int] | None = None
-    # (width, max height, preferred height) the last drawn frame was measured at.
-    drawn: tuple[int, int, int] | None = None
-
-    def begin_frame(self) -> None:
-        """Forget measurements taken between redraws; called before each one."""
-        self._measured = None
-
-    def preferred_height(self, width: int, max_available_height: int):
-        dimension = super().preferred_height(width, max_available_height)
-        self._measured = (width, max_available_height, dimension.preferred)
-        return dimension
-
-    def write_to_screen(self, *args, **kwargs) -> None:
-        self.drawn, self._measured = self._measured, None
-        super().write_to_screen(*args, **kwargs)
-
-
 def _preview_body(diff: bool, body: str, width: int, theme: str):
     # Only the most recent body is retained. Titles and height/tail allocation
     # stay outside this cache; width, kind and syntax theme affect rendering.
@@ -2810,7 +2731,6 @@ class PromptLayout:
         shortcuts: PrefixKeys,
         session_title: Callable[[], str] = lambda: "",
         kitty_spinners: kitty_spinner.KittySpinners | None = None,
-        composer_state: Callable[[], dict] | None = None,
         session_tips: Callable[[], list[str]] = lambda: [],
     ):
         self.session = session
@@ -2825,11 +2745,9 @@ class PromptLayout:
         self._tip_due = 0.0
         self._tip_held = False
         self.kitty_spinners = kitty_spinners
-        self.composer_state = composer_state
-        self._composer_sent: dict | None = None
         self.editor = _fit_editor(session)
         self.render_cache = None
-        self.root: _MeasuredSplit | None = None  # set by `layout()`
+        self.root: HSplit | None = None  # set by `layout()`
         self.animation_task = None
         self.preview_body = lru_cache(maxsize=1)(_preview_body)
         self.live_delta = LiveDeltaPreview(lambda: self.session.app.invalidate())
@@ -2886,10 +2804,6 @@ class PromptLayout:
         if cache is not None and (size := cache.get("size")) is not None:
             return size
         size = self.session.app.output.get_size()
-        if (docked := dock.active()) is not None:
-            # SPIKE: budget rows against the whole pane, not the dock's current
-            # height, or the dock never asks for more than it has.
-            size = docked.layout_size(size)
         # Every layout read comes through here, so the activity panel's size rule
         # follows a resize or split before anything is measured against it.
         self.activity.fit_screen(size.columns, size.rows)
@@ -3027,12 +2941,7 @@ class PromptLayout:
         circular dependency between frame_height and command_rows.
         """
         activity, transcript = self.activity, self.transcript
-        from pcode.ui_surface import native_transcript_active
-
-        if transcript is None or self.btw_docked() or native_transcript_active():
-            if self.btw_docked() or native_transcript_active():
-                self.command_waiting = False
-                self.live_delta.forget()
+        if transcript is None:
             return None
         edits = transcript.live_edit_previews and activity.edit_previews
         if not edits:
@@ -3148,8 +3057,6 @@ class PromptLayout:
         return settled
 
     def plan_rows(self):
-        if self.btw_docked():
-            return []
         live = self.preview_layout()
         return live[0] if live is not None else self.base_plan_rows()
 
@@ -3177,9 +3084,7 @@ class PromptLayout:
         spinner that says it is still going; the full line reaches scrollback
         when the run closes.
         """
-        from pcode.ui_surface import native_transcript_active
-
-        if self.transcript is None or self.activity.status_shown or native_transcript_active():
+        if self.transcript is None or self.activity.status_shown:
             return []
         row = self.transcript.pending_group_row(self.size().columns - 1)
         return [("class:activity.group", row)] if row else []
@@ -3235,15 +3140,7 @@ class PromptLayout:
         apart from the thought drawn in the box's header. They share a quarter
         of the pane with the thought, which keeps one row of it when there is
         one to show.
-
-        When the Swift native transcript is active, running tools and live
-        command output render directly in the transcript instead so the main
-        status line stays pinned as the top line of the docked editor.
         """
-        from pcode.ui_surface import native_transcript_active
-
-        if native_transcript_active():
-            return []
         thought = int(bool(self.shown_thought()))
         rows = self.size().rows
         return self.activity.tool_rows(
@@ -3287,12 +3184,6 @@ class PromptLayout:
         the bottom, so a shorter thought only moves the status row down a
         row, while held blank rows read as a gap between thought and tasks.
         """
-        if self.btw_docked():
-            return []
-        from pcode.ui_surface import native_transcript_active
-
-        if native_transcript_active():
-            return []
         attached = self.activity.attach_activity and self.activity.status_shown
         return self.thought_rows() if attached else []
 
@@ -3336,8 +3227,6 @@ class PromptLayout:
 
     @_per_render
     def queue_rows(self):
-        if self.btw_docked():
-            return []
         budget = min(4, max(1, self.size().rows // 4))
         return self.activity.queue_rows(budget)
 
@@ -3351,9 +3240,7 @@ class PromptLayout:
         the layout calculation.
         """
         transcript = self.transcript
-        if transcript is None or dock.active() is not None:
-            # Docked, the card is already separate from scrollback on its own
-            # surface.
+        if transcript is None:
             return False
         if not transcript.ends_blank:
             return True
@@ -3369,10 +3256,8 @@ class PromptLayout:
 
     def status_height(self) -> int:
         """Live rows above the editor box. The status rides the box's own border."""
-        from pcode.ui_surface import native_transcript_active
-
-        # Attached (or native Swift transcript), the thought never sits above the box.
-        unboxed = not self.activity.attach_activity and not native_transcript_active()
+        # Attached, the thought never sits above the box.
+        unboxed = not self.activity.attach_activity
         return (
             bool(self.typing_row())
             + (len(self.thought_rows()) if unboxed else 0)
@@ -3394,15 +3279,13 @@ class PromptLayout:
         return len(rows) + self.task_chrome() if rows else 0
 
     def plan_attached(self) -> bool:
-        return not self.btw_docked() and self.activity.attach_tasks and bool(self.plan_rows())
+        return self.activity.attach_tasks and bool(self.plan_rows())
 
     def attached_height(self) -> int:
         """Rows attached tasks add to the editor box: the tasks plus a divider."""
         return len(self.plan_rows()) + 1 if self.plan_attached() else 0
 
     def activity_height(self) -> int:
-        if self.btw_docked():
-            return 0
         rows = [] if self.activity.attach_tasks else self.plan_rows()
         commands = self.command_rows()
         return (
@@ -3500,12 +3383,7 @@ class PromptLayout:
 
     def startup_border_active(self, attached: bool | None = None) -> bool:
         """Whether the editor's top border is currently showing the startup animation."""
-        if (
-            self.btw_docked()
-            or self.native_composer_chrome()
-            or not self.activity.startup_animating
-            or self.activity.status_shown
-        ):
+        if not self.activity.startup_animating or self.activity.status_shown:
             return False
         if attached is None:
             attached = self.plan_attached()
@@ -3688,13 +3566,11 @@ class PromptLayout:
         """Everything live between scrollback and the editor, top to bottom."""
         activity = self.activity
 
-        from pcode.ui_surface import native_transcript_active
-
         # With `attach_activity off`, the thought gets rows of its own above
         # the editor box, so a running tool taking the status never hides it;
-        # attached (or under the Swift native transcript), it never sits above the box.
+        # attached, it never sits above the box.
         def unboxed_thought():
-            if activity.attach_activity or native_transcript_active():
+            if activity.attach_activity:
                 return []
             return self.thought_rows()
 
@@ -3752,13 +3628,7 @@ class PromptLayout:
                 lambda: panel_fragments(self.queue_rows(), self.size().columns - 1),
                 lambda: len(self.queue_rows()),
             ),
-            filter=Condition(
-                lambda: (
-                    bool(self.activity.queued_prompts)
-                    and not self.btw_docked()
-                    and not isinstance(dock.active(), dock.EditorOnly)
-                )
-            ),
+            filter=Condition(lambda: bool(self.activity.queued_prompts)),
         )
 
     def typing(self) -> ConditionalContainer:
@@ -3813,8 +3683,6 @@ class PromptLayout:
         whether the turn worked; while a turn runs, the status row takes the
         border instead.
         """
-        if self.btw_docked() or self.native_composer_chrome():
-            return []
         # Corners, stub, a space either side, and at least one rule cell.
         # Shaded, `heading_border` draws it: the lead, a space, a rule cell, the corner.
         chrome = len(self.heading_lead()) + 3 if self.frame_shaded() else TITLE_CHROME + 1
@@ -3871,53 +3739,6 @@ class PromptLayout:
 
         return bool(current(self.activity))
 
-    def btw_docked(self) -> bool:
-        """Whether the editor is docked inside the native `/btw` drawer.
-
-        In that mode the card sits inside the drawer right under the thread,
-        so the extra `/btw` prefix/tint/header and main-conversation chrome
-        (status, tasks, command previews, toolbar) stay hidden.
-        """
-        return self.btw_active() and dock.active() is not None
-
-    def btw_running_aside(self):
-        """The open `/btw` thread's newest question while its answer is running."""
-        if not self.btw_docked():
-            return None
-        from pcode.btw_view import current
-
-        thread = current(self.activity)
-        return thread[-1] if thread and thread[-1].running else None
-
-    def btw_status_border(self) -> Window:
-        """The docked `/btw` editor's top border while the open thread is answering.
-
-        Matches the main editor's status bar (`status_border`): spinner, phase,
-        detail, and elapsed clock on the shaded header strip.
-        """
-
-        def fragments():
-            columns = self.size().columns
-            if columns < 2:
-                return []
-            aside = self.btw_running_aside()
-            if aside is None:
-                return [("class:frame.border", "┌" + "─" * max(0, columns - 2) + "┐")]
-            phase, detail = status_parts(aside.activity)
-            line = StatusLine(phase, detail, elapsed=aside.elapsed)
-            lead = self.heading_lead()
-            status = line.fragments(self.status_spinner_mark(), columns - 3 - len(lead), rule=True)
-            if not status:
-                return [("class:frame.border", "┌" + "─" * max(0, columns - 2) + "┐")]
-            used = len(lead) + sum(cell_len(text) for _, text in status)
-            return [
-                ("class:frame.border", lead),
-                *status,
-                ("class:frame.border", f" {'─' * max(0, columns - used - 2)}┐"),
-            ]
-
-        return Window(FormattedTextControl(fragments, show_cursor=False), height=1)
-
     def btw_bar_height(self, attached: bool | None = None) -> int:
         """1 when an open `/btw` thread needs its own strip inside the editor box.
 
@@ -3925,7 +3746,7 @@ class PromptLayout:
         the top border carries a running status, startup label, or attached
         tasks, a 1-row strip above the prompt keeps the `/btw` target visible.
         """
-        if not self.btw_active() or self.btw_docked():
+        if not self.btw_active():
             return 0
         if self.activity.status_shown:
             return 1
@@ -3979,78 +3800,8 @@ class PromptLayout:
         lead = " " * self.task_padding()
         return [("", lead), *self.btw_label(self.size().columns - 2 - len(lead))]
 
-    def native_composer_chrome(self) -> bool:
-        """True when Pcode.app renders the docked composer's status & steering strip natively."""
-        from pcode.ui_surface import native_transcript_active
-
-        return native_transcript_active() and not self.btw_docked()
-
-    def native_composer_payload(self) -> dict:
-        """Coarse live status + send-mode payload for Pcode.app's native composer strip."""
-        activity = self.activity
-        state = self.composer_state() if self.composer_state is not None else {}
-        busy = bool(activity.status_shown or activity.startup_label or state.get("starting"))
-        phase = ""
-        if activity.startup_label:
-            phase = plain(activity.startup_label, limit=None)
-        elif activity.status_shown:
-            if activity.prompt_kind != "user":
-                phase = plain(activity.prompt, limit=None)
-            elif agents := activity.tools.delegates:
-                count = len(agents)
-                phase = f"Waiting for {count} agent{'s' * (count > 1)}"
-            elif activity.tools.active is not None and activity.tools.active.settled is None:
-                running = activity.tools.running
-                phase = "Working" if running < 2 else tools_status(running)
-            else:
-                raw_phase = status_parts(activity.status)[0]
-                if (
-                    is_tool_phase(raw_phase)
-                    and not activity.tools.running
-                    and not activity.user_command
-                ):
-                    phase = "Waiting for model"
-                else:
-                    phase = raw_phase or "Thinking"
-        elif state.get("starting"):
-            phase = "Starting"
-        return {
-            "busy": busy,
-            "phase": phase,
-            "send_mode": str(state.get("send_mode") or "steering"),
-            "send_mode_once": bool(state.get("send_mode_once")),
-            "starting": bool(state.get("starting")),
-            "steering_pending": int(state.get("steering_pending") or 0),
-            "queued": int(state.get("queued") or 0),
-            "jobs": int(state.get("jobs") or 0),
-            "btw_running": int(state.get("btw_running") or 0),
-            "btw_ready": int(state.get("btw_ready") or 0),
-            "cache_note": str(state.get("cache_note") or ""),
-            # Unsent text: Pcode.app doesn't hibernate a pane that would lose it.
-            "draft": bool(self.session.default_buffer.text.strip()),
-        }
-
-    def sync_native_composer(self, app) -> None:
-        """Send `pcode;composer;<base64 json>` to the docked surface whenever state changes."""
-        from pcode.ui_surface import native_transcript_active
-
-        if not native_transcript_active() or app.is_done:
-            return
-        from pcode.drawer import composer_status
-
-        payload = self.native_composer_payload()
-        if payload == self._composer_sent:
-            return
-        self._composer_sent = payload
-        app.output.write_raw(composer_status(payload))
-        app.output.flush()
-
     def top_row_filled(self) -> bool:
         """Whether the editor's top row carries text: a status, tasks, or a title."""
-        if self.btw_docked():
-            return self.btw_running_aside() is not None
-        if self.native_composer_chrome():
-            return self.plan_attached()
         return (
             self.activity.status_shown
             or bool(self.activity.startup_label)
@@ -4070,13 +3821,9 @@ class PromptLayout:
         bring dividers of their own. `preview_layout` passes `attached`, since
         asking `plan_attached` there would re-enter it.
         """
-        if self.btw_docked():
-            return int(self.frame_shaded() and self.btw_running_aside() is not None)
         if attached is None:
             attached = self.plan_attached()
         if self.btw_bar_height(attached=attached):
-            return 0
-        if self.native_composer_chrome():
             return 0
         return int(
             self.frame_shaded()
@@ -4093,7 +3840,7 @@ class PromptLayout:
     def frame_shaded(self) -> bool:
         """Whether the boxes are drawn as shades rather than lines (`frame_style`)."""
         return (
-            (self.activity.frame_style == "shaded" or dock.active() is not None)
+            self.activity.frame_style == "shaded"
             and self.transcript is not None
             and self.transcript.frame_shade() is not None
         )
@@ -4115,12 +3862,7 @@ class PromptLayout:
                         lambda: editor_mode_badge(session.app),
                         dont_extend_width=True,
                     ),
-                    filter=Condition(
-                        lambda: (
-                            session.app.editing_mode == EditingMode.VI
-                            and not self.badge_on_toolbar()
-                        )
-                    ),
+                    filter=Condition(lambda: session.app.editing_mode == EditingMode.VI),
                 ),
                 Window(FormattedTextControl("─┘"), width=2, style="class:frame.border"),
             ],
@@ -4154,27 +3896,18 @@ class PromptLayout:
         # The top border carries the running status, else the attached tasks'
         # heading. Attached tasks sit under it, and a divider separates them
         # from the text; frame_height counts both.
-        status = Condition(
-            lambda: (
-                self.activity.status_shown
-                and not self.btw_docked()
-                and not self.native_composer_chrome()
-            )
-        )
-        btw_status = Condition(lambda: self.btw_running_aside() is not None)
+        status = Condition(lambda: self.activity.status_shown)
         startup = Condition(self.startup_border_active)
         attached = Condition(self.plan_attached)
         shaded = Condition(self.frame_shaded)
-        btw = Condition(lambda: self.btw_active() and not self.btw_docked())
+        btw = Condition(self.btw_active)
         btw_top = btw & ~status & ~startup & ~attached
-        idle_top = ~attached & ~status & ~btw_status & ~startup & ~btw_top
+        idle_top = ~attached & ~status & ~startup & ~btw_top
 
         # Showing a /btw thread inline, the box takes the thread's colour so it
-        # is clear Enter goes to the thread. Docked inside the drawer itself,
-        # the card keeps the drawer's normal style.
+        # is clear Enter goes to the thread.
         editor_frame.container.style = lambda: (
-            "class:frame class:shaded"
-            + (" class:btw.reply" if self.btw_active() and not self.btw_docked() else "")
+            "class:frame class:shaded" + (" class:btw.reply" if self.btw_active() else "")
         )
         band = Condition(lambda: bool(self.band_rows()))
 
@@ -4198,7 +3931,6 @@ class PromptLayout:
                 HSplit(
                     [
                         ConditionalContainer(self.status_border(), filter=status),
-                        ConditionalContainer(self.btw_status_border(), filter=btw_status),
                         ConditionalContainer(self.startup_border(), filter=startup),
                         ConditionalContainer(self.plan_heading_border(), filter=attached & ~status),
                         ConditionalContainer(
@@ -4226,53 +3958,27 @@ class PromptLayout:
 
     def toolbar_shown(self) -> bool:
         """Whether the main conversation's bottom toolbar is shown."""
-        return (
-            self.session.bottom_toolbar is not None
-            and not self.btw_docked()
-            and not self.native_composer_chrome()
-        )
-
-    def badge_on_toolbar(self) -> bool:
-        """Docked, the vi mode badge floats right on the status bar, not in the box."""
-        return dock.active() is not None and self.toolbar_shown()
+        return self.session.bottom_toolbar is not None
 
     def bottom_toolbar(self) -> Container:
         session = self.session
-        return VSplit(
-            [
-                Window(
-                    FormattedTextControl(
-                        lambda: session.bottom_toolbar, style="class:bottom-toolbar.text"
-                    ),
-                    style="class:bottom-toolbar",
-                ),
-                ConditionalContainer(
-                    Label(lambda: editor_mode_badge(session.app), dont_extend_width=True),
-                    filter=Condition(
-                        lambda: (
-                            session.app.editing_mode == EditingMode.VI and self.badge_on_toolbar()
-                        )
-                    ),
-                ),
-            ],
+        return Window(
+            FormattedTextControl(lambda: session.bottom_toolbar, style="class:bottom-toolbar.text"),
+            style="class:bottom-toolbar",
             height=1,
         )
 
     def layout(self) -> Layout:
         children = [
             self.menu,
-            ConditionalContainer(
-                self.activity_panel(),
-                filter=Condition(lambda: not self.btw_docked()),
-            ),
+            self.activity_panel(),
             self.queued(),
             # This prompt can be only three rows tall. A float would inherit
             # that height and clip the menu, so reserve space only while open.
             shortcut_hint(self.shortcuts),
             self.editor_frame(),
         ]
-        docked = dock.active() is not None
-        if self.transcript is not None and not docked:
+        if self.transcript is not None:
             children[:0] = [self.typing(), Window()]
         if self.session.bottom_toolbar is not None:
             children.append(
@@ -4281,9 +3987,9 @@ class PromptLayout:
                     filter=Condition(self.toolbar_shown),
                 )
             )
-        self.root = _MeasuredSplit(
+        self.root = HSplit(
             children,
-            align=VerticalAlign.JUSTIFY if self.transcript and not docked else VerticalAlign.BOTTOM,
+            align=VerticalAlign.JUSTIFY if self.transcript else VerticalAlign.BOTTOM,
         )
         return Layout(self.root, focused_element=self.editor)
 
@@ -4295,18 +4001,15 @@ class PromptLayout:
     def live_animation(self) -> bool:
         """Whether something on screen moves by the frame, unlike a tip."""
         activity = self.activity
-        terminal_spinner = (
-            activity.busy or activity.status_shown
-        ) and not self.native_composer_chrome()
         return (
-            terminal_spinner
+            activity.busy
+            or activity.status_shown
             or self.startup_border_active()
             # Keep redrawing while a notice is live: nothing else will ask for
             # the frame that finally removes it.
             # A toast fades by itself.
             or (activity.notice_shown and not self.native_toasts)
             or activity.asides_running
-            or self.btw_running_aside() is not None
             or bool(activity.waits)
             or (activity.tasks_shown and activity.tools.animating)
             # Nothing else may redraw when a waiting command preview is due.
@@ -4323,8 +4026,6 @@ class PromptLayout:
 
     def before_render(self, app) -> None:
         self.render_cache = {}
-        if self.root is not None:
-            self.root.begin_frame()
         self.btw.sync()
         transcript, activity = self.transcript, self.activity
         if (
@@ -4348,8 +4049,6 @@ class PromptLayout:
             self.preview_body.cache_clear()
 
     def after_render(self, app) -> None:
-        if (docked := dock.active()) is not None:
-            docked.report_rows(app)
         try:
             # A redraw caused by input or application events starts animation again.
             # Idle prompts have no timer; toolkit owns cancellation at app shutdown.
@@ -4363,7 +4062,6 @@ class PromptLayout:
             self.render_cache = None
         self.sync_native_menu(app)
         self.sync_native_toast(app)
-        self.sync_native_composer(app)
         self.replay_after_menu(app)
         self.refill_after_shrink(app)
 
@@ -4517,7 +4215,7 @@ class PromptLayout:
         the whole screen, so wait until it has held for `REFILL_DELAY`.
         """
         transcript = self.transcript
-        if transcript is None or not transcript.replays_on_resize or dock.active() is not None:
+        if transcript is None or not transcript.replays_on_resize:
             return
         # The menu's own replay covers its close, at once. Mid-turn, the next
         # write fills the gap anyway; a rebuild then would only repaint the
@@ -4589,7 +4287,6 @@ def create_prompt(
     key_prefix: str | None = None,
     session_title: Callable[[], str] = lambda: "",
     session_tips: Callable[[], list[str]] = lambda: [],
-    composer_state: Callable[[], dict] | None = None,
     drafts: Drafts | None = None,
     kitty_spinners: kitty_spinner.KittySpinners | None = None,
     **kwargs,
@@ -4628,10 +4325,9 @@ def create_prompt(
         return on_btw_close is not None and bool(current(activity))
 
     def btw_inline_indicator() -> bool:
-        # In terminal/undocked mode, the main editor stays under the conversation,
-        # so the `btw ❯ ` prefix makes it clear Enter goes to the side thread.
-        # Docked, the card moves inside the drawer itself, so the prefix isn't needed.
-        return btw_replying() and dock.active() is None
+        # The main editor stays under the conversation, so the `btw ❯ ` prefix
+        # makes it clear Enter goes to the side thread.
+        return btw_replying()
 
     def thread_commands() -> tuple[tuple[str, str], ...]:
         from pcode.btw_view import THREAD_COMMANDS
@@ -4710,7 +4406,6 @@ def create_prompt(
         shortcuts,
         session_title,
         kitty_spinners=kitty_spinners,
-        composer_state=composer_state,
         session_tips=session_tips,
     )
     if transcript is not None:
@@ -4727,49 +4422,13 @@ def create_prompt(
         # The app runs for the whole session, redrawn by streaming output and
         # animation; cap that at the paced output's frame rate.
         session.app.min_redraw_interval = 1 / 30
-    docked = transcript is not None and dock.active() is not None
-    if not docked:
-        install_resize_repaint(session.app)
+    install_resize_repaint(session.app)
     session.app.before_render += prompt_layout.before_render
     session.app.after_render += prompt_layout.after_render
     if session.app.editing_mode == EditingMode.VI:
         # Allow terminal escape sequences to arrive, without a half-second pause.
         session.app.ttimeoutlen = 0.1
-    if docked:
-        # SPIKE: the dock is the editor's alone, so draw it full screen there:
-        # no cursor reports, no rows above it to keep track of.
-        session.app.full_screen = True
-        session.app.renderer = Renderer(
-            session.app._merged_style,
-            session.app.output,
-            full_screen=True,
-            mouse_support=False,
-            cpr_not_supported_callback=session.app.cpr_not_supported_callback,
-        )
-        app = session.app
-
-        def repaint_docked() -> None:
-            # prompt_toolkit erases on a resize and paints on a later pass,
-            # leaving the cursor parked at the top in between. Full screen
-            # needs no erase: repaint whole, at once, as one frame.
-            if not app._is_running or app.output.get_size() == app.renderer._last_size:
-                # Only pcode's own pane resized (its window): the dock's grid
-                # is fixed, and already shows the right frame. The resize
-                # reset the pane's scroll region, so look now, which sets it
-                # again as soon as the cursor's row is in.
-                if (docked := dock.active()) is not None:
-                    docked.pane_rows()
-                return
-            # Home and clear first: `reset` assumes the cursor is at the top
-            # left, and a paint from wherever it really is doubles the layout.
-            app.output.write_raw(SYNC_START + "\x1b[H\x1b[2J")
-            app.renderer.reset(leave_alternate_screen=False)
-            app._redraw()
-            app.output.write_raw(SYNC_END)
-            app.output.flush()
-
-        app._on_resize = repaint_docked
-    elif transcript is None or not transcript.replays_on_resize:
+    if transcript is None or not transcript.replays_on_resize:
         install_reflow_renderer(session.app)
     else:
         from pcode.drawer import maybe_ghostty
@@ -4900,16 +4559,9 @@ class Transcript:
                 and self.console.is_terminal
                 and isinstance(output.app, Application)
             )
-            # SPIKE: docked, typing would draw into the live panel, on the dock.
-            docked = dock.active()
-            output.typed = output.paced and self.paced_scrollback == "typed" and docked is None
+            output.typed = output.paced and self.paced_scrollback == "typed"
             if self.replays_on_resize:
                 output.resize_replay = self.replay
-            if docked is not None and docked.owns_tty:
-                # Editor-only: the transcript is shown elsewhere; nothing to pace.
-                output.discard = True
-                output.paced = output.typed = False
-                output.resize_replay = None
 
     @recorded
     def print(self, *objects, end="\n", tool_line: bool = False) -> None:
@@ -5227,10 +4879,7 @@ class Transcript:
 
     def prompt_style(self, task_style: str = "status", frame_style: str = "borders") -> Style:
         """The prompt_toolkit style for the current theme, syntax, task and frame style."""
-        # SPIKE: docked, the card is the frame: the box goes "shaded" in the
-        # terminal's own background, so its lines vanish and its rows stay.
-        shaded = frame_style == "shaded" or dock.active() is not None
-        shades = self.frame_shades() if shaded else None
+        shades = self.frame_shades() if frame_style == "shaded" else None
         return self.chrome_palette.prompt_style(self.menu_palette, task_style, shades)
 
     def frame_shade(self) -> str | None:
@@ -5258,12 +4907,6 @@ class Transcript:
             return None
         else:
             background = self.palette.surface
-        if (docked := dock.active()) is not None:
-            # SPIKE: one raised surface: the dock's own background (`Dock.tint`)
-            # and every box in it share the lifted shade.
-            lifted = frame_shade(background, theme)
-            docked.tint = lifted
-            return lifted, lifted
         return frame_shade(background, theme), header_shade(background, theme)
 
     @property

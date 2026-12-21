@@ -133,20 +133,9 @@ final class PCodeCompletion: ObservableObject {
         return PCodeCardStyle(palette: palette, fonts: fonts)
     }
 
-    /// The cursor's cell in the pane view, top-left origin, in points.
-    ///
-    /// When the editor runs in `PCodeDockCard`, offsets the terminal's cursor
-    /// into the pane's coordinate space (`size`) so the pane-level list layer
-    /// hangs from the card.
-    func cursorCell(in size: CGSize? = nil) -> CGRect? {
-        guard let surfaceView, let cell = surfaceView.pcodeCursorCell else { return nil }
-        if let size,
-           let dock = surfaceView.existingPCodeDock,
-           let layout = dock.cardLayout(in: size, drawer: surfaceView.existingPCodeDrawer)
-        {
-            return cell.offsetBy(dx: layout.editorRect.minX, dy: layout.editorRect.minY)
-        }
-        return cell
+    /// The cursor's cell in the terminal's view, top-left origin, in points.
+    func cursorCell() -> CGRect? {
+        surfaceView?.pcodeCursorCell
     }
 }
 
@@ -351,7 +340,7 @@ struct PCodeCompletionLayer: View {
         GeometryReader { geometry in
             let size = Self.layerSize(geometry.size, surface: completion.surfaceView)
             let activeMenu = completion.menu.flatMap { $0.items.isEmpty ? nil : $0 }
-            let activeCursor = activeMenu != nil ? completion.cursorCell(in: size) : nil
+            let activeCursor = activeMenu != nil ? completion.cursorCell() : nil
             let isOpen = activeMenu != nil && activeCursor != nil
             Color.clear
                 .frame(width: 0, height: 0)
