@@ -69,7 +69,7 @@ struct PCodeContextUsageIndicator: View {
             return .secondary
         }()
         let label = PCodeNativeSessionPaneContent.contextLabel(raw)
-        let barHeight: CGFloat = 2.5
+        let barHeight: CGFloat = 2.5 * scale
         // The bar hangs under the numbers, as wide as they are, rather than beside them.
         // It is an overlay so the text stays on the row's centre line with the pills.
         Text(label)
@@ -92,7 +92,7 @@ struct PCodeContextUsageIndicator: View {
                         }
                     }
                     .frame(height: barHeight)
-                    .offset(y: barHeight + 2)
+                    .offset(y: barHeight + 2 * scale)
                 }
             }
             .opacity(dormant ? 0.85 : 1)
