@@ -150,8 +150,8 @@ extension PCodeWorkspace {
     func linkLayoutContext(for pane: PCodeSessionPane) -> PCodeLinkLayoutContext {
         let inspector = pane.inspectorState
         return PCodeLinkLayoutContext(
-            browserVisible: spaceLayout.visible.contains(.browser) || isGlobalBrowserPoppedOut,
-            browserPoppedOut: isGlobalBrowserPoppedOut,
+            browserVisible: spaceLayout.visible.contains(.browser) || globalBrowser.isPoppedOut,
+            browserPoppedOut: globalBrowser.isPoppedOut,
             sessionsVisible: spaceLayout.visible.contains(.sessions),
             inspectorShowsBrowser: selectedPane === pane && inspector.isOpen && inspector.activeTab == .browser,
             narrow: (window?.frame.width ?? .infinity) < Self.linkSplitMinimumWidth,
@@ -176,7 +176,7 @@ extension PCodeWorkspace {
             return true
         case .inspector:
             // The Browser can't keep this session's web view while the inspector shows it.
-            if displayedBrowserStore === pane.browserStore { browserFocusStore = nil }
+            if displayedBrowserStore === pane.browserStore { globalBrowser.focusStore = nil }
             openBrowser(for: pane)
             return true
         case .visibleBrowser:
@@ -201,7 +201,7 @@ extension PCodeWorkspace {
     func promoteInspectorTab(_ id: UUID, from pane: PCodeSessionPane) {
         guard let entry = browserRegistry.entries.first(where: { $0.id == id }) else { return }
         var next = spaceLayout
-        if !isGlobalBrowserPoppedOut, !next.visible.contains(.browser) { next.place(.browser, beside: .sessions) }
+        if !globalBrowser.isPoppedOut, !next.visible.contains(.browser) { next.place(.browser, beside: .sessions) }
         pane.inspectorState.isOpen = false
         showInBrowser(id, of: entry.store)
         spaceLayout = next
@@ -211,7 +211,7 @@ extension PCodeWorkspace {
     /// to the caller. Unlike `showBrowserTab`, works for a tab the registry hasn't listed yet.
     private func showInBrowser(_ id: UUID, of store: PCodeInspectorBrowserStore) {
         store.selectTab(id)
-        browserFocusStore = store === globalBrowserStore ? nil : store
+        globalBrowser.focusStore = store === globalBrowserStore ? nil : store
         browserRegistry.touch(id)
         revealGlobalBrowserInPlace()
     }

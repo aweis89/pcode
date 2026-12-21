@@ -267,7 +267,7 @@ extension PCodeWorkspace {
     /// Resolve against current stores before processing an activation: moving the focused
     /// tab also selects a replacement, which must not silently fill the vacated side.
     func reconcileGlobalBrowserSplit() {
-        let split = globalBrowserSplit
+        let split = globalBrowser.split
         guard split.isActive else { return }
         if let survivor = split.reconcile(isLive: { browserSplitTab($0) != nil }) {
             keepBrowserSplitTab(survivor)
@@ -279,9 +279,9 @@ extension PCodeWorkspace {
     /// presentation or selection has already changed again.
     func keepBrowserSplitTab(_ id: UUID) {
         focusBrowserSplitTab(id)
-        let owner = globalBrowserSplit.owner
+        let owner = globalBrowser.split.owner
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.globalBrowserSplit.owner == owner, !self.globalBrowserSplit.isActive,
+            guard let self, self.globalBrowser.split.owner == owner, !self.globalBrowser.split.isActive,
                   self.displayedBrowserStore.activeTabID == id,
                   let webView = self.browserSplitTab(id)?.tab.loadedWebView,
                   let window = webView.window else { return }
@@ -290,7 +290,7 @@ extension PCodeWorkspace {
     }
 
     func syncGlobalBrowserSplit() {
-        let split = globalBrowserSplit
+        let split = globalBrowser.split
         let ids: Set<UUID> = split.snapshot.map { [$0.leading, $0.trailing] } ?? []
         updateGlobalBrowserSplit(tabIDs: ids, owner: split.owner)
     }
@@ -300,7 +300,7 @@ extension PCodeWorkspace {
         guard let located = browserSplitTab(id) else { return }
         browserRegistry.selectTab(id, in: located.store)
         let target = located.store === globalBrowserStore ? nil : located.store
-        if browserFocusStore !== target { browserFocusStore = target }
+        if globalBrowser.focusStore !== target { globalBrowser.focusStore = target }
     }
 
     /// A fresh tab for the split, using the same profile and folder rules as ⌘T.

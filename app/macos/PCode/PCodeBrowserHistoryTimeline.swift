@@ -245,7 +245,7 @@ final class PCodeBrowserHistoryModel: ObservableObject {
             $0.inspectorState.isOpen && $0.inspectorState.activeTab == .browser
         } ?? false
         let browserVisible = workspace.showingGlobalBrowser
-            || workspace.isGlobalBrowserPoppedOut
+            || workspace.globalBrowser.isPoppedOut
             || inspectorShowingBrowser
         let entryMeta = workspace.browserRegistry.entries.first { $0.id == current.id }
         let canReuseCurrent = !newTab

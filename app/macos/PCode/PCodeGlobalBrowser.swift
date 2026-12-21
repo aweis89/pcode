@@ -23,8 +23,8 @@ extension PCodeWorkspace {
     func usesBrowserSidebarAddress(_ settings: PCodeBrowserSettingsStore, sidebarVisible: Bool) -> Bool {
         settings.settings.addressPlacement.usesSidebar(
             sidebarVisible: sidebarVisible && !sessionSearchActive,
-            workspaceSplit: spaceLayout.isSplit, browserSplit: !globalBrowserSplitTabIDs.isEmpty,
-            toolbarFits: browserToolbarFitsAddress)
+            workspaceSplit: spaceLayout.isSplit, browserSplit: !globalBrowser.splitTabIDs.isEmpty,
+            toolbarFits: globalBrowser.toolbarFitsAddress)
     }
 
     var browserAddressShortcutEnabled: Bool {
@@ -441,7 +441,7 @@ private struct PCodeGlobalBrowserWindowView: View {
             }
         }
         .onChange(of: followsSession ? workspace.selectedPane?.id : nil) { _, id in
-            if let id, workspace.isGlobalBrowserPoppedOut { workspace.revealBrowserSession(id) }
+            if let id, workspace.globalBrowser.isPoppedOut { workspace.revealBrowserSession(id) }
         }
         .background(Button("") { workspace.showBrowserPalette(.tabs) }
             .pcodeShortcut(.findBrowserTab, store: shortcuts).hidden())
@@ -645,7 +645,7 @@ final class PCodeGlobalBrowserMenu: NSObject, NSMenuItemValidation {
             if menuItem.action == #selector(findBrowserTab(_:)) || menuItem.action == #selector(showBrowserHistory(_:)) {
                 return true
             }
-            menuItem.state = (workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut) ? .on : .off
+            menuItem.state = (workspace.showingGlobalBrowser || workspace.globalBrowser.isPoppedOut) ? .on : .off
             return true
         }
     }

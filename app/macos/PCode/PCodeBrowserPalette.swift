@@ -594,7 +594,7 @@ struct PCodeBrowserPaletteView: View {
                         current, in: store, registry: registry, isGlobalBrowser: false,
                         hasExplicitProject: false, isAssistantScoped: assistantScoped)
             } else {
-                canReuse = (workspace.isGlobalBrowserFullWidth || workspace.isGlobalBrowserPoppedOut)
+                canReuse = (workspace.isGlobalBrowserFullWidth || workspace.globalBrowser.isPoppedOut)
                     && store === workspace.globalBrowserStore
                     && PCodeBrowserPalette.canReuseBlankTab(
                         current, in: store, registry: registry, isGlobalBrowser: true,

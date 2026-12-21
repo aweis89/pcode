@@ -189,7 +189,7 @@ extension PCodeWorkspace {
         var next = spaceLayout
         next.split(with: space, onLeft: onLeft)
         guard next != spaceLayout else { return }
-        if space == .browser && isGlobalBrowserPoppedOut { dockGlobalBrowser() }
+        if space == .browser && globalBrowser.isPoppedOut { dockGlobalBrowser() }
         else if space == .sessions || !spaceLayout.visible.contains(space) { activateSurface(space) }
         spaceLayout = next
     }

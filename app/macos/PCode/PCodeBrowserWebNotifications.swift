@@ -291,7 +291,7 @@ final class PCodeBrowserWebNotificationCenter {
         NSApp.activate(ignoringOtherApps: true)
         if let owner = PCodeWorkspaceController.navigationWorkspace()?.revealBrowserTab(tabID) {
             // The web view may still be detached or mounted in the previous window.
-            if !owner.isGlobalBrowserPoppedOut { owner.window?.makeKeyAndOrderFront(nil) }
+            if !owner.globalBrowser.isPoppedOut { owner.window?.makeKeyAndOrderFront(nil) }
         } else {
             tab._webView?.window?.makeKeyAndOrderFront(nil)
         }

@@ -171,7 +171,7 @@ extension PCodeWorkspace {
         }
         MainActor.assumeIsolated {
             reconcileGlobalBrowserSplit()
-            if let path = browserFocusStore?.projectPath, !includesProject(path) { browserFocusStore = nil }
+            if let path = globalBrowser.focusStore?.projectPath, !includesProject(path) { globalBrowser.focusStore = nil }
             if sessionSearchActive { endSessionSearch() }
         }
         syncOcclusion()
@@ -205,8 +205,8 @@ extension PCodeWorkspace {
         }) { return owner }
         return MainActor.assumeIsolated {
             windows.first { workspace in
-                workspace.browserFocusStore === pane.browserStore
-                    || workspace.globalBrowserSplitStoreIDs.contains(pane.browserStore.storeID)
+                workspace.globalBrowser.focusStore === pane.browserStore
+                    || workspace.globalBrowser.splitStoreIDs.contains(pane.browserStore.storeID)
                     || workspace.peek.target?.paneID == pane.id
             } ?? self
         }
@@ -281,8 +281,8 @@ extension PCodeWorkspace {
         state.sortMode = sidebarSortMode.rawValue
         state.navigation = navigation
         MainActor.assumeIsolated {
-            state.browserTab = browserFocusStore?.activeTabID
-            if state.layout.visible.contains(.browser) { state.browserSplit = globalBrowserSplit.snapshot }
+            state.browserTab = globalBrowser.focusStore?.activeTabID
+            if state.layout.visible.contains(.browser) { state.browserSplit = globalBrowser.split.snapshot }
         }
         resources.spacePresentations[id] = state
     }
@@ -295,7 +295,7 @@ extension PCodeWorkspace {
             endSessionSearch()
             peek.dismiss(restoreFocus: false)
             releaseConductor()
-            if isGlobalBrowserPoppedOut { dockGlobalBrowser() }
+            if globalBrowser.isPoppedOut { dockGlobalBrowser() }
             browserPalette = nil
             commandPalette = nil
         }
@@ -311,7 +311,7 @@ extension PCodeWorkspace {
         // browser and shell before another window can present their Space.
         spaceLayout = PCodeSpaceLayout()
         // Clear connected focus only once hidden: nil means display the standalone page.
-        browserFocusStore = nil
+        globalBrowser.focusStore = nil
         linkLayoutReturn = nil
         showingQuickAddTask = false
         showingDirectoryPicker = false
@@ -360,7 +360,7 @@ extension PCodeWorkspace {
             spaceFraction = min(0.95, max(0.05, state.fraction))
             applyBrowserSpaceSelection()
             if layout.visible.contains(.browser), let split = state.browserSplit,
-               let focused = globalBrowserSplit.restore(split, isAvailable: { browserSplitTab($0) != nil }) {
+               let focused = globalBrowser.split.restore(split, isAvailable: { browserSplitTab($0) != nil }) {
                 focusBrowserSplitTab(focused)
                 syncGlobalBrowserSplit()
             } else if let tab = state.browserTab {

@@ -37,9 +37,9 @@ final class PCodeWorkspace: ObservableObject {
                     let home = owner.includesProject(project) ? owner.activeSpaceID
                         : browserRegistry.spaces.first { $0.includesProject(project) }?.id ?? activeSpaceID
                     let destination = browserRegistry.globalStore(for: home)
-                    pane.browserStore.retireTabs(to: destination, activate: owner.browserFocusStore === pane.browserStore)
-                    for workspace in presentations where workspace.browserFocusStore === pane.browserStore {
-                        workspace.browserFocusStore = nil
+                    pane.browserStore.retireTabs(to: destination, activate: owner.globalBrowser.focusStore === pane.browserStore)
+                    for workspace in presentations where workspace.globalBrowser.focusStore === pane.browserStore {
+                        workspace.globalBrowser.focusStore = nil
                     }
                 }
                 browserRegistry.sync(workspace: self)
@@ -113,7 +113,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             if linkLayoutReturn?.holds(for: spaceLayout) == false { linkLayoutReturn = nil }
             if oldValue.visible.contains(.browser) != spaceLayout.visible.contains(.browser) {
-                if !spaceLayout.visible.contains(.browser), !isGlobalBrowserPoppedOut {
+                if !spaceLayout.visible.contains(.browser), !globalBrowser.isPoppedOut {
                     MainActor.assumeIsolated { clearGlobalBrowserSplit() }
                 }
                 notifyGlobalBrowserVisibilityChanged()
@@ -164,58 +164,11 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     var showingBoard: Bool { spaceLayout.focused == .board }
-    /// Shared by the title bar, browser sidebar and page overlay. Publish only threshold crossings.
-    @Published var browserToolbarFitsAddress = true
 
     var browserOwnsSidebar: Bool {
         spaceLayout.visible.contains(.browser) && !spaceLayout.visible.contains(.sessions)
     }
-    /// When true, `globalBrowserStore` is hosted in its own detached macOS window.
-    @Published var isGlobalBrowserPoppedOut = false {
-        didSet {
-            if oldValue != isGlobalBrowserPoppedOut {
-                notifyGlobalBrowserVisibilityChanged()
-            }
-        }
-    }
-    /// Rotate the owner on unmount, even when SwiftUI coalesces Browser → Browser switches.
-    @MainActor lazy var globalBrowserSplit = PCodeBrowserSplit()
-    /// Active tabs and stores mounted in the global Browser's split view (empty when unsplit).
-    @Published private(set) var globalBrowserSplitState = PCodeGlobalBrowserSplitState() {
-        didSet {
-            if oldValue != globalBrowserSplitState {
-                notifyGlobalBrowserVisibilityChanged()
-            }
-        }
-    }
-    var globalBrowserSplitTabIDs: Set<UUID> { globalBrowserSplitState.tabIDs }
-    var globalBrowserSplitStoreIDs: Set<UUID> { globalBrowserSplitState.storeIDs }
     @MainActor var browserRegistry: PCodeBrowserRegistry { resources.browserRegistry }
-    @Published var browserFocusStore: PCodeInspectorBrowserStore? {
-        didSet {
-            if oldValue !== browserFocusStore {
-                notifyGlobalBrowserVisibilityChanged()
-            }
-        }
-    }
-
-    /// True when `globalBrowserStore` is currently mounted in the Browser space or popped-out Browser window.
-    var isGlobalBrowserVisible: Bool {
-        guard spaceLayout.visible.contains(.browser) || isGlobalBrowserPoppedOut else { return false }
-        if browserFocusStore == nil { return true }
-        return MainActor.assumeIsolated {
-            let store = globalBrowserStore
-            return browserFocusStore === store || globalBrowserSplitStoreIDs.contains(store.storeID)
-        }
-    }
-
-    private func notifyGlobalBrowserVisibilityChanged() {
-        MainActor.assumeIsolated {
-            // Activation publishes the final focus and split together at the end.
-            guard browserRegistry.started, !restoringSpace else { return }
-            browserRegistry.globalBrowserVisibilityDidChange()
-        }
-    }
 
     var browserCurrentProjectPath: String? {
         selectedPane.map { projectPath(for: $0) }
@@ -232,10 +185,12 @@ final class PCodeWorkspace: ObservableObject {
         currentTabID: { [weak self] in self?.presentations.first?.displayedBrowserStore.activeTab.id }
     ))
     @MainActor var browserAssistant: PCodeBrowserAssistant { serviceOwner.sharedBrowserAssistant }
-    private var globalBrowserWindowController: PCodeGlobalBrowserWindowController?
     /// File > New Browser Window windows, each with its own tabs (`PCodeBrowserWindows.swift`).
     @MainActor var browserWindowControllers: [PCodeBrowserWindowController] = []
     var browserWindowTerminateObserver: NSObjectProtocol?
+    /// This window's global Browser presentation (docked or popped out, focus, split).
+    let globalBrowser = PCodeGlobalBrowserPresentation()
+    private var globalBrowserSubscription: AnyCancellable?
     /// This window's Conductor presentation (shown, docked or popped out, scope).
     let conductor = PCodeConductorPresentation()
     private var conductorSubscription: AnyCancellable?
@@ -560,6 +515,12 @@ final class PCodeWorkspace: ObservableObject {
         }
         conductorSubscription = conductor.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+        }
+        globalBrowserSubscription = globalBrowser.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        globalBrowser.visibilityInputsChanged = { [weak self] in
+            self?.notifyGlobalBrowserVisibilityChanged()
         }
         projectGroupsCache.observe(resources.objectWillChange)
         projectGroupsCache.observe(resources.groupInputsChanged)
@@ -1297,242 +1258,6 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
         return true
-    }
-
-    // MARK: Global browser & session transfer
-
-    /// True when the Browser is mounted full-width inside the main workspace window.
-    var isGlobalBrowserFullWidth: Bool {
-        showingGlobalBrowser && !isGlobalBrowserPoppedOut
-    }
-
-    /// The popped-out Browser window has the keyboard.
-    @MainActor
-    var isPoppedOutBrowserKey: Bool {
-        isGlobalBrowserPoppedOut && globalBrowserWindowController?.window?.isKeyWindow == true
-    }
-
-    /// Detached workspace-level browser store (`projectPath: nil`, no agent attached).
-    /// Outlives individual sessions and can be viewed full-width or popped out into its own window.
-    @MainActor
-    var globalBrowserStore: PCodeInspectorBrowserStore {
-        browserRegistry.globalStore(for: activeSpaceID)
-    }
-
-    /// Every store whose tabs the user can share with the browser assistant.
-    @MainActor
-    var assistantBrowserStores: [PCodeInspectorBrowserStore] {
-        panes.map(\.browserStore) + browserRegistry.globalStores
-    }
-
-    /// Opens the browser assistant aimed at `tabIDs` (empty: the tab current at Send), with
-    /// an optional page selection and a prefilled prompt. Tabs are captured only at Send.
-    @MainActor
-    func askBrowserAgent(tabIDs: [UUID], selection: String? = nil, prompt: String = "") {
-        // The panel lives beside the Browser: bring it (and the tab asked about) forward,
-        // also when asked from a session's inspector browser.
-        if let first = tabIDs.first, browserRegistry.entries.contains(where: { $0.id == first }) {
-            showBrowserTab(first)
-        } else if !showingGlobalBrowser || isGlobalBrowserPoppedOut {
-            openGlobalBrowser()
-        }
-        browserAssistant.ask(tabIDs: tabIDs, selection: selection, prompt: prompt)
-    }
-
-    @MainActor
-    func toggleGlobalBrowser() {
-        peek.dismiss(restoreFocus: false)
-        showingDirectoryPicker = false
-        if isGlobalBrowserPoppedOut, let controller = globalBrowserWindowController {
-            if controller.window?.isKeyWindow == true {
-                controller.window?.performClose(nil)
-            } else {
-                controller.present()
-            }
-            return
-        }
-        if showingGlobalBrowser {
-            dismissGlobalBrowser()
-        } else {
-            openGlobalBrowser()
-        }
-    }
-
-    /// Opt-in "Follow active session" for the detached Browser. Passive following should
-    /// neither raise the window nor create empty tabs.
-    @MainActor
-    func revealBrowserSession(_ id: UUID) {
-        guard displayedBrowserStore.canAutomaticallySwitchTabs else { return }
-        if let entry = browserRegistry.mostRecentTab(sessionID: id), entry.canAutomaticallySelect,
-           entry.belongs(to: activeSpace), otherBrowserOwner(of: entry.store) == nil {
-            browserFocusStore = entry.store
-            entry.store.selectTab(entry.id)
-            browserRegistry.touch(entry.id)
-        }
-    }
-
-    @MainActor
-    func openGlobalBrowser() {
-        // Selecting a sidebar tab changes focus, not the lifetime of an inline sign-in.
-        presentGlobalBrowser()
-    }
-
-    /// Shows what the Browser has focused without touching the layout or the keyboard: a
-    /// popped-out Browser comes forward but doesn't become key. The caller lays out panes.
-    @MainActor
-    func revealGlobalBrowserInPlace() {
-        presentGlobalBrowser(activateSpace: false)
-    }
-
-    @MainActor
-    private func endBitwardenProfile() {
-        if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.hasProtectedTabs {
-            PCodeBitwardenBrowser.shared.end()
-        }
-    }
-
-    @MainActor
-    func presentGlobalBrowser(activateSpace: Bool = true) {
-        peek.dismiss(restoreFocus: false)
-        showingDirectoryPicker = false
-        if isGlobalBrowserPoppedOut, let controller = globalBrowserWindowController {
-            if activateSpace { controller.present() } else { controller.window?.orderFront(nil) }
-            return
-        }
-        if #available(macOS 15.4, *), PCodeBitwardenBrowser.shared.inlineStore(for: displayedBrowserStore.activeTab) != nil {
-            browserPalette = nil
-        } else if displayedBrowserStore.activeTab.isPlaceholder, displayedBrowserStore.canAutomaticallySwitchTabs {
-            if let last = browserRegistry.entries.first(where: {
-                $0.canAutomaticallySelect && $0.belongs(to: activeSpace) && otherBrowserOwner(of: $0.store) == nil
-            }) {
-                last.store.selectTab(last.id)
-                browserFocusStore = last.store
-            } else if globalBrowserStore.canAutomaticallySwitchTabs {
-                browserFocusStore = nil
-                let profile = globalBrowserStore.profileForNewTab(emptySpaceProfileID)
-                if globalBrowserStore.activeTab.historyProfileID != profile.id {
-                    globalBrowserStore.newTab(profileID: profile.id)
-                }
-            }
-        }
-        if activateSpace, spaceLayout.focused != .browser { spaceLayout.activate(.browser) }
-        window?.makeKeyAndOrderFront(nil)
-    }
-
-    @MainActor
-    func updateGlobalBrowserSplit(tabIDs: Set<UUID>, owner: UUID) {
-        var next = globalBrowserSplitState
-        next.update(tabIDs: tabIDs, owner: owner) { [self] id in
-            browserSplitTab(id)?.store.storeID
-        }
-        if next != globalBrowserSplitState {
-            globalBrowserSplitState = next
-        }
-    }
-
-    @MainActor
-    func clearGlobalBrowserSplit(owner: UUID? = nil) {
-        if owner == nil { globalBrowserSplit = PCodeBrowserSplit() }
-        var next = globalBrowserSplitState
-        next.clear(owner: owner)
-        if next != globalBrowserSplitState {
-            globalBrowserSplitState = next
-        }
-    }
-
-    @MainActor
-    func isPoppedOutBrowserDisplaying(store: PCodeInspectorBrowserStore) -> Bool {
-        globalBrowserSplitState.isPoppedOutDisplaying(
-            store: store,
-            isPoppedOut: isGlobalBrowserPoppedOut,
-            displayedStore: displayedBrowserStore
-        )
-    }
-
-    @MainActor
-    func isPoppedOutBrowserDisplaying(tabID: UUID) -> Bool {
-        globalBrowserSplitState.isPoppedOutDisplaying(
-            tabID: tabID,
-            isPoppedOut: isGlobalBrowserPoppedOut,
-            displayedStore: displayedBrowserStore
-        )
-    }
-
-    @MainActor
-    func dismissGlobalBrowser() {
-        guard showingGlobalBrowser else { return }
-        clearGlobalBrowserSplit()
-        spaceLayout.remove(.browser)
-        guard spaceLayout.focused == .sessions else { return }
-        if let pane = selectedPane {
-            DispatchQueue.main.async { [weak pane] in
-                pane?.focusInput()
-            }
-        } else {
-            launcherFocusTrigger += 1
-        }
-    }
-
-    @MainActor
-    func popOutGlobalBrowser() {
-        peek.dismiss(restoreFocus: false)
-        showingDirectoryPicker = false
-        clearGlobalBrowserSplit()
-        let store = displayedBrowserStore
-        // Unmount from the main window before mounting in the pop-out window so `WKWebView`
-        // never fights over two superviews.
-        spaceLayout.remove(.browser)
-        isGlobalBrowserPoppedOut = true
-        if let existing = globalBrowserWindowController {
-            existing.present()
-            return
-        }
-        let controller = PCodeGlobalBrowserWindowController(
-            workspace: self,
-            store: store,
-            ghostty: ghostty
-        ) { [weak self] in
-            MainActor.assumeIsolated {
-                self?.globalBrowserWindowDidClose()
-            }
-        }
-        globalBrowserWindowController = controller
-        controller.present()
-    }
-
-    @MainActor
-    func dockGlobalBrowser() {
-        if let controller = globalBrowserWindowController {
-            globalBrowserWindowController = nil
-            controller.closeProgrammatically()
-        }
-        clearGlobalBrowserSplit()
-        if browserPalette?.poppedOut == true { browserPalette = nil }
-        isGlobalBrowserPoppedOut = false
-        showingDirectoryPicker = false
-        spaceLayout.activate(.browser)
-        window?.makeKeyAndOrderFront(nil)
-    }
-
-    @MainActor
-    private func globalBrowserWindowDidClose() {
-        globalBrowserWindowController = nil
-        clearGlobalBrowserSplit()
-        if browserPalette?.poppedOut == true { browserPalette = nil }
-        isGlobalBrowserPoppedOut = false
-    }
-
-    @MainActor
-    func teardownGlobalBrowser() {
-        endBitwardenProfile()
-        if let controller = globalBrowserWindowController {
-            globalBrowserWindowController = nil
-            controller.closeProgrammatically()
-        }
-        clearGlobalBrowserSplit()
-        browserPalette = nil
-        isGlobalBrowserPoppedOut = false
-        spaceLayout.remove(.browser)
     }
 
     // MARK: Session Attention & Notifications (`notify_user`)
@@ -6402,7 +6127,7 @@ final class PCodeWorkspace: ObservableObject {
 
     func toggleInspector() {
         guard !showingDirectoryPicker else { return }
-        if showingGlobalBrowser && !isGlobalBrowserPoppedOut {
+        if showingGlobalBrowser && !globalBrowser.isPoppedOut {
             MainActor.assumeIsolated { dismissGlobalBrowser() }
             return
         }
@@ -6434,7 +6159,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             return
         }
-        if showingGlobalBrowser && !isGlobalBrowserPoppedOut {
+        if showingGlobalBrowser && !globalBrowser.isPoppedOut {
             MainActor.assumeIsolated { dismissGlobalBrowser() }
         }
         guard let pane = selectedPane else { return }
@@ -6454,7 +6179,7 @@ final class PCodeWorkspace: ObservableObject {
 
     func toggleInspectorExpanded() {
         guard !showingDirectoryPicker else { return }
-        if showingGlobalBrowser && !isGlobalBrowserPoppedOut {
+        if showingGlobalBrowser && !globalBrowser.isPoppedOut {
             MainActor.assumeIsolated { dismissGlobalBrowser() }
             return
         }

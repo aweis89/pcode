@@ -330,7 +330,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         if MainActor.assumeIsolated({ workspace.dismissTopmostPopup() }) {
             return
         }
-        if workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut {
+        if workspace.showingGlobalBrowser && !workspace.globalBrowser.isPoppedOut {
             MainActor.assumeIsolated {
                 workspace.dismissGlobalBrowser()
             }

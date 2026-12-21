@@ -1057,7 +1057,7 @@ private struct PCodeBrowserBeside: View {
         let store = preview?.store ?? pane.browserStore
         let scope = PCodeBrowserScopeMode(workspace: workspace, pane: pane)
         if workspace.spaceLayout.visible.contains(.browser),
-           workspace.displayedBrowserStore === store || workspace.globalBrowserSplitStoreIDs.contains(store.storeID) {
+           workspace.displayedBrowserStore === store || workspace.globalBrowser.splitStoreIDs.contains(store.storeID) {
             // A WKWebView can only have one superview. Unmount the Browser
             // space before letting the session inspector claim its tab.
             Button("Show Here") { workspace.spaceLayout.remove(.browser) }
