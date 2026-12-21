@@ -268,6 +268,35 @@ def test_switching_to_persistent_after_the_first_request(starts_persistent):
         assert bodies[-1]["input"].count(DEADLINE) == 1
 
 
+def test_switch_precedes_the_prompt_of_a_request_without_a_run_id():
+    """Harness's in-context compaction request has no run id after a response."""
+    bodies = []
+
+    def handle(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        error, _ = astra(body)
+        if error:
+            return httpx2.Response(400, json={"error": {"message": error}})
+        return reply(body["stream"], output=[MESSAGE])
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+            m = openai_model(
+                "openai:" + NAME, lambda _: OpenAIProvider(api_key="test", http_client=client)
+            )
+            params = ModelRequestParameters()
+            history = [ModelRequest(parts=[UserPromptPart("turn 0")], run_id="r0")]
+            response = await m.request(history, {"openai_reasoning_effort": "high"}, params)
+            response.run_id = "r0"
+            history += [response, ModelRequest(parts=[UserPromptPart("summarize")])]
+            await m.request(history, {"pcode_persistent": True}, params)
+
+    asyncio.run(run())
+    assert bodies[-1]["input"][-2] == ON
+    assert bodies[-1]["input"][-1]["role"] == "user"
+
+
 def test_codex_uses_local_budget_instead_of_hosted_clock():
     from types import SimpleNamespace
 

@@ -81,7 +81,11 @@ class AstraResponsesModel(OpenAIResponsesModel):
         settings = dict(model_settings)
         for key in ("openai_reasoning_effort", "openai_reasoning_mode", "openai_truncation"):
             settings.pop(key, None)
-        opening = {"run_id": messages[-1].run_id if messages else None, "index": None}
+        opening = {
+            "run_id": messages[-1].run_id if messages else None,
+            "index": None,
+            "item": None,
+        }
         replay, opened = _replay.set(True), _opening.set(opening)
         try:
             params = await build(messages, settings, model_request_parameters, profile)
@@ -97,7 +101,10 @@ class AstraResponsesModel(OpenAIResponsesModel):
             return params
         # Earlier runs' deadlines would precede the switch, so they go. Every
         # request of a run puts the switch where its first request did.
-        at = len(items) if opening["index"] is None else opening["index"]
+        # Upstream can still add leading system items after mapping, so find
+        # the prompt item itself where there is one.
+        at = next((i for i, x in enumerate(items) if x is opening["item"]), opening["index"])
+        at = len(items) if at is None else at
         kept = [x for x in items[:at] if x.get("type") not in _TIMING]
         params.input = [*kept, dict(_SWITCH_ON), *items[at:]]
         return params
@@ -133,11 +140,12 @@ class AstraResponsesModel(OpenAIResponsesModel):
 
     async def _map_model_request(self, message, context):
         opening = _opening.get()
+        # The run's first request, or with no run id (Harness's in-context
+        # compaction request) the last request.
         if (
             opening
-            and opening["index"] is None
-            and message.run_id is not None
             and message.run_id == opening["run_id"]
+            and (opening["index"] is None or message.run_id is None)
         ):
             # After any tool results answering the previous run, before its prompt.
             parts = message.parts
@@ -145,8 +153,10 @@ class AstraResponsesModel(OpenAIResponsesModel):
                 (i for i, p in enumerate(parts) if isinstance(p, UserPromptPart)), len(parts)
             )
             await super()._map_model_request(replace(message, parts=parts[:cut]), context)
-            opening["index"] = len(context.openai_messages)
+            index = opening["index"] = len(context.openai_messages)
             await super()._map_model_request(replace(message, parts=parts[cut:]), context)
+            items = context.openai_messages
+            opening["item"] = items[index] if index < len(items) else None
         else:
             await super()._map_model_request(message, context)
         # Harness replaces the dropped history with a summary request. Retain
