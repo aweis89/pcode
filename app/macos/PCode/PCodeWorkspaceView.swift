@@ -535,6 +535,7 @@ struct PCodeWorkspaceView: View {
                 startInEditMode: target.startInEditMode,
                 onDismiss: { workspace.editingTask = nil }
             )
+            .pcodeWebLinks(.init(workspace: workspace, projectPath: target.projectPath))
             .pcodeGhostty(ghostty)
         }
         .sheet(item: $workspace.editingSchedule) { target in
@@ -776,6 +777,7 @@ private struct PCodeSidebarHostRoot: View {
                 spaceEditor: $spaceEditor,
                 onEditProjectSettings: onEditProjectSettings
             )
+            .pcodeWebLinks(.init(workspace: workspace))
             .pcodeGhostty(ghostty)
         )
     }
@@ -1224,6 +1226,7 @@ struct PCodeSessionPaneView: View {
                 }
             }
         }
+        .pcodeWebLinks(.session(pane))
     }
 
     /// The shell's top edge: a hairline to see, a taller strip to drag.

@@ -755,6 +755,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 .animation(panelAnimation, value: btwOpen)
                 .zIndex(6)
             }
+            .pcodeWebLinks(.session(pane))
             .overlay(alignment: .leading) {
                 if !searching, let sidebarPeek { sidebarPeek.placed(placement) }
             }

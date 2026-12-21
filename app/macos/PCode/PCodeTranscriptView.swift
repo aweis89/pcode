@@ -377,9 +377,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var onReturnFocusToComposer: (() -> Void)?
     var onInspectDiff: ((_ callID: String, _ path: String) -> Void)?
     var onInspectFile: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)?
-    /// A clicked non-file link; returns true if handled (the session's own browser),
-    /// else the system opener takes it. The disposition is nil for a plain click.
-    var onOpenWebLink: ((URL, PCodeLinkDisposition?) -> Bool)?
+    var webLinks = PCodeWebLinks()
     /// Directories that relative paths written in the transcript resolve against (the
     /// session's working directory); with none, only absolute and `~/` paths become links.
     var pathLinkBaseDirectoriesProvider: (() -> [String])?
@@ -8321,15 +8319,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if !key.isEmpty { item.toolTip = key }
             menu.addItem(item)
         }
-        let inPcode = onOpenWebLink != nil && PCodeBrowserSettingsStore.shared.opensWebLinksInPcode
+        let inPcode = webLinks.enabled()
         add("Open Link", #selector(openLinkFromMenu(_:)), LinkMenuPayload(url: url, disposition: nil))
-        if inPcode {
+        if inPcode, webLinks.session != nil {
             add("Open in Background Tab", #selector(openLinkFromMenu(_:)),
                 LinkMenuPayload(url: url, disposition: .background), key: "⌘-click")
             add("Open in Browser", #selector(openLinkFromMenu(_:)),
                 LinkMenuPayload(url: url, disposition: .fullWidth), key: "⇧-click")
             add("Open in Session Sidepanel", #selector(openLinkFromMenu(_:)),
                 LinkMenuPayload(url: url, disposition: .sessionPreview), key: "⌥-click")
+        }
+        if inPcode {
             add("Open in Default Browser", #selector(openLinkInDefaultBrowserFromMenu(_:)), url)
         }
         add("Copy Link", #selector(copyAnswerMarkdown(_:)), url.absoluteString)
@@ -8515,8 +8515,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if !PCodeExternalEditor.open(fileURL: url) {
                 NSSound.beep()
             }
-        } else if onOpenWebLink?(url, disposition) != true {
-            NSWorkspace.shared.open(url)
+        } else {
+            webLinks.open(url, disposition: disposition)
         }
     }
 

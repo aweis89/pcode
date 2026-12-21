@@ -34,6 +34,7 @@ struct PCodeResultCardActions {
 /// state and reads no store, so the transcript footer, a live Peek and a closed-session
 /// Peek all draw the same thing.
 struct PCodeResultCard: View {
+    @Environment(\.openURL) private var openURL
     let results: PCodeSessionResults
     /// Lead with the question and the final answer. Off under the transcript, where the
     /// answer is the row just above.
@@ -427,7 +428,7 @@ struct PCodeResultCard: View {
                 }
                 reviewButton(canReview)
                 if let url = pr.url {
-                    actionButton("Open PR", systemImage: "arrow.up.right") { NSWorkspace.shared.open(url) }
+                    actionButton("Open PR", systemImage: "arrow.up.right") { openURL(url) }
                 }
             }
             if let refreshError, !refreshError.isEmpty {
@@ -809,6 +810,8 @@ struct PCodePaneResultView: View {
                     directory: pane.directory, actions: actions)
             }
         }
+        // The transcript footer has its own hosting view, outside the pane's environment.
+        .pcodeWebLinks(.session(pane))
         .task(id: mergeCheck) { await watchMergeState(mergeCheck) }
         .onAppear { pane.flushDeferredInspectorEvents() }
         .onChange(of: pane.sessionID) { _, _ in pane.flushDeferredInspectorEvents() }

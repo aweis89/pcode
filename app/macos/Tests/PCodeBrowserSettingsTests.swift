@@ -402,6 +402,17 @@ struct PCodeBrowserSettingsTests {
         #expect(!reloaded.isTerminalOpenRoutingEnabled)
     }
 
+    @Test @MainActor func savedPeekLinksPreferTheProjectOverTheSpace() throws {
+        guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
+        let (settings, _) = makeStore()
+        let project = try #require(settings.addProfile(name: "Project"))
+        let space = try #require(settings.addProfile(name: "Space"))
+        settings.setDefaultProfile(project.id, forProject: "/proj")
+        #expect(settings.profileForLink(projectPath: "/proj", spaceProfileID: space.id).id == project.id)
+        #expect(settings.profileForLink(projectPath: nil, spaceProfileID: space.id).id == space.id)
+        #expect(settings.profileForLink(projectPath: nil, spaceProfileID: UUID()).isDefault)
+    }
+
     @Test @MainActor func userLinksReuseTheBlankTabThenOpenNewOnesInTheProjectProfile() throws {
         let (store, settings, _) = PCodeBrowserProfileTrustTests.makeStore(project: "/proj")
         defer { store.teardown() }

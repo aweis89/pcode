@@ -235,6 +235,7 @@ struct PCodeSettingsView: View {
             maxWidth: .infinity,
             minHeight: PCodeSettingsController.minimumContentSize.height,
             maxHeight: .infinity)
+        .pcodeWebLinks(.init())
         .onAppear { onPaneChange(pane) }
         .onChange(of: selectedTag) { _, next in
             let resolved = PCodeSettingsPane(tag: next)

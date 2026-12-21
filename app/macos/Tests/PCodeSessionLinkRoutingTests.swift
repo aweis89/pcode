@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Ghostty
 
@@ -121,6 +122,64 @@ struct PCodeSessionLinkRoutingTests {
         swapped.swapSides()
         let fresh = try #require(PCodeLinkLayoutReturn.after(split, before: swapped, now: full, adding: third))
         #expect(fresh.restore == swapped && fresh.tabIDs == [third])
+    }
+
+    @Test @MainActor func webLinksCheckTheCurrentPreferenceAndPreserveTheDisposition() {
+        var enabled = false
+        var calls: [PCodeLinkDisposition?] = []
+        let page = URL(string: "https://example.org/page")!
+        let links = PCodeWebLinks(enabled: { enabled }, session: { url, disposition in
+            #expect(url == page)
+            calls.append(disposition)
+            return true
+        })
+        #expect(!links.openInPcode(page))
+        enabled = true
+        #expect(!links.openInPcode(URL(fileURLWithPath: "/tmp/example.md")))
+        #expect(!links.openInPcode(URL(string: "mailto:hello@example.org")!))
+        #expect(!links.openInPcode(URL(string: "https:missing-host")!))
+        #expect(links.openInPcode(page))
+        let handled = links.openInPcode(page, disposition: .background)
+        #expect(handled)
+        #expect(calls == [nil, .background])
+    }
+
+    @Test @MainActor func peekMarkdownClickUsesTheEnclosingLinkHandler() throws {
+        var opened: [URL] = []
+        let links = PCodeWebLinks(enabled: { true }, session: { url, _ in
+            opened.append(url)
+            return true
+        })
+        let reader = PCodeMarkdownReaderView(
+            markdown: "[Example](https://example.org/page)", typography: PCodeTypography.shared.snapshot,
+            surfaceBackground: .white, foregroundColor: .black, isDark: false,
+            embedInScrollView: false, onCopyCode: { _ in })
+            .pcodeWebLinks(links)
+        let host = NSHostingView(rootView: reader)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 120),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+
+        func findProse(_ view: NSView) -> PCodeSelectableProseView? {
+            if let prose = view as? PCodeSelectableProseView { return prose }
+            for child in view.subviews {
+                if let prose = findProse(child) { return prose }
+            }
+            return nil
+        }
+        let prose = try #require(findProse(host))
+        let block = try #require(prose.subviews.compactMap { $0 as? PCodeTextKit2BlockView }.first)
+        let rect = try #require(block.boundingRect(forUTF16: NSRange(location: 0, length: 7)))
+        let point = block.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        func click(_ type: NSEvent.EventType) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 0))
+        }
+        prose.mouseDown(with: try click(.leftMouseDown))
+        prose.mouseUp(with: try click(.leftMouseUp))
+        #expect(opened == [URL(string: "https://example.org/page")!])
     }
 
     @Test func sessionLinksSettingRoundTripsAndDefaults() throws {

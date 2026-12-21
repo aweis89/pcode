@@ -383,7 +383,10 @@ extension PCodeWorkspace {
     /// its PR, or the session that made it.
     func showReview(_ item: PCodeReviewItem) {
         if reviewItems[item.id]?.changeKey == item.changeKey { return showReview(sessionID: item.id) }
-        if let url = item.snapshot.prURL { NSWorkspace.shared.open(url); return }
+        if let url = item.snapshot.prURL {
+            PCodeWebLinks(workspace: self, projectPath: item.project).open(url)
+            return
+        }
         if let saved = savedSession(item.id), saved.normalizedProjectPath == item.project { _ = open(saved) }
     }
 

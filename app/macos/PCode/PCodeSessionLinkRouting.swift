@@ -1,4 +1,68 @@
 import AppKit
+import SwiftUI
+
+/// Shared by SwiftUI links and AppKit transcripts. Bind the source, not the selected
+/// pane: a Peek can belong to another session, or have no live session at all.
+struct PCodeWebLinks {
+    weak var workspace: PCodeWorkspace?
+    var projectPath: String?
+    var enabled: @MainActor () -> Bool = { PCodeBrowserSettingsStore.shared.opensWebLinksInPcode }
+    var session: (@MainActor (URL, PCodeLinkDisposition?) -> Bool)?
+
+    static func session(_ pane: PCodeSessionPane) -> Self {
+        session { [weak pane] in pane }
+    }
+
+    static func session(_ resolve: @escaping @MainActor () -> PCodeSessionPane?) -> Self {
+        Self(session: { url, disposition in
+            resolve()?.openWebLink(url, checkSetting: false, disposition: disposition) ?? false
+        })
+    }
+
+    /// False leaves the URL to the system. Read settings at click time, even for parked views.
+    @MainActor
+    func openInPcode(_ url: URL, disposition: PCodeLinkDisposition? = nil) -> Bool {
+        guard PCodeBrowserLinkTarget.isWebLink(url), enabled() else { return false }
+        if let session { return session(url, disposition) }
+        guard let destination = workspace ?? PCodeWorkspaceController.navigationWorkspace() else { return false }
+        // Saved sessions have no tab store. Use the project's identity without waking
+        // the session or handing the link to the agent in the selected pane.
+        let profile = PCodeBrowserSettingsStore.shared.profileForLink(
+            projectPath: projectPath, spaceProfileID: destination.activeSpace.profileID)
+        return destination.openExternalWebLink(url, profileID: profile.id) != nil
+    }
+
+    @MainActor
+    func open(_ url: URL, disposition: PCodeLinkDisposition? = nil) {
+        if !openInPcode(url, disposition: disposition) { NSWorkspace.shared.open(url) }
+    }
+
+    var action: OpenURLAction {
+        OpenURLAction { url in
+            MainActor.assumeIsolated {
+                let disposition = PCodeLinkDisposition.forClick(NSEvent.modifierFlags)
+                return openInPcode(url, disposition: disposition) ? .handled : .systemAction
+            }
+        }
+    }
+}
+
+private enum PCodeWebLinksKey: EnvironmentKey {
+    static let defaultValue = PCodeWebLinks()
+}
+
+extension EnvironmentValues {
+    var pcodeWebLinks: PCodeWebLinks {
+        get { self[PCodeWebLinksKey.self] }
+        set { self[PCodeWebLinksKey.self] = newValue }
+    }
+}
+
+extension View {
+    func pcodeWebLinks(_ links: PCodeWebLinks) -> some View {
+        environment(\.pcodeWebLinks, links).environment(\.openURL, links.action)
+    }
+}
 
 /// Settings > Browser > Session links: where a web link clicked in a session shows up when
 /// Open Links In is Pcode Browser. The tab always belongs to the session (its profile,
