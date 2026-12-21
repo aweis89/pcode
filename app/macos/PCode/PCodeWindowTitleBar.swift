@@ -697,28 +697,22 @@ struct PCodeUsageCardHost: View {
                             conductorVisible: conductorVisible,
                             showingFullWidthOverlay: showingFullWidthOverlay
                         )
-                    } else {
-                        let hasRightPanel = conductorVisible || showingFullWidthOverlay
-                        let placement = PCodeUsagePanelLayout.resolve(
-                            detailSize: detailSize,
-                            hasRightPanelHeader: hasRightPanel
-                        )
+                    } else if !(conductorVisible || showingFullWidthOverlay) {
+                        let placement = PCodeUsagePanelLayout.resolve(detailSize: detailSize)
                         PCodeUsageCard(
                             usageStore: workspace.usageStore,
                             activeModel: "",
                             directory: NSHomeDirectory(),
                             width: placement.width,
                             maxBodyHeight: placement.maxBodyHeight,
-                            attached: placement.attached,
                             dismiss: { workspace.usagePopoverShown = false })
-                            .padding(.top, placement.topInset)
-                            .transition(Self.transition(placement, reduceMotion: reduceMotion))
+                            .transition(Self.transition(reduceMotion: reduceMotion))
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        // The attached panel slides down from under the title bar, never over it.
+        // The panel slides down from under the title bar, never over it.
         .clipped()
         .allowsHitTesting(visible)
         .animation(
@@ -727,10 +721,8 @@ struct PCodeUsageCardHost: View {
         )
     }
 
-    /// Attached, the panel drops out of the title bar; lower down, it slides in from the side.
-    static func transition(_ placement: PCodeUsagePanelLayout.Placement, reduceMotion: Bool) -> AnyTransition {
-        if reduceMotion { return .opacity }
-        return .move(edge: placement.attached ? .top : .trailing).combined(with: .opacity)
+    static func transition(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity)
     }
 }
 
@@ -759,30 +751,32 @@ private struct PCodeActivePaneUsageCard: View {
         self.showingFullWidthOverlay = showingFullWidthOverlay
     }
 
-    private var placement: PCodeUsagePanelLayout.Placement {
-        let inspectorOpen = inspectorState.isOpen && !conductorVisible
-        let btwOpen = (pane.composer != nil || pane.surface != nil) && btwDrawer.isOpen && !conductorVisible
-        let hasRightPanel = conductorVisible || showingFullWidthOverlay || inspectorOpen || btwOpen
-        return PCodeUsagePanelLayout.resolve(
-            detailSize: detailSize,
-            hasRightPanelHeader: hasRightPanel
-        )
+    /// A right-side panel (Inspector, `/btw`, Conductor, or a full-width Browser or Board)
+    /// opens over the panel's spot: the panel steps aside rather than block its header, and
+    /// comes back when that panel closes, without being turned off.
+    private var covered: Bool {
+        let btwOpen = (pane.composer != nil || pane.surface != nil) && btwDrawer.isOpen
+        return conductorVisible || showingFullWidthOverlay || inspectorState.isOpen || btwOpen
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let layout = placement
-        PCodeUsageCard(
-            usageStore: workspace.usageStore,
-            activeModel: pane.modelName,
-            directory: pane.projectPath,
-            width: layout.width,
-            maxBodyHeight: layout.maxBodyHeight,
-            attached: layout.attached,
-            dismiss: { workspace.usagePopoverShown = false })
-            .padding(.top, layout.topInset)
-            .transition(PCodeUsageCardHost.transition(layout, reduceMotion: reduceMotion))
+        let covered = covered
+        ZStack(alignment: .topTrailing) {
+            if !covered {
+                let layout = PCodeUsagePanelLayout.resolve(detailSize: detailSize)
+                PCodeUsageCard(
+                    usageStore: workspace.usageStore,
+                    activeModel: pane.modelName,
+                    directory: pane.projectPath,
+                    width: layout.width,
+                    maxBodyHeight: layout.maxBodyHeight,
+                    dismiss: { workspace.usagePopoverShown = false })
+                    .transition(PCodeUsageCardHost.transition(reduceMotion: reduceMotion))
+            }
+        }
+        .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: covered)
     }
 }
 
