@@ -432,17 +432,25 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
     var meterLabel: String {
         switch key {
         case "5h": return "5h"
-        case "weekly": return "Week"
-        case "monthly": return "Month"
+        case "weekly": return "Wk"
+        case "monthly": return "Mo"
         case "extra_usage": return "Extra"
         default: return label
         }
     }
 
-    /// Compact time until reset at the end of a meter row (e.g. `3d12h`).
+    /// Time until reset at the end of a meter row (`3d12h`, `21h`, `2h14m`). Long spans
+    /// drop their smallest unit so the row keeps it at the panel's width; the tooltip
+    /// has the exact time.
     func meterTimeLeft(now: Date) -> String? {
-        guard let resetAt else { return nil }
-        return Self.compactDuration(resetAt - now.timeIntervalSince1970)
+        guard let resetAt, let parts = Self.durationParts(resetAt - now.timeIntervalSince1970) else {
+            return nil
+        }
+        if parts.days >= 10 || (parts.days > 0 && parts.hours == 0) { return "\(parts.days)d" }
+        if parts.days > 0 { return "\(parts.days)d\(parts.hours)h" }
+        if parts.hours >= 10 || (parts.hours > 0 && parts.minutes == 0) { return "\(parts.hours)h" }
+        if parts.hours > 0 { return "\(parts.hours)h\(parts.minutes)m" }
+        return "\(max(parts.minutes, 1))m"
     }
 
     /// Everything the slim meter row leaves out, one fact per line, for its tooltip.

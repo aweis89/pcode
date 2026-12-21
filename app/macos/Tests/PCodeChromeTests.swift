@@ -116,8 +116,12 @@ struct PCodeChromeTests {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let weekly = PCodeUsageWindow(key: "weekly", label: "7d", usedPercent: 42,
                                       resetAt: now.timeIntervalSince1970 + 84 * 3600)
-        #expect(weekly.meterLabel == "Week")
+        #expect(weekly.meterLabel == "Wk")
         #expect(weekly.meterTimeLeft(now: now) == "3d12h")
+        // Long spans drop their smallest unit to keep the row at the panel width.
+        #expect(weekly.meterTimeLeft(now: now.addingTimeInterval(60 * 3600)) == "1d")
+        #expect(weekly.meterTimeLeft(now: now.addingTimeInterval(62 * 3600 + 54 * 60)) == "21h")
+        #expect(weekly.meterTimeLeft(now: now.addingTimeInterval(80 * 3600 - 14 * 60)) == "4h14m")
         #expect(weekly.meterTimeLeft(now: now.addingTimeInterval(83 * 3600)) == "1h")
         #expect(weekly.meterTimeLeft(now: now.addingTimeInterval(84 * 3600)) == nil)
         // The tooltip carries what the slim row leaves out.
