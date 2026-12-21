@@ -400,7 +400,7 @@ struct PCodeResultCard: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 8)
-                statusChip(pr.status)
+                pullRequestChip(pr)
             }
             if !pr.branchSummary.isEmpty { branchLabel(pr.branchSummary) }
             let facts = [pr.checksLabel, pr.reviewLabel].filter { !$0.isEmpty }
@@ -555,6 +555,19 @@ struct PCodeResultCard: View {
         chip(status.label, systemImage: status.symbol, tint: status.tint)
     }
 
+    /// GitHub's word on a finished PR; while it is open, where the Board's review of it
+    /// stands, if there is one.
+    @ViewBuilder private func pullRequestChip(_ pr: PCodeSessionResults.PullRequest) -> some View {
+        switch (pr.state, pr.status) {
+        case (.merged, _): chip("Merged", systemImage: "arrow.triangle.merge", tint: .purple)
+        case (.closed, _): chip("Closed", systemImage: "xmark.circle", tint: .red)
+        case (_, let status?): statusChip(status)
+        case (.open, nil) where pr.isDraft: chip("Draft", systemImage: "pencil.circle", tint: .secondary)
+        case (.open, nil): chip("Open", systemImage: "circle.dotted", tint: .green)
+        case (nil, nil): EmptyView()
+        }
+    }
+
     private func chip(_ label: String, systemImage: String, tint: Color) -> some View {
         HStack(spacing: 4) {
             Image(systemName: systemImage).font(.system(size: 9.5, weight: .semibold))
@@ -672,6 +685,7 @@ struct PCodePaneResultView: View {
     /// Peek: leave the result and read the transcript.
     var onShowTranscript: (() -> Void)?
     @State private var mergeState: PCodeMergeState?
+    @State private var branchPR: PCodeBranchPRs.Entry?
 
     init(
         pane: PCodeSessionPane, session: PCodeComposerSession, workspace: PCodeWorkspace,
@@ -705,6 +719,8 @@ struct PCodePaneResultView: View {
             review: review,
             reviewCheckedAt: item?.checkedAt,
             reviewable: review?.showsChange ?? false,
+            branchPR: branchPR?.pr,
+            branchPRCheckedAt: branchPR?.checkedAt,
             changes: changesStore.sessionFiles,
             mergeState: mergeState,
             commands: commandsStore.commands,
@@ -716,6 +732,7 @@ struct PCodePaneResultView: View {
     private struct MergeCheck: Hashable {
         let directory: String
         let paths: [String]
+        let base: String?
         let isRunning: Bool
     }
 
@@ -724,18 +741,61 @@ struct PCodePaneResultView: View {
             if let absolute = file.absolutePath { return absolute }
             return file.path.hasPrefix("/") ? file.path : (pane.directory as NSString).appendingPathComponent(file.path)
         }
-        return MergeCheck(directory: pane.directory, paths: paths, isRunning: pane.isTurnInFlight)
+        return MergeCheck(
+            directory: pane.directory, paths: paths, base: branchPR?.pr?.base, isRunning: pane.isTurnInFlight)
     }
 
     private func watchMergeState(_ check: MergeCheck) async {
         guard !check.isRunning, !check.paths.isEmpty else { return }
         let provider = PCodeGitDiffProvider()
         while !Task.isCancelled {
-            let state = await provider.mergeState(in: check.directory, absolutePaths: check.paths)
+            let state = await provider.mergeState(in: check.directory, absolutePaths: check.paths, base: check.base)
             guard !Task.isCancelled else { return }
             if state != mergeState { mergeState = state }
             try? await Task.sleep(for: .seconds(60))
         }
+    }
+
+    private struct PRCheck: Hashable {
+        let project: String
+        let directory: String
+        let isRunning: Bool
+    }
+
+    private var prCheck: PRCheck {
+        PRCheck(project: workspace.projectPath(for: pane), directory: pane.directory, isRunning: pane.isTurnInFlight)
+    }
+
+    /// Follow the branch's pull request whatever the plan or the Board says, since someone
+    /// can merge it at any time. Git is asked often, as the answer must never outlive the
+    /// commit it was about; GitHub only when due, and not while the app is in the background.
+    private func watchBranchPR(_ check: PRCheck) async {
+        guard !check.isRunning, !check.project.isEmpty else { return }
+        let provider = PCodeGitDiffProvider()
+        while !Task.isCancelled {
+            let checkout = await provider.worktreeCheckout(in: check.directory)
+            guard !Task.isCancelled else { return }
+            showBranchPR(check, checkout)
+            if let checkout, NSApp.isActive {
+                await PCodeBranchPRs.shared.refreshIfDue(
+                    project: check.project, directory: check.directory, checkout: checkout)
+                guard !Task.isCancelled else { return }
+                showBranchPR(check, checkout)
+            }
+            try? await Task.sleep(for: .seconds(10))
+        }
+    }
+
+    private func showBranchPR(_ check: PRCheck, _ checkout: String?) {
+        let entry = checkout.flatMap { PCodeBranchPRs.shared.entry(for: check.directory, checkout: $0) }
+        if entry != branchPR { branchPR = entry }
+    }
+
+    private func refreshBranchPR(_ check: PRCheck) async throws {
+        guard let checkout = await PCodeGitDiffProvider().worktreeCheckout(in: check.directory) else { return }
+        defer { showBranchPR(check, checkout) }
+        try await PCodeBranchPRs.shared.refresh(
+            project: check.project, directory: check.directory, checkout: checkout)
     }
 
     private var actions: PCodeResultCardActions {
@@ -746,8 +806,13 @@ struct PCodePaneResultView: View {
         if let sessionID = pane.sessionID {
             actions.openReview = { [weak workspace] in workspace?.showReview(sessionID: sessionID) }
         }
-        if let item = reviewItem {
-            actions.refreshReview = { [weak workspace] in try await workspace?.refreshReview(item) }
+        let item = reviewItem
+        let check = branchPR?.pr == nil ? nil : prCheck
+        if item != nil || check != nil {
+            actions.refreshReview = { [weak workspace] in
+                if let check { try await refreshBranchPR(check) }
+                if let item { try await workspace?.refreshReview(item) }
+            }
         }
         if canOpenInspector {
             actions.openChanges = { [weak pane] filePath in
@@ -809,6 +874,7 @@ struct PCodePaneResultView: View {
         // The transcript footer has its own hosting view, outside the pane's environment.
         .pcodeWebLinks(.session(pane))
         .task(id: mergeCheck) { await watchMergeState(mergeCheck) }
+        .task(id: prCheck) { await watchBranchPR(prCheck) }
         .onAppear { pane.flushDeferredInspectorEvents() }
         .onChange(of: pane.sessionID) { _, _ in pane.flushDeferredInspectorEvents() }
         .onReceive(pane.deferredInspectorEventsBuffered) {

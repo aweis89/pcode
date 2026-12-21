@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from pcode.preferences import preferences_path
@@ -28,6 +28,10 @@ DETACHED = "(detached)"
 TASK_WORKTREE_PREFIX = "task-"
 SETUP_SCRIPT = "worktree-setup"
 PROJECT_SETUP = Path(".pcode") / SETUP_SCRIPT
+# In git's admin directory for the worktree: the branch its work is meant for.
+BASE_FILE = "pcode-base"
+# A new session waits this long for its mainline to be fetched, then starts without.
+FETCH_TIMEOUT = 5
 
 
 class WorktreeError(ValueError):
@@ -39,6 +43,8 @@ class Worktree:
     path: Path
     branch: str
     main: Path
+    # What the user should know about where it started, e.g. origin was unreachable.
+    note: str = field(default="", compare=False)
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -227,6 +233,98 @@ def mainline_branch(main: Path) -> str:
     return result.stdout.strip()
 
 
+def _tracking_ref(main: Path, branch: str) -> tuple[str, str] | None:
+    """The remote and the local copy of `branch` as that remote has it, if there is one.
+
+    The branch's own upstream when it is the same branch elsewhere (a fork's
+    `upstream/main`), else `origin`'s. No network.
+    """
+    configured = _git(
+        main,
+        "for-each-ref",
+        "--format=%(upstream:remotename) %(upstream:remoteref) %(upstream)",
+        f"refs/heads/{branch}",
+        check=False,
+    ).stdout.split()
+    if len(configured) == 3 and configured[1] == f"refs/heads/{branch}" and configured[0] != ".":
+        remote, _, ref = configured
+    else:
+        remote, ref = "origin", f"refs/remotes/origin/{branch}"
+    known = _git(main, "show-ref", "--quiet", "--verify", ref, check=False)
+    return (remote, ref) if known.returncode == 0 else None
+
+
+def mainline_refs(main: Path) -> list[str]:
+    """The mainline branch, and its remote's last fetched copy.
+
+    Work can land on either first: a local merge before it is pushed, or a
+    merged pull request before anyone pulls it.
+    """
+    branch = mainline_branch(main)
+    tracked = _tracking_ref(main, branch)
+    return [f"refs/heads/{branch}", *([tracked[1]] if tracked else [])]
+
+
+def _fetch(main: Path, remote: str, branch: str) -> bool:
+    """Update the remote-tracking copy of one branch, never asking for credentials."""
+    env = os.environ | {
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_ASKPASS": "true",
+        "SSH_ASKPASS_REQUIRE": "never",
+        "GCM_INTERACTIVE": "never",
+    }
+    command = ["git", "-C", str(main), "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
+    command += ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"]
+    command += ["--no-recurse-submodules", remote, f"refs/heads/{branch}"]
+    try:
+        result = subprocess.run(
+            command,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=FETCH_TIMEOUT,
+            start_new_session=True,  # No terminal, so ssh cannot prompt on it either.
+        )
+    except subprocess.TimeoutExpired:
+        return False
+    return result.returncode == 0
+
+
+def _start_point(main: Path, branch: str) -> tuple[str, str]:
+    """Where new work on `branch` should start, and a note when that needs explaining.
+
+    The mainline checkout is only as recent as its last pull, so ask the remote
+    and start from there. The checkout itself is left alone: moving it would
+    change files under whoever is using it. Local commits the remote lacks win,
+    since new work may build on them.
+    """
+    tracked = _tracking_ref(main, branch)
+    if tracked is None:
+        return branch, ""
+    remote, ref = tracked
+    shown = ref.removeprefix("refs/remotes/")
+    fetched = _fetch(main, remote, branch)
+    stale = "" if fetched else f"could not fetch {shown}, so it may be out of date"
+    if not _commits_past(main, f"refs/heads/{branch}", [ref]):
+        return ref, stale
+    behind = _commits_past(main, ref, [f"refs/heads/{branch}"])
+    if behind:
+        diverged = (
+            f"started from local {branch}, which has unpushed commits and is "
+            f"{behind} commit{'s' if behind != 1 else ''} behind {shown}"
+        )
+        return branch, f"{diverged}; {stale}" if stale else diverged
+    return branch, stale
+
+
+def _commits_past(cwd: Path, rev: str, bases: list[str]) -> int | None:
+    """How many commits `rev` has that none of `bases` do; None when git can't say."""
+    excluded = [f"^{base}" for base in bases]
+    result = _git(cwd, "rev-list", "--count", rev, *excluded, "--", check=False)
+    return int(result.stdout) if result.returncode == 0 else None
+
+
 def validate_name(name: str) -> str:
     if not name or "/" in name or name.startswith(".") or any(c.isspace() for c in name):
         raise WorktreeError(f"worktree name must be a plain name, got {name!r}")
@@ -234,7 +332,10 @@ def validate_name(name: str) -> str:
 
 
 def create(repo: Path, name: str, base: str | None = None) -> Worktree:
-    """Add `.worktrees/<name>` on branch `<name>`, reusing the branch if it exists."""
+    """Add `.worktrees/<name>` on branch `<name>`, reusing the branch if it exists.
+
+    A new branch starts at `base`, else at the mainline as its remote has it now.
+    """
     validate_name(name)
     main = main_checkout(repo)
     if main is None:
@@ -242,15 +343,20 @@ def create(repo: Path, name: str, base: str | None = None) -> Worktree:
     path = main / WORKTREES_DIR / name
     if path.exists():
         raise WorktreeError(f"{path} already exists")
-    base = base or mainline_branch(main)
+    mainline = mainline_branch(main)
     path.parent.mkdir(exist_ok=True)
     _exclude_worktrees_dir(main)
     exists = _git(main, "show-ref", "--quiet", "--verify", f"refs/heads/{name}", check=False)
     if exists.returncode == 0:
+        note = ""
         _git(main, "worktree", "add", str(path), name)
     else:
-        _git(main, "worktree", "add", "-b", name, str(path), base)
-    return Worktree(path=path, branch=name, main=main)
+        start, note = (base, "") if base else _start_point(main, mainline)
+        # Untracked: its upstream would be the mainline, and a plain push would aim there.
+        _git(main, "worktree", "add", "--no-track", "-b", name, str(path), start)
+    created = Worktree(path=path, branch=name, main=main, note=note)
+    _record_base(created, base, mainline)
+    return created
 
 
 def restore(path: Path, owners=(), stream=None) -> str | None:
@@ -338,6 +444,22 @@ OWNER_FILE = "pcode-owner"
 def _owner_path(worktree: Worktree) -> Path | None:
     result = _git(worktree.path, "rev-parse", "--path-format=absolute", "--git-dir", check=False)
     return Path(result.stdout.strip()) / OWNER_FILE if result.returncode == 0 else None
+
+
+def _record_base(worktree: Worktree, base: str | None, mainline: str) -> None:
+    """Save the branch this worktree's work is meant for, which Pcode.app compares it with.
+
+    `origin/HEAD` is no substitute: a repository can default to `master` and
+    land its work on `dev`. A commit given as `base` is no branch to land on.
+    """
+    if base:
+        known = _git(
+            worktree.main, "show-ref", "--quiet", "--verify", f"refs/heads/{base}", check=False
+        )
+        mainline = base if known.returncode == 0 else mainline
+    if path := _owner_path(worktree):
+        with contextlib.suppress(OSError):
+            path.with_name(BASE_FILE).write_text(mainline + "\n")
 
 
 def claim(worktree: Worktree, owner: str) -> None:
@@ -479,10 +601,30 @@ def is_dirty(path: Path) -> bool:
 
 
 def unmerged_commits(worktree: Worktree) -> int:
-    """Commits on the worktree's branch that the mainline branch does not have."""
-    mainline = mainline_branch(worktree.main)
-    result = _git(worktree.path, "rev-list", "--count", f"{mainline}..HEAD", check=False)
-    return int(result.stdout.strip() or 0) if result.returncode == 0 else 0
+    """Commits on the worktree's branch whose work the mainline does not have.
+
+    Neither locally nor on its remote as last fetched. A squash-merged branch
+    has none, although its own commits are nowhere on the mainline.
+    """
+    refs = mainline_refs(worktree.main)
+    count = _commits_past(worktree.path, "HEAD", refs) or 0
+    if count and any(_squashed_into(worktree.path, ref) for ref in refs):
+        return 0
+    return count
+
+
+def _squashed_into(path: Path, ref: str) -> bool:
+    """Whether merging `HEAD` into `ref` would change nothing, though it has changes.
+
+    A branch that undid its own work changes nothing either, but its commits
+    were never merged, so that does not count. Anything unclear says no.
+    """
+    base = _git(path, "merge-base", ref, "HEAD", check=False).stdout.strip()
+    if not base or _git(path, "diff", "--quiet", base, "HEAD", check=False).returncode != 1:
+        return False
+    merged = _git(path, "merge-tree", "--write-tree", "--no-messages", ref, "HEAD", check=False)
+    tree = _git(path, "rev-parse", "--verify", f"{ref}^{{tree}}", check=False)
+    return merged.returncode == tree.returncode == 0 and merged.stdout == tree.stdout
 
 
 def conflicted_files(path: Path) -> list[str]:
@@ -723,7 +865,9 @@ def fork_untouched(worktree: Worktree, base: str) -> bool:
 def delete_branch(worktree: Worktree, *, force: bool = False) -> None:
     """Drop a fully merged branch; `-d` refuses anything unmerged, which is the point.
 
-    `force` is for a branch whose commits another branch is known to hold.
+    `force` is for a branch whose commits another branch is known to hold. `-d`
+    only looks at the mainline checkout, so commits its remote holds are checked
+    here. A squash-merged branch stays: nothing else has its own commits.
     """
     from pcode.task_worktrees import records
 
@@ -735,6 +879,9 @@ def delete_branch(worktree: Worktree, *, force: bool = False) -> None:
     ):
         return
     if worktree.branch != DETACHED:
+        branch = f"refs/heads/{worktree.branch}"
+        with contextlib.suppress(WorktreeError):  # The mainline is on no branch.
+            force = force or _commits_past(worktree.main, branch, mainline_refs(worktree.main)) == 0
         _git(worktree.main, "branch", "-D" if force else "-d", worktree.branch, check=False)
 
 
@@ -999,6 +1146,8 @@ def main(argv: list[str] | None = None) -> int:
                 remove(created, force=True)
                 raise
             print(f"worktree ready: {created.path} (branch {created.branch})")
+            if created.note:
+                print(created.note, file=sys.stderr)
             return 0
         main_path = main_checkout(cwd)
         if main_path is None:

@@ -225,3 +225,25 @@ def test_uncommitted_edit_in_a_sibling_worktree_blocks_delivery(repo):
     with pytest.raises(_Blocked, match="Uncommitted changes remain in sibling"):
         checks.clean_others(((str(tree), ("x.py",)),))
     checks.clean_others(((str(tree / "removed"), ("x.py",)),))
+
+
+def test_what_origin_already_has_is_not_the_branchs_work(repo, tmp_path):
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "clone", "-q", "--bare", str(repo), str(origin))
+    git(repo, "remote", "add", "origin", str(origin))
+    # A teammate's merge that the local baseline has not pulled.
+    git(repo, "checkout", "-q", "-b", "theirs")
+    commit(repo, "theirs")
+    git(repo, "push", "-q", "origin", "theirs:main")
+    git(repo, "checkout", "-q", "main")
+    tree = worktree.create(repo, "topic")
+    assert (tree.path / "theirs").exists()
+    commit(tree.path, "edited")
+    session = Evidence(tree.path, [head(tree.path)[:10]], ["edited"], False, "turn")
+    change = resolve(repo, session)
+    assert git(repo, "diff", "--name-only", change.diff_base, change.head) == "edited"
+    delivery = LocalDelivery()
+    review = delivery.inspect(_Checks(repo), change, {})
+    assert review.can_merge
+    delivery.merge(_Checks(repo), change, review, {}, lambda: None)
+    assert head(repo) == change.head

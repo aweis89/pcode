@@ -100,7 +100,7 @@ pcode config set worktree on          # default for every git repo
 pcode --no-worktree                   # stay in current checkout this once
 ```
 
-`.worktrees/` is added to `.git/info/exclude` (never touching `.gitignore`) and branches from the main checkout's current branch. Launching inside an existing worktree, outside git, or with `--continue` does not create another worktree.
+`.worktrees/` is added to `.git/info/exclude` (never touching `.gitignore`). New worktrees branch from the main checkout's current branch as its remote has it now: pcode fetches that one branch first, so a session never starts from last week's code because nobody pulled. The main checkout itself isn't touched. If the branch has commits you haven't pushed, the worktree starts from your local copy instead, and offline it starts from what was fetched last. Launching inside an existing worktree, outside git, or with `--continue` does not create another worktree.
 
 **Setup hooks:** after checkout, pcode runs optional setup scripts inside the new worktree with `PCODE_MAIN`, `PCODE_WORKTREE`, and `PCODE_BRANCH` set (a non-zero exit aborts launch and cleans up):
 
@@ -117,7 +117,7 @@ pcode --no-worktree                   # stay in current checkout this once
 - `/worktree finish` merges, removes the worktree and branch, and exits.
 - `/worktree remove` deletes a clean, merged worktree directory (keeping its branch).
 - `/worktree list` lists all worktrees (including isolated worker tasks).
-- `/worktree clean` removes every other clean, fully merged, unlocked worktree and its branch.
+- `/worktree clean` removes every other clean, fully merged, unlocked worktree and its branch. Work counts as merged once it is in the main branch locally or on its remote as last fetched, squash merges included (their branches are kept).
 
 Workers still share the session's worktree unless `worker_isolation` is also `on`; see [Worker worktrees](tools.md#worker-worktrees).
 

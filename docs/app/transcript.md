@@ -14,7 +14,7 @@ A session has one view. While a turn runs you watch the transcript. When it fini
 The result holds only what came out of the session:
 
 - **Work** lists the session's [tracked work](../work-types.md): each item's phase, summary, next step, any question for you, and its attachments. This is the agent's own report.
-- **Changes** shows the session's pull request (`branch → base`, checks, review status, last-checked time, and a **Refresh** button to re-check GitHub without another turn) and an expandable list of changed files that opens in [Files](files.md). This is what Git and GitHub report.
+- **Changes** shows the session's pull request (`branch → base`, checks, review status, last-checked time, and a **Refresh** button to re-check GitHub without another turn) and an expandable list of changed files that opens in [Files](files.md). This is what Git and GitHub report, checked while the session is on screen, so a pull request someone merges elsewhere turns **Merged** here without a pull or another turn. Changes are compared with the pull request’s target, or else the branch the worktree was made from. Pull requests need a [trusted folder](../configuration.md).
 - **Plan** shows the steps left and the steps done, as the model reported them.
 
 Commands don't appear in a result on their own. One shows only when the agent attached it to a tracked work item as a completion check, and then Pcode adds what it saw that command do: **Passed**, **Failed** with its exit code, **Running**, **Ran, result not captured** when its output was piped or its status discarded (`make lint | tail`), or **Not observed** if that exact command never ran in this session.

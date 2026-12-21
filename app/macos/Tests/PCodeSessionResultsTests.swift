@@ -411,6 +411,147 @@ struct PCodeSessionResultsTests {
         #expect(open.work?.changes?.mergeState == .unmerged(base: "main"))
     }
 
+    private static func branchPR(
+        _ number: Int, _ state: PCodeBranchPR.State, base: String = "dev"
+    ) -> PCodeBranchPR {
+        PCodeBranchPR(
+            number: number, title: "Ship it", url: "https://github.com/example/repo/pull/\(number)", state: state,
+            isDraft: false, branch: "topic", base: base, checks: "SUCCESS", reviews: "REVIEW_REQUIRED")
+    }
+
+    @Test func theBranchsPullRequestShowsWithoutABoardReview() {
+        let changes = [PCodeFileDiff(path: "a.swift", added: 1)]
+        func work(_ state: PCodeBranchPR.State, _ local: PCodeMergeState) -> PCodeSessionResults.Work? {
+            PCodeSessionResults.build(
+                tree: PCodeConversationTree(), branchPR: Self.branchPR(69, state), changes: changes,
+                mergeState: local).work
+        }
+        let open = work(.open, .unmerged(base: "dev"))
+        #expect(open?.pullRequest?.number == 69)
+        #expect(open?.pullRequest?.state == .open)
+        #expect(open?.pullRequest?.status == nil)
+        #expect(open?.pullRequest?.branchSummary == "topic → dev")
+        #expect(open?.pullRequest?.url?.absoluteString == "https://github.com/example/repo/pull/69")
+        #expect(open?.pullRequest?.checksLabel == "Checks passed")
+        #expect(open?.canReview == false)
+        #expect(open?.changes?.mergeState == .unmerged(base: "dev"))
+
+        #expect(work(.merged, .unmerged(base: "dev"))?.changes?.mergeState == .merged(base: "dev", pushed: nil))
+        #expect(work(.merged, .uncommitted(base: "dev"))?.changes?.mergeState == .uncommitted(base: "dev"))
+        #expect(work(.closed, .unmerged(base: "dev"))?.changes?.mergeState == .unmerged(base: "dev"))
+    }
+
+    @Test func theBranchsPullRequestSettlesAnOutdatedReview() {
+        var review = PCodeWorkSnapshot(sessionID: "s", status: .review, reason: "")
+        review.source = .pullRequest
+        review.number = 69
+        review.prState = "OPEN"
+        func shown(_ pr: PCodeBranchPR?) -> PCodeSessionResults.PullRequest? {
+            PCodeSessionResults.build(tree: PCodeConversationTree(), review: review, branchPR: pr).work?.pullRequest
+        }
+        // The same PR in the same state: the review says more about it.
+        #expect(shown(nil)?.status == .review)
+        #expect(shown(Self.branchPR(69, .open))?.status == .review)
+        // Merged since, or the session's next PR.
+        #expect(shown(Self.branchPR(69, .merged))?.state == .merged)
+        #expect(shown(Self.branchPR(70, .open))?.number == 70)
+        #expect(shown(Self.branchPR(70, .open))?.status == nil)
+    }
+
+    @MainActor @Test func branchPullRequestsAreAskedForOncePerCheckoutAndKeptOnFailure() async throws {
+        final class Fake: @unchecked Sendable {
+            var status: Int32 = 0
+            var calls: [[String]] = []
+        }
+        let fake = Fake()
+        let row = #"{"number":69,"title":"T","url":"https://github.com/e/r/pull/69","state":"OPEN","isDraft":false,"branch":"topic","base":"dev","checks":"NONE","reviews":"NONE"}"#
+        let store = PCodeBranchPRs(
+            run: { args, _ in fake.calls.append(args); return (fake.status, "direnv: loading\n" + row) },
+            trusted: { $0 == "/p" })
+
+        await store.refreshIfDue(project: "/untrusted", directory: "/w", checkout: "topic 1")
+        #expect(fake.calls.isEmpty)
+
+        await store.refreshIfDue(project: "/p", directory: "/w", checkout: "topic 1")
+        await store.refreshIfDue(project: "/p", directory: "/w", checkout: "topic 1")
+        #expect(fake.calls == [["--branch-pr", "/p", "/w"]])
+        let entry = try #require(store.entry(for: "/w", checkout: "topic 1"))
+        #expect(entry.pr?.number == 69)
+        #expect(!entry.isDue(checkout: "topic 1", now: entry.attemptedAt.addingTimeInterval(59)))
+        #expect(entry.isDue(checkout: "topic 1", now: entry.attemptedAt.addingTimeInterval(60)))
+
+        // An answer never carries over to a later commit.
+        #expect(entry.isDue(checkout: "topic 2", now: entry.attemptedAt))
+        #expect(store.entry(for: "/w", checkout: "topic 2") == nil)
+
+        fake.status = 1
+        await #expect(throws: PCodeBranchPRError.self) {
+            try await store.refresh(project: "/p", directory: "/w", checkout: "topic 1")
+        }
+        let kept = store.entry(for: "/w", checkout: "topic 1")
+        #expect(kept?.pr?.number == 69)
+        #expect(kept?.checkedAt == entry.checkedAt)
+    }
+
+    @Test func aWorktreeIsComparedWithTheBranchItWasMadeFrom() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("pcode-recorded-base-\(UUID().uuidString)")
+        let repo = root.appendingPathComponent("repo"), tree = root.appendingPathComponent("tree")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func git(_ arguments: String..., in directory: URL) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = ["-c", "user.email=test@example.com", "-c", "user.name=Test"] + arguments
+            process.currentDirectoryURL = directory
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            #expect(process.terminationStatus == 0, "git \(arguments.joined(separator: " "))")
+        }
+        func write(_ name: String, in directory: URL) throws {
+            try "x\n".write(to: directory.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            try git("add", name, in: directory)
+            try git("commit", "-q", "-m", name, in: directory)
+        }
+        try git("init", "-q", "-b", "master", in: repo)
+        try write("a.txt", in: repo)
+        try git("checkout", "-q", "-b", "dev", in: repo)
+        try write("dev.txt", in: repo)
+        // What origin has that nobody pulled yet, which the worktree starts from.
+        try git("checkout", "-q", "--detach", in: repo)
+        try write("theirs.txt", in: repo)
+        try git("update-ref", "refs/remotes/origin/dev", "HEAD", in: repo)
+        try git("checkout", "-q", "dev", in: repo)
+        try git("worktree", "add", "-q", "--no-track", "-b", "topic", tree.path, "origin/dev", in: repo)
+        try write("mine.txt", in: tree)
+
+        let provider = PCodeGitDiffProvider()
+        let mine = [tree.appendingPathComponent("mine.txt").path]
+        #expect(await provider.mergeState(in: tree.path, absolutePaths: mine) == .unmerged(base: "master"))
+        #expect(await provider.mergeState(in: tree.path, absolutePaths: mine, base: "dev") == .unmerged(base: "dev"))
+
+        try "dev\n".write(
+            to: repo.appendingPathComponent(".git/worktrees/tree/pcode-base"), atomically: true, encoding: .utf8)
+        #expect(await provider.mergeState(in: tree.path, absolutePaths: mine) == .unmerged(base: "dev"))
+        // A pull request can aim elsewhere.
+        #expect(await provider.mergeState(in: tree.path, absolutePaths: mine, base: "master") == .unmerged(base: "master"))
+        let branch = await provider.fetchBranchDiff(in: tree.path)
+        #expect(branch.baseBranchName == "dev")
+        #expect(branch.files.map(\.path) == ["mine.txt"])
+
+        let before = await provider.worktreeCheckout(in: tree.path)
+        #expect(before?.hasPrefix("refs/heads/topic ") == true)
+        #expect(await provider.worktreeCheckout(in: repo.path) == nil)
+        try git("update-ref", "refs/remotes/origin/dev", "topic", in: repo)
+        #expect(await provider.mergeState(in: tree.path, absolutePaths: mine) == .merged(base: "dev", pushed: true))
+        try write("more.txt", in: tree)
+        #expect(await provider.worktreeCheckout(in: tree.path) != before)
+        try git("checkout", "-q", "--detach", in: tree)
+        #expect(await provider.worktreeCheckout(in: tree.path) == nil)
+    }
+
     @Test func mergeStateFollowsTheChangesIntoTheDefaultBranch() async throws {
         let repo = FileManager.default.temporaryDirectory
             .appendingPathComponent("pcode-merge-state-\(UUID().uuidString)")

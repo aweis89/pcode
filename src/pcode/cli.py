@@ -88,6 +88,10 @@ def main() -> None:
         from pcode.review_github import history_status
 
         sys.exit(history_status(sys.argv[2:]))
+    if sys.argv[1:2] == ["--branch-pr"]:
+        from pcode.review_github import branch_status
+
+        sys.exit(branch_status(sys.argv[2:]))
     if sys.argv[1:2] == ["--board-completion"]:
         from pcode.board_completion import main as board_completion
 

@@ -78,8 +78,13 @@ def resolve_change(
     if checks.contains(base_oid, [head]):
         diff_base = _landed_base(checks, verified)
     else:
+        # A worktree starts from origin's copy, which the local baseline may not
+        # have pulled yet. What origin already has is not this branch's work.
+        remote = f"refs/remotes/origin/{base}"
+        known = checks.git("for-each-ref", "--format=%(objectname)", remote)
+        landed = [base_oid, *known.splitlines()]
         try:
-            bases = checks.git("merge-base", "--all", base_oid, head).splitlines()
+            bases = checks.git("merge-base", "--all", head, *landed).splitlines()
         except _Blocked as exc:
             raise _Blocked(f"Cannot verify common history with {base}; check the baseline") from exc
         if len(bases) != 1:
@@ -87,7 +92,9 @@ def resolve_change(
         diff_base = bases[0]
         # Include side parents: a receipt for a merge does not authorize the
         # other branch's outstanding commits. Bound output on long histories.
-        pending = checks.git("rev-list", f"--max-count={len(verified) + 1}", head, "^" + base_oid)
+        pending = checks.git(
+            "rev-list", f"--max-count={len(verified) + 1}", head, *("^" + oid for oid in landed)
+        )
         if set(pending.splitlines()) - set(verified):
             raise _Blocked("Branch contains commits outside this session; review them manually")
     return Change(session_id, evidence, branch, head, base, base_oid, diff_base)
@@ -241,7 +248,7 @@ class LocalDelivery:
 
 def _target(checks: _Checks, change: Change) -> str:
     """Build a divergent merge off-index. Only ever fast-forward a checkout."""
-    if change.diff_base == change.base_oid:
+    if checks.contains(change.head, [change.base_oid]):
         return change.head
     # commit-tree does not run commit hooks. Don't silently skip repository policy.
     hooks = Path(checks.git("rev-parse", "--path-format=absolute", "--git-path", "hooks"))

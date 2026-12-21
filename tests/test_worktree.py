@@ -910,3 +910,133 @@ def test_spoofed_git_commondir_cannot_escape_repo_scope_or_sandbox_roots(repo, t
         roots = sandbox.base_roots(spoof)
         assert spoof in roots
         assert repo not in roots
+
+
+@pytest.fixture
+def cloned(repo, tmp_path):
+    """`repo` with an origin, and a teammate's clone that can push to it."""
+    origin, teammate = tmp_path / "origin.git", tmp_path / "teammate"
+    git(tmp_path, "clone", "-q", "--bare", str(repo), str(origin))
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "fetch", "-q", "origin")
+    git(tmp_path, "clone", "-q", str(origin), str(teammate))
+    git(teammate, "config", "user.email", "t@example.com")
+    git(teammate, "config", "user.name", "t")
+    return teammate
+
+
+def push(teammate: Path, name: str) -> str:
+    commit(teammate, name)
+    git(teammate, "push", "-q", "origin", "HEAD:main")
+    return git(teammate, "rev-parse", "HEAD")
+
+
+def test_create_starts_from_the_remote_mainline_without_moving_the_checkout(repo, cloned):
+    before = git(repo, "rev-parse", "main")
+    landed = push(cloned, "theirs")
+    created = worktree.create(repo, "pcode-fresh")
+    assert git(created.path, "rev-parse", "HEAD") == landed
+    assert created.note == ""
+    assert git(repo, "rev-parse", "main") == before
+    assert not (repo / "theirs").exists()
+    # No upstream: a plain push must not aim at the mainline.
+    assert not git(repo, "for-each-ref", "--format=%(upstream)", "refs/heads/pcode-fresh")
+
+    # Nothing of its own, although the local mainline lacks what it started from.
+    assert worktree.unmerged_commits(created) == 0
+    assert worktree.clean(repo) == [f"removed {created.path}"]
+    assert not git(repo, "branch", "--list", "pcode-fresh")
+
+
+def test_create_keeps_unpushed_local_commits(repo, cloned):
+    commit(repo, "mine")
+    ahead = worktree.create(repo, "pcode-ahead")
+    assert (ahead.path / "mine").exists() and ahead.note == ""
+
+    push(cloned, "theirs")
+    diverged = worktree.create(repo, "pcode-diverged")
+    assert git(diverged.path, "rev-parse", "HEAD") == git(repo, "rev-parse", "main")
+    assert "unpushed commits and is 1 commit behind origin/main" in diverged.note
+
+
+def test_create_offline_uses_what_was_fetched_last(repo, cloned):
+    landed = push(cloned, "theirs")
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "remote", "set-url", "origin", str(repo / "gone.git"))
+    created = worktree.create(repo, "pcode-offline")
+    assert git(created.path, "rev-parse", "HEAD") == landed
+    assert created.note == "could not fetch origin/main, so it may be out of date"
+
+
+def test_create_does_not_wait_long_for_the_remote(repo, cloned, monkeypatch):
+    git(repo, "config", "remote.origin.uploadpack", "sleep 30; git-upload-pack")
+    monkeypatch.setattr(worktree, "FETCH_TIMEOUT", 0.2)
+    assert "could not fetch" in worktree.create(repo, "pcode-slow").note
+
+
+def test_create_follows_the_mainlines_own_upstream(repo, cloned, tmp_path):
+    fork = tmp_path / "fork.git"
+    git(tmp_path, "clone", "-q", "--bare", str(repo), str(fork))
+    git(repo, "remote", "rename", "origin", "upstream")
+    git(repo, "remote", "add", "origin", str(fork))
+    git(repo, "fetch", "-q", "--all")
+    git(repo, "branch", "-q", "--set-upstream-to=upstream/main", "main")
+    landed = push(cloned, "theirs")
+    assert git(worktree.create(repo, "x").path, "rev-parse", "HEAD") == landed
+
+
+def test_create_records_the_branch_to_compare_with(repo):
+    git(repo, "branch", "release")
+
+    def recorded(name, base=None):
+        path = worktree.create(repo, name, base).path
+        git_dir = git(path, "rev-parse", "--path-format=absolute", "--git-dir")
+        return (Path(git_dir) / worktree.BASE_FILE).read_text()
+
+    assert recorded("a") == "main\n"
+    assert recorded("b", "release") == "release\n"
+    assert recorded("c", git(repo, "rev-parse", "HEAD")) == "main\n"
+
+
+def test_work_merged_only_on_the_remote_is_merged(repo, cloned):
+    tree = worktree.create(repo, "pcode-topic")
+    commit(tree.path, "one")
+    commit(tree.path, "two")
+    git(tree.path, "push", "-q", "origin", "pcode-topic")
+    assert worktree.unmerged_commits(tree) == 2
+
+    git(cloned, "fetch", "-q")
+    git(cloned, "merge", "-q", "--squash", "origin/pcode-topic")
+    git(cloned, "commit", "-q", "-m", "squashed")
+    push(cloned, "later")
+    git(repo, "fetch", "-q", "origin")
+    assert worktree.unmerged_commits(tree) == 0
+    assert worktree.clean(repo) == [f"removed {tree.path}"]
+    # Its own commits are nowhere else, so the branch stays.
+    assert git(repo, "branch", "--list", "pcode-topic")
+
+
+def test_squash_detection_keeps_anything_not_fully_landed(repo):
+    tree = worktree.create(repo, "pcode-topic")
+    commit(tree.path, "one")
+    git(repo, "merge", "-q", "--squash", "pcode-topic")
+    git(repo, "commit", "-q", "-m", "squashed")
+    assert worktree.unmerged_commits(tree) == 0
+    commit(tree.path, "more")
+    assert worktree.unmerged_commits(tree) == 2
+
+    # An experiment the branch undid leaves no changes, but was never merged.
+    undone = worktree.create(repo, "pcode-undone")
+    commit(undone.path, "try")
+    git(undone.path, "revert", "--no-edit", "HEAD")
+    assert worktree.unmerged_commits(undone) == 2
+
+
+def test_branch_diff_leaves_out_what_the_remote_already_has(repo, cloned):
+    from pcode import git_diff
+
+    push(cloned, "theirs")
+    tree = worktree.create(repo, "pcode-topic")
+    commit(tree.path, "mine")
+    base, _, _ = git_diff._branch_base(tree)
+    assert git(tree.path, "diff", "--name-only", base) == "mine"

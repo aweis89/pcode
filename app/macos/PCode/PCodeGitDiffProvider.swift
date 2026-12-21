@@ -394,14 +394,15 @@ struct PCodeGitDiffResult: Equatable, Sendable {
     )
 }
 
-/// Where a session's changed files stand relative to the repository's default branch
-/// (`origin/HEAD`, else `main` or `master`). Observed Git state, never the agent's claim.
+/// Where a session's changed files stand relative to the branch they are meant for: the one
+/// its pull request targets, else the one its worktree was made from, else the repository's
+/// default (`origin/HEAD`, else `main` or `master`). Observed Git state, never the agent's claim.
 enum PCodeMergeState: Equatable, Sendable {
     /// Some changed file still differs from `HEAD` (or is untracked).
     case uncommitted(base: String)
-    /// Committed, but `HEAD` is not in the default branch.
+    /// Committed, but `HEAD` is not in that branch.
     case unmerged(base: String)
-    /// `HEAD` is in the default branch, or the branch has the same content for these files (a
+    /// `HEAD` is in that branch, or the branch has the same content for these files (a
     /// squash merge). `pushed` is whether `origin/<base>` has it, nil when there is no such branch.
     case merged(base: String, pushed: Bool?)
 
@@ -665,12 +666,13 @@ struct PCodeGitDiffProvider: Sendable {
         }
     }
 
-    /// Whether the given files' changes are in the default branch: uncommitted, committed on a
-    /// branch the default branch doesn't contain, or merged. Each file is judged in its own
+    /// Whether the given files' changes are in the branch they are meant for: uncommitted,
+    /// committed but not in it, or merged. `base` is that branch where it is known for
+    /// `directory`'s own repository (a pull request's target). Each file is judged in its own
     /// repository (a session in the main checkout can edit a nested worktree), and the furthest
     /// from merged wins. Nil when no file is tracked by Git, or a repository holding tracked
-    /// changes has no default branch to compare with.
-    func mergeState(in directory: String, absolutePaths: [String]) async -> PCodeMergeState? {
+    /// changes has no branch to compare with.
+    func mergeState(in directory: String, absolutePaths: [String], base: String? = nil) async -> PCodeMergeState? {
         guard isExistingDirectory(directory) else { return nil }
         do {
             var pathspecsByRoot: [String: [String]] = [:]
@@ -683,9 +685,11 @@ struct PCodeGitDiffProvider: Sendable {
                 guard let root = rootByDirectory[parent] ?? nil, path.hasPrefix(root + "/") else { continue }
                 pathspecsByRoot[root, default: []].append(":(literal)" + path.dropFirst(root.count + 1))
             }
+            let ownRoot = base == nil ? nil : try await resolveRepoRoot(in: directory).map(Self.canonicalPath)
             var states: [PCodeMergeState] = []
             for (root, pathspecs) in pathspecsByRoot {
-                switch try await repositoryMergeState(root: root, pathspecs: pathspecs.sorted()) {
+                switch try await repositoryMergeState(
+                    root: root, pathspecs: pathspecs.sorted(), base: root == ownRoot ? base : nil) {
                 case .untracked: continue
                 case .unknown: return nil
                 case .state(let state): states.append(state)
@@ -705,8 +709,10 @@ struct PCodeGitDiffProvider: Sendable {
         case state(PCodeMergeState)
     }
 
-    private func repositoryMergeState(root: String, pathspecs: [String]) async throws -> RepositoryMergeState {
-        guard try await hasHeadCommit(in: root), let base = try await defaultBranch(in: root) else { return .unknown }
+    private func repositoryMergeState(
+        root: String, pathspecs: [String], base: String?
+    ) async throws -> RepositoryMergeState {
+        guard try await hasHeadCommit(in: root), let base = try await targetBranch(in: root, preferred: base) else { return .unknown }
         // Ignored files are left out; anything listed differs from HEAD or is untracked.
         let status = try await runGit(
             ["-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "-uall", "--"] + pathspecs, in: root)
@@ -728,13 +734,25 @@ struct PCodeGitDiffProvider: Sendable {
         return .state(local || pushed == true ? .merged(base: base.name, pushed: pushed) : .unmerged(base: base.name))
     }
 
-    /// The repository's default branch: `origin/HEAD`'s target, else `main`, else `master`,
-    /// whichever exists locally or on `origin`.
-    private func defaultBranch(in repoRoot: String) async throws -> (name: String, hasLocal: Bool, hasRemote: Bool)? {
-        var names: [String] = []
+    /// The branch pcode made this worktree from, which its work goes back to (`pcode-base` in
+    /// `worktree.py`). Nil for any other checkout.
+    private func recordedBase(in repoRoot: String) async throws -> String? {
+        let path = try await runGit(["rev-parse", "--path-format=absolute", "--git-path", "pcode-base"], in: repoRoot)
+        guard path.status == 0, let text = try? String(
+            contentsOfFile: path.stdoutString.trimmingCharacters(in: .newlines), encoding: .utf8) else { return nil }
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+
+    /// `preferred`, else the recorded base, else `origin/HEAD`'s target, `main` or `master`:
+    /// the first that exists locally or on `origin`.
+    private func targetBranch(
+        in repoRoot: String, preferred: String?
+    ) async throws -> (name: String, hasLocal: Bool, hasRemote: Bool)? {
+        var names = [preferred, try await recordedBase(in: repoRoot)].compactMap { $0 }
         let originHead = try await runGit(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], in: repoRoot)
         let target = originHead.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if originHead.status == 0, target.hasPrefix("origin/") {
+        if originHead.status == 0, target.hasPrefix("origin/"), !names.contains(String(target.dropFirst("origin/".count))) {
             names.append(String(target.dropFirst("origin/".count)))
         }
         for name in ["main", "master"] where !names.contains(name) { names.append(name) }
@@ -799,6 +817,19 @@ struct PCodeGitDiffProvider: Sendable {
         return root.isEmpty ? nil : root
     }
 
+    /// The branch and commit checked out in a linked worktree, as one comparable value. Nil in
+    /// a main checkout, which no one session owns, and where no branch is checked out.
+    func worktreeCheckout(in directory: String) async -> String? {
+        guard isExistingDirectory(directory),
+              let output = try? await runGit(
+                ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "HEAD",
+                 "--symbolic-full-name", "HEAD"], in: directory),
+              output.status == 0 else { return nil }
+        let lines = output.stdoutString.split(separator: "\n").map(String.init)
+        guard lines.count == 4, lines[0] != lines[1], lines[3].hasPrefix("refs/heads/") else { return nil }
+        return lines[3] + " " + lines[2]
+    }
+
     private func hasHeadCommit(in repoRoot: String) async throws -> Bool {
         let output = try await runGit(["rev-parse", "--verify", "--quiet", "HEAD"], in: repoRoot)
         return output.status == 0
@@ -818,6 +849,19 @@ struct PCodeGitDiffProvider: Sendable {
         let currentBranch = currentBranchOutput.status == 0
             ? currentBranchOutput.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
             : ""
+
+        // Against the local and origin copies together: the worktree may start from either.
+        if let recorded = try await recordedBase(in: repoRoot), recorded != currentBranch {
+            var refs: [String] = []
+            for ref in ["refs/heads/\(recorded)", "refs/remotes/origin/\(recorded)"]
+            where try await runGit(["rev-parse", "--verify", "--quiet", "\(ref)^{commit}"], in: repoRoot).status == 0 {
+                refs.append(ref)
+            }
+            let fork = refs.isEmpty ? nil : try await runGit(["merge-base", "HEAD"] + refs, in: repoRoot)
+            if let fork, fork.status == 0 {
+                return (recorded, fork.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
 
         var candidates: [String] = []
         func addCandidate(_ ref: String) {
