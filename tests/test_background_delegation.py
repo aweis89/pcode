@@ -154,7 +154,9 @@ def test_steering_reaches_the_parent_while_its_delegate_keeps_working():
         assert len(h.requests) == 3 and not task.done()
         h.second_gate.set()
         await asyncio.wait_for(task, 5)
-        framed = 'kind="background_tools.tool_result" tool_name="delegate_task" tool_call_id="call-1"'
+        framed = (
+            'kind="background_tools.tool_result" tool_name="delegate_task" tool_call_id="call-1"'
+        )
         assert framed in h.requests[3]
         assert [e.markdown for e in events if isinstance(e, Message)] == [
             "Still working on it",
