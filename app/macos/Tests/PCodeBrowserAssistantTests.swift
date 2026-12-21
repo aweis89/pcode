@@ -762,6 +762,7 @@ struct PCodeBrowserAssistantTests {
         #expect(PCodeBrowserAssistant.validateModelSpec("chain:fast", chains: [safeChain, unsafeChain]) == nil)
         #expect(PCodeBrowserAssistant.validateModelSpec("antigravity:gemini-4-neon") != nil)
         #expect(PCodeBrowserAssistant.validateModelSpec("antigravity@work:gemini-4-neon") != nil)
+        #expect(PCodeBrowserAssistant.validateModelSpec("grok:grok-4.7") != nil)
         #expect(PCodeBrowserAssistant.validateModelSpec("team:pair") != nil)
         #expect(PCodeBrowserAssistant.validateModelSpec("chain:mixed", chains: [safeChain, unsafeChain]) != nil)
         #expect(PCodeBrowserAssistant.validateModelSpec("bogus:model") != nil)

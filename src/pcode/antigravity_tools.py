@@ -967,7 +967,10 @@ class ToolBridge:
                     intro = CONDUCTOR_INTRO
                 else:
                     intro = INTRO
-                schema, description = _delegation_schema(schema, ctx), intro + description
+                schema, description = (
+                    _delegation_schema(schema, ctx),
+                    self._backend.phrase(intro) + description,
+                )
             elif name == "navigate" and has_browser:
                 description += BROWSER_NAVIGATE_NOTE
             tools.append({"name": name, "description": description, "inputSchema": schema})

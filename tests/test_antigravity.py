@@ -4482,7 +4482,7 @@ def test_host_preserves_last_prompt_and_stays_busy_for_provider_wake(tmp_path):
     assert host.entry.title == "initial user prompt"
     # Host reports busy while a provider wake is pending.
     host.controller.runtime = SimpleNamespace(has_provider_wake=lambda: True)
-    assert "Antigravity" in host.busy_with()
+    assert "background work" in host.busy_with()
 
 
 def test_daemon_updates_do_not_trigger_post_settle_wake():

@@ -848,7 +848,7 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
             # never sharing the parent's (which holds `_lock` during its turn)
             # or a sibling worker's process.
             reusable = handle.worker_model if handle is not None else None
-            if isinstance(reusable, AcpModel) and reusable.model_name == native.model_name:
+            if isinstance(reusable, AcpModel) and reusable.model_id == native.model_id:
                 override_model = reusable
             else:
                 if isinstance(reusable, AcpModel):

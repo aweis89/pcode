@@ -88,7 +88,7 @@ EFFORT_ORDER = ("low", "medium", "high", "xhigh")
 # subscription it signed in with.
 SCRUBBED_ENV = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS")
 SCRUBBED_PREFIXES = ("GOOGLE_CLOUD_", "GOOGLE_GENAI_", "GOOGLE_VERTEX_", "GOOGLE_GEMINI_")
-NO_PROMPT = "Antigravity has nothing to answer here: send a prompt."
+NO_PROMPT = "There is nothing to answer here: send a prompt."
 # Sent for a continuation that carries no message of its own (`/continue`).
 CONTINUE = "Continue."
 # Placeholder prompt in Pydantic AI's request when draining an unsolicited
@@ -948,6 +948,15 @@ class AcpModel(Model):
         stamp = _parse_stamp(last, self.system) if last is not None else None
         return stamp == (self._session.session_id, self._session.turns)
 
+    def has_background_work(self) -> bool:
+        """Whether the agent runs something behind a finished call that would die with it."""
+        session = self._session
+        return (
+            session is not None
+            and session.connection.alive
+            and session.connection.translator.busy()
+        )
+
     def has_pending_wake(self, history: list[ModelMessage] | None = None) -> bool:
         """Whether unsolicited post-turn updates are buffered for the live session."""
         return (
@@ -1124,8 +1133,12 @@ class AcpModel(Model):
 
         def expire() -> None:
             self._expiry = None
-            if not self._lock.locked() and not self._waiters:
-                self.reset()
+            if self._lock.locked() or self._waiters:
+                return
+            if self.has_background_work():
+                self._arm_expiry()
+                return
+            self.reset()
 
         # Nothing retires a side model made for one job (a title, a
         # summary); a follow-up after this replays into a new session.
@@ -1272,7 +1285,7 @@ class AcpModel(Model):
             # A new user turn lifts any cancel quarantine from an earlier Ctrl+C.
             self._wake_quarantined = False
             # Before the lock or a process: a refusal must cost nothing.
-            prompt, interrupted = user_prompt(messages, side=self._side)
+            prompt, interrupted = user_prompt(messages, side=self._side, label=self.backend.label)
             if plain_side:
                 # A plain completion (a title, a summary, an advisor's answer): its
                 # instructions are the task. A side question's are pcode's own
@@ -1368,6 +1381,7 @@ class AcpModel(Model):
                     prompt=[*prefix, *content],
                     replayed=len(prefix),
                     retrying_accepted=retrying_accepted,
+                    hold_background=self._side or self._worker,
                     run_context=run_context,
                     notify=self._show,
                     on_usage=self._usage_update,
@@ -1826,7 +1840,9 @@ def _asked_blocks(blocks: list[dict]) -> str:
     return "\n".join(b["text"] for b in blocks if b.get("type") == "text")
 
 
-def user_prompt(messages: list[ModelMessage], *, side: bool = False) -> tuple[list[dict], list]:
+def user_prompt(
+    messages: list[ModelMessage], *, side: bool = False, label: str = ANTIGRAVITY.label
+) -> tuple[list[dict], list]:
     """The new request as ACP content blocks.
 
     Besides the user's message it may hold what pcode tells any model: job
@@ -1874,7 +1890,7 @@ def user_prompt(messages: list[ModelMessage], *, side: bool = False) -> tuple[li
     blocks, unsupported = _render_parts(parts)
     if unsupported:
         raise AcpError(
-            f"Antigravity can take text and images here, not {', '.join(sorted(set(unsupported)))}."
+            f"{label} can take text and images here, not {', '.join(sorted(set(unsupported)))}."
         )
     if not blocks:
         blocks = [{"type": "text", "text": CONTINUE}]
@@ -2215,6 +2231,9 @@ class AcpStream(StreamedResponse):
     # True when this stream sends `CONTINUE` to retry a prompt `agy` already
     # recorded before failing with an inline error banner.
     retrying_accepted: bool = False
+    # True when nothing can open a continuation turn later (a worker, a side
+    # question), so background work must report before this one ends.
+    hold_background: bool = False
     drain_wake: Callable[[], list[dict]] | None = None
     # The run, for the user's steering messages; None outside an agent run.
     run_context: RunContext[Any] | None = None
@@ -2337,7 +2356,18 @@ class AcpStream(StreamedResponse):
             return False
         if reply.result().get("stopReason") == "cancelled":
             return False
-        return self._has_outliving_tools() or self.subagent_launched
+        return self._has_outliving_tools() or self._awaits_report()
+
+    def _background_running(self) -> bool:
+        """Whether this turn must outlast work the agent runs behind finished calls."""
+        return (
+            self.hold_background
+            and self.session is not None
+            and self.session.connection.translator.busy()
+        )
+
+    def _awaits_report(self) -> bool:
+        return self.subagent_launched or self._background_running()
 
     def _vendor(self, kind: str) -> str:
         """A part ID that starts a new part whenever the kind of output changes."""
@@ -2404,6 +2434,9 @@ class AcpStream(StreamedResponse):
         flush_deadline: float | None = None
         # When the current wait for a launched native subagent gives up.
         subagent_deadline: float | None = None
+        # False while awaited background work still runs. Once it ends, its
+        # report is due soon, or (a command that was killed) never comes.
+        report_due = True
         self.step_open = not self.continuation
         self.step_emitted = False
         if self.continuation:
@@ -2422,6 +2455,11 @@ class AcpStream(StreamedResponse):
                     self.awaiting_subagent = False
                     reply_open = False
                     quiet_deadline = None
+            if self.awaiting_subagent and not report_due and not self._background_running():
+                report_due = True
+                subagent_deadline = loop.time() + OPEN_REPLY_QUIET_LIMIT
+                if quiet_deadline is not None:
+                    quiet_deadline = subagent_deadline
             timeout = STEER_POLL
             if flush_deadline is not None:
                 remaining = flush_deadline - loop.time()
@@ -2471,7 +2509,8 @@ class AcpStream(StreamedResponse):
                     if self.pending_steer_commits:
                         flush_deadline = None
                         self._stage_pending_steers()
-                    self.awaiting_subagent = self.subagent_launched
+                    self.awaiting_subagent = self._awaits_report()
+                    report_due = not self._background_running()
                     self.subagent_launched = False
                     reply_open = False
                     quiet_deadline = None
@@ -2548,8 +2587,9 @@ class AcpStream(StreamedResponse):
             if self.holding:
                 if kind == "usage_update":
                     reply_open = False
-                    if self.subagent_launched:
+                    if self._awaits_report():
                         self.awaiting_subagent = True
+                        report_due = not self._background_running()
                         self.subagent_launched = False
                         subagent_deadline = loop.time() + SUBAGENT_WAIT_LIMIT
                 elif substantive_wake:
@@ -2628,7 +2668,11 @@ class AcpStream(StreamedResponse):
             if isinstance(capability, RequestCheckpoint) and capability.messages:
                 requests.append(capability.messages[-1])
         messages, commit = await take_user_steering_deferred(ctx)
-        sent_any = False
+        if messages:
+            self.pending_steer_commits.append(commit)
+        # All recorded before anything is awaited, so a cancel partway leaves the
+        # history, the transcript and the session's ledger in agreement.
+        sending: list[list[dict]] = []
         for message in messages:
             blocks, refused = content_blocks(message)  # Only text and images can go.
             if refused:
@@ -2640,14 +2684,12 @@ class AcpStream(StreamedResponse):
                 if isinstance(request, ModelRequest):
                     request.parts.append(UserPromptPart(message))
             if blocks:
-                await self._steer_blocks(blocks, updates)
-                sent_any = True
-        if messages:
-            if not sent_any or (not self.step_open and not self._has_blocking_tools()):
-                self.pending_steer_commits.append(commit)
-                self._stage_pending_steers()
-            else:
-                self.pending_steer_commits.append(commit)
+                sending.append(blocks)
+                self.asked.append(_asked_blocks(blocks))
+        for blocks in sending:
+            await self._steer_blocks(blocks, updates)
+        if messages and (not sending or (not self.step_open and not self._has_blocking_tools())):
+            self._stage_pending_steers()
 
     async def _steer_blocks(self, blocks: list[dict], updates: asyncio.Queue) -> None:
         assert self.session is not None
@@ -2655,9 +2697,8 @@ class AcpStream(StreamedResponse):
         # With no prompt of ours running there is no turn to join.
         running = self.reply is not None and not self.reply.done() and not self.holding
         if running and await self.backend.steer(session.connection, session.session_id, blocks):
-            self.asked.append(_asked_blocks(blocks))
-        else:
-            self._send_prompt(blocks, updates)
+            return
+        self._send_prompt(blocks, updates, asked="")  # `_steer` recorded it.
 
     def _finish(self, result: dict) -> None:
         stop = result.get("stopReason")

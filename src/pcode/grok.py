@@ -19,10 +19,11 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import time
 from typing import TYPE_CHECKING, Any
 
 from pcode.acp_backend import AcpBackend, Translator
-from pcode.antigravity import AcpError, Connection
+from pcode.antigravity import SUBAGENT_WAIT_LIMIT, AcpError, Connection
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -70,13 +71,25 @@ class GrokTranslator(Translator):
         self.windows: dict[str, int] = {}
         # Sessions of Grok's own sub-agents, whose output isn't the conversation's.
         self.children: set[str] = set()
-        # Background commands and sub-agents that have not reported back.
-        self.running: set[str] = set()
+        # Background commands and sub-agents that have not reported back, and
+        # when each began; and those whose end has been seen.
+        self.running: dict[str, float] = {}
+        self.ended: set[str] = set()
         self.tool_names: dict[str, str] = {}
         self.finished: set[str] = set()
 
     def busy(self) -> bool:
-        return bool(self.running)
+        # One whose end was never reported stops counting eventually.
+        since = time.monotonic() - SUBAGENT_WAIT_LIMIT
+        return any(began > since for began in self.running.values())
+
+    def _began(self, work_id: str) -> None:
+        if work_id not in self.ended:
+            self.running[work_id] = time.monotonic()
+
+    def _ended(self, work_id: str) -> None:
+        self.ended.add(work_id)
+        self.running.pop(work_id, None)
 
     def incoming(self, message: dict) -> list[dict]:
         method = message.get("method")
@@ -136,11 +149,11 @@ class GrokTranslator(Translator):
         if kind == "subagent_spawned":
             child = str(update.get("child_session_id"))
             self.children.add(child)
-            self.running.add(child)
+            self._began(child)
         elif kind == "subagent_finished":
-            self.running.discard(str(update.get("child_session_id")))
+            self._ended(str(update.get("child_session_id")))
         elif kind == "task_completed":
-            self.running.discard(str(_dict(update.get("task_snapshot")).get("task_id")))
+            self._ended(str(_dict(update.get("task_snapshot")).get("task_id")))
         elif params.get("sessionId") in self.children:
             return []
         elif kind == "auto_compact_completed" and (used := _count(update.get("tokens_after"))):
@@ -181,7 +194,7 @@ class GrokTranslator(Translator):
             update["name"] = name
         output = _dict(update.get("rawOutput"))
         if output.get("type") == "BackgroundTaskStarted" and output.get("task_id"):
-            self.running.add(str(output["task_id"]))
+            self._began(str(output["task_id"]))
         if status and not update.get("content") and (text := _output_text(output)):
             block = {"type": "content", "content": {"type": "text", "text": text}}
             update["content"] = [block]
@@ -237,8 +250,10 @@ class GrokBackend(AcpBackend):
         }
         try:
             await asyncio.wait_for(connection.request("_x.ai/interject", params), INTERJECT_TIMEOUT)
-        except AcpError, TimeoutError:
+        except AcpError:
             return False  # An older or newer CLI without it: queue a prompt instead.
+        except TimeoutError:
+            pass  # Slow, not refused: sending it again could deliver it twice.
         return True
 
 

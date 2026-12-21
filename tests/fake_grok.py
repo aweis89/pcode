@@ -80,6 +80,7 @@ def prompt(request_id, text):
         update({"sessionUpdate": "tool_call_update", "toolCallId": "bg\n1", "rawOutput": {}})
         snapshot = {"sessionUpdate": "task_completed", "task_snapshot": {"task_id": "bg\n1"}}
         update(snapshot, method="_x.ai/task_completed")
+        time.sleep(float(os.environ.get("FAKE_GROK_REPORT_DELAY", "0")))
         say("it finished")
         turn_completed()
         return
@@ -143,6 +144,8 @@ for line in sys.stdin:
             interjected.set()
             continue
         interjections.append(params["text"])
+        if os.environ.get("FAKE_GROK_SLOW_INTERJECT"):
+            continue  # Accepted, never answered; the turn runs until cancelled.
         interjected.set()
         result = {"result": {"status": "queued"}}
     elif method == "session/prompt":

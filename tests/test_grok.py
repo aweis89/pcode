@@ -133,6 +133,81 @@ def test_steering_joins_the_running_turn_or_queues(fake_grok, tmp_path, monkeypa
     assert asked == ["STEER", "also this"]
 
 
+def test_a_message_awaiting_groks_answer_survives_a_cancel(fake_grok, tmp_path, monkeypatch):
+    """Cancelled mid-interject, the session still knows what it was told."""
+    from pcode.steering import Steering
+
+    monkeypatch.setenv("FAKE_GROK_SLOW_INTERJECT", "1")
+    queue: list = []
+    committed: list = []
+
+    def take(*, defer_commit=False):
+        taken = list(queue)
+        queue.clear()
+        return taken
+
+    steering = Steering(take, lambda: bool(queue), commit_messages=committed.extend)
+    lead = agent(tmp_path, capabilities=[steering])
+
+    async def go():
+        turn = asyncio.create_task(streamed(lead, "STEER"))
+        while not fake_grok("session/prompt") and not turn.done():
+            await asyncio.sleep(0.02)
+        queue.append("also this")
+        async with asyncio.timeout(10):
+            while not fake_grok("_x.ai/interject"):
+                await asyncio.sleep(0.02)
+        turn.cancel()
+        await asyncio.gather(turn, return_exceptions=True)
+        return list(lead.model._session.interrupted)
+
+    assert run(go()) == ["STEER\nalso this"]
+    assert committed == ["also this"]
+
+
+def test_a_slow_answer_to_steering_does_not_send_it_twice(monkeypatch):
+    from pcode import grok
+
+    monkeypatch.setattr(grok, "INTERJECT_TIMEOUT", 0.01)
+
+    class Slow:
+        async def request(self, method, params):
+            await asyncio.sleep(5)
+
+    blocks = [{"type": "text", "text": "hi"}]
+    assert asyncio.run(GROK.steer(Slow(), "s", blocks)) is True
+
+
+def test_a_worker_waits_for_its_background_command(fake_grok, tmp_path, monkeypatch):
+    """Nothing can wake a finished worker, so its turn outlasts the command."""
+    monkeypatch.setattr(antigravity, "DEFERRED_FINALIZE_DEBOUNCE", 0.2)
+    # Real Grok takes seconds between a command ending and saying so.
+    monkeypatch.setenv("FAKE_GROK_REPORT_DELAY", "0.6")
+    worker = Agent(
+        own_loop_model("grok:grok-4.7", worker=True), model_settings={CWD_SETTING: str(tmp_path)}
+    )
+    result = run(worker.run("BACKGROUND"))
+    assert result.output.endswith("it finished")
+
+
+def test_background_work_is_forgotten_once_ended_or_too_old(monkeypatch):
+    from pcode import grok
+
+    def task(translator, kind, **update):
+        params = {"sessionId": "s", "update": {"sessionUpdate": kind, **update}}
+        translator.incoming({"method": "_x.ai/session_notification", "params": params})
+
+    early = GrokTranslator()  # The end can overtake the launch.
+    task(early, "subagent_finished", child_session_id="c")
+    task(early, "subagent_spawned", child_session_id="c")
+    assert not early.busy()
+    lost = GrokTranslator()
+    task(lost, "subagent_spawned", child_session_id="c")
+    assert lost.busy()
+    monkeypatch.setattr(grok, "SUBAGENT_WAIT_LIMIT", -1)
+    assert not lost.busy()
+
+
 def test_a_plan_is_shown_as_the_answer(fake_grok, tmp_path):
     result = run(agent(tmp_path).run("PLAN"))
     assert result.output.strip() == "# The plan\n\nDo it."
@@ -146,7 +221,7 @@ def test_a_background_command_wakes_the_conversation(fake_grok, tmp_path):
         model.wake_listener = woken.set
         first = await lead.run("BACKGROUND")
         # Idle retirement would kill the command.
-        assert model._session.connection.working()
+        assert model._session.connection.working() and model.has_background_work()
         async with asyncio.timeout(5):
             await woken.wait()
         with model.continuation():

@@ -2868,7 +2868,7 @@ class SessionController:
             return
         if "provider_wake" in self.activity.queued_modes:
             return
-        self.submit("Antigravity background work", "provider_wake")
+        self.submit(f"{self._agent_label()} background work", "provider_wake")
 
     async def consume(self) -> None:
         """Run queued messages one at a time, each once nothing holds the queue."""

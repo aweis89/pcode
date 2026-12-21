@@ -354,6 +354,13 @@ class AgentRuntime:
         model = unwrap(self.agent.model)
         return model is not None and model.has_pending_wake(self.history)
 
+    def has_provider_work(self) -> bool:
+        """Whether the current model's agent is still running something in the background."""
+        from pcode.antigravity import unwrap
+
+        model = unwrap(self.agent.model)
+        return model is not None and model.has_background_work()
+
     def clear_provider_wake(self, *, quarantine: bool = False) -> None:
         """Drop any buffered unsolicited post-turn updates on the current model."""
         from pcode.antigravity import unwrap
