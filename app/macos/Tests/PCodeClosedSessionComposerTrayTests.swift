@@ -25,8 +25,7 @@ struct PCodeClosedSessionComposerTrayTests {
         #expect(content.effort == "high")
         #expect(content.access == "Full access")
         #expect(content.sendMode == "interrupt")
-        #expect(content.context == PCodeNativeSessionPaneContent.contextUsageText(Self.seed.context))
-        #expect(content.contextHasRing == (PCodeSessionMetadataDisplay.contextFillRatio(Self.seed.context) != nil))
+        #expect(content.context == PCodeNativeSessionPaneContent.contextLabel(Self.seed.context))
         #expect(content.badge == .none)
     }
 

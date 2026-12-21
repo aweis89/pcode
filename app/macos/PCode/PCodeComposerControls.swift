@@ -51,8 +51,8 @@ struct PCodeComposerCommandBadge: View {
     }
 }
 
-/// The toolbar's context window usage: a small ring and percentage, with the token
-/// counts in the tooltip. Without a known window size it reads the token count alone.
+/// The toolbar's context window usage: the token counts (`42k/200k`) with a thin fill
+/// bar hanging under them. Without a known window size it reads the token count alone.
 /// Its width matches `PCodeComposerToolbarLayout.requiredWidth`'s context item.
 struct PCodeContextUsageIndicator: View {
     let raw: String
@@ -68,33 +68,40 @@ struct PCodeContextUsageIndicator: View {
             if ratio >= 0.75 { return .orange }
             return .secondary
         }()
-        let side = PCodeComposerToolbarLayout.contextRingSide * scale
-        let help = PCodeNativeSessionPaneContent.contextUsageHelp(raw)
-        HStack(spacing: 4 * scale) {
-            if let ratio {
-                ZStack {
-                    Circle()
-                        .stroke(Color.primary.opacity(0.14), lineWidth: 2 * scale)
-                    Circle()
-                        .trim(from: 0, to: ratio > 0 ? max(ratio, 0.03) : 0)
-                        .stroke(tint, style: StrokeStyle(lineWidth: 2 * scale, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
+        let label = PCodeNativeSessionPaneContent.contextLabel(raw)
+        let barHeight: CGFloat = 2.5
+        // The bar hangs under the numbers, as wide as they are, rather than beside them.
+        // It is an overlay so the text stays on the row's centre line with the pills.
+        Text(label)
+            .font(.system(size: 10.5 * scale, weight: .medium).monospacedDigit())
+            .foregroundStyle(tint)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .overlay(alignment: .bottom) {
+                if let ratio {
+                    GeometryReader { proxy in
+                        let fillWidth: CGFloat = ratio > 0 ? max(2, proxy.size.width * ratio) : 0
+                        ZStack(alignment: .leading) {
+                            Capsule(style: .continuous)
+                                .fill(Color.primary.opacity(0.12))
+                            if fillWidth > 0 {
+                                Capsule(style: .continuous)
+                                    .fill(tint.opacity(0.9))
+                                    .frame(width: fillWidth)
+                            }
+                        }
+                    }
+                    .frame(height: barHeight)
+                    .offset(y: barHeight + 2)
                 }
-                .frame(width: side, height: side)
             }
-            Text(PCodeNativeSessionPaneContent.contextUsageText(raw))
-                .font(.system(size: 10.5 * scale, weight: .medium).monospacedDigit())
-                .foregroundStyle(tint)
-                .lineLimit(1)
-        }
-        .opacity(dormant ? 0.85 : 1)
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 4 * scale)
-        .contentShape(Rectangle())
-        .help(help)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Context window usage")
-        .accessibilityValue(ratio == nil ? help : "\(PCodeNativeSessionPaneContent.contextUsageText(raw)), \(help)")
+            .opacity(dormant ? 0.85 : 1)
+            .padding(.horizontal, 4 * scale)
+            .contentShape(Rectangle())
+            .help(PCodeNativeSessionPaneContent.contextUsageHelp(raw))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Context window usage")
+            .accessibilityValue(PCodeNativeSessionPaneContent.contextUsageHelp(raw))
     }
 }
 

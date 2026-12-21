@@ -159,8 +159,6 @@ struct PCodeComposerTests {
         // The provider stays beside the short name: `claude` and `anthropic` serve the same model.
         let display = PCodeNativeSessionPaneContent.modelPillDisplay(model: "anthropic:claude-opus-5-5", team: nil)
         #expect(display?.provider == "anthropic" && display?.model == "Opus 5.5")
-        #expect(PCodeNativeSessionPaneContent.contextUsageText("42k/200k") == "21%")
-        #expect(PCodeNativeSessionPaneContent.contextUsageText("33.9k/?") == "33.9k tokens")
         #expect(PCodeNativeSessionPaneContent.contextUsageHelp("42k/200k") == "Context window: 42k of 200k tokens used")
         #expect(PCodeNativeSessionPaneContent.contextLabel("33.9k/?") == "33.9k tokens")
         #expect(PCodeNativeSessionPaneContent.contextLabel("~42k/200k") == "~42k/200k")
