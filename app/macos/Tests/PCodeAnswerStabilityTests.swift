@@ -652,6 +652,54 @@ extension PCodeTranscriptTests {
         #expect(phase.frame.maxY <= doc.frame.height + 0.5)
     }
 
+    @Test func answerHeadingGapSurvivesRegrouping() {
+        var engine = PCodeTranscriptLayoutEngine()
+        engine.append(id: "prompt", height: 32, spacingAfter: 8)
+        engine.append(id: "answer", height: 80, spacingAfter: 4)
+        let original = engine.totalHeight
+        engine.setAnswerHeader(before: 1, height: 56)
+        engine.insert(at: 1, id: "tool", height: 20, spacingAfter: 0)
+        #expect(engine.entries[1].yOffset == engine.topPadding + 40)
+        #expect(engine.entries[2].yOffset == engine.topPadding + 40 + 20 + 56)
+        engine.remove(at: 1)
+        engine.removeTail(from: 1)
+        engine.append(id: "answer", height: 80, spacingAfter: 4)
+        #expect(engine.totalHeight == original + 56)
+        engine.setAnswerHeader(before: nil, height: 0)
+        #expect(engine.totalHeight == original)
+    }
+
+    @Test @MainActor func completedAnswerHeadingPreservesHeldText() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        doc.holdsAtAnswers = true
+        doc.installResultFooter(NSView())
+        doc.beginStreamingTurn(prompt: "Explain this\nin detail")
+        doc.beginStreamingMessage(id: "answer")
+        for i in 0..<45 { doc.appendStreamingDelta("Paragraph \(i) with enough text to read.\n\n") }
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.answerHeading == nil)
+        let start = try #require(PCodeNarration.latestAnswerStart(in: doc.items))
+        let id = doc.items[start.index].id
+        let before = try #require(Self.screenY(id, doc, scroll))
+        doc.finishStreamingTurn(status: .complete)
+        doc.layoutSubtreeIfNeeded()
+        let heading = try #require(doc.answerHeading)
+        #expect(heading.rootView.prompt == "Explain this\nin detail")
+        #expect(heading.frame.maxY == doc.layoutEngine.entries[start.index].yOffset)
+        #expect(abs(heading.frame.minY - scroll.contentView.bounds.minY - scroll.contentInsets.top - 12) < 1)
+        let after = try #require(Self.screenY(id, doc, scroll))
+        #expect(abs(after - before) < 1)
+        doc.setResultFooterHeight(200)
+        #expect(Self.screenY(id, doc, scroll) == after)
+        doc.setItems(doc.items, pinToBottom: true)
+        doc.revealLatestAnswer()
+        doc.resolvePendingAnswerReveal()
+        let restored = try #require(doc.answerHeading)
+        #expect(abs(restored.frame.minY - scroll.contentView.bounds.minY - scroll.contentInsets.top - 12) < 1)
+        doc.beginStreamingTurn(prompt: "Next")
+        #expect(doc.answerHeading == nil)
+    }
+
     @Test @MainActor func resultFooterNeverMovesTextTheReaderIsOn() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         var items = (0..<30).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }

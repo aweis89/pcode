@@ -835,7 +835,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             var ancestor: NSView? = hit
             while let current = ancestor, current !== self {
                 // The SwiftUI footers handle their own controls, including spinner selection.
-                if current === resultFooterView || current === turnPhaseView { return hit }
+                if current === resultFooterView || current === answerHeading || current === turnPhaseView { return hit }
                 if current is NSButton || current is NSScroller {
                     return current
                 }
@@ -1267,6 +1267,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         pinToBottom: Bool
     ) {
         rowPeek.cancel()
+        clearAnswerHeading(duringReset: true)
         notifySearchContentWillChange()
         lastTurnAnswer = nil
         failedTurnTail = nil
@@ -1334,6 +1335,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             (id: item.id, estimatedHeight: estimatedHeight(for: item), spacingAfter: item.spacingAfter)
         }
         layoutEngine.reset(items: estimates)
+        answerStartedAt = nil
+        installAnswerHeading(live: false, duringReset: true)
 
         if pinToBottom {
             stickyBottom.pinToBottom(isPaneActive: isPaneActive)
@@ -3840,6 +3843,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         finishStreamingMessage(reveal: reveal)
         isTurnStreaming = true
         if isSide { sideTurnOpen = true } else { mainTurnStreaming = true }
+        startAnswerClock(reveal: reveal)
         lastTurnAnswer = nil
         streamingTurnCounter += 1
         failedTurnTail = nil
@@ -3875,6 +3879,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         finishStreamingMessage(reveal: reveal)
         isTurnStreaming = true
         mainTurnStreaming = true
+        startAnswerClock(reveal: reveal)
         lastTurnAnswer = nil
         streamingTurnCounter += 1
         failedTurnTail = nil
@@ -4439,6 +4444,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         defer {
             if sideTurnOpen { sideTurnOpen = false } else { mainTurnStreaming = false }
             isTurnStreaming = mainTurnStreaming
+            if status == .complete, !isTurnStreaming, !isReloadingHistory {
+                installAnswerHeading(live: reveal)
+            }
+            answerStartedAt = nil
             if !followsLiveOutput { completeUnseenRevealsUnlessFollowing() }
         }
         let answer = lastTurnAnswer
@@ -4635,9 +4644,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Gap kept above a held answer's first line.
     static let answerHoldTopMargin: CGFloat = 12
 
+    // Leave room while streaming too: a held answer must not move when the heading arrives.
+    private var answerTopMargin: CGFloat {
+        Self.answerHoldTopMargin + (answerHeading != nil || (isTurnStreaming && resultFooterView != nil) ? PCodeAnswerHeading.height : 0)
+    }
+
     /// Scroll origin that puts the row at `index` just below the top of the viewport.
     private func answerTopOriginY(index: Int, in scrollView: NSScrollView) -> CGFloat {
-        layoutEngine.entries[index].yOffset - scrollView.contentInsets.top - Self.answerHoldTopMargin
+        max(0, layoutEngine.entries[index].yOffset - answerTopMargin) - scrollView.contentInsets.top
     }
 
     /// Highest origin bottom-following may reach before the turn's answer would scroll above
@@ -4772,7 +4786,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             mountViews(in: pcodeClipViewportRect)
         }
         let answerToEnd = layoutEngine.totalHeight - layoutEngine.entries[answer.index].yOffset
-        if answerToEnd + Self.answerHoldTopMargin <= viewport {
+        if answerToEnd + answerTopMargin <= viewport {
             // The whole answer fits: the bottom shows all of it and whatever led up to it.
             // Its top stays on screen there, so it can still hold if it keeps streaming.
             scrollToBottomAndPin()
@@ -4897,7 +4911,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let row = layoutEngine.entries[index]
         let previous = layoutEngine.entries[index - 1]
         let gap = max(0, row.yOffset - (previous.yOffset + previous.height))
-        return row.yOffset - gap / 2
+        let reserved = row.id == answerHeadingID ? PCodeAnswerHeading.height : 0
+        return row.yOffset - reserved - max(0, gap - reserved) / 2
     }
 
     /// Redraw the nesting guides for the mounted rows. Cheap when nothing on screen is
@@ -4945,6 +4960,101 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Space the layout keeps below the last row when there is no footer.
     private static let baseBottomPadding: CGFloat = 16
+    private var answerStartedAt: TimeInterval?
+    private var answerHeadingID: String?
+    private(set) var answerHeading: NSHostingView<PCodeAnswerHeading>?
+    private var answerTint: NSView?
+
+    private func startAnswerClock(reveal: Bool) {
+        guard !isReloadingHistory else { return }
+        clearAnswerHeading()
+        answerStartedAt = reveal ? CACurrentMediaTime() : nil
+    }
+
+    private func clearAnswerHeading(duringReset: Bool = false) {
+        guard answerHeading != nil else { return }
+        let compensate = !duringReset && headingAboveViewport() && !stickyBottom.shouldProgrammaticallyPin
+        answerHeading?.removeFromSuperview()
+        answerTint?.removeFromSuperview()
+        answerHeading = nil
+        answerTint = nil
+        answerHeadingID = nil
+        guard !duringReset else { return }
+        layoutEngine.setAnswerHeader(before: nil, height: 0)
+        if compensate, let scroll = enclosingScrollView {
+            scrollClip(toY: scroll.contentView.bounds.minY - PCodeAnswerHeading.height, in: scroll)
+        }
+    }
+
+    private func installAnswerHeading(live: Bool, duringReset: Bool = false) {
+        guard resultFooterView != nil, answerHeading == nil, !isTurnStreaming,
+              let answer = PCodeNarration.latestAnswerStart(in: items),
+              let last = items.last(where: { PCodeNarration.messageID(for: $0) == answer.messageID })
+        else { return }
+        // Only the final message gets copy actions. Don't label a partial replay as an answer.
+        switch last.payload {
+        case .answerActions, .prose(_, _, _, true, _, _): break
+        default: return
+        }
+        guard let prompt = items[..<answer.index].last(where: {
+            if case .prompt(_, _, let side) = $0.payload { return side || $0.isMainTurnPrompt }
+            return false
+        }), case .prompt(_, let text, false) = prompt.payload, !text.isEmpty else { return }
+        let elapsed = answerStartedAt.map { PCodeComposerStatus.formatElapsed(CACurrentMediaTime() - $0) }
+        let heading = NSHostingView(rootView: PCodeAnswerHeading(prompt: text, elapsed: elapsed, theme: theme))
+        heading.sizingOptions = []
+        let tint = NSView()
+        tint.wantsLayer = true
+        tint.layer?.cornerRadius = 10
+        answerTint = tint
+        answerHeading = heading
+        answerHeadingID = items[answer.index].id
+        addSubview(tint, positioned: .below, relativeTo: nil)
+        addSubview(heading)
+        let height = PCodeAnswerHeading.height
+        layoutEngine.setAnswerHeader(before: answer.index, height: height)
+        guard !duringReset else { return } // The reset applies the full layout once.
+        let delta: CGFloat
+        if heldAnswerID == answer.messageID, let scroll = enclosingScrollView {
+            delta = answerTopOriginY(index: answer.index, in: scroll) - scroll.contentView.bounds.minY
+        } else {
+            delta = headingAboveViewport() ? height : 0
+        }
+        applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: delta,
+                            pinIfNeeded: stickyBottom.shouldProgrammaticallyPin, pinnedShiftAbove: height)
+        mountViews(in: pcodeClipViewportRect)
+        if live, window != nil, isPaneActive, (heldAnswerID != nil || stickyBottom.shouldProgrammaticallyPin),
+           (enclosingScrollView as? PCodeTranscriptScrollView)?.isContentVisible == true,
+           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            for view in [heading as NSView, tint] {
+                view.alphaValue = 0
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.2
+                    view.animator().alphaValue = 1
+                }
+            }
+        }
+    }
+
+    private func headingAboveViewport() -> Bool {
+        guard let id = answerHeadingID, let index = itemIndexByID[id], layoutEngine.entries.indices.contains(index) else { return false }
+        return layoutEngine.entries[index].yOffset - PCodeAnswerHeading.height <= pcodeClipViewportRect.minY
+    }
+
+    private func positionAnswerHeading() {
+        guard let heading = answerHeading, let tint = answerTint, let id = answerHeadingID,
+              let index = itemIndexByID[id], layoutEngine.entries.indices.contains(index) else { return }
+        let column = columnMetrics(forAvailableWidth: max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0))
+        let y = layoutEngine.entries[index].yOffset - PCodeAnswerHeading.height
+        heading.frame = CGRect(x: column.originX, y: y, width: column.proseWidth, height: PCodeAnswerHeading.height)
+        if heading.rootView.theme != theme {
+            heading.rootView = PCodeAnswerHeading(prompt: heading.rootView.prompt, elapsed: heading.rootView.elapsed, theme: theme)
+        }
+        tint.layer?.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.06 : 0.04).cgColor
+        tint.frame = CGRect(x: column.originX - 8, y: y, width: column.proseWidth + 16,
+                            height: max(0, layoutEngine.totalHeight - Self.baseBottomPadding - y))
+    }
+
     /// Gap between the last row and the footer.
     private static let resultFooterGap: CGFloat = 10
 
@@ -4979,6 +5089,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         resultFooterView = view
         view.isHidden = turnPhaseView != nil
         addSubview(view)
+        installAnswerHeading(live: false)
         positionResultFooter()
     }
 
@@ -4987,6 +5098,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         setResultFooterHeight(0)
         resultFooterView?.removeFromSuperview()
         resultFooterView = nil
+        clearAnswerHeading()
     }
 
     /// The footer's content height changed (0 hides it). A reader following the bottom
@@ -5042,6 +5154,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func positionResultFooter() {
+        positionAnswerHeading()
         guard turnPhaseView != nil || resultFooterView != nil else { return }
         let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
         let column = columnMetrics(forAvailableWidth: availableWidth)
