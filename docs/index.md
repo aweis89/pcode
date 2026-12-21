@@ -31,7 +31,7 @@ brew install --cask aweis89/tap/pcode
 ![Pcode.app workspace on acme-api showing sidebar, native transcript, composer, live Files diff, and title-bar usage meters](assets/screenshots/app/hero-light.png#only-light)
 ![Pcode.app workspace on acme-api showing sidebar, native transcript, composer, live Files diff, and title-bar usage meters](assets/screenshots/app/hero-dark.png#only-dark)
 </div>
-<p class="pcode-hero-shot__caption">One native window: projects and unread sessions on the left, natively rendered transcript and composer in the middle, live diffs on the right, and subscription usage meters in the title bar.</p>
+<p class="pcode-hero-shot__caption">One native window: projects and unread sessions on the left, natively rendered transcript and composer in the middle, and live diffs on the right.</p>
 
 </section>
 

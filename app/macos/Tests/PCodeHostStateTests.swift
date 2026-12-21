@@ -675,25 +675,22 @@ struct PCodeHostStateTests {
                     email: email)))
             })
 
-        // Default canonical order when nothing is hidden.
+        // Canonical order when nothing is hidden.
         #expect(store.popoverProviders == ["claude", "openai-codex", "antigravity"])
 
-        // Hiding a single provider moves it to the bottom; others keep canonical order.
+        // Hidden providers leave the panel; the rest keep canonical order.
         store.toggleHidden("claude")
-        #expect(store.popoverProviders == ["openai-codex", "antigravity", "claude"])
-
-        // Hiding a second provider keeps visible first, hidden at bottom in canonical order.
+        #expect(store.popoverProviders == ["openai-codex", "antigravity"])
         store.toggleHidden("openai-codex")
-        #expect(store.popoverProviders == ["antigravity", "claude", "openai-codex"])
+        #expect(store.popoverProviders == ["antigravity"])
 
         // Unhiding restores the provider to its canonical slot.
         store.toggleHidden("claude")
-        #expect(store.popoverProviders == ["claude", "antigravity", "openai-codex"])
+        #expect(store.popoverProviders == ["claude", "antigravity"])
 
-        // Hiding all providers preserves canonical order.
         store.toggleHidden("claude")
         store.toggleHidden("antigravity")
-        #expect(store.popoverProviders == ["claude", "openai-codex", "antigravity"])
+        #expect(store.popoverProviders.isEmpty)
 
         // Email persists across store reloads.
         let t0 = Date(timeIntervalSince1970: 20_000)
@@ -954,7 +951,7 @@ struct PCodeHostStateTests {
         #expect(legacy.windows.count == 1)
         #expect(legacy.windows[0].usedAmount == nil)
         #expect(!legacy.windows[0].isSpendLimit)
-        #expect(!legacy.windows[0].rowTooltip(now: dec1UTC).contains("API"))
+        #expect(!legacy.windows[0].meterTooltip(now: dec1UTC).contains("API"))
     }
 
     @Test @MainActor func legacyPersistedUsageCacheWithRemovedApiValueFieldsDecodesCleanly() {

@@ -176,7 +176,8 @@ struct PCodeTitleBarUsageButton: View {
     }
 
     var body: some View {
-        let summary = summary
+        // Stale numbers neither raise nor clear a warning.
+        let summary = summary.flatMap { $0.isStale ? nil : $0 }
         let tint: Color? = switch summary?.pace ?? .onTrack {
         case .wellOver: .red
         case .over: .orange
@@ -265,6 +266,8 @@ struct PCodeUsageCard: View {
 /// in each row's tooltip; refresh, profile and provider choices in the context menu.
 struct PCodeUsagePopoverView: View {
     @ObservedObject var usageStore: PCodeUsageStore
+    /// Redraw the close hint when the user rebinds its shortcut.
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.pcodeWindowOnScreen) private var windowOnScreen
@@ -298,12 +301,11 @@ struct PCodeUsagePopoverView: View {
         bucket.errorByProvider[provider].flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    /// Providers with something to show. One you are not logged in to stays out of the way;
-    /// hidden ones come back from the context menu.
+    /// Providers with something to show, or loading their first numbers. One you are not
+    /// logged in to stays out of the way; hidden ones come back from the context menu.
     private var providers: [String] {
-        PCodeUsageStore.orderedProviders.filter { provider in
-            guard !usageStore.isHidden(provider) else { return false }
-            if bucket.usageByProvider[provider] != nil { return true }
+        usageStore.popoverProviders.filter { provider in
+            if bucket.usageByProvider[provider] != nil || loading.contains(provider) { return true }
             guard let error = error(provider) else { return false }
             return !PCodeUsageStore.isLoggedOutError(error)
         }
@@ -324,7 +326,9 @@ struct PCodeUsagePopoverView: View {
             return [Plan(id: provider, title: name, windows: usage.windows, isActive: providerActive)]
         }
         let activeGroup = providerActive ? usage.group(forModel: activeModel)?.id : nil
-        return groups.filter { showAntigravityClaudeGPT || !$0.isClaudeOrGPT }.map { group in
+        // The session's own quota group shows even while Claude / GPT groups are folded away.
+        let shown = groups.filter { showAntigravityClaudeGPT || !$0.isClaudeOrGPT || $0.id == activeGroup }
+        return shown.map { group in
             // "Gemini models" -> "AGY Gemini": the suffix only costs width.
             let family = group.name.replacingOccurrences(
                 of: #"\s+models?$"#, with: "", options: [.regularExpression, .caseInsensitive])
@@ -344,7 +348,8 @@ struct PCodeUsagePopoverView: View {
             }
             let providers = providers
             if providers.isEmpty {
-                caption(loading.isEmpty ? "No plan usage" : "Checking usage…")
+                caption("No plan usage")
+                    .help("No provider is signed in and shown. Log in with /login, or right-click to show hidden providers.")
             }
             ForEach(providers, id: \.self) { provider in
                 providerSection(provider)
@@ -365,7 +370,10 @@ struct PCodeUsagePopoverView: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            if isHovered { closeButton }
+            // Faded rather than removed, so VoiceOver can still reach it.
+            closeButton
+                .opacity(isHovered ? 1 : 0)
+                .allowsHitTesting(isHovered)
         }
         .onHover { isHovered = $0 }
         .contextMenu { menu }
@@ -458,7 +466,7 @@ struct PCodeUsagePopoverView: View {
             VStack(alignment: .leading, spacing: 2) {
                 planHeader(PCodeUsageStore.shortName(for: provider), isActive: false,
                            isLoading: isLoading, error: nil, email: nil)
-                caption(error ?? "No usage data yet")
+                caption(error ?? (isLoading ? "Checking usage…" : "No usage data yet"))
             }
         }
     }
@@ -490,7 +498,7 @@ struct PCodeUsagePopoverView: View {
 
     private func meterRow(_ window: PCodeUsageWindow, stale: Bool) -> some View {
         let warning = PCodeUsageStyle.warningInk(for: window, now: clock, scheme: colorScheme)
-        let tooltip = window.meterTooltip(now: clock) + (stale ? "\nStale usage" : "")
+        let tooltip = window.meterTooltip(now: clock, stale: stale)
         let label = Text(window.meterLabel).foregroundStyle(.secondary)
         let value = Text(window.titleBarValue(verbose: false))
             .fontWeight(.semibold)

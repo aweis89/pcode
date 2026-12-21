@@ -129,6 +129,7 @@ struct PCodeChromeTests {
         #expect(session.meterLabel == "5h")
         #expect(session.meterTimeLeft(now: now) == nil)
         #expect(session.meterTooltip(now: now) == "Session (5h): 20% used\n80% left")
+        #expect(session.meterTooltip(now: now, stale: true) == "Session (5h): 20% used\nStale usage")
     }
 
     @Test func compactUsageSkipsExpiredWindow() {

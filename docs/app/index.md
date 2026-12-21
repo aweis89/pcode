@@ -5,10 +5,10 @@ repositories. It uses the same agent, sessions, logins, and settings as the
 `pcode` CLI, so anything you start in a terminal can be picked up in the app
 and vice versa.
 
-![Pcode.app workspace on acme-api with sidebar, transcript, composer, Files diff inspector, and title-bar usage meters](../assets/screenshots/app/hero-light.png#only-light)
-![Pcode.app workspace on acme-api with sidebar, transcript, composer, Files diff inspector, and title-bar usage meters](../assets/screenshots/app/hero-dark.png#only-dark)
+![Pcode.app workspace on acme-api with sidebar, transcript, composer, and Files diff inspector](../assets/screenshots/app/hero-light.png#only-light)
+![Pcode.app workspace on acme-api with sidebar, transcript, composer, and Files diff inspector](../assets/screenshots/app/hero-dark.png#only-dark)
 
-*One native window: projects and unread sessions on the left, transcript and composer in the middle, live diffs on the right, and subscription usage meters in the title bar.*
+*One native window: projects and unread sessions on the left, transcript and composer in the middle, and live diffs on the right.*
 
 ## Why a native Mac app instead of terminal tabs
 
@@ -32,7 +32,7 @@ browser).
   **Activity** (`⌥⌘2`), and a docked **Browser** (`⌥⌘3`) handles localhost
   testing with private login handoff.
 - **Cross-provider orchestration:** run Claude, Antigravity, and ChatGPT
-  subscriptions together with live title-bar usage meters (`⇧⌘U`), cross-provider
+  subscriptions together with a slim Plan Usage panel (`⇧⌘U`), cross-provider
   sub-agents, side threads, [Conductor](conductor.md), and the
   [Task Board](board.md). See [working with many agents](agents.md).
 

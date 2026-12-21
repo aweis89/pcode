@@ -228,7 +228,7 @@ struct PCodeUsageEstimateTests {
         #expect(window.usedPercent == 24)
         #expect(window.syncedPercent == 20)
         #expect(window.titleBarValue(verbose: true) == "~24%")
-        #expect(window.rowTooltip(now: t0.addingTimeInterval(40)).contains("last sync (20%)"))
+        #expect(window.meterTooltip(now: t0.addingTimeInterval(40)).contains("last sync (20%)"))
         #expect(store.usageByProvider["claude"]?.windows.first?.usedPercent == 20)
         #expect(store.usageByProvider["claude"]?.windows.first?.titleBarValue(verbose: true) == "20%")
 

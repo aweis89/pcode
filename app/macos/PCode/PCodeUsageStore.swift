@@ -446,15 +446,19 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
     }
 
     /// Everything the slim meter row leaves out, one fact per line, for its tooltip.
-    func meterTooltip(now: Date) -> String {
+    /// Stale data drops the budget and forecast, which would mislead.
+    func meterTooltip(now: Date, stale: Bool = false) -> String {
         let used = spendDescription ?? "\(isEstimated ? "~" : "")\(usedPercent)% used"
         var lines = ["\(popoverLabel): \(used)"]
         let reset = resetDescription(now: now).map { $0.prefix(1).uppercased() + $0.dropFirst() }
-        lines += [reset, paceDescription(now: now),
-                  budgetDescription(now: now), forecastDescription(now: now)].compactMap { $0 }
+        lines += [reset, paceDescription(now: now)].compactMap { $0 }
+        if !stale {
+            lines += [budgetDescription(now: now), forecastDescription(now: now)].compactMap { $0 }
+        }
         if let syncedPercent {
             lines.append("Estimated from pcode usage since the last sync (\(syncedPercent)%)")
         }
+        if stale { lines.append("Stale usage") }
         return lines.joined(separator: "\n")
     }
 
@@ -470,24 +474,12 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
             verbose: verbose)
     }
 
-    /// Secondary spend breakdown shown below the bar in the usage popover (e.g. `$5.23 of $800.00`).
+    /// Exact spend for a meter row's tooltip (e.g. `$5.23 of $800.00`).
     var spendDescription: String? {
         guard isSpendLimit, let usedAmount, let limitAmount else { return nil }
         let usedText = Self.formatMoney(usedAmount, currency: currency)
         let limitText = Self.formatMoney(limitAmount, currency: currency)
         return "\(usedText) of \(limitText)"
-    }
-
-    /// Combined hover tooltip for a window row (sync estimate plus pace when shown).
-    func rowTooltip(now: Date = Date()) -> String {
-        var parts: [String] = []
-        if let syncedPercent {
-            parts.append("Estimated from pcode usage since the last sync (\(syncedPercent)%)")
-        }
-        if let pace = paceDescription(now: now) {
-            parts.append(pace)
-        }
-        return parts.joined(separator: " · ")
     }
 
     /// The weekly window's compact time until reset (e.g. `6d5h`); nil for other windows
@@ -806,7 +798,7 @@ struct PCodeProviderUsage: Equatable, Codable {
         return nil
     }
 
-    /// Windows to render in the compact titlebar pill: omits `extra_usage` overage rows
+    /// Windows that drive the title-bar gauge's warning tint: omits `extra_usage` overage rows
     /// when primary rate-limit windows are already shown, while keeping enterprise
     /// `monthly` spend limits when they are the sole limit.
     func titleBarWindows(forModel model: String) -> [PCodeUsageWindow] {
@@ -887,10 +879,10 @@ struct PCodeUsageBaseline: Equatable, Codable {
 }
 
 /// App-wide cache of subscription quota percentages (`claude`, `openai-codex`, `antigravity`)
-/// for the native window titlebar and usage popover.
+/// for the title-bar usage gauge and the Plan Usage panel.
 ///
 /// One fetch per provider serves every pane using that provider, with disk caching for
-/// instant startup, recent-provider tracking for multi-provider titlebar pills, and TTL /
+/// instant startup, recent-provider tracking for the title-bar gauge, and TTL /
 /// failure backoff so multiple panes or logged-out providers never stampede.
 @MainActor
 final class PCodeUsageStore: ObservableObject {
@@ -982,7 +974,7 @@ final class PCodeUsageStore: ObservableObject {
 
     /// - Parameters:
     ///   - ttl: How old a sync may get before it is refreshed. Between syncs the windows are
-    ///     projected from the local usage ledger, so this can be long without the pill going stale.
+    ///     projected from the local usage ledger, so this can be long without the meters going stale.
     ///   - syncCooldown: Minimum sync age before an estimate near the limit, or far from its
     ///     last sync, forces a refresh.
     ///   - ledger: Usage ledger to project from; defaults to pcode's own ledger unless a test
@@ -1117,7 +1109,7 @@ final class PCodeUsageStore: ObservableObject {
     }
 
     /// Record that the user has a session on `model` so its provider is automatically
-    /// included in the multi-provider titlebar pill for `recentWindowDays`.
+    /// counts toward the title-bar gauge and background syncs for `recentWindowDays`.
     func recordUsage(forModel model: String, now: Date = Date()) {
         guard let provider = Self.provider(forModel: model) else { return }
         let previousProfileUsed = lastUsedByProviderByProfile[activeProfileID]?[provider]
@@ -1167,10 +1159,9 @@ final class PCodeUsageStore: ObservableObject {
         return false
     }
 
-    /// Providers to display in the titlebar, in canonical order: the active pane's provider
-    /// (if supported and not hidden) plus any other non-hidden provider used within
-    /// `recentWindowSeconds`. The order never depends on which pane is active, so pills
-    /// stay in a fixed position as the user switches sessions.
+    /// Providers the title-bar gauge and background syncs follow, in canonical order: the
+    /// active pane's provider (if supported and not hidden) plus any other non-hidden
+    /// provider used within `recentWindowSeconds`.
     func recentProviders(activeModel: String, now: Date = Date()) -> [String] {
         let activeProvider = Self.provider(forModel: activeModel)
         return Self.orderedProviders.filter { provider in
@@ -1181,12 +1172,9 @@ final class PCodeUsageStore: ObservableObject {
         }
     }
 
-    /// Providers to display in the usage popover in canonical order, with any hidden
-    /// providers moved to the bottom (preserving canonical order within each group).
+    /// Providers the Plan Usage panel may show, in canonical order (hidden ones left out).
     var popoverProviders: [String] {
-        let visible = Self.orderedProviders.filter { !hiddenProviders.contains($0) }
-        let hidden = Self.orderedProviders.filter { hiddenProviders.contains($0) }
-        return visible + hidden
+        Self.orderedProviders.filter { !hiddenProviders.contains($0) }
     }
 
     func windows(forModel model: String) -> [PCodeUsageWindow] {
@@ -1221,8 +1209,8 @@ final class PCodeUsageStore: ObservableObject {
         PCodeProviderUsage.normalizedEmail(emailByProvider[provider]) ?? usageByProvider[provider]?.displayEmail
     }
 
-    /// True once a sync is overdue: a full `ttl` past when the next one was due, so the pill
-    /// dims only when syncing is failing, not while a routine refresh is in flight.
+    /// True once a sync is overdue: a full `ttl` past when the next one was due, so the meters
+    /// dim only when syncing is failing, not while a routine refresh is in flight.
     func isStale(provider: String, profileID: UUID? = nil, now: Date = Date()) -> Bool {
         let id = profileID ?? activeProfileID
         let dates = id == activeProfileID ? lastUpdatedByProvider : bucketsByProfile[id]?.lastUpdatedByProvider

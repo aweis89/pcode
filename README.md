@@ -9,10 +9,10 @@ Use your existing Claude, Antigravity (Gemini), and ChatGPT (Codex) subscription
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/hero-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/hero-light.png" />
-  <img width="1440" alt="Pcode.app workspace on acme-api showing sidebar, native transcript, composer, live Files diff, and title-bar usage meters" src="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/hero-dark.png" />
+  <img width="1440" alt="Pcode.app workspace on acme-api showing sidebar, native transcript, composer, and live Files diff" src="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/hero-dark.png" />
 </picture>
 
-*Pcode.app on macOS: projects and unread sessions on the left, natively rendered transcript and composer in the middle, live diffs on the right, and Claude, Codex, and Antigravity usage meters in the title bar.*
+*Pcode.app on macOS: projects and unread sessions on the left, natively rendered transcript and composer in the middle, and live diffs on the right.*
 
 ---
 
