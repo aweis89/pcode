@@ -542,7 +542,8 @@ struct PCodeTaskStoreTests {
         let clock = PeekClock()
         let controller = PCodePeekController()
         clock.attach(to: controller)
-        controller.pointerLocation = { CGPoint(x: 100, y: 100) }
+        var pointer = CGPoint(x: 100, y: 100)
+        controller.pointerLocation = { pointer }
         let rows = (0..<3).map { i in
             PCodePeekTarget(sessionID: "s\(i)", title: "S\(i)", subtitle: nil, directory: "/tmp",
                             turnsHint: nil, updatedDate: nil, isOpen: true, paneID: UUID(), info: nil)
@@ -552,6 +553,7 @@ struct PCodeTaskStoreTests {
         controller.placement = PCodePeekPlacement(splitWidth: 480)
         var closes = 0
         controller.onTargetChange = { [weak controller] in if controller?.target == nil { closes += 1 } }
+        pointer.y += 20
         controller.rowHoverChanged(rows[0], hovering: false)
         clock.advance(by: 0.35)
         #expect(controller.target == rows[0])
@@ -559,6 +561,7 @@ struct PCodeTaskStoreTests {
         clock.advance(by: 0.2)
         #expect(controller.target == rows[1])
         controller.noteScroll()
+        pointer.y += 20
         controller.rowHoverChanged(rows[1], hovering: false)
         controller.rowHoverChanged(rows[2], hovering: true)
         clock.advance(by: 0.5)
@@ -574,6 +577,7 @@ struct PCodeTaskStoreTests {
         #expect(controller.target == nil)
         clock.advance(by: 0.4)
         #expect(controller.target == rows[2])
+        pointer.y += 20
         controller.rowHoverChanged(rows[2], hovering: false)
         controller.engage()
         clock.advance(by: 0.6)
@@ -582,8 +586,131 @@ struct PCodeTaskStoreTests {
         #expect(controller.target == nil)
         controller.rowHoverChanged(rows[0], hovering: true)
         clock.advance(by: 0.2)
+        pointer.y += 20
         controller.rowHoverChanged(rows[0], hovering: false)
         clock.advance(by: PCodePeekController.splitCloseGrace)
+        #expect(controller.target == nil)
+    }
+
+    @Test @MainActor func rowsMovingUnderARestingPointerKeepThePeekBeingRead() {
+        let rows = (0..<4).map { i in
+            PCodePeekTarget(sessionID: "s\(i)", title: "S\(i)", subtitle: nil, directory: "/tmp",
+                            turnsHint: nil, updatedDate: nil, isOpen: true, paneID: UUID(), info: nil)
+        }
+        let clock = PeekClock()
+        let controller = PCodePeekController()
+        clock.attach(to: controller)
+        var pointer = CGPoint(x: 100, y: 500)
+        controller.pointerLocation = { pointer }
+        func openFirst() {
+            controller.dismiss(restoreFocus: false)
+            controller.rowHoverChanged(rows[0], hovering: true)
+            clock.advance(by: 0.2)
+            #expect(controller.target == rows[0])
+        }
+        // Sessions change state and other rows slide under the pointer, in either event order.
+        func shiftRows() {
+            controller.rowHoverChanged(rows[0], hovering: false)
+            controller.rowHoverChanged(rows[1], hovering: true)
+            clock.advance(by: 1)
+            controller.rowHoverChanged(rows[2], hovering: true)
+            controller.rowHoverChanged(rows[1], hovering: false)
+            clock.advance(by: 1)
+            #expect(controller.target == rows[0])
+        }
+
+        // Nudging the pointer keeps the card; really moving picks up the row it is on.
+        openFirst()
+        shiftRows()
+        pointer.y -= 8
+        controller.notePointerMoved()
+        clock.advance(by: 1)
+        #expect(controller.target == rows[0])
+        pointer.y -= 20
+        clock.advance(by: 0.06)
+        #expect(controller.target == rows[2])
+
+        // The row leaves with nothing in its place: the card stays, then closes on leaving.
+        openFirst()
+        controller.rowHoverChanged(rows[0], hovering: false)
+        clock.advance(by: 2)
+        #expect(controller.target == rows[0])
+        pointer.y -= 40
+        clock.advance(by: 0.5)
+        #expect(controller.target == nil)
+
+        // Gliding to the card after a shift keeps it, and leaving the card closes it.
+        openFirst()
+        shiftRows()
+        for _ in 0..<6 {
+            pointer.x += 20
+            clock.advance(by: 0.03)
+            controller.notePointerMoved()
+        }
+        controller.rowHoverChanged(rows[2], hovering: false)
+        controller.overlayHoverChanged(true)
+        clock.advance(by: 1)
+        #expect(controller.target == rows[0])
+        controller.overlayHoverChanged(false)
+        clock.advance(by: 0.5)
+        #expect(controller.target == nil)
+
+        // The peeked row coming back under the pointer ends the hold.
+        openFirst()
+        shiftRows()
+        controller.rowHoverChanged(rows[2], hovering: false)
+        controller.rowHoverChanged(rows[0], hovering: true)
+        pointer.y -= 20
+        controller.rowHoverChanged(rows[0], hovering: false)
+        controller.rowHoverChanged(rows[3], hovering: true)
+        #expect(controller.target == rows[3])
+
+        // Option still asks for the row now under the pointer.
+        openFirst()
+        shiftRows()
+        controller.handleFlagsChanged(.option)
+        #expect(controller.target == rows[2])
+        controller.handleFlagsChanged([])
+
+        // Moving through a context menu doesn't swap the card behind it.
+        openFirst()
+        shiftRows()
+        controller.canOpenOnHover = { false }
+        pointer.y -= 40
+        clock.advance(by: 0.5)
+        #expect(controller.target == rows[0])
+        controller.canOpenOnHover = nil
+        clock.advance(by: 0.06)
+        #expect(controller.target == rows[2])
+
+        // An ordinary move whose exit arrives late doesn't hold the row it moved to.
+        openFirst()
+        pointer.y -= 20
+        controller.rowHoverChanged(rows[1], hovering: true)
+        #expect(controller.target == rows[1])
+        clock.advance(by: 0.1)
+        controller.rowHoverChanged(rows[0], hovering: false)
+        pointer.y += 10
+        controller.rowHoverChanged(rows[1], hovering: false)
+        controller.rowHoverChanged(rows[0], hovering: true)
+        #expect(controller.target == rows[0])
+
+        // Nor does backing out of a row right after switching to it.
+        openFirst()
+        pointer.y -= 20
+        controller.rowHoverChanged(rows[0], hovering: false)
+        controller.rowHoverChanged(rows[1], hovering: true)
+        #expect(controller.target == rows[1])
+        clock.advance(by: 0.03)
+        pointer.y += 1
+        controller.rowHoverChanged(rows[1], hovering: false)
+        clock.advance(by: 0.5)
+        #expect(controller.target == nil)
+
+        // Scrolling moves the rows on purpose, so it still closes the card.
+        openFirst()
+        shiftRows()
+        controller.noteScroll()
         #expect(controller.target == nil)
     }
 
@@ -619,20 +746,24 @@ struct PCodeTaskStoreTests {
         #expect(controller.target == targets[0])
 
         // The first two switches are instant.
+        pointer.y += 20
         controller.rowHoverChanged(targets[0], hovering: false)
         controller.rowHoverChanged(targets[1], hovering: true)
         #expect(controller.target == targets[1])
+        pointer.y += 20
         controller.rowHoverChanged(targets[1], hovering: false)
         controller.rowHoverChanged(targets[2], hovering: true)
         #expect(controller.target == targets[2])
 
         // A third in quick succession is a sweep: rows crossed without resting never show.
+        pointer.y += 20
         controller.rowHoverChanged(targets[2], hovering: false)
         controller.rowHoverChanged(targets[3], hovering: true)
         #expect(controller.target == targets[2])
         pointer.y += 20
         clock.advance(by: 0.03)
         #expect(controller.target == targets[2])
+        pointer.y += 20
         controller.rowHoverChanged(targets[3], hovering: false)
         controller.rowHoverChanged(targets[4], hovering: true)
         #expect(controller.target == targets[2])
@@ -644,11 +775,13 @@ struct PCodeTaskStoreTests {
 
         // A pause past switchWindow refills the allowance, so the next switch is instant again.
         clock.advance(by: 0.65)
+        pointer.y += 20
         controller.rowHoverChanged(targets[4], hovering: false)
         controller.rowHoverChanged(targets[5], hovering: true)
         #expect(controller.target == targets[5])
 
         // Exhaust the allowance again, then verify dismiss() resets it.
+        pointer.y += 20
         controller.rowHoverChanged(targets[5], hovering: false)
         controller.rowHoverChanged(targets[6], hovering: true)
         #expect(controller.target == targets[6])
@@ -663,6 +796,7 @@ struct PCodeTaskStoreTests {
         controller.handleFlagsChanged([])
 
         // After dismiss(), two fresh switches are instant again.
+        pointer.y += 20
         controller.rowHoverChanged(targets[6], hovering: false)
         controller.rowHoverChanged(targets[7], hovering: true)
         #expect(controller.target == targets[7])
@@ -679,7 +813,8 @@ struct PCodeTaskStoreTests {
             let controller = PCodePeekController()
             weakController = controller
             clock.attach(to: controller)
-            controller.pointerLocation = { CGPoint(x: 50, y: 50) }
+            var pointer = CGPoint(x: 50, y: 50)
+            controller.pointerLocation = { pointer }
 
             // Start a rest timer, then let the controller go out of scope mid-tick.
             controller.rowHoverChanged(targets[0], hovering: true)
@@ -693,17 +828,21 @@ struct PCodeTaskStoreTests {
             let controller = PCodePeekController()
             weakController = controller
             clock.attach(to: controller)
-            controller.pointerLocation = { CGPoint(x: 50, y: 50) }
+            var pointer = CGPoint(x: 50, y: 50)
+            controller.pointerLocation = { pointer }
 
             controller.rowHoverChanged(targets[0], hovering: true)
             clock.advance(by: 0.12)
             #expect(controller.target == targets[0])
             // Spend the two free switches.
+            pointer.y += 20
             controller.rowHoverChanged(targets[0], hovering: false)
             controller.rowHoverChanged(targets[1], hovering: true)
+            pointer.y += 20
             controller.rowHoverChanged(targets[1], hovering: false)
             controller.rowHoverChanged(targets[2], hovering: true)
             // Start a debounced sweep timer on targets[3], then engage on targets[2].
+            pointer.y += 20
             controller.rowHoverChanged(targets[2], hovering: false)
             controller.rowHoverChanged(targets[3], hovering: true)
             controller.engage()
